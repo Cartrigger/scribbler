@@ -164,9 +164,28 @@ the description; what it leaves out:
   firmware misses the reply's start bit (`gd32_set_idle`).
 - In touch mode the CR-Touch's signal follows the pin (drops when lifted); latched, Klipper says
   "BLTouch failed to deploy" on the second sample.
-- Timing: Klipper logs "Resetting prediction variance" a few times per run and the firmware
-  prints "Timer too close" (an output message here, not a shutdown) now and then; nothing has
-  failed from it yet on an idle host. A loaded host is untested.
+- Timing is the pad's side, not the mainboard's. The mainboard's clock is steady (120.0005 MHz
+  against the host over ten minutes). Creality's firmware does not shut down when a step
+  command arrives after it was due - it prints "Timer too close" and runs it late - so a slow
+  pad shows as a bed mesh that is wrong by millimetres on a perfectly flat simulated bed
+  (Klipper takes the trigger time for a position the motor had not reached yet).
+  Measure: count "Timer too close" in klippy.log and look at the "probe at ... is z=" values;
+  all should be 0.000. History: 37 and up to -4.36 mm at first; the kernel's clock is three
+  reads of the system timer's counter per clock_gettime(), and taking those without QEMU's
+  big lock made the pad ~4x faster (Klipper start-up 37 s -> 9 s): 10 and four points off.
+  **Open: the rest of that lateness.**
+- A 288-entry TLB (Config4 size extension, as many as the chip has) made it faster still
+  (no "Timer too close" at all) but Klipper's Python and klipper_mcu then crashed with corrupted
+  memory within minutes. Reverted; cause unknown (QEMU's shadow entries? the kernel?). 64 plain
+  entries is untried.
+- "Illegal instruction" on the console at the first-start Wi-Fi page is a pad program jumping
+  into a log string (the faulting word is the text "[INF"), each time at pc 0x004db8b4 of a
+  non-PIE binary - suspect what x2000_wifi.c answers to a scan. It kills the UI process (the
+  spinner freezes). Skipping the page avoids it.
+- Sampling the pad without a shell: `info registers -a` in a loop (pc, sp) and `pmemsave` +
+  llvm-objdump for kernel code; gdb/perf on the emulator are not permitted on this host.
+- Restarting: wait until both emulators have exited before starting again, or the old one
+  unlinks the new one's sockets.
 - Not on the board yet: fan speed signals (`fan_check`), ADXL345, filament motion, an uneven
   bed (the mesh comes out flat), persistence of the EEPROM, the K1's three MCUs.
 - `tools/klipper-proto.py` trap: an MCU's "wrong sequence" answer looks like an acknowledgement

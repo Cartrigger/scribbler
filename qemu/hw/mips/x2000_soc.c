@@ -452,7 +452,12 @@ static void core_ost_rearm(X2000CoreOst *t)
 {
     uint64_t now = t->cnt, left;
 
-    if (!(t->er & 1)) {
+    /*
+     * While the flag waits to be taken nothing more is scheduled: with a compare value of a
+     * few ticks (the kernel asks for events 1 us ahead) the timer would otherwise fire
+     * a million times a second.  Writing the flag back to 0 arms it again.
+     */
+    if (!(t->er & 1) || t->fr) {
         timer_del(t->timer);
         return;
     }

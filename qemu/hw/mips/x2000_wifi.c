@@ -230,7 +230,7 @@ static int wifi_getvar(X2000Wifi *w, const char *name, uint8_t *out, size_t max)
     static const char *const zeros[] = {
         "roam_off", "arp_ol", "arpoe", "bcn_timeout", "vhtmode", "txbf", "clmload_status", "wsec",
         "wpa_auth", "auth", "mfp", "tdls_enable", "apsta", "ndoe", "toe_ol", "obss_coex", "sup_wpa",
-        "ampdu_mpdu", "dtim_assoc", "p2p_disc", "pfn", "lpc", "bw_cap", "join_pref", "qtxpower", "scb_probe",
+        "ampdu_mpdu", "dtim_assoc", "mimo_bw_cap", "arp_version", "p2p_disc", "pfn", "lpc", "bw_cap", "join_pref", "qtxpower", "scb_probe",
     };
     int i;
 
@@ -255,6 +255,8 @@ static int wifi_getvar(X2000Wifi *w, const char *name, uint8_t *out, size_t max)
         for (i = 0; i < 11 && 8 + 4 * i <= max; i++) {
             stl_le_p(out + 4 + 4 * i, 0x1000 | (i + 1));
         }
+    } else if (!strcmp(name, "per_chan_info")) {
+        stl_le_p(out, 3);                       /* a channel the chip and the country allow */
     } else if (!strcmp(name, "assoc_info")) {
         memset(out, 0, MIN(max, 16));
     } else {

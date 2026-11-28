@@ -10,8 +10,11 @@
 #   ROTATE=90    how the pad's picture is turned (default 90: the KE's screen stands upright)
 #   SCALE=2      the window's size, as for run.sh
 #   SERIAL=...   the pad's console, as for run.sh (default: the file console.log in RUN)
+#   VIEW=1       also serve a picture of the printer at work on http://127.0.0.1:8125/
+#                (VIEW=<port> for another port; tools/printer-view.py)
 # In RUN: console.log, tap.log (what passed between pad and mainboard: tools/klipper-proto.py
-# decode), pad-mon.sock / pad-qmp.sock and mcu-mon.sock / mcu-qmp.sock (the emulators' monitors).
+# decode), pad-mon.sock / pad-qmp.sock and mcu-mon.sock / mcu-qmp.sock (the emulators' monitors),
+# motion.sock (where the printer's axes are, for tools/printer-view.py).
 set -euo pipefail
 IMG=$(realpath "${1:?usage: run-printer.sh <eMMC image> <mainboard firmware> [qemu options]}")
 FW=$(realpath "${2:?the mainboard firmware (mcu0_*.bin)}"); shift 2
@@ -19,16 +22,21 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${NOCRY_VM_WORK:-$HOME/nocry-work/vm}
 RUN=${RUN:-$(mktemp -d /tmp/nocry-vm.XXXXXX)}
 mkdir -p "$RUN"; cd "$RUN"
-rm -f mcu.sock pad.sock
+rm -f mcu.sock pad.sock motion.sock
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 
 # the mainboard: its clock is the count of instructions, held to real time
 "$WORK/build/qemu-system-arm" -M ke-mainboard -kernel "$FW" -display none \
     -icount shift=3,sleep=on,align=on \
     -serial unix:mcu.sock,server=on,wait=off \
+    -serial unix:motion.sock,server=on,wait=off \
     -monitor unix:mcu-mon.sock,server,nowait -qmp unix:mcu-qmp.sock,server,nowait 2>mcu.err &
 python3 "$HERE/tools/serial-tap.py" pad.sock mcu.sock tap.log &
 while [ ! -S pad.sock ] || [ ! -S mcu.sock ]; do sleep 0.1; done
+if [ -n "${VIEW:-}" ]; then
+    # the bed from above with the plastic the simulated printer lays down, in a browser
+    python3 "$HERE/tools/printer-view.py" motion.sock "$([ "$VIEW" = 1 ] && echo 8125 || echo "$VIEW")" &
+fi
 
 echo "run directory: $RUN"
 SERIAL=${SERIAL:-file:console.log} "$HERE/run.sh" "nebula,rotate=${ROTATE:-90}" "$IMG" \

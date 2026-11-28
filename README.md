@@ -138,6 +138,21 @@ state is the machine's `state` property (QMP `qom-get /machine state` on `mcu-qm
 
     x=110.000 y=79.000 z=4.060 e=-10.001 hotend=181.6 bed=60.6 hotend_on=0 bed_on=1 x_stop=0 y_stop=0 touch=down gauge=87903
 
+### Watching it print
+
+    VIEW=1 ./run-printer.sh <eMMC image> <mcu0_*.bin>      # then open http://127.0.0.1:8125/
+
+shows the bed from above in a browser: the nozzle where the motors have put it, the plastic
+laid down (the layer being printed bright, the ones under it dim), a view from the front
+with the layers and the nozzle's height, positions and temperatures. It is drawn from the
+step pulses the firmware gives the motors, so it shows what the printer would do, not what
+the G-code asked for. The mainboard's emulator reports the positions on its second serial
+port (`motion.sock` in the run directory, 250 lines a second while something moves:
+milliseconds, X, Y, Z, E, nozzle and bed temperature); `tools/printer-view.py` draws them and
+can be attached and restarted at any time. So far it has followed homing and bed levelling
+on the emulated printer; plastic has only been drawn from a made-up motion, not from a print
+started on the pad.
+
 The first 12 KiB of the real chip's flash hold Creality's boot loader, which is not in the
 printer's image; the model starts the application the way that loader does.
 

@@ -3,7 +3,12 @@
  * Klipper's microcontroller firmware, talking to the Nebula Pad over USART1 (PA2/PA3).
  *
  * usage: qemu-system-arm -M ke-mainboard -kernel <firmware .bin> -serial <the pad's UART1>
+ *        [-serial <where to report the motion>]
  * The firmware is the one in the printer's image, /usr/share/klipper/fw/F005/mcu0_*.bin.
+ * A second -serial gets what the simulated printer does, for a program that draws it
+ * (tools/printer-view.py): 250 times a second while something moves, else once a second,
+ * a line "<ms> <x> <y> <z> <e> <hotend> <bed>" - millimetres as counted from the step
+ * pulses, degrees Celsius.
  *
  * That file is the application only, linked at 0x08003000.  The first 12 KiB of the chip's
  * flash hold Creality's boot loader, which is not in the printer's image; what it does when
@@ -111,6 +116,11 @@ struct KeState {
     int gauge_bit;                  /* clock pulses of this read so far */
     unsigned gauge_noise;
     QEMUTimer *gauge_timer;
+
+    /* the report of the motion */
+    CharFrontend motion;
+    QEMUTimer *motion_timer;
+    int64_t motion_pos[NAXIS], motion_at;
 };
 
 #define IFCNT       0x02
@@ -517,6 +527,36 @@ static void ke_board_init(KeState *s)
     timer_mod(s->gauge_timer, now + NANOSECONDS_PER_SECOND / KE_GAUGE_HZ);
 }
 
+#define KE_MOTION_NS    (4 * SCALE_MS)
+
+static void motion_report(void *opaque)
+{
+    KeState *s = opaque;
+    KeAxis *a = s->axis;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    bool moved = false;
+    int i;
+
+    for (i = 0; i < NAXIS; i++) {
+        moved |= a[i].pos != s->motion_pos[i];
+        s->motion_pos[i] = a[i].pos;
+    }
+    if (moved || now - s->motion_at >= NANOSECONDS_PER_SECOND) {
+        g_autofree char *line = NULL;
+
+        heater_advance(s, &s->hotend);
+        heater_advance(s, &s->bed);
+        line = g_strdup_printf("%" PRId64 " %.3f %.3f %.3f %.3f %.1f %.1f\n", now / SCALE_MS,
+                               a[AXIS_X].pos / a[AXIS_X].steps_per_mm, a[AXIS_Y].pos / a[AXIS_Y].steps_per_mm,
+                               a[AXIS_Z].pos / a[AXIS_Z].steps_per_mm, a[AXIS_E].pos / a[AXIS_E].steps_per_mm,
+                               s->hotend.temp, s->bed.temp);
+        /* nobody listening, or not fast enough: the line is dropped, the printer does not wait */
+        qemu_chr_fe_write(&s->motion, (const uint8_t *)line, strlen(line));
+        s->motion_at = now;
+    }
+    timer_mod(s->motion_timer, now + KE_MOTION_NS);
+}
+
 static void ke_reset(void *opaque)
 {
     gd32_reset(&KE_MACHINE(opaque)->mcu);
@@ -532,6 +572,11 @@ static void ke_init(MachineState *machine)
     s->mcu.adc_read = ke_adc_read;
     gd32_init(&s->mcu, OBJECT(machine), serial_hd(0));
     qemu_register_reset(ke_reset, s);
+    if (serial_hd(1)) {
+        qemu_chr_fe_init(&s->motion, serial_hd(1), &error_fatal);
+        s->motion_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, motion_report, s);
+        timer_mod(s->motion_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + KE_MOTION_NS);
+    }
     if (machine->kernel_filename) {
         uint8_t start[8];
         int fd = open(machine->kernel_filename, O_RDONLY | O_BINARY);

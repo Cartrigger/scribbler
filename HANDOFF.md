@@ -253,6 +253,15 @@ the description; what it leaves out:
   llvm-objdump for kernel code; gdb/perf on the emulator are not permitted on this host.
 - Restarting: wait until both emulators have exited before starting again, or the old one
   unlinks the new one's sockets.
+- The picture of the printer (`VIEW=1 ./run-printer.sh ...`, `tools/printer-view.py`, README
+  "Watching it print"): the mainboard's second serial port carries positions and
+  temperatures (`motion_report` in ke_mainboard.c, a 4 ms timer), a small web server turns
+  them into a page. Plastic = the nozzle moving while the extruder is beyond the furthest it
+  has been. Checked with levelling (the nozzle is where the probe points are; no late steps
+  with it attached) and with a made-up feed for the plastic; **a real print through the pad
+  has not been watched yet** - that is the next thing to do with it. To look at the page
+  without a desktop: a headless browser driven over its debugging port (Page.navigate, wait,
+  Page.captureScreenshot); `--screenshot` alone fires before the first data arrives.
 - Not on the board yet: fan speed signals (`fan_check`), ADXL345, filament motion, an uneven
   bed (the mesh comes out flat), persistence of the EEPROM, the K1's three MCUs.
 - `tools/klipper-proto.py` trap: an MCU's "wrong sequence" answer looks like an acknowledgement

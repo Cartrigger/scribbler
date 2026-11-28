@@ -258,10 +258,22 @@ the description; what it leaves out:
   temperatures (`motion_report` in ke_mainboard.c, a 4 ms timer), a small web server turns
   them into a page. Plastic = the nozzle moving while the extruder is beyond the furthest it
   has been. Checked with levelling (the nozzle is where the probe points are; no late steps
-  with it attached) and with a made-up feed for the plastic; **a real print through the pad
-  has not been watched yet** - that is the next thing to do with it. To look at the page
+  with it attached) and with a print sent over the network (three layers, the file's
+  116.4 mm of filament to the tenth). A layer is told by the nozzle's lifts with X and Y
+  still, not by its height: the bed mesh moves Z within a layer. To look at the page
   without a desktop: a headless browser driven over its debugging port (Page.navigate, wait,
   Page.captureScreenshot); `--screenshot` alone fires before the first data arrives.
+- Jobs without the touchscreen: `tools/creality-lan.py HOST send FILE.gcode` (Creality Print's
+  own protocol: WebSocket 9999 + upload on port 80, `docs/creality-lan-protocol.md`, taken
+  from Creality Print's source and tried here). The pad's `web-server` is the other end.
+- The pad on the LAN (README "Network"): macvtap, and **the interface needs the MAC the pad
+  uses, which is the one in its image's nvram, not QEMU's** - with another MAC the router's
+  DHCP answers never reach it (seen with a raw socket on the card: requests out, offers back
+  to a MAC nobody listens on). Also found there: the Wi-Fi model stopped taking frames for
+  good once its queue of 64 was full, which a real LAN's broadcasts do within a minute; it
+  asks for more now when there is room (`wifi_drop_frame`).
+- `ke-work.img` still has a bed mesh from the runs with late steps (points up to 0.5 mm
+  off): the printer follows it, Z moves within a layer. Level again to get a flat one.
 - Not on the board yet: fan speed signals (`fan_check`), ADXL345, filament motion, an uneven
   bed (the mesh comes out flat), persistence of the EEPROM, the K1's three MCUs.
 - `tools/klipper-proto.py` trap: an MCU's "wrong sequence" answer looks like an acknowledgement

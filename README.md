@@ -118,6 +118,34 @@ the host, and is reached through forwarded ports. Any `-nic` option attaches to 
 Ports can also be forwarded while it runs, in the monitor: `hostfwd_add tcp:127.0.0.1:8080-:80`.
 Mind that a joined pad talks to Creality's servers as a real one does.
 
+To have the pad on the LAN as a machine of its own, with its real ports, without making the
+host's network card a bridge: a macvtap interface on top of the card (root for the set-up
+only). The pad uses the MAC address stored in its image - `/info` on its web server, or the
+"nvram mac" line of its console, tells it - and the interface must have the same one:
+
+    sudo ip link add link eth0 name padtap0 address <the pad's MAC> type macvtap mode bridge
+    sudo ip link set padtap0 up
+    sudo chown $USER /dev/tap$(cat /sys/class/net/padtap0/ifindex)
+    ./run-printer.sh board.img mcu0.bin -nic tap,fd=3,mac=<the pad's MAC> 3<>/dev/tap$(cat /sys/class/net/padtap0/ifindex)
+
+The router then gives the pad an address, and other machines reach its web page (port 80) and
+Creality Print can add it by that address. The host itself cannot talk to a macvtap guest
+directly; for that add `sudo ip link add link eth0 name padmv0 type macvlan mode bridge`,
+bring it up and `sudo ip route add <the pad's address>/32 dev padmv0`.
+
+## Sending jobs without the touchscreen
+
+`tools/creality-lan.py` speaks the protocol Creality Print uses on the local network (a
+WebSocket on port 9999 and an upload on port 80; written down in
+`docs/creality-lan-protocol.md`):
+
+    tools/creality-lan.py <pad's address> status
+    tools/creality-lan.py <pad's address> send part.gcode        # upload and print
+    tools/creality-lan.py <pad's address> watch                  # progress, as it changes
+    tools/creality-lan.py <pad's address> gcode 'G28'
+
+It works the same against a real printer.
+
 ## The printer's mainboard
 
 The Ender-3 V3 KE's mainboard (CR4NS200320C13) carries a GD32F303RET6 that runs Klipper's
@@ -150,8 +178,8 @@ the G-code asked for. The mainboard's emulator reports the positions on its seco
 port (`motion.sock` in the run directory, 250 lines a second while something moves:
 milliseconds, X, Y, Z, E, nozzle and bed temperature); `tools/printer-view.py` draws them and
 can be attached and restarted at any time. So far it has followed homing and bed levelling
-on the emulated printer; plastic has only been drawn from a made-up motion, not from a print
-started on the pad.
+and a print on the emulated printer: a three-layer test square sent with
+`tools/creality-lan.py` came out as three layers and exactly the file's 116.4 mm of filament.
 
 The first 12 KiB of the real chip's flash hold Creality's boot loader, which is not in the
 printer's image; the model starts the application the way that loader does.

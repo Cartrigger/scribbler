@@ -576,6 +576,11 @@ static void wifi_drop_frame(X2000Wifi *w)
 {
     GByteArray *f = g_queue_pop_head(&w->rxq);
 
+    /* room again: the network may send on (it stopped when the queue was full) */
+    if (g_queue_get_length(&w->rxq) == 63) {
+        qemu_flush_queued_packets(qemu_get_queue(w->nic));
+    }
+
     if (f) {
         g_byte_array_unref(f);
     }

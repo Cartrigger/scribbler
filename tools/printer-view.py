@@ -9,7 +9,9 @@ so this is what the motors were told, not what the G-code asked for.
 
 Plastic is drawn where the nozzle moves while the extruder is ahead of the furthest it has
 been: filament pulled back and pushed forward again draws nothing.  The layer being printed
-is bright, the ones under it dim.
+is bright, the ones under it dim.  A new layer is one printed after the nozzle was lifted
+with X and Y still: its height alone does not tell, because the bed mesh moves Z along
+with X and Y within a layer (by as much as the mesh says the bed is uneven).
 """
 import json, socket, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,7 +21,8 @@ BED = 220.0                     # the KE's bed, mm
 class Printer:
     def __init__(self):
         self.cond = threading.Condition()
-        self.segs = []          # plastic: [x0, y0, x1, y1, z]
+        self.segs = []          # plastic: [x0, y0, x1, y1, z, lift]
+        self.lift = 0.0         # how far Z has gone up, net, while X and Y stood still
         self.epoch = 0          # goes up when the picture starts anew
         self.pos = None         # [ms, x, y, z, e, hotend, bed]
         self.e_max = None
@@ -44,10 +47,14 @@ class Printer:
                     self.epoch += 1
                     self.used = 0.0
                 self.e_max = p[4]
+            moved = last is not None and abs(p[1] - last[1]) + abs(p[2] - last[2]) > 1e-3
+            if last is not None and not moved and p[0] >= last[0]:
+                self.lift += p[3] - last[3]
+            if last is None or self.e_max is None or p[0] < last[0]:
+                pass
             elif p[4] > self.e_max + 1e-4:
-                moved = abs(p[1] - last[1]) + abs(p[2] - last[2]) > 1e-3
                 if moved:
-                    self.segs.append([last[1], last[2], p[1], p[2], p[3]])
+                    self.segs.append([last[1], last[2], p[1], p[2], p[3], round(self.lift, 3)])
                     self.used += p[4] - self.e_max
                 self.e_max = p[4]
             self.cond.notify_all()
@@ -121,7 +128,7 @@ const cv = id => { const c = document.getElementById(id); c.width = c.height = P
 const grid = cv('grid'), below = cv('below'), layer = cv('layer'), head = cv('head');
 const side = document.getElementById('side').getContext('2d');
 const k = PX / SPAN, X = x => (x + PAD) * k, Y = y => PX - (y + PAD) * k;
-let curZ = null, layers = [], pos = null, epoch = -1;
+let curZ = null, nozzleZ = null, layers = [], pos = null, epoch = -1;
 
 function drawGrid() {
   grid.clearRect(0, 0, PX, PX);
@@ -132,11 +139,11 @@ function drawGrid() {
   grid.fillStyle = '#6b7380'; grid.font = '22px system-ui'; grid.fillText('0', X(0) - 4, Y(0) + 26); grid.fillText('220 mm', X(BED) - 70, Y(0) + 26);
 }
 function reset() {
-  below.clearRect(0, 0, PX, PX); layer.clearRect(0, 0, PX, PX); curZ = null; layers = [];
+  below.clearRect(0, 0, PX, PX); layer.clearRect(0, 0, PX, PX); curZ = nozzleZ = null; layers = [];
 }
 function plastic(s) {
-  const z = s[4];
-  if (curZ === null || Math.abs(z - curZ) > 0.02) {
+  const z = s[5];       // the nozzle's lifts with X and Y still, added up: the same all over a layer
+  if (curZ === null || Math.abs(z - curZ) > 0.08) {
     if (curZ !== null && z > curZ) {            // a new layer on top: what was bright goes dim
       below.globalCompositeOperation = 'destination-in';        // older layers fade a little more
       below.fillStyle = 'rgba(0,0,0,0.8)'; below.fillRect(0, 0, PX, PX);
@@ -145,7 +152,7 @@ function plastic(s) {
       layer.clearRect(0, 0, PX, PX);
     }
     curZ = z;
-    if (!layers.length || Math.abs(layers[layers.length - 1] - z) > 0.02) layers.push(z);
+    layers.push(s[4]); nozzleZ = s[4];
   }
   layer.strokeStyle = '#ffb454'; layer.lineWidth = Math.max(1.5, 0.45 * k); layer.lineCap = 'round';
   layer.beginPath(); layer.moveTo(X(s[0]), Y(s[1])); layer.lineTo(X(s[2]), Y(s[3])); layer.stroke();
@@ -173,7 +180,7 @@ function status(m) {
     set('x', pos[1].toFixed(2) + ' mm'); set('y', pos[2].toFixed(2) + ' mm'); set('z', pos[3].toFixed(3) + ' mm');
     set('e', pos[4].toFixed(2) + ' mm'); set('th', pos[5].toFixed(1) + ' °C'); set('tb', pos[6].toFixed(1) + ' °C');
   }
-  set('lz', curZ === null ? '-' : curZ.toFixed(2) + ' mm'); set('ln', layers.length); set('used', m.used.toFixed(1) + ' mm');
+  set('lz', nozzleZ === null ? '-' : nozzleZ.toFixed(2) + ' mm'); set('ln', layers.length); set('used', m.used.toFixed(1) + ' mm');
   const l = document.getElementById('link');
   l.textContent = m.connected ? 'following the mainboard' : 'waiting for the mainboard emulator'; l.className = m.connected ? '' : 'off';
 }

@@ -32,16 +32,24 @@ Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
 - Creality's boot-logo program (`rtos`) runs on core 1 and its picture appears in the window.
 - Creality's Linux 4.4.94 starts on both cores, mounts the root file system from the eMMC, formats
   and mounts the data partitions on first start, and loads its closed driver modules.
+- Its Wi-Fi driver (Broadcom dhd) finds the emulated chip, loads its firmware into it and brings
+  `wlan0` up; `wpa_supplicant` starts and a scan is issued.
+- The firmware's start-up scripts run to the end and Creality's interface appears in the window
+  (the first-start language page, about 95 seconds after power-on on a busy computer).
 
 Not there yet, in the order planned:
 
-1. nocryboot, nocry-rtos and the rescue kernel (same path; not run yet). The `k1` machine has not been started at all.
-2. The screen under Linux (the frame buffer driver loads; not checked), backlight, touch (NS2009, GT9xx).
-3. USB (the controller is not modelled: no adb, no flash drives), and USB boot mode for `nocry` itself.
-4. Network: the boards only have Wi-Fi (a Broadcom chip on SDIO). Nothing is connected there; the
-   firmware spends about 40 seconds retrying it at start.
-5. The printer's microcontrollers on the serial ports, without which Klipper reports an error.
-6. A front end with buttons (BOOT, power, "hold the screen"), snapshots, image management.
+1. Touch (NS2009 on I2C4, GT9xx on the K1), so the interface can be used with the mouse; a
+   way to turn the picture (the Nebula's screen is mounted on its side).
+2. Wi-Fi beyond the driver's start: scan result, joining and packet transfer are written and
+   have not been seen working.
+3. nocryboot, nocry-rtos and the rescue kernel (not run yet). The `k1` machine has not been started at all.
+4. The hardware JPEG decoder (the firmware's own boot picture uses it and gives up), backlight, sound.
+5. USB (the controller is not modelled: no adb, no flash drives), and USB boot mode for `nocry` itself.
+6. The printer's microcontrollers on the serial ports, without which Klipper reports an error.
+7. A front end with buttons (BOOT, power, "hold the screen"), snapshots, image management.
+
+The serial console can be shared: `tools/serial-hub.py` (a read-only watch socket, an input socket, a transcript).
 
 ## How it is built
 
@@ -51,6 +59,7 @@ Not there yet, in the order planned:
 | `qemu/hw/mips/x2000_soc.c` | CPM (clocks, power domains, reset), watchdog and the TCU counter, RTC, interrupt controller, core control unit (second core, mailboxes), system timer and per-core timers, GPIO, memory controller |
 | `qemu/hw/mips/x2000_msc.c` | eMMC/SD host: QEMU's SDHCI plus what Ingenic's code relies on |
 | `qemu/hw/mips/x2000_dpu.c` | display controller: layers, pixel formats, "frame done" events, the window |
+| `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
 | `patches/` | the changes to QEMU's own files: build entries and the `XBurst2` CPU |
 
 The `XBurst2` CPU is QEMU's MIPS32 release 5 core with a 64-bit FPU and MSA, plus what this
@@ -58,6 +67,7 @@ chip does differently, each found by running Creality's code:
 
 - MSA instructions work whatever `Status.FR` says (the boot-logo program uses them with FR = 0);
 - `wait` ends on a pending interrupt even with interrupts disabled (its idle loop relies on it);
+- an interrupt is not taken between `ei` and the instruction after it (its interrupt exit is `ei; eret`);
 - the second-level cache is described in `Config2` in Ingenic's layout (the program and the
   kernel both read it).
 

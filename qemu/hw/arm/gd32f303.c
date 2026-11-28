@@ -315,7 +315,12 @@ static void usart_write(GD32State *s, unsigned reg, uint32_t val)
         break;
     case 0x04:
         if (s->us_ctl[0] & (1 << 3)) {
-            qemu_chr_fe_write_all(&s->chr, &ch, 1);     /* sent at once; the register is free again */
+            /*
+             * Sent at once; the register is free again.  Not qemu_chr_fe_write_all(): when
+             * nobody takes the bytes (Klipper on the pad has stopped) that would wait for ever
+             * with the emulator locked.  A byte that cannot be passed on is lost, as on a wire.
+             */
+            qemu_chr_fe_write(&s->chr, &ch, 1);
         }
         break;
     case 0x08:

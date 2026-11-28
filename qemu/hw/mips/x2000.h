@@ -9,6 +9,7 @@
 #include "hw/core/boards.h"
 #include "hw/core/irq.h"
 #include "hw/sd/sdhci.h"
+#include "hw/i2c/i2c.h"
 #include "target/mips/cpu.h"
 
 #define X2000_NCPU      2
@@ -23,6 +24,7 @@
 #define X2000_IRQ_MSC0  37
 #define X2000_IRQ_UART0 47          /* UART n: 47 - n */
 #define X2000_IRQ_MSC2  48
+#define X2000_IRQ_I2C0  61          /* I2C n: 61 - n */
 
 /* physical addresses */
 #define X2000_CPM       0x10000000
@@ -30,6 +32,7 @@
 #define X2000_TCU       0x10002000
 #define X2000_GPIO      0x10010000
 #define X2000_UART      0x10030000
+#define X2000_I2C       0x10050000
 #define X2000_OST       0x12000000
 #define X2000_CORE_OST  0x12100000
 #define X2000_CCU       0x12200000
@@ -48,6 +51,7 @@ OBJECT_DECLARE_TYPE(X2000State, X2000MachineClass, X2000_MACHINE)
 struct X2000MachineClass {
     MachineClass parent_class;
     int console_uart;               /* the UART the board's serial console is on */
+    bool ns2009;                    /* resistive touch panel (Nebula Pad) */
 };
 
 typedef struct X2000Gpio {
@@ -75,6 +79,7 @@ struct X2000State {
     MemoryRegion io_other, io_cpm, io_tcu, io_rtc, io_gpio, io_ost, io_core_ost, io_ccu,
                  io_intc, io_core_intc, io_ddr_phy, io_ddrc;
     GHashTable *other;              /* registers of devices not modelled: read back what was written */
+    I2CBus *i2c[6];
     SDHCIState *msc[3];
     bool msc_acmd23[3];             /* "auto CMD23" chosen in the transfer mode register */
     BlockBackend *emmc;
@@ -127,6 +132,9 @@ struct X2000State {
 void x2000_soc_init(X2000State *s, MemoryRegion *sysmem);
 void x2000_soc_reset(X2000State *s);
 void x2000_update_irq(X2000State *s);
+
+/* x2000_touch.c */
+void x2000_ns2009_init(X2000State *s, I2CBus *bus);
 
 /* x2000_wifi.c */
 void x2000_wifi_init(X2000State *s, BusState *sdbus);

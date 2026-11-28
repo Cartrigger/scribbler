@@ -19,6 +19,7 @@
 #include "hw/core/loader.h"
 #include "hw/char/serial-mm.h"
 #include "hw/sd/sd.h"
+#include "hw/i2c/designware_i2c.h"
 #include "system/address-spaces.h"
 #include "system/block-backend.h"
 #include "system/blockdev.h"
@@ -139,6 +140,19 @@ static void x2000_init(MachineState *ms)
         qdev_realize_and_unref(card, qdev_get_child_bus(DEVICE(s->msc[0]), "sd-bus"), &error_fatal);
     }
 
+    /* six I2C controllers (Synopsys DesignWare) */
+    for (n = 0; n < 6; n++) {
+        DeviceState *dev = qdev_new(TYPE_DESIGNWARE_I2C);
+
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, X2000_I2C + n * 0x1000);
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->irq[X2000_IRQ_I2C0 - n]);
+        s->i2c[n] = I2C_BUS(qdev_get_child_bus(dev, "i2c-bus"));
+    }
+    if (xc->ns2009) {
+        x2000_ns2009_init(s, s->i2c[4]);
+    }
+
     /* MSC1: the Wi-Fi chip */
     x2000_wifi_init(s, qdev_get_child_bus(DEVICE(s->msc[1]), "sd-bus"));
 
@@ -162,6 +176,7 @@ static void nebula_class_init(ObjectClass *oc, const void *data)
 {
     MACHINE_CLASS(oc)->desc = "Creality Nebula Pad (Ingenic X2000E)";
     X2000_MACHINE_CLASS(oc)->console_uart = 4;
+    X2000_MACHINE_CLASS(oc)->ns2009 = true;
 }
 
 static void k1_class_init(ObjectClass *oc, const void *data)

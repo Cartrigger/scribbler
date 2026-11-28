@@ -1,8 +1,16 @@
 diff --git a/hw/mips/Kconfig b/hw/mips/Kconfig
-index b59cb2f..1777c3d 100644
+index b59cb2f..bc8c170 100644
 --- a/hw/mips/Kconfig
 +++ b/hw/mips/Kconfig
-@@ -86,3 +86,12 @@ config MIPS_BOSTON
+@@ -66,6 +66,7 @@ config LOONGSON3V
+     select MSI_NONBROKEN
+     select FW_CFG_MIPS
+     select UNIMP
++    select DESIGNWARE_I2C
+ 
+ config MIPS_CPS
+     bool
+@@ -86,3 +87,13 @@ config MIPS_BOSTON
  
  config FW_CFG_MIPS
      bool
@@ -15,15 +23,16 @@ index b59cb2f..1777c3d 100644
 +    select SDHCI
 +    select SD
 +    select UNIMP
++    select DESIGNWARE_I2C
 diff --git a/hw/mips/meson.build b/hw/mips/meson.build
-index 390f0fd..2b232ea 100644
+index 390f0fd..afc9896 100644
 --- a/hw/mips/meson.build
 +++ b/hw/mips/meson.build
 @@ -4,6 +4,7 @@ common_ss.add(when: 'CONFIG_FW_CFG_MIPS', if_true: files('fw_cfg.c'))
  common_ss.add(when: 'CONFIG_LOONGSON3V', if_true: files('loongson3_bootp.c'))
  mips_ss.add(when: 'CONFIG_LOONGSON3V', if_true: files('loongson3_virt.c'))
  mips_ss.add(when: 'CONFIG_MALTA', if_true: files('malta.c'))
-+mips_ss.add(when: 'CONFIG_X2000', if_true: files('x2000.c', 'x2000_soc.c', 'x2000_msc.c', 'x2000_dpu.c', 'x2000_wifi.c'))
++mips_ss.add(when: 'CONFIG_X2000', if_true: files('x2000.c', 'x2000_soc.c', 'x2000_msc.c', 'x2000_dpu.c', 'x2000_wifi.c', 'x2000_touch.c'))
  mips_ss.add(when: 'CONFIG_MIPS_CPS', if_true: files('cps.c'))
  
  if 'CONFIG_TCG' in config_all_accel

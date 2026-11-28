@@ -1,0 +1,65 @@
+/*
+ * GigaDevice GD32F303 (Cortex-M4, 120 MHz), as far as Creality's Klipper firmware for the
+ * Ender-3 V3 KE mainboard uses it.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#ifndef HW_ARM_GD32F303_H
+#define HW_ARM_GD32F303_H
+
+#include "hw/arm/armv7m.h"
+#include "chardev/char-fe.h"
+
+#define GD32_HZ         120000000
+#define GD32_NPORT      7
+#define GD32_PIN(port, n)   (((port) - 'A') * 16 + (n))     /* as Klipper numbers them */
+
+typedef struct GD32State GD32State;
+
+typedef struct GD32Port {
+    uint64_t ctl;                   /* four mode bits a pin */
+    uint32_t octl;
+    uint16_t ext_drive, ext_level;  /* what the board drives */
+    uint16_t idle;                  /* level of a pin nobody drives (the board's pull resistors) */
+    uint16_t out_drive, out_level;  /* what the chip drives, as last told to the board */
+} GD32Port;
+
+struct GD32State {
+    ARMv7MState armv7m;
+    MemoryRegion flash, flash_alias, sram;
+    MemoryRegion io_periph, io_systick, io_dwt;
+    Clock *sysclk;
+
+    /* the board */
+    void *board;
+    void (*pin_out)(void *board, int pin, int level);   /* level -1: the chip stopped driving it */
+    unsigned (*adc_read)(void *board, int channel);     /* 0..4095 */
+
+    /* SysTick and the cycle counter, from one count of CPU cycles */
+    uint32_t st_ctrl, st_load;
+    bool st_armed;
+    uint64_t st_zero_at;            /* cycle at which the count reaches zero */
+    int64_t cyc_offset;
+    uint32_t dwt_ctrl;
+    QEMUTimer *st_timer;
+    qemu_irq st_irq;
+
+    uint32_t rcu[0x40 / 4], pmu[2], fmc[0x10 / 4], afio[0x20 / 4], fwdgt[4];
+    GD32Port port[GD32_NPORT];
+    uint32_t adc[0x100 / 4];
+
+    /* USART1 */
+    CharFrontend chr;
+    uint32_t us_stat, us_ctl[3], us_baud;
+    uint8_t us_rx;
+    qemu_irq us_irq;
+};
+
+void gd32_init(GD32State *s, Object *owner, Chardev *usart1);
+void gd32_reset(GD32State *s);
+uint64_t gd32_cycles(GD32State *s);                     /* CPU cycles since power-on */
+void gd32_set_pin(GD32State *s, int pin, int level);    /* the board drives a pin; -1: lets go */
+void gd32_set_idle(GD32State *s, int pin, int level);
+int gd32_get_pin(GD32State *s, int pin);                /* the level on a pin */
+
+#endif

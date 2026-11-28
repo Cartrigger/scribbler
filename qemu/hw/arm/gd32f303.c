@@ -1,0 +1,505 @@
+/*
+ * GigaDevice GD32F303 (Cortex-M4, 120 MHz), as far as Creality's Klipper firmware for the
+ * Ender-3 V3 KE mainboard uses it: clock and power control (every clock is ready at once),
+ * GPIO ports, ADC0 (a conversion is done at once), USART1, the watchdog (never bites), and
+ * the two counters the firmware keeps time with.
+ *
+ * Time: Klipper reads the debug unit's cycle counter (DWT CYCCNT) as its clock and uses
+ * SysTick as a one-shot ("LOAD = n; VAL = 0; LOAD = 0").  Both are made here from one count of
+ * CPU cycles, taken from the virtual clock, so they agree to the cycle; this replaces QEMU's
+ * SysTick, which does not reload on the write to VAL before LOAD is cleared again.
+ *
+ * Register layouts: GigaDevice's GD32F30x firmware library, and Creality's Klipper source
+ * (src/gd32).
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#include "qemu/osdep.h"
+#include "qemu/units.h"
+#include "qemu/log.h"
+#include "qemu/timer.h"
+#include "qapi/error.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/qdev-clock.h"
+#include "hw/core/irq.h"
+#include "hw/core/sysbus.h"
+#include "system/address-spaces.h"
+#include "gd32f303.h"
+
+#define FLASH_BASE      0x08000000
+#define FLASH_SIZE      (512 * KiB)
+#define SRAM_BASE       0x20000000
+#define SRAM_SIZE       (64 * KiB)
+#define PERIPH_BASE     0x40000000
+#define PERIPH_SIZE     0x00030000
+
+#define FWDGT           0x03000
+#define USART1          0x04400
+#define PMU             0x07000
+#define AFIO            0x10000
+#define GPIOA           0x10800         /* a port every 0x400 */
+#define ADC0            0x12400
+#define RCU             0x21000
+#define FMC             0x22000
+
+#define USART1_IRQ      38
+
+/* ---- time ---- */
+
+uint64_t gd32_cycles(GD32State *s)
+{
+    return muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), GD32_HZ, NANOSECONDS_PER_SECOND);
+}
+
+static void systick_arm(GD32State *s)
+{
+    if (s->st_armed && (s->st_ctrl & 1)) {
+        timer_mod(s->st_timer, muldiv64_round_up(s->st_zero_at, NANOSECONDS_PER_SECOND, GD32_HZ));
+    } else {
+        timer_del(s->st_timer);
+    }
+}
+
+static void systick_expired(void *opaque)
+{
+    GD32State *s = opaque;
+
+    if (!s->st_armed || gd32_cycles(s) < s->st_zero_at) {
+        systick_arm(s);
+        return;
+    }
+    s->st_ctrl |= 1 << 16;                      /* COUNTFLAG */
+    if (s->st_ctrl & 2) {
+        qemu_irq_pulse(s->st_irq);
+    }
+    if (s->st_load) {
+        s->st_zero_at += s->st_load + 1;
+    } else {
+        s->st_armed = false;                    /* a reload value of zero stops it */
+    }
+    systick_arm(s);
+}
+
+static uint64_t systick_read(void *opaque, hwaddr addr, unsigned size)
+{
+    GD32State *s = opaque;
+    uint64_t now, v;
+
+    switch (addr) {
+    case 0x0:
+        v = s->st_ctrl;
+        s->st_ctrl &= ~(1 << 16);
+        return v;
+    case 0x4:
+        return s->st_load;
+    case 0x8:
+        now = gd32_cycles(s);
+        return s->st_armed && (s->st_ctrl & 1) && s->st_zero_at > now ? s->st_zero_at - now : 0;
+    }
+    return 0;
+}
+
+static void systick_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    GD32State *s = opaque;
+
+    switch (addr) {
+    case 0x0:
+        s->st_ctrl = (s->st_ctrl & (1 << 16)) | (val & 7);
+        break;
+    case 0x4:
+        s->st_load = val & 0xffffff;
+        return;                                 /* taken up at the next reload */
+    case 0x8:                                   /* any write: count to zero, reload at the next cycle */
+        s->st_ctrl &= ~(1 << 16);
+        s->st_armed = s->st_load != 0;
+        s->st_zero_at = gd32_cycles(s) + s->st_load + 1;
+        break;
+    }
+    systick_arm(s);
+}
+
+static const MemoryRegionOps systick_ops = {
+    .read = systick_read, .write = systick_write, .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4, .valid.max_access_size = 4,
+};
+
+static uint64_t dwt_read(void *opaque, hwaddr addr, unsigned size)
+{
+    GD32State *s = opaque;
+
+    switch (addr) {
+    case 0x0: return s->dwt_ctrl | 0x40000000;  /* four comparators, a cycle counter */
+    case 0x4: return (uint32_t)(gd32_cycles(s) + s->cyc_offset);
+    }
+    return 0;
+}
+
+static void dwt_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    GD32State *s = opaque;
+
+    switch (addr) {
+    case 0x0: s->dwt_ctrl = val & 1; break;     /* the counter runs whether enabled or not */
+    case 0x4: s->cyc_offset = (int64_t)(uint32_t)val - (int64_t)gd32_cycles(s); break;
+    }
+}
+
+static const MemoryRegionOps dwt_ops = {
+    .read = dwt_read, .write = dwt_write, .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4, .valid.max_access_size = 4,
+};
+
+/* ---- GPIO ---- */
+
+/* what the chip itself puts on the pins of a port */
+static void port_drive(GD32Port *p, uint16_t *drive, uint16_t *level)
+{
+    int n;
+
+    *drive = *level = 0;
+    for (n = 0; n < 16; n++) {
+        unsigned m = (p->ctl >> (4 * n)) & 0xf;
+        bool high = p->octl >> n & 1;
+
+        if (!(m & 3) || (m & 8)) {
+            continue;                           /* input, or handed to a peripheral */
+        }
+        if ((m & 4) && high) {
+            continue;                           /* open drain, released */
+        }
+        *drive |= 1 << n;
+        *level |= high << n;
+    }
+}
+
+static uint16_t port_levels(GD32Port *p)
+{
+    uint16_t v = p->idle, pulled = 0, drive, level;
+    int n;
+
+    for (n = 0; n < 16; n++) {
+        if (((p->ctl >> (4 * n)) & 0xf) == 8) { /* input with the chip's own pull, up or down by OCTL */
+            pulled |= 1 << n;
+        }
+    }
+    v = (v & ~pulled) | (p->octl & pulled);
+    v = (v & ~p->ext_drive) | (p->ext_level & p->ext_drive);
+    port_drive(p, &drive, &level);
+    return (v & ~drive) | level;
+}
+
+static void port_changed(GD32State *s, int n)
+{
+    GD32Port *p = &s->port[n];
+    uint16_t drive, level, diff;
+    int i;
+
+    port_drive(p, &drive, &level);
+    diff = (drive ^ p->out_drive) | ((level ^ p->out_level) & drive);
+    p->out_drive = drive;
+    p->out_level = level;
+    for (i = 0; diff && s->pin_out; i++, diff >>= 1) {
+        if (diff & 1) {
+            s->pin_out(s->board, n * 16 + i, drive >> i & 1 ? level >> i & 1 : -1);
+        }
+    }
+}
+
+void gd32_set_pin(GD32State *s, int pin, int level)
+{
+    GD32Port *p = &s->port[pin / 16];
+    uint16_t bit = 1 << (pin % 16);
+
+    p->ext_drive = level < 0 ? p->ext_drive & ~bit : p->ext_drive | bit;
+    p->ext_level = level > 0 ? p->ext_level | bit : p->ext_level & ~bit;
+}
+
+void gd32_set_idle(GD32State *s, int pin, int level)
+{
+    GD32Port *p = &s->port[pin / 16];
+    uint16_t bit = 1 << (pin % 16);
+
+    p->idle = level ? p->idle | bit : p->idle & ~bit;
+}
+
+int gd32_get_pin(GD32State *s, int pin)
+{
+    return port_levels(&s->port[pin / 16]) >> (pin % 16) & 1;
+}
+
+static uint32_t gpio_read(GD32State *s, int n, unsigned reg)
+{
+    GD32Port *p = &s->port[n];
+
+    switch (reg) {
+    case 0x00: return p->ctl;
+    case 0x04: return p->ctl >> 32;
+    case 0x08: return port_levels(p);
+    case 0x0c: return p->octl;
+    }
+    return 0;
+}
+
+static void gpio_write(GD32State *s, int n, unsigned reg, uint32_t val)
+{
+    GD32Port *p = &s->port[n];
+
+    switch (reg) {
+    case 0x00: p->ctl = deposit64(p->ctl, 0, 32, val); break;
+    case 0x04: p->ctl = deposit64(p->ctl, 32, 32, val); break;
+    case 0x0c: p->octl = val & 0xffff; break;
+    case 0x10: p->octl = (p->octl | (val & 0xffff)) & ~(val >> 16); break;
+    case 0x14: p->octl &= ~val; break;
+    default: return;                            /* lock, speed */
+    }
+    port_changed(s, n);
+}
+
+/* ---- USART1 ---- */
+
+#define US_RBNE     (1 << 5)
+#define US_TC       (1 << 6)
+#define US_TBE      (1 << 7)
+
+static void usart_update(GD32State *s)
+{
+    bool on = s->us_ctl[0] & (1 << 13);
+
+    qemu_set_irq(s->us_irq, on && (s->us_ctl[0] & s->us_stat & (US_RBNE | US_TC | US_TBE)));
+}
+
+static int usart_can_receive(void *opaque)
+{
+    GD32State *s = opaque;
+
+    return (s->us_ctl[0] & (1 << 13 | 1 << 2)) == (1 << 13 | 1 << 2) && !(s->us_stat & US_RBNE);
+}
+
+static void usart_receive(void *opaque, const uint8_t *buf, int size)
+{
+    GD32State *s = opaque;
+
+    s->us_rx = buf[0];
+    s->us_stat |= US_RBNE;
+    usart_update(s);
+}
+
+static uint32_t usart_read(GD32State *s, unsigned reg)
+{
+    switch (reg) {
+    case 0x00:
+        return s->us_stat;
+    case 0x04:
+        s->us_stat &= ~US_RBNE;
+        usart_update(s);
+        qemu_chr_fe_accept_input(&s->chr);
+        return s->us_rx;
+    case 0x08:
+        return s->us_baud;
+    case 0x0c: case 0x10: case 0x14:
+        return s->us_ctl[(reg - 0x0c) / 4];
+    }
+    return 0;
+}
+
+static void usart_write(GD32State *s, unsigned reg, uint32_t val)
+{
+    uint8_t ch = val;
+
+    switch (reg) {
+    case 0x00:
+        s->us_stat &= val | ~(US_RBNE | US_TC);         /* these two are cleared by writing 0 */
+        break;
+    case 0x04:
+        if (s->us_ctl[0] & (1 << 3)) {
+            qemu_chr_fe_write_all(&s->chr, &ch, 1);     /* sent at once; the register is free again */
+        }
+        break;
+    case 0x08:
+        s->us_baud = val;
+        break;
+    case 0x0c: case 0x10: case 0x14:
+        s->us_ctl[(reg - 0x0c) / 4] = val;
+        break;
+    }
+    usart_update(s);
+}
+
+/* ---- ADC0 ---- */
+
+#define ADC_STAT    (0x00 / 4)
+#define ADC_CTL1    (0x08 / 4)
+#define ADC_RSQ2    (0x34 / 4)
+#define ADC_RDATA   (0x4c / 4)
+
+static void adc_write(GD32State *s, unsigned reg, uint32_t val)
+{
+    if (reg / 4 == ADC_CTL1) {
+        if (val & (1 << 22)) {                  /* start a conversion of the first channel in the sequence */
+            unsigned ch = s->adc[ADC_RSQ2] & 0x1f;
+
+            s->adc[ADC_RDATA] = s->adc_read ? MIN(s->adc_read(s->board, ch), 4095) : 0;
+            s->adc[ADC_STAT] |= 1 << 4 | 1 << 1;    /* started, done */
+        }
+        val &= ~(1 << 22 | 1 << 3 | 1 << 2);    /* start and both calibration bits clear themselves */
+    }
+    s->adc[reg / 4] = val;
+}
+
+/* ---- the peripheral area ---- */
+
+static uint64_t periph_read(void *opaque, hwaddr addr, unsigned size)
+{
+    GD32State *s = opaque;
+    unsigned page = addr & ~0x3ff, reg = addr & 0x3fc;
+    uint32_t v;
+
+    switch (page) {
+    case FWDGT:
+        return reg < 0x0c ? s->fwdgt[reg / 4] : 0;      /* status: no update pending */
+    case USART1:
+        return usart_read(s, reg);
+    case PMU:
+        /* status: the high-drive mode is on and switched to as soon as it is asked for */
+        return reg == 0 ? s->pmu[0] : reg == 4 ? (s->pmu[0] & (3 << 16)) : 0;
+    case AFIO:
+        return reg < 0x20 ? s->afio[reg / 4] : 0;
+    case GPIOA ... GPIOA + 0x400 * (GD32_NPORT - 1):
+        return gpio_read(s, (page - GPIOA) / 0x400, reg);
+    case ADC0:
+        return reg < 0x100 ? s->adc[reg / 4] : 0;
+    case RCU:
+        if (reg >= 0x40) {
+            return 0;
+        }
+        v = s->rcu[reg / 4];
+        if (reg == 0x00) {                      /* each oscillator and PLL is stable when enabled */
+            v = (v & ~0x2a020002) | ((v & 0x15010001) << 1);
+        } else if (reg == 0x04) {               /* the system clock is the one chosen */
+            v = (v & ~0xc) | ((v & 3) << 2);
+        }
+        return v;
+    case FMC:
+        return reg < 0x10 ? s->fmc[reg / 4] : 0;
+    }
+    qemu_log_mask(LOG_UNIMP, "gd32: read  %08x\n", (unsigned)(PERIPH_BASE + addr));
+    return 0;
+}
+
+static void periph_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    GD32State *s = opaque;
+    unsigned page = addr & ~0x3ff, reg = addr & 0x3fc;
+
+    switch (page) {
+    case FWDGT:
+        if (reg < 0x0c) {
+            s->fwdgt[reg / 4] = val;
+        }
+        return;
+    case USART1:
+        usart_write(s, reg, val);
+        return;
+    case PMU:
+        if (reg == 0) {
+            s->pmu[0] = val;
+        }
+        return;
+    case AFIO:
+        if (reg < 0x20) {
+            s->afio[reg / 4] = val;
+        }
+        return;
+    case GPIOA ... GPIOA + 0x400 * (GD32_NPORT - 1):
+        gpio_write(s, (page - GPIOA) / 0x400, reg, val);
+        return;
+    case ADC0:
+        if (reg < 0x100) {
+            adc_write(s, reg, val);
+        }
+        return;
+    case RCU:
+        if (reg < 0x40) {
+            s->rcu[reg / 4] = val;
+        }
+        return;
+    case FMC:
+        if (reg < 0x10) {
+            s->fmc[reg / 4] = val;
+        }
+        return;
+    }
+    qemu_log_mask(LOG_UNIMP, "gd32: write %08x = %08x\n", (unsigned)(PERIPH_BASE + addr), (unsigned)val);
+}
+
+static const MemoryRegionOps periph_ops = {
+    .read = periph_read, .write = periph_write, .endianness = DEVICE_LITTLE_ENDIAN,
+    .impl.min_access_size = 4, .impl.max_access_size = 4,
+};
+
+void gd32_reset(GD32State *s)
+{
+    int n;
+
+    s->st_ctrl = s->st_load = 0;
+    s->st_armed = false;
+    timer_del(s->st_timer);
+    s->dwt_ctrl = 0;
+    memset(s->rcu, 0, sizeof(s->rcu));
+    s->rcu[0] = 0x83;                           /* the internal 8 MHz oscillator runs */
+    memset(s->pmu, 0, sizeof(s->pmu));
+    memset(s->fmc, 0, sizeof(s->fmc));
+    memset(s->afio, 0, sizeof(s->afio));
+    memset(s->fwdgt, 0, sizeof(s->fwdgt));
+    memset(s->adc, 0, sizeof(s->adc));
+    for (n = 0; n < GD32_NPORT; n++) {
+        s->port[n].ctl = 0x4444444444444444ull; /* every pin a floating input */
+        s->port[n].octl = 0;
+        port_changed(s, n);
+    }
+    s->us_stat = US_TC | US_TBE;
+    memset(s->us_ctl, 0, sizeof(s->us_ctl));
+    s->us_baud = 0;
+    usart_update(s);
+}
+
+void gd32_init(GD32State *s, Object *owner, Chardev *usart1)
+{
+    MemoryRegion *sysmem = get_system_memory();
+    DeviceState *armv7m;
+
+    s->sysclk = clock_new(owner, "sysclk");
+    clock_set_hz(s->sysclk, GD32_HZ);
+
+    memory_region_init_rom(&s->flash, NULL, "gd32.flash", FLASH_SIZE, &error_fatal);
+    memory_region_init_alias(&s->flash_alias, owner, "gd32.flash.alias", &s->flash, 0, FLASH_SIZE);
+    memory_region_add_subregion(sysmem, FLASH_BASE, &s->flash);
+    memory_region_add_subregion(sysmem, 0, &s->flash_alias);
+    memory_region_init_ram(&s->sram, NULL, "gd32.sram", SRAM_SIZE, &error_fatal);
+    memory_region_add_subregion(sysmem, SRAM_BASE, &s->sram);
+    memory_region_init_io(&s->io_periph, owner, &periph_ops, s, "gd32.periph", PERIPH_SIZE);
+    memory_region_add_subregion(sysmem, PERIPH_BASE, &s->io_periph);
+
+    object_initialize_child(owner, "armv7m", &s->armv7m, TYPE_ARMV7M);
+    armv7m = DEVICE(&s->armv7m);
+    qdev_prop_set_uint32(armv7m, "num-irq", 68);
+    qdev_prop_set_uint8(armv7m, "num-prio-bits", 4);
+    qdev_prop_set_string(armv7m, "cpu-type", ARM_CPU_TYPE_NAME("cortex-m4"));
+    qdev_prop_set_bit(armv7m, "enable-bitband", true);
+    qdev_connect_clock_in(armv7m, "cpuclk", s->sysclk);
+    object_property_set_link(OBJECT(armv7m), "memory", OBJECT(sysmem), &error_abort);
+    sysbus_realize(SYS_BUS_DEVICE(armv7m), &error_fatal);
+
+    /* our SysTick over QEMU's, and the cycle counter where QEMU has nothing */
+    s->st_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, systick_expired, s);
+    s->st_irq = qdev_get_gpio_in_named(DEVICE(&s->armv7m.nvic), "systick-trigger", 0);
+    memory_region_init_io(&s->io_systick, owner, &systick_ops, s, "gd32.systick", 0x10);
+    memory_region_add_subregion_overlap(&s->armv7m.container, 0xe000e010, &s->io_systick, 10);
+    memory_region_init_io(&s->io_dwt, owner, &dwt_ops, s, "gd32.dwt", 0x1000);
+    memory_region_add_subregion_overlap(&s->armv7m.container, 0xe0001000, &s->io_dwt, 10);
+
+    s->us_irq = qdev_get_gpio_in(armv7m, USART1_IRQ);
+    qemu_chr_fe_init(&s->chr, usart1, &error_abort);
+    qemu_chr_fe_set_handlers(&s->chr, usart_can_receive, usart_receive, NULL, NULL, s, NULL, true);
+}

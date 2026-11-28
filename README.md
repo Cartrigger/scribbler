@@ -1,7 +1,8 @@
 # nocry-vm
 
 An emulator for Creality's Ingenic X2000E boards (Nebula Pad, K1 mainboards), for trying firmware
-without a board: Creality's own, NebulaOS, SimpleAF, nocryboot and nocry-rescue.
+without a board: Creality's own, NebulaOS, SimpleAF, nocryboot and nocry-rescue. With it comes an
+emulated Ender-3 V3 KE mainboard, so that the pad's Klipper has a printer to drive.
 
 It is QEMU with a machine model for these boards. The board starts the way the hardware does:
 the first-stage loader is read from the eMMC image, it starts the boot-logo program on the second
@@ -16,6 +17,7 @@ core and then the kernel. Nothing in the firmware is replaced or patched.
     ./run.sh k1 <eMMC image>
     ./run.sh nebula,rotate=90 <eMMC image>       # the picture turned clockwise (90, 180, 270): the
                                                  # KE's screen is mounted on its side; the mouse follows
+    ./run-printer.sh <eMMC image> <mcu0_*.bin>   # the pad and the KE's mainboard together (see below)
 
 An eMMC image is a full-disk image of a board: a backup made with `nocry backup`, or a new one
 made from a firmware file with nocry (7457 MiB is the size of the boards' eMMC; the file is sparse):
@@ -39,8 +41,10 @@ Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
 - The firmware's start-up scripts run to the end and Creality's interface appears in the window
   (the first-start language page, about 95 seconds after power-on on a busy computer).
 - Touch on the Nebula Pad (NS2009 on I2C4): the mouse is the finger, and the interface answers it.
-- The first-start pages can be clicked through to "machine start-up in progress", where
-  Klipper waits for the printer's microcontrollers.
+- With the emulated KE mainboard attached (`run-printer.sh`), the firmware's Klipper finds its
+  microcontroller, reports "Printer is ready", and the first-start self-check runs: it homes
+  X, Y and Z, heats nozzle and bed, wipes the nozzle, measures the Z offset with the pressure
+  sensor and goes on to bed levelling.
 
 Not there yet, in the order planned:
 
@@ -50,7 +54,8 @@ Not there yet, in the order planned:
 3. nocryboot, nocry-rtos and the rescue kernel (not run yet). The `k1` machine has not been started at all.
 4. The hardware JPEG decoder (the firmware's own boot picture uses it and gives up), backlight, sound.
 5. USB (the controller is not modelled: no adb, no flash drives), and USB boot mode for `nocry` itself.
-6. The printer's microcontrollers on the serial ports, without which Klipper reports an error.
+6. The K1's microcontrollers (three of them); on the KE's mainboard: fans' speed signals, the
+   accelerometer, a bed that is not perfectly flat, filament.
 7. A front end with buttons (BOOT, power, "hold the screen"), snapshots, image management.
 
 The serial console can be shared: `tools/serial-hub.py` (a read-only watch socket, an input socket, a transcript).
@@ -65,6 +70,9 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_dpu.c` | display controller: layers, pixel formats, "frame done" events, the window |
 | `qemu/hw/mips/x2000_touch.c` | the Nebula Pad's touch chip (NS2009 on I2C4); the mouse is the finger |
 | `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
+| `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
+| `qemu/hw/arm/gd32f303.c` | the KE mainboard's chip, a GD32F303 (Cortex-M4): clocks, GPIO, ADC, USART, its timers |
+| `qemu/hw/arm/ke_mainboard.c` | the KE mainboard around it: axes and end switches, stepper drivers' serial lines, heaters and thermistors, CR-Touch, the nozzle's strain gauge |
 | `patches/` | the changes to QEMU's own files: build entries and the `XBurst2` CPU |
 
 The `XBurst2` CPU is QEMU's MIPS32 release 5 core with a 64-bit FPU and MSA, plus what this
@@ -82,6 +90,29 @@ The chip's TLB has 288 entries (32 and a 256-entry FTLB); the model has the 32.
 Register layouts come from Ingenic's GPL kernel and U-Boot sources and from the traces made for
 nocry (`tools/rtos-analysis`, `tools/nocryboot-analysis` there). Where the hardware's behaviour
 was inferred from what the software waits for, the source file says so.
+
+## The printer's mainboard
+
+The Ender-3 V3 KE's mainboard (CR4NS200320C13) carries a GD32F303RET6 that runs Klipper's
+microcontroller firmware and talks to the pad over a serial line. `qemu-system-arm -M ke-mainboard`
+is that chip running **Creality's own firmware binary**, unchanged: the file
+`/usr/share/klipper/fw/F005/mcu0_*.bin` of the printer's image. Around it the board is simulated
+at the level of its pins: step and direction pulses move axes that press end switches; heater pins
+warm a nozzle and a bed whose thermistors the chip's ADC reads; the stepper drivers answer on
+their one-wire serial lines; the CR-Touch takes its servo pulses and gives its signal; an HX711
+reports the force on the nozzle when it is driven into the bed.
+
+`run-printer.sh` starts both emulators and joins the serial line (the pad's UART1, 230400 baud).
+The mainboard's clock is the count of executed instructions held to real time
+(`-icount shift=3,sleep=on,align=on`), 120.0 MHz as Klipper measures it. What passes on the line is
+recorded (`tap.log` in the run directory); `tools/klipper-proto.py decode` prints it as Klipper
+messages, and the same tool can talk to the mainboard without a pad. The simulated printer's
+state is the machine's `state` property (QMP `qom-get /machine state` on `mcu-qmp.sock`):
+
+    x=110.000 y=79.000 z=4.060 e=-10.001 hotend=181.6 bed=60.6 hotend_on=0 bed_on=1 x_stop=0 y_stop=0 touch=down gauge=87903
+
+The first 12 KiB of the real chip's flash hold Creality's boot loader, which is not in the
+printer's image; the model starts the application the way that loader does.
 
 ## Licence
 

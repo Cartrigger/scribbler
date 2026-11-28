@@ -129,32 +129,48 @@ Nebula Pad image has no console login.
    (`vpu_reset timeout`); harmless so far but needed for the animated splash.
 5. USB (controller unmodelled: no adb, no flash drives) and USB boot mode, so `nocry` itself can
    drive the VM.
-6. Stand-ins for the printer's MCUs on the serial ports (Klipper reports an error without them).
+6. Done for the KE (see "The printer's mainboard"); the K1's MCUs are not.
 7. The front end: BOOT/power/"hold screen" buttons, snapshots, image management. This is the
    "polished GUI" the owner asked for.
 
-## The printer's MCU (researched 2026-11-28, nothing built yet)
+## The printer's mainboard (built 2026-11-28; works through the first-start self-check)
 
-The owner wants a simulated Ender-3 V3 KE mainboard (CR4NS200320C13: GD32F303RET6, MS35774
-drivers) so Klipper gets past "machine start-up in progress". Facts found:
+The owner wanted a simulated Ender-3 V3 KE mainboard (CR4NS200320C13: GD32F303RET6, MS35774
+drivers). Decision taken with the owner: **emulate the chip and run Creality's shipped firmware**,
+not imitate Klipper's protocol - the nozzle-pressure probe ("prtouch_v2") is closed on both ends
+(`src/prtouch_v2_cm4.o` in the MCU, a `.so` in klippy), so only hardware is modelled. README has
+the description; what it leaves out:
 
-- KE root file system unpacked at `~/nocry-work/kerootfs/root` (the earlier `nebrootfs` is the
-  Nebula Pad image, not the KE's). Creality's Klipper source for the KE:
-  `~/nocry-work/creality-klipper-ke/src` (github.com/CrealityOfficial/Ender-3_V3_KE_Klipper).
-- KE `printer.cfg` (`/usr/share/klipper/config/F005/`): one external MCU, `[mcu]` on
-  `/dev/ttyS1` at 230400 baud, `restart_method: command`. `[mcu rpi]` is Klipper's Linux MCU
-  process on the pad itself (`/tmp/klipper_host_mcu`; EEPROM on i2c.2, ADXL345).
+- Run: `RUN=/tmp/nocry-ke ./run-printer.sh ~/nocry-work/vm/images/ke-work.img
+  ~/nocry-work/kerootfs/root/usr/share/klipper/fw/F005/mcu0_001_G32-mcu0_005_000.bin`.
+  `ke-work.img` is a working copy that is past the first-start pages (it resumes in the
+  self-check). The run directory must be short (socket paths).
+- Sources: Creality's Klipper for the KE at `~/nocry-work/creality-klipper-ke/src`
+  (github.com/CrealityOfficial/Ender-3_V3_KE_Klipper; `src/gd32` is the chip port, no KE defconfig
+  in it); the KE root file system at `~/nocry-work/kerootfs/root` (`nebrootfs` is the Nebula Pad
+  image, not the KE's); the firmware's dictionary at `~/nocry-work/kerootfs/mcu0-dict.json`.
+- Klipper's log without a shell: `debugfs -c -R "cat /printer_data/logs/klippy.log"
+  "IMAGE?offset=$((0x052f00000))"` reads it from the disk image, also while the VM runs (it lags
+  by the guest's writeback, up to ~30 s).
+- KE `printer.cfg`: `/usr/share/klipper/config/F005/`. `[mcu]` on `/dev/ttyS1` at 230400;
+  `[mcu rpi]` is Klipper's Linux MCU process on the pad (EEPROM on i2c.2, ADXL345 on SPI).
   `S13mcu_update` (mcu_util) does nothing on a Nebula board.
-- The mainboard firmware is in the image: `/usr/share/klipper/fw/F005/mcu0_001_G32-mcu0_005_000.bin`,
-  a raw Cortex-M image linked at 0x08000000 (SP 0x20010000), 120 MHz, USART1 on PA2/PA3. Its
-  Klipper dictionary is saved as `~/nocry-work/kerootfs/mcu0-dict.json` (76 commands).
-- The nozzle-pressure probe ("prtouch_v2") is closed on both ends: `src/prtouch_v2_cm4.o` in
-  the MCU and `prtouch_v2_wrapper...mipsel.so` in klippy. That is the argument for emulating
-  the chip and running the shipped firmware, rather than re-implementing the protocol: only
-  public hardware has to be modelled (HX711 on PA4/PC6, TMC2208-style UART on PB12/13/14,
-  thermistors on PC4/PC5, endstops PA5/PA6, CR-Touch PC13/PC14, steppers, fans).
-- The firmware's clock is DWT CYCCNT + SysTick (`src/generic/armcm_timer.c`); QEMU has
-  STM32F1-style USART/ADC models and armv7m, but no CYCCNT, no GD32 clock/power registers.
+- The firmware image is linked at 0x08003000 (found from its `b .` default handler).
+- QEMU's SysTick does not do Klipper's one-shot ("LOAD = n; VAL = 0; LOAD = 0"); `gd32f303.c`
+  has its own SysTick + DWT cycle counter mapped over it.
+- The firmware's main loop never sleeps (Creality's tasks), so plain `-icount` runs the clock at
+  ~3.7x; `align=on` is what holds it to real time.
+- The driver lines idle high through a board pull-up; the chip's own pull must not win, or the
+  firmware misses the reply's start bit (`gd32_set_idle`).
+- In touch mode the CR-Touch's signal follows the pin (drops when lifted); latched, Klipper says
+  "BLTouch failed to deploy" on the second sample.
+- Timing: Klipper logs "Resetting prediction variance" a few times per run and the firmware
+  prints "Timer too close" (an output message here, not a shutdown) now and then; nothing has
+  failed from it yet on an idle host. A loaded host is untested.
+- Not on the board yet: fan speed signals (`fan_check`), ADXL345, filament motion, an uneven
+  bed (the mesh comes out flat), persistence of the EEPROM, the K1's three MCUs.
+- `tools/klipper-proto.py` trap: an MCU's "wrong sequence" answer looks like an acknowledgement
+  when it expects exactly the next number; the client first asks which number is expected.
 
 The owner's Nebula Pad now runs KE 1.1.0.12 (flashed with `nocry restore`), standalone, no
 printer attached. Builds may use `-j20` (the owner lifted the earlier limit on 2026-11-28).
@@ -169,6 +185,8 @@ printer attached. Builds may use `-j20` (the owner lifted the earlier limit on 2
 | `qemu/hw/mips/x2000_dpu.c` | display controller + the window |
 | `qemu/hw/mips/x2000_wifi.c` | BCM43430 Wi-Fi on SDIO, one open network to the net backend |
 | `qemu/hw/mips/x2000_touch.c` | NS2009 touch on I2C4, mouse as finger |
+| `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
+| `qemu/hw/arm/gd32f303.c`, `ke_mainboard.c` | the KE mainboard: its chip, and the printer around it |
 | `patches/` | the `XBurst2` CPU and build glue in QEMU's own tree |
 
 Register layouts come from Ingenic's GPL kernel (`~/nocry-work/linux`, the k1-debian tree) and

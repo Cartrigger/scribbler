@@ -170,16 +170,19 @@ state is the machine's `state` property (QMP `qom-get /machine state` on `mcu-qm
 
     VIEW=1 ./run-printer.sh <eMMC image> <mcu0_*.bin>      # then open http://127.0.0.1:8125/
 
-shows the bed from above in a browser: the nozzle where the motors have put it, the plastic
-laid down (the layer being printed bright, the ones under it dim), a view from the front
-with the layers and the nozzle's height, positions and temperatures. It is drawn from the
-step pulses the firmware gives the motors, so it shows what the printer would do, not what
-the G-code asked for. The mainboard's emulator reports the positions on its second serial
-port (`motion.sock` in the run directory, 250 lines a second while something moves:
-milliseconds, X, Y, Z, E, nozzle and bed temperature); `tools/printer-view.py` draws them and
-can be attached and restarted at any time. So far it has followed homing and bed levelling
-and a print on the emulated printer: a three-layer test square sent with
-`tools/creality-lan.py` came out as three layers and exactly the file's 116.4 mm of filament.
+shows the printer in 3D in a browser (WebGL 2, nothing loaded from the network): the frame,
+the bed sliding in Y, the head moving in X and Z, and the plastic as it is laid down - each
+straight stretch a strand as high as its layer and as wide as the filament that went into
+it, so too much or too little extrusion shows. Drag to turn, shift-drag to move, wheel to
+zoom; buttons for the usual views, for the part alone, for colouring by height, and a slider
+that takes layers off from the top. It is drawn from the step pulses the firmware gives the
+motors, so it shows what the printer would do, not what the G-code asked for. The mainboard's
+emulator reports the positions on its second serial port (`motion.sock` in the run directory,
+250 lines a second while something moves: milliseconds, X, Y, Z, E, nozzle and bed
+temperature); `tools/printer-view.py` draws them and can be attached and restarted at any
+time. Tried with homing, bed levelling and a three-layer test square sent with
+`tools/creality-lan.py`, which came out as three layers and exactly the file's 116.4 mm of
+filament.
 
 The first 12 KiB of the real chip's flash hold Creality's boot loader, which is not in the
 printer's image; the model starts the application the way that loader does.

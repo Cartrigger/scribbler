@@ -256,7 +256,9 @@ the description; what it leaves out:
 - The picture of the printer (`VIEW=1 ./run-printer.sh ...`, `tools/printer-view.py`, README
   "Watching it print"): the mainboard's second serial port carries positions and
   temperatures (`motion_report` in ke_mainboard.c, a 4 ms timer), a small web server turns
-  them into a page. Plastic = the nozzle moving while the extruder is beyond the furthest it
+  them into a 3D page (WebGL 2 written by hand, no library: everything, machine and plastic,
+  is boxes drawn by one instanced shader; the server joins the 4 ms samples into straight
+  strands, so a small layer is a few hundred boxes, not ten thousand). Plastic = the nozzle moving while the extruder is beyond the furthest it
   has been. Checked with levelling (the nozzle is where the probe points are; no late steps
   with it attached) and with a print sent over the network (three layers, the file's
   116.4 mm of filament to the tenth). A layer is told by the nozzle's lifts with X and Y

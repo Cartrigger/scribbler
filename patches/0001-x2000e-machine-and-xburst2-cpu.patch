@@ -107,3 +107,75 @@ index 82b1499..3a463e0 100644
          gen_reserved_instruction(ctx);
          return false;
      }
+diff --git a/target/mips/tcg/translate.c b/target/mips/tcg/translate.c
+index e3467d1..bbacf0a 100644
+--- a/target/mips/tcg/translate.c
++++ b/target/mips/tcg/translate.c
+@@ -14545,6 +14545,18 @@ static bool decode_opc_legacy(CPUMIPSState *env, DisasContext *ctx)
+                      * DISAS_STOP isn't sufficient, we need to ensure we break
+                      * out of translated code to check for pending interrupts.
+                      */
++                    if (ctx->insn_flags & ASE_XBURST2) {
++                        /*
++                         * XBurst2: an interrupt is not taken between "ei" and
++                         * the instruction after it.  Ingenic's RTOS leaves its
++                         * interrupt handler with "ei; eret" and loses the
++                         * return address if one comes in between.  Translate
++                         * one more instruction, then leave the block so that
++                         * a pending interrupt is seen.
++                         */
++                        ctx->ei_shadow = 2;
++                        break;
++                    }
+                     gen_save_pc(ctx->base.pc_next + 4);
+                     ctx->base.is_jmp = DISAS_EXIT;
+                     break;
+@@ -15120,6 +15132,7 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
+              (env->insn_flags & (INSN_LOONGSON2E | INSN_LOONGSON2F));
+     ctx->vp = (env->CP0_Config5 >> CP0C5_VP) & 1;
+     ctx->mrp = (env->CP0_Config5 >> CP0C5_MRP) & 1;
++    ctx->ei_shadow = 0;
+     ctx->nan2008 = (env->active_fpu.fcr31 >> FCR31_NAN2008) & 1;
+     ctx->abs2008 = (env->active_fpu.fcr31 >> FCR31_ABS2008) & 1;
+     ctx->mi = (env->CP0_Config5 >> CP0C5_MI) & 1;
+@@ -15226,6 +15239,15 @@ static void mips_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
+         return;
+     }
+ 
++    if (ctx->ei_shadow > 1) {
++        /* this was "ei": one more instruction */
++        ctx->ei_shadow--;
++    } else if (ctx->ei_shadow == 1) {
++        /* that instruction is done: tb_stop leaves to the main loop */
++        ctx->base.is_jmp = DISAS_TOO_MANY;
++        return;
++    }
++
+     /*
+      * End the TB on (most) page crossings.
+      * See mips_tr_init_disas_context about single-stepping a branch
+@@ -15249,6 +15271,12 @@ static void mips_tr_tb_stop(DisasContextBase *dcbase, CPUState *cs)
+     case DISAS_NEXT:
+     case DISAS_TOO_MANY:
+         save_cpu_state(ctx, 0);
++        if (ctx->ei_shadow) {
++            /* interrupts were just enabled: back to the main loop */
++            gen_save_pc(ctx->base.pc_next);
++            tcg_gen_exit_tb(NULL, 0);
++            break;
++        }
+         gen_goto_tb(ctx, 0, ctx->base.pc_next);
+         break;
+     case DISAS_EXIT:
+diff --git a/target/mips/tcg/translate.h b/target/mips/tcg/translate.h
+index ab2e217..e553025 100644
+--- a/target/mips/tcg/translate.h
++++ b/target/mips/tcg/translate.h
+@@ -47,6 +47,7 @@ typedef struct DisasContext {
+     bool vp;
+     bool cmgcr;
+     bool mrp;
++    int ei_shadow;  /* XBurst2: instructions left before the block ends after "ei" */
+     bool nan2008;
+     bool abs2008;
+     bool mi;

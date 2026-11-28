@@ -1,0 +1,134 @@
+/*
+ * Ingenic X2000E system-on-chip, as found on Creality's Nebula Pad and K1 mainboards.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#ifndef HW_MIPS_X2000_H
+#define HW_MIPS_X2000_H
+
+#include "hw/core/boards.h"
+#include "hw/core/irq.h"
+#include "hw/sd/sdhci.h"
+#include "target/mips/cpu.h"
+
+#define X2000_NCPU      2
+#define X2000_NIRQ      64
+#define X2000_NGPIO     5           /* ports A to E */
+#define X2000_NUART     10
+#define X2000_EXT_HZ    24000000    /* the crystal */
+
+/* interrupt numbers (dt-bindings/interrupt-controller/x2000-irq.h) */
+#define X2000_IRQ_GPIO0 17          /* port n: 17 - n */
+#define X2000_IRQ_MSC1  36
+#define X2000_IRQ_MSC0  37
+#define X2000_IRQ_UART0 47          /* UART n: 47 - n */
+#define X2000_IRQ_MSC2  48
+
+/* physical addresses */
+#define X2000_CPM       0x10000000
+#define X2000_INTC      0x10001000
+#define X2000_TCU       0x10002000
+#define X2000_GPIO      0x10010000
+#define X2000_UART      0x10030000
+#define X2000_OST       0x12000000
+#define X2000_CORE_OST  0x12100000
+#define X2000_CCU       0x12200000
+#define X2000_CORE_INTC 0x12300000
+#define X2000_BOOTRAM   0x12400000
+#define X2000_DDR_PHY   0x13010000
+#define X2000_MSC0      0x13450000
+#define X2000_MSC1      0x13460000
+#define X2000_MSC2      0x13490000
+#define X2000_DDRC      0x134f0000
+#define X2000_BOOTROM   0x1fc00000
+
+#define TYPE_X2000_MACHINE MACHINE_TYPE_NAME("x2000e")
+OBJECT_DECLARE_TYPE(X2000State, X2000MachineClass, X2000_MACHINE)
+
+struct X2000MachineClass {
+    MachineClass parent_class;
+    int console_uart;               /* the UART the board's serial console is on */
+};
+
+typedef struct X2000Gpio {
+    uint32_t in;                    /* levels driven from outside */
+    uint32_t intr, mask, pat1, pat0, flag;
+    uint32_t other[0x100 / 4];      /* pulls, drive strength... */
+    uint32_t level;                 /* last computed pin levels */
+} X2000Gpio;
+
+typedef struct X2000CoreOst {
+    X2000State *s;
+    int cpu;
+    uint32_t ccr, er, fr, mr, dfr;
+    uint64_t cnt;                   /* count at 'since' */
+    int64_t since;                  /* virtual-clock time of 'cnt' */
+    QEMUTimer *timer;
+} X2000CoreOst;
+
+struct X2000State {
+    MachineState parent_obj;
+
+    MIPSCPU *cpu[X2000_NCPU];
+    Clock *cpuclk;
+    MemoryRegion bootram, bootrom;
+    MemoryRegion io_other, io_cpm, io_tcu, io_rtc, io_gpio, io_ost, io_core_ost, io_ccu,
+                 io_intc, io_core_intc, io_ddr_phy, io_ddrc;
+    GHashTable *other;              /* registers of devices not modelled: read back what was written */
+    SDHCIState *msc[3];
+    bool msc_acmd23[3];             /* "auto CMD23" chosen in the transfer mode register */
+    BlockBackend *emmc;
+    uint32_t erase_start, erase_end;    /* sectors named by the eMMC erase commands */
+    qemu_irq irq[X2000_NIRQ];       /* interrupt inputs, for the devices */
+    qemu_irq gpio_in[X2000_NGPIO * 32];
+    qemu_irq gpio_out[X2000_NGPIO * 32];
+
+    /* CPM: clocks, power, reset */
+    uint32_t cpm[0x1000 / 4];
+    uint32_t reset_status;          /* what the next reset writes to the reset status register */
+    bool usb_boot;                  /* the boot ROM waits for a computer on USB */
+
+    /* TCU: only the watchdog */
+    uint32_t tcu[0x1000 / 4];
+    QEMUTimer *wdt_timer;
+    int64_t wdt_since;
+    uint64_t tcu_cnt;               /* its 64-bit counter of crystal ticks */
+    int64_t tcu_since;
+    uint32_t rtc[0x100 / 4];
+
+    /* interrupt controller: raw lines, one mask per core */
+    uint32_t irq_raw[2];
+    uint32_t irq_mask[X2000_NCPU][2];
+
+    /* core control unit */
+    uint32_t ccu[0x1000 / 4];
+    uint32_t mailbox[X2000_NCPU];
+    bool in_reset[X2000_NCPU];
+
+    /* system timer and the per-core timers */
+    uint32_t ost_ccr, ost_er, ost_latch;
+    uint64_t ost_cnt;
+    int64_t ost_since;
+    X2000CoreOst core_ost[X2000_NCPU];
+
+    X2000Gpio gpio[X2000_NGPIO];
+    uint32_t gpio_shadow[4];        /* port Z: intr, mask, pat1, pat0 */
+    uint32_t gpio_shadow_set[4];    /* ... and which of their bits were written since the last load */
+
+    uint32_t ddr[3][0x1000 / 4];    /* memory PHY (two pages), memory controller */
+
+    struct X2000Dpu *dpu;           /* display controller */
+};
+
+#define TYPE_X2000_MSC "x2000-msc"
+
+/* x2000_soc.c */
+void x2000_soc_init(X2000State *s, MemoryRegion *sysmem);
+void x2000_soc_reset(X2000State *s);
+void x2000_update_irq(X2000State *s);
+
+/* x2000_dpu.c */
+void x2000_dpu_init(X2000State *s, MemoryRegion *sysmem);
+void x2000_dpu_reset(X2000State *s);
+
+#endif

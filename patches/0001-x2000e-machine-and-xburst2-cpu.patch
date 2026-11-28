@@ -1,0 +1,109 @@
+diff --git a/hw/mips/Kconfig b/hw/mips/Kconfig
+index b59cb2f..1777c3d 100644
+--- a/hw/mips/Kconfig
++++ b/hw/mips/Kconfig
+@@ -86,3 +86,12 @@ config MIPS_BOSTON
+ 
+ config FW_CFG_MIPS
+     bool
++
++config X2000
++    bool
++    default y
++    depends on MIPS && !MIPS64
++    select SERIAL_MM
++    select SDHCI
++    select SD
++    select UNIMP
+diff --git a/hw/mips/meson.build b/hw/mips/meson.build
+index 390f0fd..5fd1307 100644
+--- a/hw/mips/meson.build
++++ b/hw/mips/meson.build
+@@ -4,6 +4,7 @@ common_ss.add(when: 'CONFIG_FW_CFG_MIPS', if_true: files('fw_cfg.c'))
+ common_ss.add(when: 'CONFIG_LOONGSON3V', if_true: files('loongson3_bootp.c'))
+ mips_ss.add(when: 'CONFIG_LOONGSON3V', if_true: files('loongson3_virt.c'))
+ mips_ss.add(when: 'CONFIG_MALTA', if_true: files('malta.c'))
++mips_ss.add(when: 'CONFIG_X2000', if_true: files('x2000.c', 'x2000_soc.c', 'x2000_msc.c', 'x2000_dpu.c'))
+ mips_ss.add(when: 'CONFIG_MIPS_CPS', if_true: files('cps.c'))
+ 
+ if 'CONFIG_TCG' in config_all_accel
+diff --git a/target/mips/cpu-defs.c.inc b/target/mips/cpu-defs.c.inc
+index cc19162..c0c21c4 100644
+--- a/target/mips/cpu-defs.c.inc
++++ b/target/mips/cpu-defs.c.inc
+@@ -465,6 +465,48 @@ const mips_def_t mips_defs[] =
+         .insn_flags = CPU_MIPS32R5,
+         .mmu_type = MMU_TYPE_R4000,
+     },
++    {
++        /*
++         * Ingenic XBurst2 (X2000 family): MIPS32 release 5 with a 64-bit FPU (2008 NaN)
++         * and MSA.  Identification and cache/TLB figures are provisional until they
++         * are read from a board.
++         */
++        .name = "XBurst2",
++        .CP0_PRid = 0x00132000,
++        .CP0_Config0 = MIPS_CONFIG0 | (1 << CP0C0_AR) |
++                    (MMU_TYPE_R4000 << CP0C0_MT),
++        .CP0_Config1 = MIPS_CONFIG1 | (0x1F << CP0C1_MMU) |
++                       (2 << CP0C1_IS) | (4 << CP0C1_IL) | (3 << CP0C1_IA) |
++                       (2 << CP0C1_DS) | (4 << CP0C1_DL) | (3 << CP0C1_DA) |
++                       (1 << CP0C1_PC) | (1 << CP0C1_FP),
++        /* second-level cache: 512 KiB, 8 ways, 32-byte lines (Ingenic reads it from here) */
++        .CP0_Config2 = MIPS_CONFIG2 | (5 << 8) | (4 << 4) | 7,
++        .CP0_Config3 = MIPS_CONFIG3 | (1U << CP0C3_M) | (1 << CP0C3_MSAP) |
++                       (1 << CP0C3_ULRI) | (1 << CP0C3_RXI) | (1 << CP0C3_VInt),
++        .CP0_Config4 = MIPS_CONFIG4 | (1U << CP0C4_M),
++        .CP0_Config4_rw_bitmask = 0,
++        .CP0_Config5 = MIPS_CONFIG5,
++        .CP0_Config5_rw_bitmask = (1 << CP0C5_MSAEn) | (1 << CP0C5_UFE) |
++                                  (1 << CP0C5_FRE) | (1 << CP0C5_UFR),
++        /* "wait" ends on a pending interrupt even while interrupts are off */
++        .CP0_Config7 = 1 << CP0C7_WII,
++        .CP0_LLAddr_rw_bitmask = 0,
++        .CP0_LLAddr_shift = 0,
++        .SYNCI_Step = 32,
++        .CCRes = 2,
++        .CP0_Status_rw_bitmask = 0x7C68FF1F,
++        .CP0_PageGrain_rw_bitmask = (1U << CP0PG_RIE) | (1 << CP0PG_XIE) |
++                    (1 << CP0PG_IEC),
++        .CP1_fcr0 = (1 << FCR0_FREP) | (1 << FCR0_UFRP) | (1 << FCR0_HAS2008) |
++                    (1 << FCR0_F64) | (1 << FCR0_L) | (1 << FCR0_W) |
++                    (1 << FCR0_D) | (1 << FCR0_S) | (0x03 << FCR0_PRID),
++        .CP1_fcr31 = (1 << FCR31_ABS2008) | (1 << FCR31_NAN2008),
++        .CP1_fcr31_rw_bitmask = 0xFF83FFFF,
++        .SEGBITS = 32,
++        .PABITS = 32,
++        .insn_flags = CPU_MIPS32R5 | ASE_XBURST2,
++        .mmu_type = MMU_TYPE_R4000,
++    },
+     {
+         /* A generic CPU supporting MIPS32 Release 6 ISA.
+            FIXME: Support IEEE 754-2008 FP.
+diff --git a/target/mips/mips-defs.h b/target/mips/mips-defs.h
+index 9d4d292..f20ec46 100644
+--- a/target/mips/mips-defs.h
++++ b/target/mips/mips-defs.h
+@@ -48,6 +48,8 @@
+ #define ASE_MMI           0x0010000000000000ULL
+ /* MIPS eXtension/enhanced Unit defined by Ingenic */
+ #define ASE_MXU           0x0020000000000000ULL
++/* Ingenic XBurst2: MSA works whatever Status.FR says */
++#define ASE_XBURST2       0x0100000000000000ULL
+ /* Loongson MultiMedia Instructions */
+ #define ASE_LMMI          0x0040000000000000ULL
+ /* Loongson EXTensions */
+diff --git a/target/mips/tcg/msa_translate.c b/target/mips/tcg/msa_translate.c
+index 82b1499..3a463e0 100644
+--- a/target/mips/tcg/msa_translate.c
++++ b/target/mips/tcg/msa_translate.c
+@@ -152,7 +152,8 @@ void msa_translate_init(void)
+ static inline bool check_msa_enabled(DisasContext *ctx)
+ {
+     if (unlikely((ctx->hflags & MIPS_HFLAG_FPU) &&
+-                 !(ctx->hflags & MIPS_HFLAG_F64))) {
++                 !(ctx->hflags & MIPS_HFLAG_F64) &&
++                 !(ctx->insn_flags & ASE_XBURST2))) {
+         gen_reserved_instruction(ctx);
+         return false;
+     }

@@ -1,0 +1,189 @@
+/*
+ * Creality boards with the Ingenic X2000E: Nebula Pad and K1 mainboards.
+ *
+ * The machine starts the way the chip does: its boot ROM (played here, the ROM itself is not
+ * needed) reads the first-stage loader from the eMMC into the chip's boot memory and jumps to
+ * it.  "-bios FILE" takes the loader from a file instead, like a start over USB.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#include "qemu/osdep.h"
+#include "qemu/units.h"
+#include "qemu/error-report.h"
+#include "qemu/datadir.h"
+#include "qapi/error.h"
+#include "hw/core/clock.h"
+#include "hw/core/qdev-clock.h"
+#include "hw/core/qdev-properties.h"
+#include "hw/core/sysbus.h"
+#include "hw/core/loader.h"
+#include "hw/char/serial-mm.h"
+#include "hw/sd/sd.h"
+#include "system/address-spaces.h"
+#include "system/block-backend.h"
+#include "system/blockdev.h"
+#include "system/reset.h"
+#include "system/system.h"
+#include "x2000.h"
+
+#define SPL_EMMC_OFFSET 0x4400      /* where the boot ROM looks for the loader on the eMMC */
+#define SPL_MAX         0x6000      /* 24 KiB: what the boot memory holds besides the ROM's own data */
+#define SPL_LOAD        (X2000_BOOTRAM + 0x1000)
+#define SPL_ENTRY       0xb2401800u /* behind the loader's 2 KiB header */
+#define SPL_STACK       0xb2401000u
+
+/* Plays the boot ROM.  False: nothing to start, the chip waits in USB boot mode. */
+static bool x2000_load_spl(X2000State *s)
+{
+    MachineState *ms = MACHINE(s);
+    g_autofree uint8_t *spl = g_malloc0(SPL_MAX);
+    const uint32_t empty = 0;
+
+    if (s->cpm[0xcc >> 2] == 0x42575302) {      /* software asked for USB boot mode */
+        return false;
+    }
+    if (ms->firmware) {
+        g_autofree char *path = qemu_find_file(QEMU_FILE_TYPE_BIOS, ms->firmware);
+        gsize len;
+        g_autofree char *data = NULL;
+
+        if (!path || !g_file_get_contents(path, &data, &len, NULL)) {
+            error_report("cannot read the loader '%s'", ms->firmware);
+            exit(1);
+        }
+        memcpy(spl, data, MIN(len, SPL_MAX));
+    } else if (!s->emmc || blk_pread(s->emmc, SPL_EMMC_OFFSET, SPL_MAX, spl, 0) < 0) {
+        return false;
+    }
+    if (!memcmp(spl + 0x800, &empty, 4) || !memcmp(spl + 0x800, "\xff\xff\xff\xff", 4)) {
+        return false;
+    }
+    address_space_write(&address_space_memory, SPL_LOAD, MEMTXATTRS_UNSPECIFIED, spl, SPL_MAX);
+    return true;
+}
+
+static void x2000_reset(void *opaque)
+{
+    X2000State *s = opaque;
+    int n;
+
+    x2000_soc_reset(s);
+    for (n = 0; n < X2000_NCPU; n++) {
+        CPUState *cs = CPU(s->cpu[n]);
+
+        cpu_reset(cs);
+        cs->halted = n > 0;                     /* the second core waits for the core control unit */
+    }
+    s->usb_boot = !x2000_load_spl(s);
+    if (s->usb_boot) {
+        warn_report("no boot loader to start: the board is in USB boot mode (not emulated yet)");
+        CPU(s->cpu[0])->halted = 1;
+        s->in_reset[0] = true;
+    } else {
+        cpu_set_pc(CPU(s->cpu[0]), (int32_t)SPL_ENTRY);
+        s->cpu[0]->env.active_tc.gpr[29] = (int32_t)SPL_STACK;
+    }
+}
+
+static void x2000_init(MachineState *ms)
+{
+    X2000State *s = X2000_MACHINE(ms);
+    X2000MachineClass *xc = X2000_MACHINE_GET_CLASS(ms);
+    MemoryRegion *sysmem = get_system_memory();
+    DriveInfo *dinfo = drive_get(IF_SD, 0, 0);
+    int n, hd = 1;
+
+    if (ms->ram_size > 256 * MiB) {
+        error_report("the X2000E has 256 MiB of memory");
+        exit(1);
+    }
+    s->cpuclk = clock_new(OBJECT(ms), "cpu-refclk");
+    clock_set_hz(s->cpuclk, 1200000000);
+    for (n = 0; n < X2000_NCPU; n++) {
+        s->cpu[n] = mips_cpu_create_with_clock(ms->cpu_type, s->cpuclk, false);
+        cpu_mips_irq_init_cpu(s->cpu[n]);
+        cpu_mips_clock_init(s->cpu[n]);
+    }
+
+    memory_region_add_subregion(sysmem, 0, ms->ram);
+    memory_region_init_ram(&s->bootram, NULL, "x2000.bootram", 64 * KiB, &error_fatal);
+    memory_region_add_subregion(sysmem, X2000_BOOTRAM, &s->bootram);
+    memory_region_init_rom(&s->bootrom, NULL, "x2000.bootrom", 64 * KiB, &error_fatal);
+    memory_region_add_subregion(sysmem, X2000_BOOTROM, &s->bootrom);
+
+    x2000_soc_init(s, sysmem);
+
+    /* the board's console is the first serial port of the emulator, the other UARTs follow */
+    for (n = 0; n < X2000_NUART; n++) {
+        serial_mm_init(sysmem, X2000_UART + n * 0x1000, 2, s->irq[X2000_IRQ_UART0 - n], 115200,
+                       serial_hd(n == xc->console_uart ? 0 : hd++), DEVICE_LITTLE_ENDIAN);
+    }
+
+    /* MSC0: the eMMC.  MSC1 (Wi-Fi) and MSC2 have nothing connected. */
+    for (n = 0; n < 3; n++) {
+        static const hwaddr base[3] = { X2000_MSC0, X2000_MSC1, X2000_MSC2 };
+        static const int irq[3] = { X2000_IRQ_MSC0, X2000_IRQ_MSC1, X2000_IRQ_MSC2 };
+        DeviceState *dev = qdev_new(TYPE_X2000_MSC);
+
+        qdev_prop_set_uint8(dev, "sd-spec-version", 3);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, base[n]);
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->irq[irq[n]]);
+        s->msc[n] = SYSBUS_SDHCI(dev);
+    }
+    if (dinfo) {
+        DeviceState *card = qdev_new(TYPE_EMMC);
+
+        s->emmc = blk_by_legacy_dinfo(dinfo);
+        qdev_prop_set_drive_err(card, "drive", s->emmc, &error_fatal);
+        qdev_realize_and_unref(card, qdev_get_child_bus(DEVICE(s->msc[0]), "sd-bus"), &error_fatal);
+    }
+
+    qemu_register_reset(x2000_reset, s);
+}
+
+static void x2000_machine_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    mc->init = x2000_init;
+    mc->block_default_type = IF_SD;
+    mc->default_ram_size = 256 * MiB;
+    mc->default_ram_id = "x2000.ram";
+    mc->default_cpus = mc->min_cpus = mc->max_cpus = X2000_NCPU;
+    mc->default_cpu_type = MIPS_CPU_TYPE_NAME("XBurst2");
+    mc->no_floppy = mc->no_cdrom = mc->no_parallel = 1;
+}
+
+static void nebula_class_init(ObjectClass *oc, const void *data)
+{
+    MACHINE_CLASS(oc)->desc = "Creality Nebula Pad (Ingenic X2000E)";
+    X2000_MACHINE_CLASS(oc)->console_uart = 4;
+}
+
+static void k1_class_init(ObjectClass *oc, const void *data)
+{
+    MACHINE_CLASS(oc)->desc = "Creality K1 mainboard (Ingenic X2000E)";
+    X2000_MACHINE_CLASS(oc)->console_uart = 2;
+}
+
+static const TypeInfo x2000_types[] = {
+    {
+        .name = TYPE_X2000_MACHINE,
+        .parent = TYPE_MACHINE,
+        .abstract = true,
+        .instance_size = sizeof(X2000State),
+        .class_size = sizeof(X2000MachineClass),
+        .class_init = x2000_machine_class_init,
+    }, {
+        .name = MACHINE_TYPE_NAME("nebula"),
+        .parent = TYPE_X2000_MACHINE,
+        .class_init = nebula_class_init,
+    }, {
+        .name = MACHINE_TYPE_NAME("k1"),
+        .parent = TYPE_X2000_MACHINE,
+        .class_init = k1_class_init,
+    },
+};
+
+DEFINE_TYPES(x2000_types)

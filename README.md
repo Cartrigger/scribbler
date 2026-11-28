@@ -1,0 +1,73 @@
+# nocry-vm
+
+An emulator for Creality's Ingenic X2000E boards (Nebula Pad, K1 mainboards), for trying firmware
+without a board: Creality's own, NebulaOS, SimpleAF, nocryboot and nocry-rescue.
+
+It is QEMU with a machine model for these boards. The board starts the way the hardware does:
+the first-stage loader is read from the eMMC image, it starts the boot-logo program on the second
+core and then the kernel. Nothing in the firmware is replaced or patched.
+
+**State: early.** See "What works" below; much of a printer is not there yet.
+
+## Use
+
+    ./build.sh                                   # fetches QEMU 11.1.3, adds the machine, builds
+    ./run.sh nebula <eMMC image>                 # a window with the screen; serial console in the terminal
+    ./run.sh k1 <eMMC image>
+
+An eMMC image is a full-disk image of a board: a backup made with `nocry backup`, or a new one
+made from a firmware file with nocry (7457 MiB is the size of the boards' eMMC; the file is sparse):
+
+    truncate -s 7457M board.img
+    nocry restore --target board.img --os Ender-3_V3_KE_1.1.0.12.ingenic --yes
+
+`-bios FILE` starts a first-stage loader from a file instead of the one on the image (like
+`nocry run-spl` on a board). `-d unimp` logs every access to a register that has no model.
+
+## What works (2026-11-28)
+
+Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
+
+- Creality's factory first-stage loader runs unchanged: clocks, memory set-up, eMMC, start of core 1.
+- Creality's boot-logo program (`rtos`) runs on core 1 and its picture appears in the window.
+- Creality's Linux 4.4.94 starts on both cores, mounts the root file system from the eMMC, formats
+  and mounts the data partitions on first start, and loads its closed driver modules.
+
+Not there yet, in the order planned:
+
+1. nocryboot, nocry-rtos and the rescue kernel (same path; not run yet). The `k1` machine has not been started at all.
+2. The screen under Linux (the frame buffer driver loads; not checked), backlight, touch (NS2009, GT9xx).
+3. USB (the controller is not modelled: no adb, no flash drives), and USB boot mode for `nocry` itself.
+4. Network: the boards only have Wi-Fi (a Broadcom chip on SDIO). Nothing is connected there; the
+   firmware spends about 40 seconds retrying it at start.
+5. The printer's microcontrollers on the serial ports, without which Klipper reports an error.
+6. A front end with buttons (BOOT, power, "hold the screen"), snapshots, image management.
+
+## How it is built
+
+| File | What it models |
+| --- | --- |
+| `qemu/hw/mips/x2000.c` | the two boards; the boot ROM's job (load the loader from the eMMC, or wait in USB boot mode) |
+| `qemu/hw/mips/x2000_soc.c` | CPM (clocks, power domains, reset), watchdog and the TCU counter, RTC, interrupt controller, core control unit (second core, mailboxes), system timer and per-core timers, GPIO, memory controller |
+| `qemu/hw/mips/x2000_msc.c` | eMMC/SD host: QEMU's SDHCI plus what Ingenic's code relies on |
+| `qemu/hw/mips/x2000_dpu.c` | display controller: layers, pixel formats, "frame done" events, the window |
+| `patches/` | the changes to QEMU's own files: build entries and the `XBurst2` CPU |
+
+The `XBurst2` CPU is QEMU's MIPS32 release 5 core with a 64-bit FPU and MSA, plus what this
+chip does differently, each found by running Creality's code:
+
+- MSA instructions work whatever `Status.FR` says (the boot-logo program uses them with FR = 0);
+- `wait` ends on a pending interrupt even with interrupts disabled (its idle loop relies on it);
+- the second-level cache is described in `Config2` in Ingenic's layout (the program and the
+  kernel both read it).
+
+Its identification register (0x00132000) and cache and TLB sizes are **not read from a board
+yet**; the values are what the kernel sources name and what the software accepts.
+
+Register layouts come from Ingenic's GPL kernel and U-Boot sources and from the traces made for
+nocry (`tools/rtos-analysis`, `tools/nocryboot-analysis` there). Where the hardware's behaviour
+was inferred from what the software waits for, the source file says so.
+
+## Licence
+
+GPL-2.0-or-later, as QEMU (`LICENSE`).

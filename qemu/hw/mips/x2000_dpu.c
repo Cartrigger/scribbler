@@ -1,0 +1,379 @@
+/*
+ * Ingenic X2000E: the display controller (DPU), shown as the emulator's screen.
+ *
+ * Software gives the controller a chain of frame descriptors (up to four layers each, the
+ * "composer") or a chain of plain frame buffers (the "simple read" path), starts it, and gets
+ * "frame done" events back.  Here a timer plays the panel's refresh; at each one the current
+ * descriptor is taken, the events it asks for are raised, and the chain moves on.  The picture
+ * is drawn from the descriptor when the window refreshes.
+ *
+ * Layouts: Ingenic's kernel driver (drivers/video/fbdev/ingenic/fb_stage: dpu_reg.h,
+ * dpu_dma_desc.h).  Not modelled: writeback, rotation, the colour-space registers (video
+ * layers use fixed BT.601), the controller's own address translation, MIPI and "smart" panels.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
+#include "qemu/osdep.h"
+#include "qemu/timer.h"
+#include "system/address-spaces.h"
+#include "ui/console.h"
+#include "x2000.h"
+
+#define DC_FRM_CFG_ADDR     0x0000
+#define DC_FRM_CFG_CTRL     0x0004
+#define DC_RDMA_CHAIN_ADDR  0x1000
+#define DC_RDMA_CHAIN_CTRL  0x1004
+#define DC_CTRL             0x2000
+#define DC_ST               0x2004
+#define DC_CLR_ST           0x2008
+#define DC_INTC             0x200c
+#define DC_INT_FLAG         0x2010
+#define DC_FRM_DES          0x2100
+#define DC_RDMA_DES         0x2114
+#define DC_FRM_CHAIN_SITE   0x2200
+#define DC_RDMA_CHAIN_SITE  0x2204
+#define DC_TFT_HDE          0x9008
+#define DC_TFT_VDE          0x900c
+
+#define ST_DISP_END         (1u << 17)
+#define ST_CMP_START        (1u << 14)
+#define ST_CMP_END          (1u << 9)
+#define ST_STOP_SRD_ACK     (1u << 7)
+#define ST_STOP_CMP_ACK     (1u << 6)
+#define ST_DIRECT_WORKING   (1u << 4)
+#define ST_SRD_WORKING      (1u << 3)
+#define ST_SRD_START        (1u << 2)
+#define ST_SRD_END          (1u << 1)
+#define ST_WORKING          (1u << 0)
+#define ST_EVENTS           (0x8003ffc6u)
+
+#define X2000_IRQ_LCD       31
+#define REFRESH_HZ          60
+
+typedef struct X2000Dpu {
+    X2000State *s;
+    MemoryRegion io;
+    QemuConsole *con;
+    QEMUTimer *vsync;
+    uint32_t reg[0x10000 / 4];
+    uint32_t st;                    /* event flags */
+    bool cmp, srd;                  /* which path runs */
+    uint32_t frame, chain;          /* descriptor being shown / next one to take */
+    uint32_t shown, shown_srd;      /* what the window draws from (0: nothing) */
+    bool shown_is_srd;
+} X2000Dpu;
+
+static void dpu_irq(X2000Dpu *d)
+{
+    qemu_set_irq(d->s->irq[X2000_IRQ_LCD], !!(d->st & d->reg[DC_INTC >> 2]));
+}
+
+static void dpu_read_mem(hwaddr addr, void *buf, size_t len)
+{
+    if (address_space_read(&address_space_memory, addr, MEMTXATTRS_UNSPECIFIED, buf, len) != MEMTX_OK) {
+        memset(buf, 0, len);
+    }
+}
+
+static void dpu_vsync(void *opaque)
+{
+    X2000Dpu *d = opaque;
+    uint32_t desc[11];
+
+    if (d->cmp) {
+        dpu_read_mem(d->frame, desc, sizeof(desc));
+        d->shown = d->frame;
+        d->shown_is_srd = false;
+        /* the descriptor names the events it wants: composing begun and ended, frame shown */
+        d->st |= desc[10] & (ST_CMP_START | ST_CMP_END | ST_DISP_END | (1u << 15));
+        if (desc[2] & 1) {                      /* "stop" */
+            d->cmp = false;
+        } else if (desc[2] & 8) {               /* go on with the simple-read chain */
+            d->cmp = false;
+            d->srd = true;
+        } else {
+            d->frame = desc[0];
+        }
+    } else if (d->srd) {
+        dpu_read_mem(d->chain, desc, 5 * 4);
+        d->shown_srd = d->chain;
+        d->shown_is_srd = true;
+        d->st |= desc[4] & (ST_SRD_START | ST_SRD_END | ST_DISP_END);
+        if (desc[3] & 2) {                      /* go on with the composer */
+            d->srd = false;
+            d->cmp = true;
+        } else if (!(desc[3] & 1)) {            /* not the end of the chain */
+            d->chain = desc[0];
+        }
+    }
+    dpu_irq(d);
+    if (d->cmp || d->srd) {
+        timer_mod(d->vsync, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / REFRESH_HZ);
+    }
+}
+
+static void dpu_kick(X2000Dpu *d)
+{
+    if (!timer_pending(d->vsync)) {
+        timer_mod(d->vsync, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / REFRESH_HZ);
+    }
+}
+
+static uint64_t dpu_read(void *opaque, hwaddr addr, unsigned size)
+{
+    X2000Dpu *d = opaque;
+
+    switch (addr) {
+    case DC_ST:
+        return d->st | (d->cmp ? ST_WORKING | ST_DIRECT_WORKING : 0) | (d->srd ? ST_WORKING | ST_SRD_WORKING : 0);
+    case DC_INT_FLAG:
+        return d->st & d->reg[DC_INTC >> 2];
+    case DC_FRM_CHAIN_SITE: case DC_FRM_DES:
+        return d->frame;
+    case DC_RDMA_CHAIN_SITE: case DC_RDMA_DES:
+        return d->chain;
+    }
+    return d->reg[addr >> 2];
+}
+
+static void dpu_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    X2000Dpu *d = opaque;
+
+    d->reg[addr >> 2] = val;
+    switch (addr) {
+    case DC_FRM_CFG_CTRL:
+        if (val & 1) {
+            d->frame = d->reg[DC_FRM_CFG_ADDR >> 2];
+            d->cmp = true;
+            d->srd = false;
+            dpu_kick(d);
+        }
+        break;
+    case DC_RDMA_CHAIN_CTRL:
+        if (val & 1) {
+            d->chain = d->reg[DC_RDMA_CHAIN_ADDR >> 2];
+            d->srd = true;
+            d->cmp = false;
+            dpu_kick(d);
+        }
+        break;
+    case DC_CTRL:
+        if (val & 0x09) {                       /* stop the composer, at once or at the frame's end */
+            d->cmp = false;
+            d->st |= ST_STOP_CMP_ACK;
+        }
+        if (val & 0x12) {
+            d->srd = false;
+            d->st |= ST_STOP_SRD_ACK;
+        }
+        dpu_irq(d);
+        break;
+    case DC_CLR_ST:
+        d->st &= ~(uint32_t)val;
+        dpu_irq(d);
+        break;
+    case DC_INTC:
+        dpu_irq(d);
+        break;
+    }
+}
+
+static const MemoryRegionOps dpu_ops = {
+    .read = dpu_read, .write = dpu_write, .endianness = DEVICE_LITTLE_ENDIAN,
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+/* ---- drawing ---- */
+
+enum { FMT_555 = 0, FMT_1555 = 1, FMT_565 = 2, FMT_888 = 4, FMT_8888 = 5, FMT_NV12 = 8, FMT_NV21 = 9 };
+
+/* the three colour components of a pixel can sit in any order */
+static uint32_t reorder(uint32_t rgb, unsigned color)
+{
+    uint8_t c[3] = { rgb >> 16, rgb >> 8, rgb };
+    static const uint8_t order[6][3] = { {0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0} };
+
+    if (!color || color > 5) {
+        return rgb;
+    }
+    return (rgb & 0xff000000) | c[order[color][0]] << 16 | c[order[color][1]] << 8 | c[order[color][2]];
+}
+
+static inline uint8_t clamp8(int v)
+{
+    return v < 0 ? 0 : v > 255 ? 255 : v;
+}
+
+/* One line of a layer as ARGB. */
+static void fetch_line(uint32_t *out, unsigned w, unsigned y, unsigned fmt, unsigned color,
+                       uint32_t buf, uint32_t stride, uint32_t uv_buf, uint32_t uv_stride)
+{
+    g_autofree uint8_t *raw = g_malloc(w * 4);
+    g_autofree uint8_t *uv = NULL;
+    unsigned x;
+
+    switch (fmt) {
+    case FMT_565: case FMT_555: case FMT_1555:
+        dpu_read_mem(buf + (hwaddr)y * stride * 2, raw, w * 2);
+        for (x = 0; x < w; x++) {
+            unsigned p = raw[2 * x] | raw[2 * x + 1] << 8, r, g, b, a = 255;
+
+            if (fmt == FMT_565) {
+                r = p >> 11; g = (p >> 5) & 0x3f; b = p & 0x1f;
+                r = r << 3 | r >> 2; g = g << 2 | g >> 4; b = b << 3 | b >> 2;
+            } else {
+                r = (p >> 10) & 0x1f; g = (p >> 5) & 0x1f; b = p & 0x1f;
+                r = r << 3 | r >> 2; g = g << 3 | g >> 2; b = b << 3 | b >> 2;
+                a = fmt == FMT_1555 && !(p & 0x8000) ? 0 : 255;
+            }
+            out[x] = reorder(a << 24 | r << 16 | g << 8 | b, color);
+        }
+        break;
+    case FMT_NV12: case FMT_NV21:
+        uv = g_malloc(w + 2);
+        dpu_read_mem(buf + (hwaddr)y * stride, raw, w);
+        dpu_read_mem(uv_buf + (hwaddr)(y / 2) * uv_stride, uv, w + 1);
+        for (x = 0; x < w; x++) {
+            int yy = raw[x] - 16, u = uv[(x & ~1) + (fmt == FMT_NV21)] - 128, v = uv[(x & ~1) + (fmt == FMT_NV12)] - 128;
+
+            out[x] = 0xff000000 | clamp8((298 * yy + 409 * v + 128) >> 8) << 16 |
+                     clamp8((298 * yy - 100 * u - 208 * v + 128) >> 8) << 8 |
+                     clamp8((298 * yy + 516 * u + 128) >> 8);
+        }
+        break;
+    default:                                    /* 32 bits a pixel */
+        dpu_read_mem(buf + (hwaddr)y * stride * 4, raw, w * 4);
+        for (x = 0; x < w; x++) {
+            uint32_t p = ldl_le_p(raw + 4 * x);
+
+            out[x] = reorder(fmt == FMT_8888 ? p : p | 0xff000000, color);
+        }
+    }
+}
+
+static void draw_layer(DisplaySurface *surf, const uint32_t *l, bool scaled)
+{
+    unsigned sw = l[0] & 0xfff, sh = (l[0] >> 16) & 0xfff;
+    unsigned tw = scaled ? l[3] & 0xfff : sw, th = scaled ? (l[3] >> 16) & 0xfff : sh;
+    unsigned px = l[6] & 0xfff, py = (l[6] >> 16) & 0xfff;
+    unsigned fmt = (l[1] >> 16) & 0xf, color = (l[1] >> 10) & 7;
+    unsigned galpha = l[1] & 0x2000 ? l[1] & 0xff : 255;
+    int W = surface_width(surf), H = surface_height(surf);
+    g_autofree uint32_t *line = NULL;
+    unsigned x, y, last = ~0u;
+
+    if (!sw || !sh || !tw || !th || !l[2]) {
+        return;
+    }
+    line = g_new(uint32_t, sw);
+    for (y = 0; y < th && py + y < H; y++) {
+        unsigned sy = (uint64_t)y * sh / th;
+        uint32_t *dst = (uint32_t *)((uint8_t *)surface_data(surf) + (py + y) * surface_stride(surf));
+
+        if (sy != last) {
+            fetch_line(line, sw, sy, fmt, color, l[2], l[9], l[10], l[11]);
+            last = sy;
+        }
+        for (x = 0; x < tw && px + x < W; x++) {
+            uint32_t p = line[(uint64_t)x * sw / tw];
+            unsigned a = (p >> 24) * galpha / 255;
+
+            if (a == 255) {
+                dst[px + x] = p;
+            } else if (a) {
+                uint32_t q = dst[px + x];
+                unsigned r = (((p >> 16) & 0xff) * a + ((q >> 16) & 0xff) * (255 - a)) / 255;
+                unsigned g = (((p >> 8) & 0xff) * a + ((q >> 8) & 0xff) * (255 - a)) / 255;
+                unsigned b = ((p & 0xff) * a + (q & 0xff) * (255 - a)) / 255;
+
+                dst[px + x] = 0xff000000 | r << 16 | g << 8 | b;
+            }
+        }
+    }
+}
+
+static bool dpu_update(void *opaque)
+{
+    X2000Dpu *d = opaque;
+    DisplaySurface *surf;
+    uint32_t hde = d->reg[DC_TFT_HDE >> 2], vde = d->reg[DC_TFT_VDE >> 2];
+    int w = (hde & 0xfff) - ((hde >> 16) & 0xfff), h = (vde & 0xfff) - ((vde >> 16) & 0xfff);
+    uint32_t f[11] = { 0 }, l[12], srd[5];
+    int z, n;
+
+    if (!d->shown_is_srd && d->shown) {
+        dpu_read_mem(d->shown, f, sizeof(f));
+        if (w <= 0 || h <= 0) {                 /* panel timing not set: take the frame's size */
+            w = f[1] & 0xfff;
+            h = (f[1] >> 16) & 0xfff;
+        }
+    }
+    if (w <= 0 || h <= 0 || w > 2048 || h > 2048) {
+        w = 480;
+        h = 272;
+    }
+    surf = qemu_console_surface(d->con);
+    if (surface_width(surf) != w || surface_height(surf) != h) {
+        qemu_console_resize(d->con, w, h);
+        surf = qemu_console_surface(d->con);
+    }
+    memset(surface_data(surf), 0, (size_t)surface_stride(surf) * h);
+
+    if (d->shown_is_srd && d->shown_srd) {
+        dpu_read_mem(d->shown_srd, srd, sizeof(srd));
+        memset(l, 0, sizeof(l));
+        l[0] = h << 16 | w;
+        l[1] = ((srd[3] >> 19) & 0xf) << 16 | ((srd[3] >> 16) & 7) << 10;
+        l[2] = srd[1];
+        l[9] = srd[2];
+        draw_layer(surf, l, false);
+    } else if (d->shown) {
+        for (z = 0; z < 4; z++) {               /* bottom to top */
+            for (n = 0; n < 4; n++) {
+                if ((f[9] >> (4 + n) & 1) && ((f[9] >> (8 + 2 * n)) & 3) == z) {
+                    dpu_read_mem(f[5 + n], l, sizeof(l));
+                    draw_layer(surf, l, f[9] >> n & 1);
+                }
+            }
+        }
+    }
+    qemu_console_update_full(d->con);
+    return true;
+}
+
+static void dpu_invalidate(void *opaque)
+{
+}
+
+static const GraphicHwOps dpu_gfx_ops = {
+    .invalidate = dpu_invalidate,
+    .gfx_update = dpu_update,
+};
+
+void x2000_dpu_reset(X2000State *s)
+{
+    X2000Dpu *d = s->dpu;
+
+    memset(d->reg, 0, sizeof(d->reg));
+    d->reg[0x2014 >> 2] = 0x00cf0000;           /* reset values seen on a board: clock-gate enables */
+    d->reg[0x8000 >> 2] = 0x000000e0;
+    d->st = 0;
+    d->cmp = d->srd = d->shown_is_srd = false;
+    d->frame = d->chain = d->shown = d->shown_srd = 0;
+    timer_del(d->vsync);
+    dpu_irq(d);
+}
+
+void x2000_dpu_init(X2000State *s, MemoryRegion *sysmem)
+{
+    X2000Dpu *d = g_new0(X2000Dpu, 1);
+
+    s->dpu = d;
+    d->s = s;
+    memory_region_init_io(&d->io, OBJECT(s), &dpu_ops, d, "x2000.dpu", 0x10000);
+    memory_region_add_subregion(sysmem, 0x13050000, &d->io);
+    d->vsync = timer_new_ns(QEMU_CLOCK_VIRTUAL, dpu_vsync, d);
+    d->con = qemu_graphic_console_create(NULL, 0, &dpu_gfx_ops, d);
+    qemu_console_resize(d->con, 480, 272);
+}

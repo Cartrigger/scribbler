@@ -189,21 +189,48 @@ the description; what it leaves out:
   the cache (1 GB, 2 GB is QEMU's maximum) is full it is flushed with both CPUs stopped: that
   stop was ~100 ms, of which 74 ms freeing the blocks' tree and 25 ms the hash table; the
   patch now swaps in empty ones and frees the old in the background (0.35 ms).
-  **Still open:** after a flush everything hot is translated again, and Klipper is late for a
-  while - a run with two flushes had five mesh points off and 8 "Timer too close"; runs with
-  no flush during the levelling are clean. The cure is to stop the cache filling: translate
-  position-independently (QEMU's CF_PCREL, which x86 and ARM have and MIPS lacks), so that
-  the same library at another address reuses its blocks. Not started.
+  (4) After a flush everything hot is translated again and Klipper is late for a while (a
+  run with two flushes: five mesh points off, 8 "Timer too close"). So the cache must not
+  fill: **the XBurst2 CPU now translates position-independently** (QEMU's CF_PCREL, which
+  the MIPS target lacked; `target/mips/tcg/translate.c` in the patch). A block is found by
+  the physical address of its code and serves every virtual address that page is mapped at,
+  so a library at a new random address reuses what exists. Measured on an idle pad: the
+  cache stands at ~230 MB after two minutes and stays there (0 flushes in 12 minutes), where
+  it was flushed four times in ten minutes before. `-global mips-cpu.pcrel=off` turns it off
+  for comparison. How it works: `tb_start` copies the PC into a temporary (`pc_base`) and
+  every address the code needs (PC to save, link register, branch target) is that plus a
+  constant; "j"/"jal", whose target takes its top bits from the PC, and blocks that begin in
+  a delay slot take the target from the CPU's `btarget` at run time; the per-instruction
+  restore data holds page offsets and distances. Only what a MIPS32r5 can execute was
+  converted (not release 6's PC-relative instructions, MIPS16, microMIPS, nanoMIPS, 64 bit),
+  which is why only this CPU model switches it on.
   Also seen: each multi-block eMMC read and each JPEG picture of the boot animation is done
   inside one register write (15-50 ms with everything else waiting) - boot time only.
-- A 288-entry TLB (Config4 size extension, as many as the chip has) made it faster still
-  (no "Timer too close" at all) but Klipper's Python and klipper_mcu then crashed with corrupted
-  memory within minutes. Reverted; cause unknown (QEMU's shadow entries? the kernel?). 64 plain
-  entries is untried.
-- "Illegal instruction" on the console is `web-server` (found by its code before the return
-  address), jumping to 0x004db8b4 or into its own GOT; its start script restarts it and it
-  serves pages afterwards. Not the Wi-Fi model and not the UI. **Open.** The frozen spinner on
-  the network page was a different thing: the emulator itself had crashed (see Wi-Fi above).
+- **The kernel empties the TLB with `tlbinvf`, and the CPU model must have it** (Config4.IE
+  = 2). Creality's kernel does not look at Config4 for this; it uses tlbinvf each time it
+  starts handing out the same address-space numbers (ASIDs) again, after every 255 new
+  address spaces per CPU. QEMU ignores the instruction on a CPU that does not declare it, old
+  entries survived, and programs got each other's pages: the "Illegal instruction" of
+  `web-server` at every start (it jumped into its GOT), klipper_mcu jumping to 0 from its
+  `ppoll` call, Python dying with bad pointers - all of that was this, from the beginning,
+  and all of it is gone. How it was found: every victim was reading or running another
+  program's memory at the same address (non-PIC programs all sit at 0x400000), and a log of
+  EntryHi writes showed the kernel setting EHINV, which it only does when it believes in
+  tlbinv. The crashes with a 288-entry TLB (Klipper's processes dying within minutes) were
+  very likely the same thing - more entries, more stale ones - but 288 has not been tried
+  again; the model still has 32.
+- **The display controller answers only the "general" stop with an event.** Creality's
+  driver blanks the screen (a few minutes without a touch) with a "quick" stop, has the stop
+  events enabled and no code that clears them; the model raised one, and one CPU then sat in
+  the interrupt handler for good - the pad froze 5-10 minutes after the last touch, the
+  kernel printing "rcu_preempt detected stalls". If the pad freezes: `info registers -a`
+  twice; a CPU whose pc stays in a module's register-read helper with EPC unchanged is an
+  interrupt that nothing clears, and `xp /4wx` on the device's status registers says which.
+- Testing without a window: `run-printer.sh IMAGE FW -display none` on a copy of the image
+  (`cp --reflink`), several at once if need be; watch `console.log` for "SIGSEGV", "Illegal
+  instruction" and "stall", `tap.log`'s age for a pad that stopped talking to the mainboard,
+  and `info jit` for the translation cache. Crashes that come after minutes need ten-minute
+  runs and more than one of them - three clean runs proved nothing twice in this work.
 - Synthetic taps: `tools/click.py SOCKET x y WIDTH HEIGHT` takes window pixels and the
   window's size (272 480 when rotated). An older copy scaled by 480x272 always, and its taps
   landed mirrored in a rotated window - the touch model was never at fault.

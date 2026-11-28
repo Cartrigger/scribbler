@@ -78,7 +78,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
 | `qemu/hw/arm/gd32f303.c` | the KE mainboard's chip, a GD32F303 (Cortex-M4): clocks, GPIO, ADC, USART, its timers |
 | `qemu/hw/arm/ke_mainboard.c` | the KE mainboard around it: axes and end switches, stepper drivers' serial lines, heaters and thermistors, CR-Touch, the nozzle's strain gauge |
-| `patches/` | the changes to QEMU's own files: build entries and the `XBurst2` CPU |
+| `patches/` | the changes to QEMU's own files: build entries, the `XBurst2` CPU, position-independent translation for MIPS32, a translation-cache flush that does not stop the CPUs for 100 ms |
 
 The `XBurst2` CPU is QEMU's MIPS32 release 5 core with a 64-bit FPU and MSA, plus what this
 chip does differently, each found by running Creality's code:
@@ -88,9 +88,16 @@ chip does differently, each found by running Creality's code:
 - an interrupt is not taken between `ei` and the instruction after it (its interrupt exit is `ei; eret`);
 - the second-level cache is described in `Config2` in Ingenic's layout (the program and the
   kernel both read it).
+- `tlbinv`/`tlbinvf` exist (Creality's kernel empties the TLB with them without asking).
 
 Its identification registers and cache sizes are as read from a Nebula Pad (`docs/board-cpu.txt`).
 The chip's TLB has 288 entries (32 and a 256-entry FTLB); the model has the 32.
+
+This CPU is translated position-independently (QEMU's `CF_PCREL`, added to the MIPS target
+by the patch): a translated block serves its code at every virtual address the page is mapped
+at. The firmware starts programs all the time, each with its libraries at new random
+addresses, and without this QEMU's translation cache (1 GB) filled and was thrown away every
+two minutes. `-global mips-cpu.pcrel=off` gives the old behaviour.
 
 Register layouts come from Ingenic's GPL kernel and U-Boot sources and from the traces made for
 nocry (`tools/rtos-analysis`, `tools/nocryboot-analysis` there). Where the hardware's behaviour

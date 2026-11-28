@@ -91,10 +91,10 @@ index 758c7ac..c04f627 100644
   * qht_resize - resize a QHT
   * @ht: QHT to be resized
 diff --git a/target/mips/cpu-defs.c.inc b/target/mips/cpu-defs.c.inc
-index cc19162..8a5efb6 100644
+index cc19162..70307e8 100644
 --- a/target/mips/cpu-defs.c.inc
 +++ b/target/mips/cpu-defs.c.inc
-@@ -465,6 +465,52 @@ const mips_def_t mips_defs[] =
+@@ -465,6 +465,58 @@ const mips_def_t mips_defs[] =
          .insn_flags = CPU_MIPS32R5,
          .mmu_type = MMU_TYPE_R4000,
      },
@@ -120,7 +120,13 @@ index cc19162..8a5efb6 100644
 +        .CP0_Config2 = MIPS_CONFIG2 | (3 << 8) | (5 << 4) | 15,
 +        .CP0_Config3 = MIPS_CONFIG3 | (1U << CP0C3_M) | (1 << CP0C3_MSAP) |
 +                       (1 << CP0C3_ULRI) | (1 << CP0C3_RXI) | (1 << CP0C3_VInt),
-+        .CP0_Config4 = MIPS_CONFIG4 | (1U << CP0C4_M),
++        /*
++         * IE = 2: tlbinv, tlbinvf and EntryHi.EHINV.  Creality's kernel does not ask but
++         * uses them: tlbinvf is how it empties the TLB when it starts handing out the same
++         * address-space numbers again.  Without it (QEMU then ignores the instruction)
++         * programs get each other's pages after a few hundred process starts.
++         */
++        .CP0_Config4 = MIPS_CONFIG4 | (1U << CP0C4_M) | (2 << CP0C4_IE),
 +        .CP0_Config4_rw_bitmask = 0,
 +        .CP0_Config5 = MIPS_CONFIG5,
 +        .CP0_Config5_rw_bitmask = 1 << CP0C5_MSAEn,
@@ -147,6 +153,59 @@ index cc19162..8a5efb6 100644
      {
          /* A generic CPU supporting MIPS32 Release 6 ISA.
             FIXME: Support IEEE 754-2008 FP.
+diff --git a/target/mips/cpu.c b/target/mips/cpu.c
+index d72044a..4985ded 100644
+--- a/target/mips/cpu.c
++++ b/target/mips/cpu.c
+@@ -19,6 +19,7 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include "exec/translation-block.h"
+ #include "qemu/cutils.h"
+ #include "qemu/qemu-print.h"
+ #include "qemu/error-report.h"
+@@ -544,6 +545,20 @@ static void mips_cpu_realizefn(DeviceState *dev, Error **errp)
+     }
+     mips_cp0_period_set(cpu);
+ 
++#if defined(CONFIG_TCG) && !defined(CONFIG_USER_ONLY) && !defined(TARGET_MIPS64)
++    /*
++     * Position-independent translation: one translated block serves a piece of code at
++     * every virtual address it is mapped at, where otherwise each address gets its own -
++     * and a Linux that starts processes all the time, each with its libraries somewhere
++     * else, fills the translation cache with copies.  Only the XBurst2 has it, because
++     * only what that CPU can execute was converted (target/mips/tcg/translate.c): not the
++     * PC-relative instructions of release 6, MIPS16, microMIPS and nanoMIPS, nor 64 bits.
++     */
++    if ((mcc->cpu_def->insn_flags & ASE_XBURST2) && cpu->pcrel) {
++        tcg_cflags_set(cs, CF_PCREL);
++    }
++#endif
++
+     cpu_exec_realizefn(cs, &local_err);
+     if (local_err != NULL) {
+         error_propagate(errp, local_err);
+@@ -614,6 +629,7 @@ static const struct SysemuCPUOps mips_sysemu_ops = {
+ 
+ static const Property mips_cpu_properties[] = {
+     DEFINE_PROP_BOOL("big-endian", MIPSCPU, is_big_endian, TARGET_BIG_ENDIAN),
++    DEFINE_PROP_BOOL("pcrel", MIPSCPU, pcrel, true),
+ };
+ 
+ #ifdef CONFIG_TCG
+diff --git a/target/mips/cpu.h b/target/mips/cpu.h
+index 319147a..752f09c 100644
+--- a/target/mips/cpu.h
++++ b/target/mips/cpu.h
+@@ -1259,6 +1259,7 @@ struct ArchCPU {
+ 
+     /* Properties */
+     bool is_big_endian;
++    bool pcrel;     /* position-independent translation, where the CPU model has it */
+ };
+ 
+ /**
 diff --git a/target/mips/mips-defs.h b/target/mips/mips-defs.h
 index 9d4d292..fcd9c44 100644
 --- a/target/mips/mips-defs.h
@@ -169,6 +228,36 @@ index 9d4d292..fcd9c44 100644
  /* Loongson MultiMedia Instructions */
  #define ASE_LMMI          0x0040000000000000ULL
  /* Loongson EXTensions */
+diff --git a/target/mips/tcg/exception.c b/target/mips/tcg/exception.c
+index 630b8b8..1a08218 100644
+--- a/target/mips/tcg/exception.c
++++ b/target/mips/tcg/exception.c
+@@ -82,8 +82,10 @@ void mips_cpu_synchronize_from_tb(CPUState *cs, const TranslationBlock *tb)
+ {
+     CPUMIPSState *env = cpu_env(cs);
+ 
+-    tcg_debug_assert(!tcg_cflags_has(cs, CF_PCREL));
+-    env->active_tc.PC = tb->pc;
++    /* a position-independent block is only ever reached with the PC already at it */
++    if (!(tb_cflags(tb) & CF_PCREL)) {
++        env->active_tc.PC = tb->pc;
++    }
+     env->hflags &= ~MIPS_HFLAG_BMASK;
+     env->hflags |= tb->flags & MIPS_HFLAG_BMASK;
+ }
+diff --git a/target/mips/tcg/micromips_translate.c.inc b/target/mips/tcg/micromips_translate.c.inc
+index 07172a6..b9fd63f 100644
+--- a/target/mips/tcg/micromips_translate.c.inc
++++ b/target/mips/tcg/micromips_translate.c.inc
+@@ -1294,7 +1294,7 @@ static void gen_pool32axf(CPUMIPSState *env, DisasContext *ctx, int rt, int rs)
+                  * DISAS_STOP isn't sufficient, we need to ensure we break out
+                  * of translated code to check for pending interrupts.
+                  */
+-                gen_save_pc(ctx->base.pc_next + 4);
++                gen_save_pc(ctx, ctx->base.pc_next + 4);
+                 ctx->base.is_jmp = DISAS_EXIT;
+             }
+             break;
 diff --git a/target/mips/tcg/msa_translate.c b/target/mips/tcg/msa_translate.c
 index 82b1499..3a463e0 100644
 --- a/target/mips/tcg/msa_translate.c
@@ -184,10 +273,18 @@ index 82b1499..3a463e0 100644
          return false;
      }
 diff --git a/target/mips/tcg/system/tlb_helper.c b/target/mips/tcg/system/tlb_helper.c
-index 4398c6f..bb7e2a9 100644
+index 4398c6f..4747232 100644
 --- a/target/mips/tcg/system/tlb_helper.c
 +++ b/target/mips/tcg/system/tlb_helper.c
-@@ -458,6 +458,10 @@ static void fixed_mmu_init(CPUMIPSState *env, const mips_def_t *def)
+@@ -244,7 +244,6 @@ static void r4k_helper_tlbr(CPUMIPSState *env)
+     MMID = mi ? MMID : (uint32_t) ASID;
+     idx = (env->CP0_Index & ~0x80000000) % env->tlb->nb_tlb;
+     tlb = &env->tlb->mmu.r4k.tlb[idx];
+-
+     tlb_mmid = mi ? tlb->MMID : (uint32_t) tlb->ASID;
+     /* If this will change the current ASID/MMID, flush qemu's TLB.  */
+     if (MMID != tlb_mmid) {
+@@ -458,6 +457,10 @@ static void fixed_mmu_init(CPUMIPSState *env, const mips_def_t *def)
  static void r4k_mmu_init(CPUMIPSState *env, const mips_def_t *def)
  {
      env->tlb->nb_tlb = 1 + ((def->CP0_Config1 >> CP0C1_MMU) & 63);
@@ -199,13 +296,297 @@ index 4398c6f..bb7e2a9 100644
      env->tlb->helper_tlbwi = r4k_helper_tlbwi;
      env->tlb->helper_tlbwr = r4k_helper_tlbwr;
 diff --git a/target/mips/tcg/translate.c b/target/mips/tcg/translate.c
-index e3467d1..bbacf0a 100644
+index e3467d1..259bf7e 100644
 --- a/target/mips/tcg/translate.c
 +++ b/target/mips/tcg/translate.c
-@@ -14545,6 +14545,18 @@ static bool decode_opc_legacy(CPUMIPSState *env, DisasContext *ctx)
+@@ -1272,16 +1272,34 @@ static inline void gen_store_srsgpr(int from, int to)
+ }
+ 
+ /* Tests */
+-static inline void gen_save_pc(target_ulong pc)
++/*
++ * Set @dest to @addr, an address at a fixed distance from the start of this block.
++ *
++ * A position-independent block (CF_PCREL) is found by the physical address of its code
++ * alone and runs at whatever virtual address that page is mapped: nothing in it may hold a
++ * virtual address as a number.  Such a block is always entered with cpu_PC at its first
++ * instruction, which tb_start keeps in pc_base.
++ */
++static void gen_pc_rel(DisasContext *ctx, TCGv dest, target_ulong addr)
++{
++    if (ctx->pcrel) {
++        tcg_gen_addi_tl(dest, ctx->pc_base,
++                        (target_long)(addr - (target_ulong)ctx->base.pc_first));
++    } else {
++        tcg_gen_movi_tl(dest, addr);
++    }
++}
++
++static inline void gen_save_pc(DisasContext *ctx, target_ulong pc)
+ {
+-    tcg_gen_movi_tl(cpu_PC, pc);
++    gen_pc_rel(ctx, cpu_PC, pc);
+ }
+ 
+ static inline void save_cpu_state(DisasContext *ctx, int do_save_pc)
+ {
+     LOG_DISAS("hflags %08x saved %08x\n", ctx->hflags, ctx->saved_hflags);
+     if (do_save_pc && ctx->base.pc_next != ctx->saved_pc) {
+-        gen_save_pc(ctx->base.pc_next);
++        gen_save_pc(ctx, ctx->base.pc_next);
+         ctx->saved_pc = ctx->base.pc_next;
+     }
+     if (ctx->hflags != ctx->saved_hflags) {
+@@ -1293,7 +1311,9 @@ static inline void save_cpu_state(DisasContext *ctx, int do_save_pc)
+         case MIPS_HFLAG_BC:
+         case MIPS_HFLAG_BL:
+         case MIPS_HFLAG_B:
+-            tcg_gen_movi_tl(btarget, ctx->btarget);
++            if (!ctx->btarget_dyn) {
++                gen_pc_rel(ctx, btarget, ctx->btarget);
++            }
+             break;
+         }
+     }
+@@ -1308,7 +1328,12 @@ static inline void restore_cpu_state(CPUMIPSState *env, DisasContext *ctx)
+     case MIPS_HFLAG_BC:
+     case MIPS_HFLAG_BL:
+     case MIPS_HFLAG_B:
+-        ctx->btarget = env->btarget;
++        if (ctx->pcrel) {
++            /* the block starts in a delay slot: where the branch goes is known only when it runs */
++            ctx->btarget_dyn = true;
++        } else {
++            ctx->btarget = env->btarget;
++        }
+         break;
+     }
+ }
+@@ -4355,7 +4380,7 @@ static void gen_trap(DisasContext *ctx, uint32_t opc,
+ #endif
+         /* Like save_cpu_state, only don't update saved values. */
+         if (ctx->base.pc_next != ctx->saved_pc) {
+-            gen_save_pc(ctx->base.pc_next);
++            gen_save_pc(ctx, ctx->base.pc_next);
+         }
+         if (ctx->hflags != ctx->saved_hflags) {
+             tcg_gen_movi_i32(hflags, ctx->hflags);
+@@ -4369,12 +4394,29 @@ static void gen_goto_tb(DisasContext *ctx, unsigned tb_slot_idx,
+                         target_ulong dest)
+ {
+     if (translator_use_goto_tb(&ctx->base, dest)) {
+-        tcg_gen_goto_tb(tb_slot_idx);
+-        gen_save_pc(dest);
++        if (ctx->pcrel) {
++            /* the next block finds its own address in cpu_PC, also when jumped to directly */
++            gen_save_pc(ctx, dest);
++            tcg_gen_goto_tb(tb_slot_idx);
++        } else {
++            tcg_gen_goto_tb(tb_slot_idx);
++            gen_save_pc(ctx, dest);
++        }
+         tcg_gen_exit_tb(ctx->base.tb, tb_slot_idx);
+     } else {
+-        gen_save_pc(dest);
++        gen_save_pc(ctx, dest);
++        tcg_gen_lookup_and_goto_ptr();
++    }
++}
++
++/* Leave the block for the target of the branch that is being completed. */
++static void gen_goto_btarget(DisasContext *ctx, unsigned tb_slot_idx)
++{
++    if (ctx->btarget_dyn) {
++        tcg_gen_mov_tl(cpu_PC, btarget);
+         tcg_gen_lookup_and_goto_ptr();
++    } else {
++        gen_goto_tb(ctx, tb_slot_idx, ctx->btarget);
+     }
+ }
+ 
+@@ -4448,12 +4490,26 @@ static void gen_compute_branch(DisasContext *ctx, uint32_t opc,
+             /* Jump to immediate */
+             int jal_mask = ctx->hflags & MIPS_HFLAG_M16 ? 0xF8000000
+                                                         : 0xF0000000;
++            if (ctx->pcrel) {
++                gen_pc_rel(ctx, btarget, ctx->base.pc_next + insn_bytes);
++                tcg_gen_andi_tl(btarget, btarget, (target_long)jal_mask);
++                tcg_gen_ori_tl(btarget, btarget, (uint32_t)offset);
++                ctx->btarget_dyn = true;
++                break;
++            }
+             btgt = ((ctx->base.pc_next + insn_bytes) & jal_mask)
+                    | (uint32_t)offset;
+             break;
+         }
+     case OPC_JALX:
+         /* Jump to immediate */
++        if (ctx->pcrel) {
++            gen_pc_rel(ctx, btarget, ctx->base.pc_next + insn_bytes);
++            tcg_gen_andi_tl(btarget, btarget, (target_long)(int32_t)0xF0000000);
++            tcg_gen_ori_tl(btarget, btarget, (uint32_t)offset);
++            ctx->btarget_dyn = true;
++            break;
++        }
+         btgt = ((ctx->base.pc_next + insn_bytes) & (int32_t)0xF0000000) |
+             (uint32_t)offset;
+         break;
+@@ -4509,7 +4565,7 @@ static void gen_compute_branch(DisasContext *ctx, uint32_t opc,
+             ctx->hflags |= MIPS_HFLAG_B;
+             break;
+         case OPC_BLTZALL: /* 0 < 0 likely */
+-            tcg_gen_movi_tl(cpu_gpr[31], ctx->base.pc_next + 8);
++            gen_pc_rel(ctx, cpu_gpr[31], ctx->base.pc_next + 8);
+             /* Skip the instruction in the delay slot */
+             ctx->base.pc_next += 4;
+             goto out;
+@@ -4629,8 +4685,8 @@ static void gen_compute_branch(DisasContext *ctx, uint32_t opc,
+         int post_delay = insn_bytes + delayslot_size;
+         int lowbit = !!(ctx->hflags & MIPS_HFLAG_M16);
+ 
+-        tcg_gen_movi_tl(cpu_gpr[blink],
+-                        ctx->base.pc_next + post_delay + lowbit);
++        gen_pc_rel(ctx, cpu_gpr[blink],
++                   ctx->base.pc_next + post_delay + lowbit);
+     }
+ 
+  out:
+@@ -5456,7 +5512,7 @@ static void gen_mfc0(DisasContext *ctx, TCGv arg, int reg, int sel)
+              * after reading count. DISAS_STOP isn't sufficient, we need to
+              * ensure we break completely out of translated code.
+              */
+-            gen_save_pc(ctx->base.pc_next + 4);
++            gen_save_pc(ctx, ctx->base.pc_next + 4);
+             ctx->base.is_jmp = DISAS_EXIT;
+             register_name = "Count";
+             break;
+@@ -6207,7 +6263,7 @@ static void gen_mtc0(DisasContext *ctx, TCGv arg, int reg, int sel)
+             save_cpu_state(ctx, 1);
+             gen_helper_mtc0_status(tcg_env, arg);
+             /* DISAS_STOP isn't good enough here, hflags may have changed. */
+-            gen_save_pc(ctx->base.pc_next + 4);
++            gen_save_pc(ctx, ctx->base.pc_next + 4);
+             ctx->base.is_jmp = DISAS_EXIT;
+             register_name = "Status";
+             break;
+@@ -6246,7 +6302,7 @@ static void gen_mtc0(DisasContext *ctx, TCGv arg, int reg, int sel)
+              * DISAS_STOP isn't sufficient, we need to ensure we break out of
+              * translated code to check for pending interrupts.
+              */
+-            gen_save_pc(ctx->base.pc_next + 4);
++            gen_save_pc(ctx, ctx->base.pc_next + 4);
+             ctx->base.is_jmp = DISAS_EXIT;
+             register_name = "Cause";
+             break;
+@@ -6418,7 +6474,7 @@ static void gen_mtc0(DisasContext *ctx, TCGv arg, int reg, int sel)
+         case CP0_REG23__DEBUG:
+             gen_helper_mtc0_debug(tcg_env, arg); /* EJTAG support */
+             /* DISAS_STOP isn't good enough here, hflags may have changed. */
+-            gen_save_pc(ctx->base.pc_next + 4);
++            gen_save_pc(ctx, ctx->base.pc_next + 4);
+             ctx->base.is_jmp = DISAS_EXIT;
+             register_name = "Debug";
+             break;
+@@ -6617,7 +6673,7 @@ static void gen_mtc0(DisasContext *ctx, TCGv arg, int reg, int sel)
+          * DISAS_STOP isn't sufficient, we need to ensure we break out of
+          * translated code to check for pending interrupts.
+          */
+-        gen_save_pc(ctx->base.pc_next + 4);
++        gen_save_pc(ctx, ctx->base.pc_next + 4);
+         ctx->base.is_jmp = DISAS_EXIT;
+     }
+     return;
+@@ -6936,7 +6992,7 @@ static void gen_dmfc0(DisasContext *ctx, TCGv arg, int reg, int sel)
+              * after reading count. DISAS_STOP isn't sufficient, we need to
+              * ensure we break completely out of translated code.
+              */
+-            gen_save_pc(ctx->base.pc_next + 4);
++            gen_save_pc(ctx, ctx->base.pc_next + 4);
+             ctx->base.is_jmp = DISAS_EXIT;
+             register_name = "Count";
+             break;
+@@ -7677,7 +7733,7 @@ static void gen_dmtc0(DisasContext *ctx, TCGv arg, int reg, int sel)
+             save_cpu_state(ctx, 1);
+             gen_helper_mtc0_status(tcg_env, arg);
+             /* DISAS_STOP isn't good enough here, hflags may have changed. */
+-            gen_save_pc(ctx->base.pc_next + 4);
++            gen_save_pc(ctx, ctx->base.pc_next + 4);
+             ctx->base.is_jmp = DISAS_EXIT;
+             register_name = "Status";
+             break;
+@@ -7716,7 +7772,7 @@ static void gen_dmtc0(DisasContext *ctx, TCGv arg, int reg, int sel)
+              * DISAS_STOP isn't sufficient, we need to ensure we break out of
+              * translated code to check for pending interrupts.
+              */
+-            gen_save_pc(ctx->base.pc_next + 4);
++            gen_save_pc(ctx, ctx->base.pc_next + 4);
+             ctx->base.is_jmp = DISAS_EXIT;
+             register_name = "Cause";
+             break;
+@@ -7877,7 +7933,7 @@ static void gen_dmtc0(DisasContext *ctx, TCGv arg, int reg, int sel)
+         case CP0_REG23__DEBUG:
+             gen_helper_mtc0_debug(tcg_env, arg); /* EJTAG support */
+             /* DISAS_STOP isn't good enough here, hflags may have changed. */
+-            gen_save_pc(ctx->base.pc_next + 4);
++            gen_save_pc(ctx, ctx->base.pc_next + 4);
+             ctx->base.is_jmp = DISAS_EXIT;
+             register_name = "Debug";
+             break;
+@@ -8074,7 +8130,7 @@ static void gen_dmtc0(DisasContext *ctx, TCGv arg, int reg, int sel)
+          * DISAS_STOP isn't sufficient, we need to ensure we break out of
+          * translated code to check for pending interrupts.
+          */
+-        gen_save_pc(ctx->base.pc_next + 4);
++        gen_save_pc(ctx, ctx->base.pc_next + 4);
+         ctx->base.is_jmp = DISAS_EXIT;
+     }
+     return;
+@@ -10884,7 +10940,7 @@ void gen_rdhwr(DisasContext *ctx, int rt, int rd, int sel)
+          * after reading count. DISAS_STOP isn't sufficient, we need to ensure
+          * we break completely out of translated code.
+          */
+-        gen_save_pc(ctx->base.pc_next + 4);
++        gen_save_pc(ctx, ctx->base.pc_next + 4);
+         ctx->base.is_jmp = DISAS_EXIT;
+         break;
+     case 3:
+@@ -10941,7 +10997,7 @@ void gen_rdhwr(DisasContext *ctx, int rt, int rd, int sel)
+         translator_io_start(&ctx->base);
+         gen_helper_rdhwr_cvmcount(t0, tcg_env);
+         gen_store_gpr(t0, rt);
+-        gen_save_pc(ctx->base.pc_next + 4);
++        gen_save_pc(ctx, ctx->base.pc_next + 4);
+         ctx->base.is_jmp = DISAS_EXIT;
+         break;
+     default:            /* Invalid */
+@@ -10981,11 +11037,11 @@ static void gen_branch(DisasContext *ctx, int insn_bytes)
+             if (proc_hflags & MIPS_HFLAG_BX) {
+                 tcg_gen_xori_i32(hflags, hflags, MIPS_HFLAG_M16);
+             }
+-            gen_goto_tb(ctx, 0, ctx->btarget);
++            gen_goto_btarget(ctx, 0);
+             break;
+         case MIPS_HFLAG_BL:
+             /* blikely taken case */
+-            gen_goto_tb(ctx, 0, ctx->btarget);
++            gen_goto_btarget(ctx, 0);
+             break;
+         case MIPS_HFLAG_BC:
+             /* Conditional branch */
+@@ -10995,7 +11051,7 @@ static void gen_branch(DisasContext *ctx, int insn_bytes)
+                 tcg_gen_brcondi_tl(TCG_COND_NE, bcond, 0, l1);
+                 gen_goto_tb(ctx, 1, ctx->base.pc_next + insn_bytes);
+                 gen_set_label(l1);
+-                gen_goto_tb(ctx, 0, ctx->btarget);
++                gen_goto_btarget(ctx, 0);
+             }
+             break;
+         case MIPS_HFLAG_BR:
+@@ -14545,7 +14601,19 @@ static bool decode_opc_legacy(CPUMIPSState *env, DisasContext *ctx)
                       * DISAS_STOP isn't sufficient, we need to ensure we break
                       * out of translated code to check for pending interrupts.
                       */
+-                    gen_save_pc(ctx->base.pc_next + 4);
 +                    if (ctx->insn_flags & ASE_XBURST2) {
 +                        /*
 +                         * XBurst2: an interrupt is not taken between "ei" and
@@ -218,10 +599,20 @@ index e3467d1..bbacf0a 100644
 +                        ctx->ei_shadow = 2;
 +                        break;
 +                    }
-                     gen_save_pc(ctx->base.pc_next + 4);
++                    gen_save_pc(ctx, ctx->base.pc_next + 4);
                      ctx->base.is_jmp = DISAS_EXIT;
                      break;
-@@ -15120,6 +15132,7 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
+                 default:            /* Invalid */
+@@ -15095,6 +15163,8 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
+ 
+     ctx->page_start = ctx->base.pc_first & TARGET_PAGE_MASK;
+     ctx->saved_pc = -1;
++    ctx->pcrel = tb_cflags(ctx->base.tb) & CF_PCREL;
++    ctx->btarget_dyn = false;
+     ctx->insn_flags = env->insn_flags;
+     ctx->CP0_Config0 = env->CP0_Config0;
+     ctx->CP0_Config1 = env->CP0_Config1;
+@@ -15120,6 +15190,7 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
               (env->insn_flags & (INSN_LOONGSON2E | INSN_LOONGSON2F));
      ctx->vp = (env->CP0_Config5 >> CP0C5_VP) & 1;
      ctx->mrp = (env->CP0_Config5 >> CP0C5_MRP) & 1;
@@ -229,7 +620,53 @@ index e3467d1..bbacf0a 100644
      ctx->nan2008 = (env->active_fpu.fcr31 >> FCR31_NAN2008) & 1;
      ctx->abs2008 = (env->active_fpu.fcr31 >> FCR31_ABS2008) & 1;
      ctx->mi = (env->CP0_Config5 >> CP0C5_MI) & 1;
-@@ -15226,6 +15239,15 @@ static void mips_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
+@@ -15155,12 +15226,45 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
+ 
+ static void mips_tr_tb_start(DisasContextBase *dcbase, CPUState *cs)
+ {
++    DisasContext *ctx = container_of(dcbase, DisasContext, base);
++
++    if (ctx->pcrel) {
++        ctx->pc_base = tcg_temp_new();
++        tcg_gen_mov_tl(ctx->pc_base, cpu_PC);
++    }
+ }
+ 
+ static void mips_tr_insn_start(DisasContextBase *dcbase, CPUState *cs)
+ {
+     DisasContext *ctx = container_of(dcbase, DisasContext, base);
+ 
++    if (ctx->pcrel) {
++        /*
++         * What to restore after a fault (mips_restore_state_to_opc) is given without
++         * virtual addresses: the instruction by its place in the page, a branch's target
++         * by its distance.  The page itself is taken from cpu_PC, which holds this block's
++         * start or a later instruction of it; an instruction in the next page (a delay
++         * slot, when single-stepping) therefore stores its address first.
++         */
++        bool fixed = false;
++
++        switch (ctx->hflags & MIPS_HFLAG_BMASK_BASE) {
++        case MIPS_HFLAG_BC:
++        case MIPS_HFLAG_BL:
++        case MIPS_HFLAG_B:
++            fixed = !ctx->btarget_dyn;
++            break;
++        }
++        tcg_gen_insn_start(ctx->base.pc_next & ~TARGET_PAGE_MASK,
++                           (ctx->hflags & MIPS_HFLAG_BMASK) |
++                           (fixed ? MIPS_INSN_START_BTARGET : 0),
++                           fixed ? (target_long)(ctx->btarget - ctx->base.pc_next) : 0);
++        if ((ctx->base.pc_next ^ ctx->base.pc_first) & TARGET_PAGE_MASK) {
++            gen_save_pc(ctx, ctx->base.pc_next);
++            ctx->saved_pc = ctx->base.pc_next;
++        }
++        return;
++    }
+     tcg_gen_insn_start(ctx->base.pc_next, ctx->hflags & MIPS_HFLAG_BMASK,
+                        ctx->btarget);
+ }
+@@ -15226,6 +15330,15 @@ static void mips_tr_translate_insn(DisasContextBase *dcbase, CPUState *cs)
          return;
      }
  
@@ -245,24 +682,73 @@ index e3467d1..bbacf0a 100644
      /*
       * End the TB on (most) page crossings.
       * See mips_tr_init_disas_context about single-stepping a branch
-@@ -15249,6 +15271,12 @@ static void mips_tr_tb_stop(DisasContextBase *dcbase, CPUState *cs)
+@@ -15243,12 +15356,18 @@ static void mips_tr_tb_stop(DisasContextBase *dcbase, CPUState *cs)
+ 
+     switch (ctx->base.is_jmp) {
+     case DISAS_STOP:
+-        gen_save_pc(ctx->base.pc_next);
++        gen_save_pc(ctx, ctx->base.pc_next);
+         tcg_gen_lookup_and_goto_ptr();
+         break;
      case DISAS_NEXT:
      case DISAS_TOO_MANY:
          save_cpu_state(ctx, 0);
 +        if (ctx->ei_shadow) {
 +            /* interrupts were just enabled: back to the main loop */
-+            gen_save_pc(ctx->base.pc_next);
++            gen_save_pc(ctx, ctx->base.pc_next);
 +            tcg_gen_exit_tb(NULL, 0);
 +            break;
 +        }
          gen_goto_tb(ctx, 0, ctx->base.pc_next);
          break;
      case DISAS_EXIT:
+@@ -15363,6 +15482,15 @@ void mips_restore_state_to_opc(CPUState *cs,
+ {
+     CPUMIPSState *env = cpu_env(cs);
+ 
++    if (tb_cflags(tb) & CF_PCREL) {
++        env->active_tc.PC = (env->active_tc.PC & TARGET_PAGE_MASK) | data[0];
++        env->hflags &= ~MIPS_HFLAG_BMASK;
++        env->hflags |= data[1] & MIPS_HFLAG_BMASK;
++        if (data[1] & MIPS_INSN_START_BTARGET) {
++            env->btarget = env->active_tc.PC + (target_long)data[2];
++        }
++        return;
++    }
+     env->active_tc.PC = data[0];
+     env->hflags &= ~MIPS_HFLAG_BMASK;
+     env->hflags |= data[1];
 diff --git a/target/mips/tcg/translate.h b/target/mips/tcg/translate.h
-index ab2e217..e553025 100644
+index ab2e217..ca1caff 100644
 --- a/target/mips/tcg/translate.h
 +++ b/target/mips/tcg/translate.h
-@@ -47,6 +47,7 @@ typedef struct DisasContext {
+@@ -16,6 +16,9 @@
+ 
+ #define MIPS_DEBUG_DISAS 0
+ 
++/* with CF_PCREL, in the second word of an instruction's start data: the third is a branch target */
++#define MIPS_INSN_START_BTARGET (1ull << 32)
++
+ typedef struct DisasContext {
+     DisasContextBase base;
+     target_ulong saved_pc;
+@@ -32,6 +35,15 @@ typedef struct DisasContext {
+     MemOp default_tcg_memop_mask;
+     uint32_t hflags, saved_hflags;
+     target_ulong btarget;
++    /*
++     * A position-independent block (CF_PCREL): pc_base holds the address it was entered at.
++     * btarget_dyn: the target of the branch being completed is not known here but is in the
++     * CPU's btarget (the block starts in the delay slot, or the jump is "j"/"jal", whose
++     * target takes its top bits from the address).
++     */
++    bool pcrel;
++    bool btarget_dyn;
++    TCGv pc_base;
+     bool ulri;
+     int kscrexist;
+     bool rxi;
+@@ -47,6 +59,7 @@ typedef struct DisasContext {
      bool vp;
      bool cmgcr;
      bool mrp;

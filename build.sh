@@ -19,8 +19,12 @@ if [ ! -d "$WORK/qemu" ]; then
 fi
 cd "$WORK/qemu"
 # our changes to QEMU's own files: applied once, onto the untouched release
+if grep -q CONFIG_X2000 hw/mips/meson.build && ! grep -q CONFIG_KE_MAINBOARD hw/arm/meson.build; then
+    echo "The QEMU tree in $WORK/qemu has an older version of this repository's patch." >&2
+    echo "Run build.sh --clean (it fetches QEMU again), or undo the old patch there by hand." >&2
+    exit 1
+fi
 if ! grep -q CONFIG_KE_MAINBOARD hw/arm/meson.build; then
-    git checkout -q -- .
     for p in "$HERE"/patches/*.patch; do git apply "$p"; done
 fi
 # our own files: linked, so that edits in this repository are what gets built

@@ -18,6 +18,7 @@ core and then the kernel. Nothing in the firmware is replaced or patched.
     ./run.sh nebula,rotate=90 <eMMC image>       # the picture turned clockwise (90, 180, 270): the
                                                  # KE's screen is mounted on its side; the mouse follows
     ./run-printer.sh <eMMC image> <mcu0_*.bin>   # the pad and the KE's mainboard together (see below)
+    SCALE=2 ./run.sh nebula,rotate=90 <image>    # the same picture in a window twice the size
 
 An eMMC image is a full-disk image of a board: a backup made with `nocry backup`, or a new one
 made from a firmware file with nocry (7457 MiB is the size of the boards' eMMC; the file is sparse):

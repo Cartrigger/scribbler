@@ -3,6 +3,7 @@
 #
 # usage: run.sh <nebula|k1>[,rotate=90] <eMMC image> [extra qemu options]
 #   rotate=90 (or 180, 270) turns the picture clockwise in the window, for a screen mounted on its side.
+#   SCALE=2 shows every pixel of the 480x272 screen twice as wide and high (any factor, also 1.5).
 #   The serial console goes to the terminal unless SERIAL is set (e.g. SERIAL=file:/tmp/console.log).
 #   QEMU=path chooses the emulator binary (default: the build in $NOCRY_VM_WORK or ~/nocry-work/vm).
 set -euo pipefail
@@ -11,4 +12,4 @@ WORK=${NOCRY_VM_WORK:-$HOME/nocry-work/vm}
 QEMU=${QEMU:-$WORK/build/qemu-system-mipsel}
 exec "$QEMU" -M "$BOARD" -name "nocry-vm: ${BOARD%%,*} ($(basename "$IMG"))" \
     -drive "file=$IMG,format=raw,if=sd" \
-    -display gtk,zoom-to-fit=off -serial "${SERIAL:-mon:stdio}" "$@"
+    -display "gtk,zoom-to-fit=off,scale=${SCALE:-1}" -serial "${SERIAL:-mon:stdio}" "$@"

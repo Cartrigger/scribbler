@@ -8,6 +8,7 @@
 #   RUN=dir      where the sockets and logs go (default: a new directory under /tmp; socket
 #                paths must stay short, so not a deep one)
 #   ROTATE=90    how the pad's picture is turned (default 90: the KE's screen stands upright)
+#   SCALE=2      the window's size, as for run.sh
 #   SERIAL=...   the pad's console, as for run.sh (default: the file console.log in RUN)
 # In RUN: console.log, tap.log (what passed between pad and mainboard: tools/klipper-proto.py
 # decode), pad-mon.sock / pad-qmp.sock and mcu-mon.sock / mcu-qmp.sock (the emulators' monitors).

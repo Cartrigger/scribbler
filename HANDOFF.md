@@ -204,6 +204,17 @@ the description; what it leaves out:
   restore data holds page offsets and distances. Only what a MIPS32r5 can execute was
   converted (not release 6's PC-relative instructions, MIPS16, microMIPS, nanoMIPS, 64 bit),
   which is why only this CPU model switches it on.
+  (5) **Still open: levelling is not clean even with no flush and warm code** (3-4 points
+  off, 5-8 "Timer too close" a pass, the same with pcrel off). `tools/step-margin.py` on the
+  decoded tap log shows why: in homing and probing moves ("drip" mode, 50 ms segments that
+  Klipper means to send 100 ms ahead) the pad sends batches of 4-8 segments every ~300 ms,
+  the first up to 165 ms after it was due. Meanwhile `trsync_set_timeout` leaves on time every
+  100 ms - that one is sent from Klipper's serial thread, the segments from its main thread.
+  So the main thread is busy for ~200 ms at a time: Klipper has too little CPU on the
+  emulated pad; it is not a stall of the emulator, and not the serial line (the relay adds
+  30-50 us a round trip, measured). What the main thread spends the time on is not known;
+  QEMU's MIPS floating point (every operation through softfloat, flags cleared each time) is
+  a suspect, unmeasured.
   Also seen: each multi-block eMMC read and each JPEG picture of the boot animation is done
   inside one register write (15-50 ms with everything else waiting) - boot time only.
 - **The kernel empties the TLB with `tlbinvf`, and the CPU model must have it** (Config4.IE

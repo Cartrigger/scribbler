@@ -5,7 +5,8 @@
  * The mouse in the emulator's window is the finger: left button = pressed.  A resistive panel
  * gives raw readings that the firmware turns into pixels with a calibration; the readings are
  * made here from the pixel under the mouse by running the firmware's own factory calibration
- * (Creality's /etc/pointercal) backwards, so the pointer lands where the mouse is.
+ * (Creality's /etc/pointercal) backwards, so the pointer lands where the mouse is - also when
+ * the window shows the picture turned (the machine's "rotate").
  *
  * Commands as in the kernel's ns2009 driver: 0xc0 X, 0xd0 Y, 0xe0 pressure; each answered with
  * two bytes, the 12 bits left-aligned.  The pen line is GPIO 79 in Creality's ns2009_touch.ko
@@ -49,7 +50,11 @@ static const double cal[7] = { 8398, -55, -965528, -153, 4911, -1284688, 65536 }
 
 static unsigned ns2009_reading(NS2009State *s)
 {
-    double px = s->ax * 480.0 / (INPUT_EVENT_ABS_MAX + 1), py = s->ay * 272.0 / (INPUT_EVENT_ABS_MAX + 1);
+    /* where the mouse is in the window, 0..1, and from that where the finger is on the panel */
+    double wx = s->ax / (INPUT_EVENT_ABS_MAX + 1.0), wy = s->ay / (INPUT_EVENT_ABS_MAX + 1.0);
+    unsigned turn = s->m->rotate / 90;
+    double px = 480.0 * (turn == 0 ? wx : turn == 1 ? wy : turn == 2 ? 1 - wx : 1 - wy);
+    double py = 272.0 * (turn == 0 ? wy : turn == 1 ? 1 - wx : turn == 2 ? 1 - wy : wx);
     double u = px * cal[6] - cal[2], v = py * cal[6] - cal[5];
     double det = cal[0] * cal[4] - cal[1] * cal[3];
     double val;

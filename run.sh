@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Starts an emulated board in a window.
 #
-# usage: run.sh <nebula|k1> <eMMC image> [extra qemu options]
+# usage: run.sh <nebula|k1>[,rotate=90] <eMMC image> [extra qemu options]
+#   rotate=90 (or 180, 270) turns the picture clockwise in the window, for a screen mounted on its side.
 #   The serial console goes to the terminal unless SERIAL is set (e.g. SERIAL=file:/tmp/console.log).
 #   QEMU=path chooses the emulator binary (default: the build in $NOCRY_VM_WORK or ~/nocry-work/vm).
 set -euo pipefail
 BOARD=${1:?usage: run.sh <nebula|k1> <eMMC image> [qemu options]}; IMG=${2:?eMMC image}; shift 2
 WORK=${NOCRY_VM_WORK:-$HOME/nocry-work/vm}
 QEMU=${QEMU:-$WORK/build/qemu-system-mipsel}
-exec "$QEMU" -M "$BOARD" -name "nocry-vm: $BOARD ($(basename "$IMG"))" \
+exec "$QEMU" -M "$BOARD" -name "nocry-vm: ${BOARD%%,*} ($(basename "$IMG"))" \
     -drive "file=$IMG,format=raw,if=sd" \
     -display gtk,zoom-to-fit=off -serial "${SERIAL:-mon:stdio}" "$@"

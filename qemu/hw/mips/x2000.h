@@ -123,6 +123,7 @@ struct X2000State {
     uint32_t ddr[3][0x1000 / 4];    /* memory PHY (two pages), memory controller */
 
     struct X2000Dpu *dpu;           /* display controller */
+    uint32_t rotate;                /* the window shows the picture turned clockwise by 0, 90, 180 or 270 degrees */
 };
 
 #define TYPE_X2000_MSC "x2000-msc"

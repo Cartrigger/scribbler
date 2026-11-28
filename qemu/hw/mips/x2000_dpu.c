@@ -54,6 +54,8 @@ typedef struct X2000Dpu {
     X2000State *s;
     MemoryRegion io;
     QemuConsole *con;
+    uint32_t *pic;                  /* the panel's picture, before it is turned for the window */
+    int pic_w, pic_h;
     QEMUTimer *vsync;
     uint32_t reg[0x10000 / 4];
     uint32_t st;                    /* event flags */
@@ -252,14 +254,14 @@ static void fetch_line(uint32_t *out, unsigned w, unsigned y, unsigned fmt, unsi
     }
 }
 
-static void draw_layer(DisplaySurface *surf, const uint32_t *l, bool scaled)
+static void draw_layer(X2000Dpu *d, const uint32_t *l, bool scaled)
 {
     unsigned sw = l[0] & 0xfff, sh = (l[0] >> 16) & 0xfff;
     unsigned tw = scaled ? l[3] & 0xfff : sw, th = scaled ? (l[3] >> 16) & 0xfff : sh;
     unsigned px = l[6] & 0xfff, py = (l[6] >> 16) & 0xfff;
     unsigned fmt = (l[1] >> 16) & 0xf, color = (l[1] >> 10) & 7;
     unsigned galpha = l[1] & 0x2000 ? l[1] & 0xff : 255;
-    int W = surface_width(surf), H = surface_height(surf);
+    int W = d->pic_w, H = d->pic_h;
     g_autofree uint32_t *line = NULL;
     unsigned x, y, last = ~0u;
 
@@ -269,7 +271,7 @@ static void draw_layer(DisplaySurface *surf, const uint32_t *l, bool scaled)
     line = g_new(uint32_t, sw);
     for (y = 0; y < th && py + y < H; y++) {
         unsigned sy = (uint64_t)y * sh / th;
-        uint32_t *dst = (uint32_t *)((uint8_t *)surface_data(surf) + (py + y) * surface_stride(surf));
+        uint32_t *dst = d->pic + (py + y) * W;
 
         if (sy != last) {
             fetch_line(line, sw, sy, fmt, color, l[2], l[9], l[10], l[11]);
@@ -300,7 +302,7 @@ static bool dpu_update(void *opaque)
     uint32_t hde = d->reg[DC_TFT_HDE >> 2], vde = d->reg[DC_TFT_VDE >> 2];
     int w = (hde & 0xfff) - ((hde >> 16) & 0xfff), h = (vde & 0xfff) - ((vde >> 16) & 0xfff);
     uint32_t f[11] = { 0 }, l[12], srd[5];
-    int z, n;
+    int z, n, x, y, turn, sw, sh;
 
     if (!d->shown_is_srd && d->shown) {
         dpu_read_mem(d->shown, f, sizeof(f));
@@ -313,12 +315,12 @@ static bool dpu_update(void *opaque)
         w = 480;
         h = 272;
     }
-    surf = qemu_console_surface(d->con);
-    if (surface_width(surf) != w || surface_height(surf) != h) {
-        qemu_console_resize(d->con, w, h);
-        surf = qemu_console_surface(d->con);
+    if (d->pic_w != w || d->pic_h != h) {
+        d->pic = g_renew(uint32_t, d->pic, w * h);
+        d->pic_w = w;
+        d->pic_h = h;
     }
-    memset(surface_data(surf), 0, (size_t)surface_stride(surf) * h);
+    memset(d->pic, 0, sizeof(uint32_t) * w * h);
 
     if (d->shown_is_srd && d->shown_srd) {
         dpu_read_mem(d->shown_srd, srd, sizeof(srd));
@@ -327,14 +329,48 @@ static bool dpu_update(void *opaque)
         l[1] = ((srd[3] >> 19) & 0xf) << 16 | ((srd[3] >> 16) & 7) << 10;
         l[2] = srd[1];
         l[9] = srd[2];
-        draw_layer(surf, l, false);
+        draw_layer(d, l, false);
     } else if (d->shown) {
         for (z = 0; z < 4; z++) {               /* bottom to top */
             for (n = 0; n < 4; n++) {
                 if ((f[9] >> (4 + n) & 1) && ((f[9] >> (8 + 2 * n)) & 3) == z) {
                     dpu_read_mem(f[5 + n], l, sizeof(l));
-                    draw_layer(surf, l, f[9] >> n & 1);
+                    draw_layer(d, l, f[9] >> n & 1);
                 }
+            }
+        }
+    }
+
+    /* to the window, turned as the machine's "rotate" says */
+    turn = d->s->rotate / 90;
+    sw = turn & 1 ? h : w;
+    sh = turn & 1 ? w : h;
+    surf = qemu_console_surface(d->con);
+    if (surface_width(surf) != sw || surface_height(surf) != sh) {
+        qemu_console_resize(d->con, sw, sh);
+        surf = qemu_console_surface(d->con);
+    }
+    for (y = 0; y < sh; y++) {
+        uint32_t *dst = (uint32_t *)((uint8_t *)surface_data(surf) + y * surface_stride(surf));
+        const uint32_t *src;
+
+        switch (turn) {
+        case 0:
+            memcpy(dst, d->pic + y * w, sizeof(uint32_t) * w);
+            break;
+        case 1:                                 /* the picture's left edge is the window's top */
+            for (x = 0, src = d->pic + (h - 1) * w + y; x < sw; x++, src -= w) {
+                dst[x] = *src;
+            }
+            break;
+        case 2:
+            for (x = 0, src = d->pic + (h - 1 - y) * w + w - 1; x < sw; x++, src--) {
+                dst[x] = *src;
+            }
+            break;
+        default:
+            for (x = 0, src = d->pic + w - 1 - y; x < sw; x++, src += w) {
+                dst[x] = *src;
             }
         }
     }

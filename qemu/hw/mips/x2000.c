@@ -12,6 +12,7 @@
 #include "qemu/error-report.h"
 #include "qemu/datadir.h"
 #include "qapi/error.h"
+#include "qapi/visitor.h"
 #include "hw/core/clock.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/qdev-properties.h"
@@ -159,9 +160,32 @@ static void x2000_init(MachineState *ms)
     qemu_register_reset(x2000_reset, s);
 }
 
+static void x2000_get_rotate(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &X2000_MACHINE(obj)->rotate, errp);
+}
+
+static void x2000_set_rotate(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    uint32_t deg;
+
+    if (!visit_type_uint32(v, name, &deg, errp)) {
+        return;
+    }
+    if (deg % 90 || deg > 270) {
+        error_setg(errp, "rotate: 0, 90, 180 or 270");
+        return;
+    }
+    X2000_MACHINE(obj)->rotate = deg;       /* the display takes it up at its next refresh */
+}
+
 static void x2000_machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
+
+    object_class_property_add(oc, "rotate", "uint32", x2000_get_rotate, x2000_set_rotate, NULL, NULL);
+    object_class_property_set_description(oc, "rotate",
+        "Show the picture turned clockwise by 0, 90, 180 or 270 degrees (for a panel mounted on its side)");
 
     mc->init = x2000_init;
     mc->block_default_type = IF_SD;

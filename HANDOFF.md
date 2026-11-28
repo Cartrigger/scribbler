@@ -116,8 +116,9 @@ Nebula Pad image has no console login.
 
 ## The planned order (from README)
 
-1. A way to turn the picture (the Nebula's panel is mounted sideways; "most people use NebulaOS
-   in landscape" per the owner).
+1. Done: `-M nebula,rotate=90` (machine property `rotate`, 0/90/180/270 clockwise; the display
+   turns the finished picture, touch maps the mouse back). The owner clicked through the
+   first-start pages with it, up to "machine start-up in progress" (Klipper waiting for MCUs).
 2. Wi-Fi beyond driver start: scan result, join, packet transfer are written in `x2000_wifi.c`
    but never seen working. One open network "nocry-vm" is meant to appear; joining it should
    bridge to QEMU's `-nic user`. The firmware issues a scan (`wl_run_escan` in the log) — follow

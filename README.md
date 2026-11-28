@@ -14,6 +14,8 @@ core and then the kernel. Nothing in the firmware is replaced or patched.
     ./build.sh                                   # fetches QEMU 11.1.3, adds the machine, builds
     ./run.sh nebula <eMMC image>                 # a window with the screen; serial console in the terminal
     ./run.sh k1 <eMMC image>
+    ./run.sh nebula,rotate=90 <eMMC image>       # the picture turned clockwise (90, 180, 270): the
+                                                 # KE's screen is mounted on its side; the mouse follows
 
 An eMMC image is a full-disk image of a board: a backup made with `nocry backup`, or a new one
 made from a firmware file with nocry (7457 MiB is the size of the boards' eMMC; the file is sparse):
@@ -37,10 +39,12 @@ Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
 - The firmware's start-up scripts run to the end and Creality's interface appears in the window
   (the first-start language page, about 95 seconds after power-on on a busy computer).
 - Touch on the Nebula Pad (NS2009 on I2C4): the mouse is the finger, and the interface answers it.
+- The first-start pages can be clicked through to "machine start-up in progress", where
+  Klipper waits for the printer's microcontrollers.
 
 Not there yet, in the order planned:
 
-1. A way to turn the picture (the Nebula's screen is mounted on its side); touch on the K1 (GT9xx).
+1. Touch on the K1 (GT9xx).
 2. Wi-Fi beyond the driver's start: scan result, joining and packet transfer are written and
    have not been seen working.
 3. nocryboot, nocry-rtos and the rescue kernel (not run yet). The `k1` machine has not been started at all.

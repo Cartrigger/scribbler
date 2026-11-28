@@ -83,47 +83,38 @@ modules load -> Wi-Fi firmware loaded into the emulated chip, `wlan0` up, `wpa_s
 running -> all start-up scripts -> **the first-start language page appears in the window**
 (~95 s on a busy host). A `getty` login prompt reaches the serial console.
 
-## THE TASK IN FRONT OF YOU: touch is wired but a click does nothing
+## Touch (works since 2026-11-28)
 
 `qemu/hw/mips/x2000_touch.c` models the Nebula's NS2009 resistive panel as an I2C slave at 0x48
-on I2C4. The kernel's `ns2009_touch.ko` finds it — the log shows
-`input: ns2009 as /devices/i2c-4/4-0048/input/input0`. The mouse is the finger (left button =
-pressed); coordinates come from running the firmware's own calibration (`/etc/pointercal`)
-backwards so the pointer lands where the mouse is.
+on I2C4. The mouse is the finger (left button = pressed); coordinates come from running the
+firmware's own calibration (`/etc/pointercal`) backwards so the pointer lands where the mouse is.
+Verified: synthetic clicks (QMP `input-send-event`) choose languages on the first-start page and
+"Next step" goes on.
 
-**The bug:** a synthetic click (QMP `input-send-event`) is not noticed. When the finger is held
-down, port C's GPIO interrupt flag (monitor: `xp/1wx 0x10010250`) stays 0 and no I2C read
-happens. So the **pen-down interrupt never reaches the driver**.
+What was learned fixing it (the earlier "pen interrupt never arrives" diagnosis was wrong):
 
-- At `ns2009_open` the kernel warns `Unbalanced enable for IRQ 74` — the driver's interrupt
-  setup. That IRQ number / our pen-line wiring is the thing to get right.
-- `x2000_touch.c` currently drives the pen line on **PC15** (`NS2009_GPIO_PEN = 2*32+15`), low
-  while pressed. **This pin is a guess and is probably wrong.** The real line is hardcoded in
-  `ns2009_touch.ko` (it is not in a device tree, and the module is loaded with only
-  `i2c_bus_num=4`). Find it:
-  - The `.ko` is MIPS; host `objdump` reports "MIPS R3000" and won't disassemble cleanly. Use
-    the REA tools (this session has them: `mcp__rea__open_binary` on
-    `~/nocry-work/nebrootfs/root/module_driver/ns2009_touch.ko`, then look at `ns2009_ts_probe`
-    for `gpio_to_desc` / `devm_request_threaded_irq` / the GPIO number), or a mipsel objdump.
-  - The driver uses `gpiod_get_raw_value`, `gpiod_to_irq`, `devm_request_threaded_irq`. Find the
-    GPIO number it passes to `gpio_to_desc`, map it to port/pin (port = n/32, pin = n%32,
-    ports A..E = 0..4), and set `NS2009_GPIO_PEN` to it.
-- Once the pin is right: the driver requests the IRQ as edge or level; check `x2000_soc.c`
-  `gpio_update()` raises the GPIO port's aggregate interrupt (`X2000_IRQ_GPIO0 - port`) when a
-  configured pin's flag sets. The "unbalanced enable" warning may be benign (a warning, boot
-  continues) or may point at the pin starting in the wrong level — verify the pen line reads
-  "released" (high) at rest and goes low on press.
-- Verify end to end: boot, hold a synthetic press over "English" on the language page
-  (pixel ~95,70), confirm port C flag sets, I2C4 (`0x10054000`) sees a transfer, and the UI
-  reacts. The QMP click scripts used during this session are gone (scratchpad); rewrite trivially.
+- The pen line **is PC15**: `ns2009_ts_probe` calls `gpio_to_desc(0x4f)` (79), falling edge.
+  The hard handler disables the IRQ when the line is low; the thread then polls the line and
+  reads 0xe0/0xc0/0xd0 every ~20 ms until it is high. `Unbalanced enable for IRQ 74` at
+  `ns2009_open` is the driver's own bug and harmless.
+- Port C's flag reading 0 during a press proves nothing: the kernel acknowledges it at once.
+- The real fault was above the kernel: a synthetic finger is perfectly still, the input core
+  passes on only ABS values that changed, and the firmware's `/etc/ts.conf` has
+  `skip nhead=1 ntail=1` (drops the first and last sample of a touch) — so nothing was left.
+  The model now wobbles the readings from sample to sample like a real panel (see the file's
+  header comment).
+- `soc_gpio.ko` is only a `/dev` interface for pin functions; GPIO interrupts are in the kernel.
+- Unix socket paths are limited to 107 characters: `cd` to the scratchpad and use relative
+  socket names (`qmp.sock`), or Python's `connect` fails with "AF_UNIX path too long".
+- A click script: `abs` x/y events (pixel * 32768 / 480 or / 272), then `btn` left down, 0.25 s,
+  up, each as its own `input-send-event`.
 
-The owner's guidance: **don't try to log in as root on the console** (a password-crack attempt
-tripped a safety stop and is off-limits). Root is normally enabled from the touchscreen under
-**Settings -> Root account information** — which needs touch working first. Debug touch through
-the emulator (monitor/registers/QMP), not through a shell. The KE image is the right one; the
-retail Nebula Pad image has no console login.
+The owner's guidance stands: **don't try to log in as root on the console** (a password-crack
+attempt tripped a safety stop and is off-limits). Root is normally enabled from the touchscreen
+under **Settings -> Root account information**. The KE image is the right one; the retail
+Nebula Pad image has no console login.
 
-## After touch, the planned order (from README)
+## The planned order (from README)
 
 1. A way to turn the picture (the Nebula's panel is mounted sideways; "most people use NebulaOS
    in landscape" per the owner).
@@ -150,7 +141,7 @@ retail Nebula Pad image has no console login.
 | `qemu/hw/mips/x2000_msc.c` | eMMC/SD host (QEMU SDHCI + Ingenic quirks: auto-CMD23, erase, stop-at-gap) |
 | `qemu/hw/mips/x2000_dpu.c` | display controller + the window |
 | `qemu/hw/mips/x2000_wifi.c` | BCM43430 Wi-Fi on SDIO, one open network to the net backend |
-| `qemu/hw/mips/x2000_touch.c` | NS2009 touch on I2C4, mouse as finger (**the current bug**) |
+| `qemu/hw/mips/x2000_touch.c` | NS2009 touch on I2C4, mouse as finger |
 | `patches/` | the `XBurst2` CPU and build glue in QEMU's own tree |
 
 Register layouts come from Ingenic's GPL kernel (`~/nocry-work/linux`, the k1-debian tree) and

@@ -8,7 +8,15 @@
  * (Creality's /etc/pointercal) backwards, so the pointer lands where the mouse is.
  *
  * Commands as in the kernel's ns2009 driver: 0xc0 X, 0xd0 Y, 0xe0 pressure; each answered with
- * two bytes, the 12 bits left-aligned.
+ * two bytes, the 12 bits left-aligned.  The pen line is GPIO 79 in Creality's ns2009_touch.ko
+ * (falling edge; the driver then polls the line and the readings until it is high again).
+ *
+ * A real panel never gives the same reading twice, and the firmware relies on it: the kernel
+ * passes on only readings that changed (beyond the driver's "fuzz" of 32 for X, 16 for Y), and
+ * the firmware's tslib set-up (/etc/ts.conf, "skip nhead=1 ntail=1") throws away the first and
+ * the last sample of every touch.  A finger that is perfectly still would give one sample and
+ * so no touch at all.  The readings here therefore wobble from one sample to the next by a
+ * little more than the fuzz, which is about a pixel after the kernel's and tslib's smoothing.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -23,12 +31,15 @@ OBJECT_DECLARE_SIMPLE_TYPE(NS2009State, X2000_NS2009)
 
 #define NS2009_GPIO_PEN     (2 * 32 + 15)   /* PC15 */
 #define NS2009_PRESSURE     2200            /* what a finger gives */
+#define NS2009_WOBBLE_X     24              /* in raw units, each side of the true reading */
+#define NS2009_WOBBLE_Y     12
 
 struct NS2009State {
     I2CSlave parent_obj;
     X2000State *m;
     uint8_t cmd;
     unsigned byte;
+    unsigned sample;                /* counts the driver's polls; a poll starts with the pressure */
     int ax, ay;                     /* mouse position, 0..INPUT_EVENT_ABS_MAX */
     bool down;
 };
@@ -42,10 +53,11 @@ static unsigned ns2009_reading(NS2009State *s)
     double u = px * cal[6] - cal[2], v = py * cal[6] - cal[5];
     double det = cal[0] * cal[4] - cal[1] * cal[3];
     double val;
+    int side = s->sample & 1 ? 1 : -1;
 
     switch (s->cmd & 0xf0) {
-    case 0xc0: val = (cal[4] * u - cal[1] * v) / det; break;
-    case 0xd0: val = (cal[0] * v - cal[3] * u) / det; break;
+    case 0xc0: val = (cal[4] * u - cal[1] * v) / det + side * NS2009_WOBBLE_X; break;
+    case 0xd0: val = (cal[0] * v - cal[3] * u) / det + side * NS2009_WOBBLE_Y; break;
     case 0xe0: return s->down ? NS2009_PRESSURE : 0;
     default: return 0;
     }
@@ -60,7 +72,12 @@ static int ns2009_event(I2CSlave *i2c, enum i2c_event event)
 
 static int ns2009_send(I2CSlave *i2c, uint8_t data)
 {
-    X2000_NS2009(i2c)->cmd = data;
+    NS2009State *s = X2000_NS2009(i2c);
+
+    s->cmd = data;
+    if ((data & 0xf0) == 0xe0) {
+        s->sample++;
+    }
     return 0;
 }
 

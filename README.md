@@ -36,11 +36,11 @@ Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
   `wlan0` up; `wpa_supplicant` starts and a scan is issued.
 - The firmware's start-up scripts run to the end and Creality's interface appears in the window
   (the first-start language page, about 95 seconds after power-on on a busy computer).
+- Touch on the Nebula Pad (NS2009 on I2C4): the mouse is the finger, and the interface answers it.
 
 Not there yet, in the order planned:
 
-1. Touch (NS2009 on I2C4, GT9xx on the K1), so the interface can be used with the mouse; a
-   way to turn the picture (the Nebula's screen is mounted on its side).
+1. A way to turn the picture (the Nebula's screen is mounted on its side); touch on the K1 (GT9xx).
 2. Wi-Fi beyond the driver's start: scan result, joining and packet transfer are written and
    have not been seen working.
 3. nocryboot, nocry-rtos and the rescue kernel (not run yet). The `k1` machine has not been started at all.
@@ -59,6 +59,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_soc.c` | CPM (clocks, power domains, reset), watchdog and the TCU counter, RTC, interrupt controller, core control unit (second core, mailboxes), system timer and per-core timers, GPIO, memory controller |
 | `qemu/hw/mips/x2000_msc.c` | eMMC/SD host: QEMU's SDHCI plus what Ingenic's code relies on |
 | `qemu/hw/mips/x2000_dpu.c` | display controller: layers, pixel formats, "frame done" events, the window |
+| `qemu/hw/mips/x2000_touch.c` | the Nebula Pad's touch chip (NS2009 on I2C4); the mouse is the finger |
 | `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
 | `patches/` | the changes to QEMU's own files: build entries and the `XBurst2` CPU |
 

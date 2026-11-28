@@ -123,6 +123,7 @@ struct X2000State {
     uint32_t ddr[3][0x1000 / 4];    /* memory PHY (two pages), memory controller */
 
     struct X2000Dpu *dpu;           /* display controller */
+    struct X2000Vpu *vpu;           /* video unit (JPEG decoder) */
     uint32_t rotate;                /* the window shows the picture turned clockwise by 0, 90, 180 or 270 degrees */
 };
 
@@ -146,5 +147,9 @@ void x2000_wifi_init(X2000State *s, BusState *sdbus);
 /* x2000_dpu.c */
 void x2000_dpu_init(X2000State *s, MemoryRegion *sysmem);
 void x2000_dpu_reset(X2000State *s);
+
+/* x2000_vpu.c */
+void x2000_vpu_init(X2000State *s, MemoryRegion *sysmem);
+void x2000_vpu_reset(X2000State *s);
 
 #endif

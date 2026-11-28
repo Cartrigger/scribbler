@@ -34,6 +34,8 @@ Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
 
 - Creality's factory first-stage loader runs unchanged: clocks, memory set-up, eMMC, start of core 1.
 - Creality's boot-logo program (`rtos`) runs on core 1 and its picture appears in the window.
+- The firmware's boot animation plays: its 230 JPEG pictures are decoded by the emulated video
+  unit ("helix"), as on the board.
 - Creality's Linux 4.4.94 starts on both cores, mounts the root file system from the eMMC, formats
   and mounts the data partitions on first start, and loads its closed driver modules.
 - Wi-Fi: its driver (Broadcom dhd) finds the emulated chip, loads its firmware into it and brings
@@ -53,7 +55,7 @@ Not there yet, in the order planned:
 1. Touch on the K1 (GT9xx).
 2. Wi-Fi with a password (WPA), more than one network, losing the connection.
 3. nocryboot, nocry-rtos and the rescue kernel (not run yet). The `k1` machine has not been started at all.
-4. The hardware JPEG decoder (the firmware's own boot picture uses it and gives up), backlight, sound.
+4. Backlight, sound; the video unit's H.264 encoder and the H.264 decoder next to it (camera, time-lapse).
 5. USB (the controller is not modelled: no adb, no flash drives), and USB boot mode for `nocry` itself.
 6. The K1's microcontrollers (three of them); on the KE's mainboard: fans' speed signals, the
    accelerometer, a bed that is not perfectly flat, filament.
@@ -70,6 +72,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_msc.c` | eMMC/SD host: QEMU's SDHCI plus what Ingenic's code relies on |
 | `qemu/hw/mips/x2000_dpu.c` | display controller: layers, pixel formats, "frame done" events, the window |
 | `qemu/hw/mips/x2000_touch.c` | the Nebula Pad's touch chip (NS2009 on I2C4); the mouse is the finger |
+| `qemu/hw/mips/x2000_vpu.c` | the video unit's JPEG decoder (baseline, 4:2:0), which the boot animation is played with |
 | `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
 | `qemu/hw/arm/gd32f303.c` | the KE mainboard's chip, a GD32F303 (Cortex-M4): clocks, GPIO, ADC, USART, its timers |

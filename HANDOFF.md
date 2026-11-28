@@ -128,8 +128,12 @@ Nebula Pad image has no console login.
    live emulator is not permitted here.
 3. nocryboot / nocry-rtos / the rescue kernel (same boot path, not run yet). Then the `k1`
    machine (never started — different console UART (2), touch is GT9xx not NS2009, different panel).
-4. The hardware JPEG decoder (`helix-venc`): the firmware's boot animation uses it and gives up
-   (`vpu_reset timeout`); harmless so far but needed for the animated splash.
+4. Done (2026-11-28): `x2000_vpu.c` decodes JPEG for the helix driver (register list in
+   memory, packed Huffman tables, NV12 out, IRQ 62 from the kernel's device tree); the boot
+   animation plays. Driver source: `~/nocry-work/linux/module_drivers/drivers/media/platform/
+   ingenic-vcodec/helix`. The kernel's device tree can be had from the image: gunzip the
+   kernel partition's payload (gzip at offset 16992 of kernel.bin) and look for d00dfeed.
+   Not modelled: the H.264 encoder in the same unit, "felix" (H.264 decoder) at 0x13300000.
 5. USB (controller unmodelled: no adb, no flash drives) and USB boot mode, so `nocry` itself can
    drive the VM.
 6. Done for the KE (see "The printer's mainboard"); the K1's MCUs are not.
@@ -214,6 +218,7 @@ printer attached. Builds may use `-j20` (the owner lifted the earlier limit on 2
 | `qemu/hw/mips/x2000_touch.c` | NS2009 touch on I2C4, mouse as finger |
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
 | `qemu/hw/arm/gd32f303.c`, `ke_mainboard.c` | the KE mainboard: its chip, and the printer around it |
+| `qemu/hw/mips/x2000_vpu.c` | the video unit's JPEG decoder (boot animation) |
 | `patches/` | the `XBurst2` CPU and build glue in QEMU's own tree |
 
 Register layouts come from Ingenic's GPL kernel (`~/nocry-work/linux`, the k1-debian tree) and

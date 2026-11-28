@@ -737,6 +737,7 @@ void x2000_soc_reset(X2000State *s)
     memset(s->gpio_shadow, 0, sizeof(s->gpio_shadow));
     memset(s->gpio_shadow_set, 0, sizeof(s->gpio_shadow_set));
     x2000_dpu_reset(s);
+    x2000_vpu_reset(s);
     memset(s->ddr, 0, sizeof(s->ddr));
     g_hash_table_remove_all(s->other);
     x2000_update_irq(s);
@@ -779,6 +780,7 @@ void x2000_soc_init(X2000State *s, MemoryRegion *sysmem)
     io_region(s, sysmem, &s->io_ddrc, &ddr_ops, s->ddr[2], "x2000.ddrc", X2000_DDRC, 0x1000);
 
     x2000_dpu_init(s, sysmem);
+    x2000_vpu_init(s, sysmem);
 
     qdev_init_gpio_in_named_with_opaque(DEVICE(s->cpu[0]), x2000_set_irq, s, "x2000-irq", X2000_NIRQ);
     qdev_init_gpio_in_named_with_opaque(DEVICE(s->cpu[0]), x2000_gpio_set, s, "x2000-gpio", X2000_NGPIO * 32);

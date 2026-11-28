@@ -85,7 +85,7 @@ chip does differently, each found by running Creality's code:
   kernel both read it).
 
 Its identification registers and cache sizes are as read from a Nebula Pad (`docs/board-cpu.txt`).
-The chip's TLB has 288 entries (32 and a 256-entry FTLB); the model has the 32.
+The chip's TLB has 288 entries (32 and a 256-entry FTLB); the model has 288 of the first kind.
 
 Register layouts come from Ingenic's GPL kernel and U-Boot sources and from the traces made for
 nocry (`tools/rtos-analysis`, `tools/nocryboot-analysis` there). Where the hardware's behaviour

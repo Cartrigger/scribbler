@@ -64,10 +64,10 @@ index 390f0fd..21c60cb 100644
  
  if 'CONFIG_TCG' in config_all_accel
 diff --git a/target/mips/cpu-defs.c.inc b/target/mips/cpu-defs.c.inc
-index cc19162..63a044a 100644
+index cc19162..14fb48a 100644
 --- a/target/mips/cpu-defs.c.inc
 +++ b/target/mips/cpu-defs.c.inc
-@@ -465,6 +465,50 @@ const mips_def_t mips_defs[] =
+@@ -465,6 +465,52 @@ const mips_def_t mips_defs[] =
          .insn_flags = CPU_MIPS32R5,
          .mmu_type = MMU_TYPE_R4000,
      },
@@ -76,8 +76,9 @@ index cc19162..63a044a 100644
 +         * Ingenic XBurst2 (X2000 family): MIPS32 release 5 with a 64-bit FPU (2008 NaN)
 +         * and MSA.  Identification and cache figures are as read from a Nebula Pad
 +         * (docs/board-cpu.txt in nocry-vm).  Not as on the chip: its TLB has 288 entries
-+         * (32 + a 256-entry FTLB), this one the 32; it has six KScratch registers, one
-+         * watchpoint and performance counters.
++         * as 32 and a 256-entry FTLB, this one 288 of the first kind (with 32, Klipper on
++         * the pad spent its time in the kernel's refill handler); it has six KScratch
++         * registers, one watchpoint and performance counters.
 +         */
 +        .name = "XBurst2",
 +        .CP0_PRid = 0x00132000,
@@ -91,7 +92,8 @@ index cc19162..63a044a 100644
 +        .CP0_Config2 = MIPS_CONFIG2 | (3 << 8) | (5 << 4) | 15,
 +        .CP0_Config3 = MIPS_CONFIG3 | (1U << CP0C3_M) | (1 << CP0C3_MSAP) |
 +                       (1 << CP0C3_ULRI) | (1 << CP0C3_RXI) | (1 << CP0C3_VInt),
-+        .CP0_Config4 = MIPS_CONFIG4 | (1U << CP0C4_M),
++        .CP0_Config4 = MIPS_CONFIG4 | (1U << CP0C4_M) | (1 << CP0C4_MMUExtDef) |
++                       (4 << CP0C4_MMUSizeExt),
 +        .CP0_Config4_rw_bitmask = 0,
 +        .CP0_Config5 = MIPS_CONFIG5,
 +        .CP0_Config5_rw_bitmask = 1 << CP0C5_MSAEn,
@@ -119,9 +121,18 @@ index cc19162..63a044a 100644
          /* A generic CPU supporting MIPS32 Release 6 ISA.
             FIXME: Support IEEE 754-2008 FP.
 diff --git a/target/mips/mips-defs.h b/target/mips/mips-defs.h
-index 9d4d292..f20ec46 100644
+index 9d4d292..fcd9c44 100644
 --- a/target/mips/mips-defs.h
 +++ b/target/mips/mips-defs.h
+@@ -2,7 +2,7 @@
+ #define QEMU_MIPS_DEFS_H
+ 
+ /* Real pages are variable size... */
+-#define MIPS_TLB_MAX 128
++#define MIPS_TLB_MAX 512
+ 
+ /*
+  * bit definitions for insn_flags (ISAs/ASEs flags)
 @@ -48,6 +48,8 @@
  #define ASE_MMI           0x0010000000000000ULL
  /* MIPS eXtension/enhanced Unit defined by Ingenic */
@@ -145,6 +156,21 @@ index 82b1499..3a463e0 100644
          gen_reserved_instruction(ctx);
          return false;
      }
+diff --git a/target/mips/tcg/system/tlb_helper.c b/target/mips/tcg/system/tlb_helper.c
+index 4398c6f..bb7e2a9 100644
+--- a/target/mips/tcg/system/tlb_helper.c
++++ b/target/mips/tcg/system/tlb_helper.c
+@@ -458,6 +458,10 @@ static void fixed_mmu_init(CPUMIPSState *env, const mips_def_t *def)
+ static void r4k_mmu_init(CPUMIPSState *env, const mips_def_t *def)
+ {
+     env->tlb->nb_tlb = 1 + ((def->CP0_Config1 >> CP0C1_MMU) & 63);
++    if (((def->CP0_Config4 >> CP0C4_MMUExtDef) & 3) == 1) {
++        /* Config4 extends the size field: 64 entries for each count */
++        env->tlb->nb_tlb += ((def->CP0_Config4 >> CP0C4_MMUSizeExt) & 0xff) * 64;
++    }
+     env->tlb->map_address = &r4k_map_address;
+     env->tlb->helper_tlbwi = r4k_helper_tlbwi;
+     env->tlb->helper_tlbwr = r4k_helper_tlbwr;
 diff --git a/target/mips/tcg/translate.c b/target/mips/tcg/translate.c
 index e3467d1..bbacf0a 100644
 --- a/target/mips/tcg/translate.c

@@ -766,6 +766,12 @@ void x2000_soc_init(X2000State *s, MemoryRegion *sysmem)
     io_region(s, sysmem, &s->io_core_intc, &intc_ops, s, "x2000.core-intc", X2000_CORE_INTC, 0x1000);
     io_region(s, sysmem, &s->io_ccu, &ccu_ops, s, "x2000.ccu", X2000_CCU, 0x2000);
     io_region(s, sysmem, &s->io_ost, &ost_ops, s, "x2000.ost", X2000_OST, 0x100);
+    /*
+     * The kernel's clock is this counter, three reads for every clock_gettime(): they are let
+     * through without QEMU's big lock, which the other core and the window would otherwise
+     * hold up.  A read racing a (rare) write of the timer's set-up may see either state.
+     */
+    memory_region_enable_lockless_io(&s->io_ost);
     io_region(s, sysmem, &s->io_core_ost, &core_ost_ops, s, "x2000.core-ost", X2000_CORE_OST, 0x1000);
     io_region(s, sysmem, &s->io_gpio, &gpio_ops, s, "x2000.gpio", X2000_GPIO, 0x1000);
     io_region(s, sysmem, &s->io_ddr_phy, &ddr_ops, s->ddr[1], "x2000.ddr-phy", X2000_DDR_PHY + 0x1000, 0x1000);

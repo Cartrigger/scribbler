@@ -121,11 +121,15 @@ struct X2000State {
 };
 
 #define TYPE_X2000_MSC "x2000-msc"
+#define TYPE_X2000_WIFI "x2000-wifi"
 
 /* x2000_soc.c */
 void x2000_soc_init(X2000State *s, MemoryRegion *sysmem);
 void x2000_soc_reset(X2000State *s);
 void x2000_update_irq(X2000State *s);
+
+/* x2000_wifi.c */
+void x2000_wifi_init(X2000State *s, BusState *sdbus);
 
 /* x2000_dpu.c */
 void x2000_dpu_init(X2000State *s, MemoryRegion *sysmem);

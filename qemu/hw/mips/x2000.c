@@ -119,7 +119,7 @@ static void x2000_init(MachineState *ms)
                        serial_hd(n == xc->console_uart ? 0 : hd++), DEVICE_LITTLE_ENDIAN);
     }
 
-    /* MSC0: the eMMC.  MSC1 (Wi-Fi) and MSC2 have nothing connected. */
+    /* MSC0: the eMMC.  MSC1: Wi-Fi.  MSC2 has nothing connected. */
     for (n = 0; n < 3; n++) {
         static const hwaddr base[3] = { X2000_MSC0, X2000_MSC1, X2000_MSC2 };
         static const int irq[3] = { X2000_IRQ_MSC0, X2000_IRQ_MSC1, X2000_IRQ_MSC2 };
@@ -138,6 +138,9 @@ static void x2000_init(MachineState *ms)
         qdev_prop_set_drive_err(card, "drive", s->emmc, &error_fatal);
         qdev_realize_and_unref(card, qdev_get_child_bus(DEVICE(s->msc[0]), "sd-bus"), &error_fatal);
     }
+
+    /* MSC1: the Wi-Fi chip */
+    x2000_wifi_init(s, qdev_get_child_bus(DEVICE(s->msc[1]), "sd-bus"));
 
     qemu_register_reset(x2000_reset, s);
 }

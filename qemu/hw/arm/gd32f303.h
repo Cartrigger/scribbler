@@ -20,7 +20,7 @@ typedef struct GD32Port {
     uint64_t ctl;                   /* four mode bits a pin */
     uint32_t octl;
     uint16_t ext_drive, ext_level;  /* what the board drives */
-    uint16_t idle;                  /* level of a pin nobody drives (the board's pull resistors) */
+    uint16_t pulled, idle;          /* pins with a pull resistor on the board, and which way it pulls */
     uint16_t out_drive, out_level;  /* what the chip drives, as last told to the board */
 } GD32Port;
 

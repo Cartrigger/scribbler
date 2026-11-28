@@ -175,7 +175,7 @@ static void port_drive(GD32Port *p, uint16_t *drive, uint16_t *level)
 
 static uint16_t port_levels(GD32Port *p)
 {
-    uint16_t v = p->idle, pulled = 0, drive, level;
+    uint16_t v = 0, pulled = 0, drive, level;
     int n;
 
     for (n = 0; n < 16; n++) {
@@ -183,7 +183,8 @@ static uint16_t port_levels(GD32Port *p)
             pulled |= 1 << n;
         }
     }
-    v = (v & ~pulled) | (p->octl & pulled);
+    v = p->octl & pulled;
+    v = (v & ~p->pulled) | (p->idle & p->pulled);   /* the board's resistor is the stronger one */
     v = (v & ~p->ext_drive) | (p->ext_level & p->ext_drive);
     port_drive(p, &drive, &level);
     return (v & ~drive) | level;
@@ -220,6 +221,7 @@ void gd32_set_idle(GD32State *s, int pin, int level)
     GD32Port *p = &s->port[pin / 16];
     uint16_t bit = 1 << (pin % 16);
 
+    p->pulled |= bit;
     p->idle = level ? p->idle | bit : p->idle & ~bit;
 }
 

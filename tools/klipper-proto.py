@@ -87,6 +87,12 @@ class Dictionary:
 
     def decode(self, data):
         """All messages of one block's payload, as text."""
+        try:
+            return self._decode(data)
+        except IndexError:
+            return ['?undecodable %s' % data.hex()]
+
+    def _decode(self, data):
         out, pos = [], 0
         while pos < len(data):
             mid, pos = dec_int(data, pos)
@@ -133,6 +139,9 @@ class Mcu:
     def __init__(self, path):
         self.s = socket.socket(socket.AF_UNIX); self.s.connect(path); self.s.settimeout(0.05)
         self.buf, self.seq, self.dict, self.acked = bytearray(), 0, Dictionary(), 0
+        self.s.sendall(block(0, b''))      # an empty block: the answer names the sequence number expected
+        self.poll(0.3)
+        self.seq = self.acked
 
     def poll(self, wait=0.2):
         """Messages received within 'wait' seconds, decoded."""

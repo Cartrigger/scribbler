@@ -23,8 +23,8 @@ this VM is a tool for its developers. Memory note: `nocry-vm.md` in the project 
 3. **X2000E as the primary CPU, missing instructions implemented.** Done, and "missing
    instructions" turned out to be a mischaracterisation — almost nothing needed writing. The
    `XBurst2` CPU is QEMU's MIPS32r5 + FPU64 + MSA with three documented quirks (README). No
-   hand-written instruction decoding. CPU id 0x00132000 and cache/TLB sizes are from kernel
-   source, NOT read from a board yet (ask the owner for `/proc/cpuinfo` when a board is up).
+   hand-written instruction decoding. CPU/FPU/MSA ids and cache geometry are as read from the
+   owner's Nebula Pad (`docs/board-cpu.txt`); the chip's FTLB (288 TLB entries) is not modelled.
 
 ## Build, run, watch
 

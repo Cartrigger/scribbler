@@ -1,0 +1,60 @@
+# Read from a Nebula Pad (board "NEBULA V1.0.0.1") on 2026-11-28, running nocry's recovery Linux 6.6.18
+# /proc/cpuinfo
+system type		: xburst2-based
+machine			: nocry recovery (Creality Nebula, Ingenic X2000E)
+processor		: 0
+cpu model		: Ingenic XBurst II V0.0  FPU V0.0
+BogoMIPS		: 1594.16
+wait instruction	: yes
+microsecond timers	: no
+tlb_entries		: 288
+extra interrupt vector	: yes
+hardware watchpoint	: yes, count: 1, address/irw mask: [0x0fff]
+isa			: mips1 mips2 mips32r2 mips32r5
+ASEs implemented	: msa
+Options implemented	: tlb ftlb tlbinv 4kex 4k_cache fpu prefetch mcheck llsc rixi userlocal perf_cntr_intr_bit nan_2008 ebase_wg perf
+shadow register sets	: 1
+kscratch registers	: 6
+package			: 0
+core			: 0
+VCED exceptions		: not available
+VCEI exceptions		: not available
+
+processor		: 1
+cpu model		: Ingenic XBurst II V0.0  FPU V0.0
+BogoMIPS		: 1594.16
+wait instruction	: yes
+microsecond timers	: no
+tlb_entries		: 288
+extra interrupt vector	: yes
+hardware watchpoint	: yes, count: 1, address/irw mask: [0x0fff]
+isa			: mips1 mips2 mips32r2 mips32r5
+ASEs implemented	: msa
+Options implemented	: tlb ftlb tlbinv 4kex 4k_cache fpu prefetch mcheck llsc rixi userlocal perf_cntr_intr_bit nan_2008 ebase_wg perf
+shadow register sets	: 1
+kscratch registers	: 6
+package			: 0
+core			: 1
+VCED exceptions		: not available
+VCEI exceptions		: not available
+
+# dmesg, CPU and cache lines
+[    0.000000] CPU0 revision is: 00132000 (Ingenic XBurst II)
+[    0.000000] FPU revision is: 00f32000
+[    0.000000] MSA revision is: 00002000
+[    0.000000] Primary instruction cache 32kB, VIVT, 8-way, linesize 32 bytes.
+[    0.000000] Primary data cache 32kB, 8-way, VIPT, no aliases, linesize 32 bytes
+[    0.000000] =======found ...... ingenic sc cache ops ...!, found: 1
+[    0.000000] Unified secondary cache 512kB 16-way, linesize 64 bytes.
+[    0.000000] clocksource: jz_clocksource: mask: 0x7fffffffffffffff max_cycles: 0x588fe9dc0, max_idle_ns: 440795202592 ns
+[    0.000000] sched_clock: 64 bits at 24MHz, resolution 41ns, wraps every 4398046511097ns
+[    0.000000] Calibrating delay loop... 1594.16 BogoMIPS (lpj=7970816)
+[    0.000000] Primary instruction cache 32kB, VIVT, 8-way, linesize 32 bytes.
+[    0.000000] Primary data cache 32kB, 8-way, VIPT, no aliases, linesize 32 bytes
+[    0.000000] =======found ...... ingenic sc cache ops ...!, found: 1
+[    0.000000] Unified secondary cache 512kB 16-way, linesize 64 bytes.
+[    0.000000] CPU1 revision is: 00132000 (Ingenic XBurst II)
+[    0.000000] FPU revision is: 00f32000
+[    0.000000] MSA revision is: 00002000
+[    0.000000] clocksource: jiffies: mask: 0xffffffff max_cycles: 0xffffffff, max_idle_ns: 19112604462750000 ns
+[    0.000022] clocksource: Switched to clocksource jz_clocksource

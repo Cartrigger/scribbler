@@ -76,8 +76,8 @@ chip does differently, each found by running Creality's code:
 - the second-level cache is described in `Config2` in Ingenic's layout (the program and the
   kernel both read it).
 
-Its identification register (0x00132000) and cache and TLB sizes are **not read from a board
-yet**; the values are what the kernel sources name and what the software accepts.
+Its identification registers and cache sizes are as read from a Nebula Pad (`docs/board-cpu.txt`).
+The chip's TLB has 288 entries (32 and a 256-entry FTLB); the model has the 32.
 
 Register layouts come from Ingenic's GPL kernel and U-Boot sources and from the traces made for
 nocry (`tools/rtos-analysis`, `tools/nocryboot-analysis` there). Where the hardware's behaviour

@@ -162,13 +162,25 @@ static void dpu_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
         }
         break;
     case DC_CTRL:
-        if (val & 0x09) {                       /* stop the composer, at once or at the frame's end */
+        /*
+         * Stop the composer (bits 0, 3) or the simple-read chain (bits 1, 4).  The "general"
+         * stop (bits 3, 4: at the frame's end) is answered with an event; the "quick" one
+         * (bits 0, 1) is not - Ingenic's driver polls the "working" bits after it (fb_stage/
+         * dpu_ctrl.c, dpu_reg.h: "STOP_CMP_ACK: display channel general stop").  Creality's
+         * driver blanks the screen with a quick stop, has the events enabled and no code to
+         * clear them: an event here kept one CPU in the interrupt handler for good.
+         */
+        if (val & 0x09) {
             d->cmp = false;
-            d->st |= ST_STOP_CMP_ACK;
+            if (val & 0x08) {
+                d->st |= ST_STOP_CMP_ACK;
+            }
         }
         if (val & 0x12) {
             d->srd = false;
-            d->st |= ST_STOP_SRD_ACK;
+            if (val & 0x10) {
+                d->st |= ST_STOP_SRD_ACK;
+            }
         }
         dpu_irq(d);
         break;

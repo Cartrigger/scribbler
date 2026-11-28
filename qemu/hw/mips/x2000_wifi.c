@@ -835,7 +835,9 @@ void x2000_wifi_init(X2000State *m, BusState *sdbus)
     qemu_macaddr_default_if_unset(&w->conf.macaddr);
     memcpy(w->mac, w->conf.macaddr.a, 6);
     card = qdev_new(TYPE_X2000_WIFI);
-    w->nic = qemu_new_nic(&wifi_net_info, &w->conf, TYPE_X2000_WIFI, "wifi", NULL, w);
+    /* the device's guard: QEMU's network code looks at it for every packet it delivers */
+    w->nic = qemu_new_nic(&wifi_net_info, &w->conf, TYPE_X2000_WIFI, "wifi",
+                          &card->mem_reentrancy_guard, w);
     qemu_format_nic_info_str(qemu_get_queue(w->nic), w->conf.macaddr.a);
     qdev_realize_and_unref(card, sdbus, &error_fatal);
 }

@@ -119,10 +119,13 @@ Nebula Pad image has no console login.
 1. Done: `-M nebula,rotate=90` (machine property `rotate`, 0/90/180/270 clockwise; the display
    turns the finished picture, touch maps the mouse back). The owner clicked through the
    first-start pages with it, up to "machine start-up in progress" (Klipper waiting for MCUs).
-2. Wi-Fi beyond driver start: scan result, join, packet transfer are written in `x2000_wifi.c`
-   but never seen working. One open network "nocry-vm" is meant to appear; joining it should
-   bridge to QEMU's `-nic user`. The firmware issues a scan (`wl_run_escan` in the log) — follow
-   that path.
+2. Done for an open network (2026-11-28): scan lists "nocry-vm", joining gives 10.0.2.15 from
+   QEMU's NAT, the pad's web page answers through `hostfwd`. On the join page confirm with the
+   empty password (the tick at the bottom right of the keyboard). Not done: WPA networks.
+   The bug that hid all this: the NIC was registered without the device's reentrancy guard, so
+   the first packet delivered to it crashed QEMU (also in runs where nobody joined - any stray
+   broadcast; three sessions died of it). `coredumpctl debug PID` gives the backtrace; gdb on a
+   live emulator is not permitted here.
 3. nocryboot / nocry-rtos / the rescue kernel (same boot path, not run yet). Then the `k1`
    machine (never started — different console UART (2), touch is GT9xx not NS2009, different panel).
 4. The hardware JPEG decoder (`helix-venc`): the firmware's boot animation uses it and gives up
@@ -178,10 +181,15 @@ the description; what it leaves out:
   (no "Timer too close" at all) but Klipper's Python and klipper_mcu then crashed with corrupted
   memory within minutes. Reverted; cause unknown (QEMU's shadow entries? the kernel?). 64 plain
   entries is untried.
-- "Illegal instruction" on the console at the first-start Wi-Fi page is a pad program jumping
-  into a log string (the faulting word is the text "[INF"), each time at pc 0x004db8b4 of a
-  non-PIE binary - suspect what x2000_wifi.c answers to a scan. It kills the UI process (the
-  spinner freezes). Skipping the page avoids it.
+- "Illegal instruction" on the console is `web-server` (found by its code before the return
+  address), jumping to 0x004db8b4 or into its own GOT; its start script restarts it and it
+  serves pages afterwards. Not the Wi-Fi model and not the UI. **Open.** The frozen spinner on
+  the network page was a different thing: the emulator itself had crashed (see Wi-Fi above).
+- Synthetic taps: `tools/click.py SOCKET x y WIDTH HEIGHT` takes window pixels and the
+  window's size (272 480 when rotated). An older copy scaled by 480x272 always, and its taps
+  landed mirrored in a rotated window - the touch model was never at fault.
+- The pad's own logs are on the data partition: `debugfs -c -R "cat /creality/userdata/log/
+  wifi-server.log" "IMAGE?offset=$((0x052f00000))"` (also display-server, web-server, ...).
 - Sampling the pad without a shell: `info registers -a` in a loop (pc, sp) and `pmemsave` +
   llvm-objdump for kernel code; gdb/perf on the emulator are not permitted on this host.
 - Restarting: wait until both emulators have exited before starting again, or the old one

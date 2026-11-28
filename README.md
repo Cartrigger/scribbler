@@ -36,8 +36,10 @@ Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
 - Creality's boot-logo program (`rtos`) runs on core 1 and its picture appears in the window.
 - Creality's Linux 4.4.94 starts on both cores, mounts the root file system from the eMMC, formats
   and mounts the data partitions on first start, and loads its closed driver modules.
-- Its Wi-Fi driver (Broadcom dhd) finds the emulated chip, loads its firmware into it and brings
-  `wlan0` up; `wpa_supplicant` starts and a scan is issued.
+- Wi-Fi: its driver (Broadcom dhd) finds the emulated chip, loads its firmware into it and brings
+  `wlan0` up. The network page lists one open network, "nocry-vm"; joining it (confirm the
+  empty password) gives the pad an address from the emulator's network and real traffic passes
+  both ways (see "Network").
 - The firmware's start-up scripts run to the end and Creality's interface appears in the window
   (the first-start language page, about 95 seconds after power-on on a busy computer).
 - Touch on the Nebula Pad (NS2009 on I2C4): the mouse is the finger, and the interface answers it.
@@ -49,8 +51,7 @@ Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
 Not there yet, in the order planned:
 
 1. Touch on the K1 (GT9xx).
-2. Wi-Fi beyond the driver's start: scan result, joining and packet transfer are written and
-   have not been seen working.
+2. Wi-Fi with a password (WPA), more than one network, losing the connection.
 3. nocryboot, nocry-rtos and the rescue kernel (not run yet). The `k1` machine has not been started at all.
 4. The hardware JPEG decoder (the firmware's own boot picture uses it and gives up), backlight, sound.
 5. USB (the controller is not modelled: no adb, no flash drives), and USB boot mode for `nocry` itself.
@@ -90,6 +91,21 @@ The chip's TLB has 288 entries (32 and a 256-entry FTLB); the model has the 32.
 Register layouts come from Ingenic's GPL kernel and U-Boot sources and from the traces made for
 nocry (`tools/rtos-analysis`, `tools/nocryboot-analysis` there). Where the hardware's behaviour
 was inferred from what the software waits for, the source file says so.
+
+## Network
+
+The pad has no network hardware but its Wi-Fi chip, so that is the adapter: what the emulated
+chip "receives over the air" is whatever network QEMU is given. Nothing given means QEMU's
+built-in NAT (like VMware's NAT): the pad gets 10.0.2.15 by DHCP, reaches the internet through
+the host, and is reached through forwarded ports. Any `-nic` option attaches to the chip:
+
+    ./run.sh nebula,rotate=90 board.img -nic user,hostfwd=tcp:127.0.0.1:8080-:80    # the pad's web page on localhost:8080
+    ./run.sh nebula,rotate=90 board.img -nic bridge,br=br0                          # on the LAN, like VMware's bridged mode
+                                                                                    # (needs a bridge and QEMU's bridge helper)
+    ./run.sh nebula,rotate=90 board.img -nic none                                   # no network behind "nocry-vm"
+
+Ports can also be forwarded while it runs, in the monitor: `hostfwd_add tcp:127.0.0.1:8080-:80`.
+Mind that a joined pad talks to Creality's servers as a real one does.
 
 ## The printer's mainboard
 

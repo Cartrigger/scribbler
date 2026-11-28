@@ -133,6 +133,32 @@ Nebula Pad image has no console login.
 7. The front end: BOOT/power/"hold screen" buttons, snapshots, image management. This is the
    "polished GUI" the owner asked for.
 
+## The printer's MCU (researched 2026-11-28, nothing built yet)
+
+The owner wants a simulated Ender-3 V3 KE mainboard (CR4NS200320C13: GD32F303RET6, MS35774
+drivers) so Klipper gets past "machine start-up in progress". Facts found:
+
+- KE root file system unpacked at `~/nocry-work/kerootfs/root` (the earlier `nebrootfs` is the
+  Nebula Pad image, not the KE's). Creality's Klipper source for the KE:
+  `~/nocry-work/creality-klipper-ke/src` (github.com/CrealityOfficial/Ender-3_V3_KE_Klipper).
+- KE `printer.cfg` (`/usr/share/klipper/config/F005/`): one external MCU, `[mcu]` on
+  `/dev/ttyS1` at 230400 baud, `restart_method: command`. `[mcu rpi]` is Klipper's Linux MCU
+  process on the pad itself (`/tmp/klipper_host_mcu`; EEPROM on i2c.2, ADXL345).
+  `S13mcu_update` (mcu_util) does nothing on a Nebula board.
+- The mainboard firmware is in the image: `/usr/share/klipper/fw/F005/mcu0_001_G32-mcu0_005_000.bin`,
+  a raw Cortex-M image linked at 0x08000000 (SP 0x20010000), 120 MHz, USART1 on PA2/PA3. Its
+  Klipper dictionary is saved as `~/nocry-work/kerootfs/mcu0-dict.json` (76 commands).
+- The nozzle-pressure probe ("prtouch_v2") is closed on both ends: `src/prtouch_v2_cm4.o` in
+  the MCU and `prtouch_v2_wrapper...mipsel.so` in klippy. That is the argument for emulating
+  the chip and running the shipped firmware, rather than re-implementing the protocol: only
+  public hardware has to be modelled (HX711 on PA4/PC6, TMC2208-style UART on PB12/13/14,
+  thermistors on PC4/PC5, endstops PA5/PA6, CR-Touch PC13/PC14, steppers, fans).
+- The firmware's clock is DWT CYCCNT + SysTick (`src/generic/armcm_timer.c`); QEMU has
+  STM32F1-style USART/ADC models and armv7m, but no CYCCNT, no GD32 clock/power registers.
+
+The owner's Nebula Pad now runs KE 1.1.0.12 (flashed with `nocry restore`), standalone, no
+printer attached. Builds may use `-j20` (the owner lifted the earlier limit on 2026-11-28).
+
 ## How the model is laid out
 
 | File | Models |
@@ -160,4 +186,3 @@ software waits for, the source file says so. Firmware/rootfs to read: `~/nocry-w
 - `ei; eret` at the end of Ingenic's interrupt handlers must not take an interrupt between the
   two instructions (fixed in the XBurst2 patch; without it the boot-logo program hung on a busy
   host).
-- Build with `-jN` sized to spare cores, not `-j20`, while the owner's other work runs.

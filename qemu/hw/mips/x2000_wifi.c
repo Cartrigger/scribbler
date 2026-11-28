@@ -290,7 +290,7 @@ static void wifi_command(X2000Wifi *w, const uint8_t *req, size_t reqlen)
     memcpy(in, req + 16, inlen);
     switch (cmd) {
     case 0: stl_le_p(out, 0x14e46c77); break;                   /* magic */
-    case 1: stl_le_p(out, 1); break;                            /* interface version */
+    case 1: stl_le_p(out, 2); break;                            /* interface version: current channel format */
     case 12: stl_le_p(out, 144); break;                         /* rate, in 500 kbit/s */
     case 23:                                                    /* which access point */
         if (w->joined) {
@@ -478,7 +478,7 @@ static void reg_write(X2000Wifi *w, uint32_t a, uint32_t v)
         wifi_irq(w);
         break;
     case CORE_ARM + WRAP_OFF + 0x800:           /* the processor's reset released with firmware in RAM */
-        if ((old & 1) && !(v & 1) && ldl_le_p(w->ram)) {
+        if ((old & 1) && !(v & 1) && ldl_le_p(w->ram + 4)) {    /* word 1: the reset vector */
             wifi_boot(w);
         } else if (v & 1) {
             w->running = false;

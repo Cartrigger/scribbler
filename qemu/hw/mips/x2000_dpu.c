@@ -55,7 +55,8 @@ typedef struct X2000Dpu {
     MemoryRegion io;
     QemuConsole *con;
     uint32_t *pic;                  /* the panel's picture, before it is turned for the window */
-    int pic_w, pic_h;
+    uint32_t *pic_shown;            /* ... and as the window has it */
+    int pic_w, pic_h, turn_shown;
     QEMUTimer *vsync;
     uint32_t reg[0x10000 / 4];
     uint32_t st;                    /* event flags */
@@ -317,8 +318,10 @@ static bool dpu_update(void *opaque)
     }
     if (d->pic_w != w || d->pic_h != h) {
         d->pic = g_renew(uint32_t, d->pic, w * h);
+        d->pic_shown = g_renew(uint32_t, d->pic_shown, w * h);
         d->pic_w = w;
         d->pic_h = h;
+        d->turn_shown = -1;
     }
     memset(d->pic, 0, sizeof(uint32_t) * w * h);
 
@@ -341,8 +344,16 @@ static bool dpu_update(void *opaque)
         }
     }
 
-    /* to the window, turned as the machine's "rotate" says */
+    /*
+     * To the window, turned as the machine's "rotate" says - if anything changed: drawing the
+     * window is the emulator's main thread at work, with the lock the processors need.
+     */
     turn = d->s->rotate / 90;
+    if (turn == d->turn_shown && !memcmp(d->pic, d->pic_shown, sizeof(uint32_t) * w * h)) {
+        return true;
+    }
+    memcpy(d->pic_shown, d->pic, sizeof(uint32_t) * w * h);
+    d->turn_shown = turn;
     sw = turn & 1 ? h : w;
     sh = turn & 1 ? w : h;
     surf = qemu_console_surface(d->con);
@@ -380,6 +391,9 @@ static bool dpu_update(void *opaque)
 
 static void dpu_invalidate(void *opaque)
 {
+    X2000Dpu *d = opaque;
+
+    d->turn_shown = -1;             /* draw the next picture whatever it is */
 }
 
 static const GraphicHwOps dpu_gfx_ops = {

@@ -115,9 +115,13 @@ static void x2000_init(MachineState *ms)
 
     x2000_soc_init(s, sysmem);
 
-    /* the board's console is the first serial port of the emulator, the other UARTs follow */
+    /*
+     * The board's console is the first serial port of the emulator, the other UARTs follow.
+     * Their clock is 150 MHz: the divisor the kernel sets for 230400 baud must come out as
+     * that, or QEMU paces the port as if it were hundreds of times slower.
+     */
     for (n = 0; n < X2000_NUART; n++) {
-        serial_mm_init(sysmem, X2000_UART + n * 0x1000, 2, s->irq[X2000_IRQ_UART0 - n], 115200,
+        serial_mm_init(sysmem, X2000_UART + n * 0x1000, 2, s->irq[X2000_IRQ_UART0 - n], 150000000 / 16,
                        serial_hd(n == xc->console_uart ? 0 : hd++), DEVICE_LITTLE_ENDIAN);
     }
 
@@ -152,6 +156,7 @@ static void x2000_init(MachineState *ms)
     }
     if (xc->ns2009) {
         x2000_ns2009_init(s, s->i2c[4]);
+        x2000_bl24c16_init(s, s->i2c[2]);       /* the printer's configuration memory, through the cable */
     }
 
     /* MSC1: the Wi-Fi chip */

@@ -52,14 +52,14 @@ index b59cb2f..bc8c170 100644
 +    select UNIMP
 +    select DESIGNWARE_I2C
 diff --git a/hw/mips/meson.build b/hw/mips/meson.build
-index 390f0fd..afc9896 100644
+index 390f0fd..21c60cb 100644
 --- a/hw/mips/meson.build
 +++ b/hw/mips/meson.build
 @@ -4,6 +4,7 @@ common_ss.add(when: 'CONFIG_FW_CFG_MIPS', if_true: files('fw_cfg.c'))
  common_ss.add(when: 'CONFIG_LOONGSON3V', if_true: files('loongson3_bootp.c'))
  mips_ss.add(when: 'CONFIG_LOONGSON3V', if_true: files('loongson3_virt.c'))
  mips_ss.add(when: 'CONFIG_MALTA', if_true: files('malta.c'))
-+mips_ss.add(when: 'CONFIG_X2000', if_true: files('x2000.c', 'x2000_soc.c', 'x2000_msc.c', 'x2000_dpu.c', 'x2000_wifi.c', 'x2000_touch.c'))
++mips_ss.add(when: 'CONFIG_X2000', if_true: files('x2000.c', 'x2000_soc.c', 'x2000_msc.c', 'x2000_dpu.c', 'x2000_wifi.c', 'x2000_touch.c', 'x2000_eeprom.c'))
  mips_ss.add(when: 'CONFIG_MIPS_CPS', if_true: files('cps.c'))
  
  if 'CONFIG_TCG' in config_all_accel

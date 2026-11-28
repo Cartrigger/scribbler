@@ -134,6 +134,9 @@ void x2000_soc_init(X2000State *s, MemoryRegion *sysmem);
 void x2000_soc_reset(X2000State *s);
 void x2000_update_irq(X2000State *s);
 
+/* x2000_eeprom.c */
+void x2000_bl24c16_init(X2000State *s, I2CBus *bus);
+
 /* x2000_touch.c */
 void x2000_ns2009_init(X2000State *s, I2CBus *bus);
 

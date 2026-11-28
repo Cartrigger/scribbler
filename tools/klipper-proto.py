@@ -64,6 +64,7 @@ class Dictionary:
                     else:
                         table[k] = v
                 self.enums[name] = table
+        self.enum_names = {k: {v: n for n, v in t.items()} for k, t in self.enums.items() if k != 'pin'}
         for mid, fmt in fmts.items():
             parts = fmt.split()
             args = [p.split('=', 1) for p in parts[1:]] if '=' in fmt else []
@@ -116,7 +117,8 @@ class Dictionary:
                     v, pos = dec_int(data, pos)
                     if typ in ('%u',):
                         v &= 0xffffffff
-                    fields.append('%s=%d' % (aname, v))
+                    names = self.enum_names.get(aname)
+                    fields.append('%s=%s' % (aname, names[v]) if names and v in names else '%s=%d' % (aname, v))
             out.append(' '.join([name] + fields))
         return out
 

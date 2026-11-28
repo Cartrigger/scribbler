@@ -1,3 +1,16 @@
+diff --git a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
+index 4313864..31bb20d 100644
+--- a/accel/tcg/tb-maint.c
++++ b/accel/tcg/tb-maint.c
+@@ -782,7 +782,7 @@ void tb_flush__exclusive_or_serial(void)
+         tcg_flush_jmp_cache(cpu);
+     }
+ 
+-    qht_reset_size(&tb_ctx.htable, CODE_GEN_HTABLE_SIZE);
++    qht_reset_size__exclusive(&tb_ctx.htable, CODE_GEN_HTABLE_SIZE);
+     tb_remove_all();
+ 
+     tcg_region_reset_all();
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
 index 6f5b2ad..b99e82d 100644
 --- a/hw/arm/Kconfig
@@ -63,6 +76,20 @@ index 390f0fd..4819dec 100644
  mips_ss.add(when: 'CONFIG_MIPS_CPS', if_true: files('cps.c'))
  
  if 'CONFIG_TCG' in config_all_accel
+diff --git a/include/qemu/qht.h b/include/qemu/qht.h
+index 758c7ac..c04f627 100644
+--- a/include/qemu/qht.h
++++ b/include/qemu/qht.h
+@@ -161,6 +161,9 @@ void qht_reset(struct qht *ht);
+  */
+ bool qht_reset_size(struct qht *ht, size_t n_elems);
+ 
++/* as qht_reset_size(), for a caller that has excluded every other user of @ht */
++void qht_reset_size__exclusive(struct qht *ht, size_t n_elems);
++
+ /**
+  * qht_resize - resize a QHT
+  * @ht: QHT to be resized
 diff --git a/target/mips/cpu-defs.c.inc b/target/mips/cpu-defs.c.inc
 index cc19162..8a5efb6 100644
 --- a/target/mips/cpu-defs.c.inc
@@ -243,3 +270,90 @@ index ab2e217..e553025 100644
      bool nan2008;
      bool abs2008;
      bool mi;
+diff --git a/tcg/region.c b/tcg/region.c
+index 1145f35..6868062 100644
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -311,10 +311,45 @@ size_t tcg_nb_tbs(void)
+     return nb_tbs;
+ }
+ 
++#ifndef CONFIG_TSAN
++/* nocry-vm: the trees of a flushed translation cache, freed without the CPUs waiting */
++static void *tcg_region_tree_free_thread(void *arg)
++{
++    QTree **old = arg;
++    size_t i;
++
++    for (i = 0; old[i]; i++) {
++        q_tree_destroy(old[i]);
++    }
++    g_free(old);
++    return NULL;
++}
++#endif
++
+ static void tcg_region_tree_reset_all(void)
+ {
+     size_t i;
++#ifndef CONFIG_TSAN
++    /*
++     * nocry-vm: this runs with every CPU stopped, and freeing the nodes of a full cache's
++     * trees (millions) was three quarters of the stop.  Give each region a new tree and free
++     * the old ones in a thread of their own.  The blocks the old nodes point to are being
++     * overwritten by then: nothing looks at them, because tb_destroy() does nothing unless
++     * built for the thread sanitizer (which keeps the original code below).
++     */
++    QTree **old = g_new0(QTree *, region.n + 1);
++    QemuThread thread;
+ 
++    tcg_region_tree_lock_all();
++    for (i = 0; i < region.n; i++) {
++        struct tcg_region_tree *rt = region_trees + i * tree_size;
++
++        old[i] = rt->tree;
++        rt->tree = q_tree_new_full(tb_tc_cmp, NULL, NULL, tb_destroy);
++    }
++    tcg_region_tree_unlock_all();
++    qemu_thread_create(&thread, "tb-tree-free", tcg_region_tree_free_thread, old, QEMU_THREAD_DETACHED);
++#else
+     tcg_region_tree_lock_all();
+     for (i = 0; i < region.n; i++) {
+         struct tcg_region_tree *rt = region_trees + i * tree_size;
+@@ -324,6 +359,7 @@ static void tcg_region_tree_reset_all(void)
+         q_tree_destroy(rt->tree);
+     }
+     tcg_region_tree_unlock_all();
++#endif
+ }
+ 
+ static void tcg_region_bounds(size_t curr_region, void **pstart, void **pend)
+diff --git a/util/qht.c b/util/qht.c
+index 208c2f4..6533db0 100644
+--- a/util/qht.c
++++ b/util/qht.c
+@@ -551,6 +551,24 @@ bool qht_reset_size(struct qht *ht, size_t n_elems)
+     return !!new;
+ }
+ 
++/*
++ * nocry-vm: qht_reset_size() for a caller that has stopped every other user of the table (the
++ * flush of the translation cache, with all CPUs halted).  The old map is neither emptied
++ * bucket by bucket nor locked bucket by bucket - a million buckets after a full cache, a
++ * quarter of the time the CPUs stood still - but replaced by a new, empty one of the wanted
++ * size and freed by RCU as it is.
++ */
++void qht_reset_size__exclusive(struct qht *ht, size_t n_elems)
++{
++    struct qht_map *old, *new = qht_map_create(qht_elems_to_buckets(n_elems));
++
++    qht_lock(ht);
++    old = ht->map;
++    qatomic_rcu_set(&ht->map, new);
++    qht_unlock(ht);
++    call_rcu(old, qht_map_destroy, rcu);
++}
++
+ static inline
+ void *qht_do_lookup(const struct qht_bucket *head, qht_lookup_func_t func,
+                     const void *userp, uint32_t hash)

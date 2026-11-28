@@ -171,16 +171,31 @@ the description; what it leaves out:
   firmware misses the reply's start bit (`gd32_set_idle`).
 - In touch mode the CR-Touch's signal follows the pin (drops when lifted); latched, Klipper says
   "BLTouch failed to deploy" on the second sample.
-- Timing is the pad's side, not the mainboard's. The mainboard's clock is steady (120.0005 MHz
-  against the host over ten minutes). Creality's firmware does not shut down when a step
-  command arrives after it was due - it prints "Timer too close" and runs it late - so a slow
-  pad shows as a bed mesh that is wrong by millimetres on a perfectly flat simulated bed
-  (Klipper takes the trigger time for a position the motor had not reached yet).
-  Measure: count "Timer too close" in klippy.log and look at the "probe at ... is z=" values;
-  all should be 0.000. History: 37 and up to -4.36 mm at first; the kernel's clock is three
-  reads of the system timer's counter per clock_gettime(), and taking those without QEMU's
-  big lock made the pad ~4x faster (Klipper start-up 37 s -> 9 s): 10 and four points off.
-  **Open: the rest of that lateness.**
+- Timing is the pad's side, not the mainboard's. The mainboard's clock is steady (120.0000 MHz
+  against the host, +-2 ms: `-icount align` lets it run up to 3 ms ahead before sleeping, which
+  is where Klipper's "Resetting prediction variance" lines come from - harmless). Creality's
+  firmware does not shut down when a step command arrives after it was due - it prints
+  "Timer too close" and runs it late - so a slow pad shows as a bed mesh that is wrong by
+  millimetres on a perfectly flat simulated bed. Measure with a levelling run (Settings ->
+  Equipment self-test -> Auto Leveling): count "Timer too close" in klippy.log and look at the
+  "probe at ... is z=" values; all should be 0.000.
+  What was found and done, in order: (1) the kernel's clock is three reads of the system
+  timer's counter per clock_gettime(); without QEMU's big lock the pad is ~4x faster.
+  (2) The display redrew the window at every refresh, lock held: 80% of the main thread at
+  double size; it draws only changed pictures now. (3) **QEMU's cache of translated code
+  fills at ~7 MB/s even when the pad idles** (`info jit`): the firmware keeps starting
+  programs, their libraries land at new random addresses, and QEMU keys translations by
+  virtual address - ~10000 new blocks a second, half of them addresses never seen. Each time
+  the cache (1 GB, 2 GB is QEMU's maximum) is full it is flushed with both CPUs stopped: that
+  stop was ~100 ms, of which 74 ms freeing the blocks' tree and 25 ms the hash table; the
+  patch now swaps in empty ones and frees the old in the background (0.35 ms).
+  **Still open:** after a flush everything hot is translated again, and Klipper is late for a
+  while - a run with two flushes had five mesh points off and 8 "Timer too close"; runs with
+  no flush during the levelling are clean. The cure is to stop the cache filling: translate
+  position-independently (QEMU's CF_PCREL, which x86 and ARM have and MIPS lacks), so that
+  the same library at another address reuses its blocks. Not started.
+  Also seen: each multi-block eMMC read and each JPEG picture of the boot animation is done
+  inside one register write (15-50 ms with everything else waiting) - boot time only.
 - A 288-entry TLB (Config4 size extension, as many as the chip has) made it faster still
   (no "Timer too close" at all) but Klipper's Python and klipper_mcu then crashed with corrupted
   memory within minutes. Reverted; cause unknown (QEMU's shadow entries? the kernel?). 64 plain

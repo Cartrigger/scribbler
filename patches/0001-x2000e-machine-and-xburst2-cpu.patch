@@ -91,10 +91,10 @@ index 758c7ac..c04f627 100644
   * qht_resize - resize a QHT
   * @ht: QHT to be resized
 diff --git a/target/mips/cpu-defs.c.inc b/target/mips/cpu-defs.c.inc
-index cc19162..70307e8 100644
+index cc19162..26e40ca 100644
 --- a/target/mips/cpu-defs.c.inc
 +++ b/target/mips/cpu-defs.c.inc
-@@ -465,6 +465,58 @@ const mips_def_t mips_defs[] =
+@@ -465,6 +465,59 @@ const mips_def_t mips_defs[] =
          .insn_flags = CPU_MIPS32R5,
          .mmu_type = MMU_TYPE_R4000,
      },
@@ -102,11 +102,11 @@ index cc19162..70307e8 100644
 +        /*
 +         * Ingenic XBurst2 (X2000 family): MIPS32 release 5 with a 64-bit FPU (2008 NaN)
 +         * and MSA.  Identification and cache figures are as read from a Nebula Pad
-+         * (docs/board-cpu.txt in nocry-vm).  Not as on the chip: its TLB has 288 entries
-+         * (32 + a 256-entry FTLB), this one the 32 - with 288 plain entries (Config4's size
-+         * extension) Klipper's processes crashed with corrupted memory within minutes, why
-+         * is not known; it has six KScratch registers, one watchpoint and performance
-+         * counters.
++         * (docs/board-cpu.txt in nocry-vm).  The chip's TLB has 288 entries, 32 and a
++         * 256-entry FTLB; here they are 288 plain ones (Config4's size extension).  With
++         * 32, Klipper's Python spent nearly half its time in the kernel's TLB refill and
++         * sent steps late.  Not as on the chip: six KScratch registers, one watchpoint and
++         * performance counters.
 +         */
 +        .name = "XBurst2",
 +        .CP0_PRid = 0x00132000,
@@ -126,7 +126,8 @@ index cc19162..70307e8 100644
 +         * address-space numbers again.  Without it (QEMU then ignores the instruction)
 +         * programs get each other's pages after a few hundred process starts.
 +         */
-+        .CP0_Config4 = MIPS_CONFIG4 | (1U << CP0C4_M) | (2 << CP0C4_IE),
++        .CP0_Config4 = MIPS_CONFIG4 | (1U << CP0C4_M) | (2 << CP0C4_IE) |
++                       (1 << CP0C4_MMUExtDef) | (4 << CP0C4_MMUSizeExt),
 +        .CP0_Config4_rw_bitmask = 0,
 +        .CP0_Config5 = MIPS_CONFIG5,
 +        .CP0_Config5_rw_bitmask = 1 << CP0C5_MSAEn,

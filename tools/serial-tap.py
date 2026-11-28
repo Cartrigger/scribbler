@@ -16,6 +16,7 @@ def main():
     srv = socket.socket(socket.AF_UNIX); srv.bind(listen); srv.listen(1)
     log = open(log_path, 'a', buffering=1)
     t0 = time.time()
+    open(log_path + '.t0', 'w').write('%.6f\n' % t0)     # when the log's clock started (Unix time)
     while True:
         pad, _ = srv.accept()
         mcu = socket.socket(socket.AF_UNIX)

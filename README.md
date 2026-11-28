@@ -91,7 +91,7 @@ chip does differently, each found by running Creality's code:
 - `tlbinv`/`tlbinvf` exist (Creality's kernel empties the TLB with them without asking).
 
 Its identification registers and cache sizes are as read from a Nebula Pad (`docs/board-cpu.txt`).
-The chip's TLB has 288 entries (32 and a 256-entry FTLB); the model has the 32.
+The chip's TLB has 288 entries (32 and a 256-entry FTLB); the model has 288 plain ones.
 
 This CPU is translated position-independently (QEMU's `CF_PCREL`, added to the MIPS target
 by the patch): a translated block serves its code at every virtual address the page is mapped

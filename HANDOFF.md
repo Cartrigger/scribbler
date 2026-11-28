@@ -24,7 +24,7 @@ this VM is a tool for its developers. Memory note: `nocry-vm.md` in the project 
    instructions" turned out to be a mischaracterisation — almost nothing needed writing. The
    `XBurst2` CPU is QEMU's MIPS32r5 + FPU64 + MSA with three documented quirks (README). No
    hand-written instruction decoding. CPU/FPU/MSA ids and cache geometry are as read from the
-   owner's Nebula Pad (`docs/board-cpu.txt`); the chip's FTLB (288 TLB entries) is not modelled.
+   owner's Nebula Pad (`docs/board-cpu.txt`); the chip's 288 TLB entries are there, as plain entries, not as VTLB + FTLB.
 
 ## Build, run, watch
 
@@ -204,17 +204,20 @@ the description; what it leaves out:
   restore data holds page offsets and distances. Only what a MIPS32r5 can execute was
   converted (not release 6's PC-relative instructions, MIPS16, microMIPS, nanoMIPS, 64 bit),
   which is why only this CPU model switches it on.
-  (5) **Still open: levelling is not clean even with no flush and warm code** (3-4 points
-  off, 5-8 "Timer too close" a pass, the same with pcrel off). `tools/step-margin.py` on the
-  decoded tap log shows why: in homing and probing moves ("drip" mode, 50 ms segments that
-  Klipper means to send 100 ms ahead) the pad sends batches of 4-8 segments every ~300 ms,
-  the first up to 165 ms after it was due. Meanwhile `trsync_set_timeout` leaves on time every
-  100 ms - that one is sent from Klipper's serial thread, the segments from its main thread.
-  So the main thread is busy for ~200 ms at a time: Klipper has too little CPU on the
-  emulated pad; it is not a stall of the emulator, and not the serial line (the relay adds
-  30-50 us a round trip, measured). What the main thread spends the time on is not known;
-  QEMU's MIPS floating point (every operation through softfloat, flags cleared each time) is
-  a suspect, unmeasured.
+  (5) Even with no flush and warm code a levelling pass had 3-4 points off and 5-8 "Timer
+  too close". `tools/step-margin.py` on the decoded tap log showed the pad sending the 50 ms
+  pieces of homing and probing moves in bursts, the first of a burst up to 165 ms after it
+  was due, while Klipper's serial thread stayed on time: its main thread was short of CPU.
+  A sampler in the emulator (PC, address space and physical page of both CPUs every 0.5 ms;
+  user code named by matching the pages against the root file system's files) showed, in the
+  200 ms before each late burst, one CPU full with libpython and the kernel's TLB refill
+  handler (0x80000000) - the refill 44% of it. **The CPU model had 32 TLB entries, the chip
+  has 288; it has 288 now.** Result, one instance alone on the host: two passes, no "Timer
+  too close", every step sent at least 92 ms ahead (Klipper aims at 100), both meshes all
+  0.00. Measure with nothing else running: five emulators at once made these numbers
+  meaningless, and a tap.log that is appended to across runs did too.
+  Not the cause, measured: the serial relay (30-50 us a round trip); SD/eMMC commands (the
+  lock is held 7% of the time, never over 5 ms at once).
   Also seen: each multi-block eMMC read and each JPEG picture of the boot animation is done
   inside one register write (15-50 ms with everything else waiting) - boot time only.
 - **The kernel empties the TLB with `tlbinvf`, and the CPU model must have it** (Config4.IE
@@ -227,9 +230,8 @@ the description; what it leaves out:
   and all of it is gone. How it was found: every victim was reading or running another
   program's memory at the same address (non-PIC programs all sit at 0x400000), and a log of
   EntryHi writes showed the kernel setting EHINV, which it only does when it believes in
-  tlbinv. The crashes with a 288-entry TLB (Klipper's processes dying within minutes) were
-  very likely the same thing - more entries, more stale ones - but 288 has not been tried
-  again; the model still has 32.
+  tlbinv. The crashes seen earlier with a 288-entry TLB were this too: with tlbinvf in
+  place 288 entries run clean (two 13-minute runs, four levelling passes).
 - **The display controller answers only the "general" stop with an event.** Creality's
   driver blanks the screen (a few minutes without a touch) with a "quick" stop, has the stop
   events enabled and no code that clears them; the model raised one, and one CPU then sat in

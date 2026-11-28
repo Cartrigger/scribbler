@@ -41,7 +41,18 @@ OBJECT_DECLARE_SIMPLE_TYPE(KeState, KE_MACHINE)
  *   PA1 / PC5                            hotend heater / its thermistor (ADC channel 15)
  *   PB2 / PC4                            bed heater / its thermistor (ADC channel 14)
  *   PC15                                 filament switch (low: filament present)
+ *   PC13 / PC14                          CR-Touch: its control pulses / its signal
+ *   PA4 / PC6                            clock / data of the HX711 that reads the strain
+ *                                        gauge under the nozzle ("prtouch")
+ *
+ * Heights: z is the nozzle's height over the bed.  The CR-Touch's pin reaches the bed when
+ * the nozzle is KE_TOUCH_Z above it; below zero the nozzle presses on the bed, and the strain
+ * gauge reads the force.
  */
+#define KE_TOUCH_Z      1.8         /* mm */
+#define KE_GAUGE_REST   83000       /* the gauge's reading with nothing pressing */
+#define KE_GAUGE_PER_MM 150000      /* how much it rises per mm the nozzle is pushed into the bed */
+#define KE_GAUGE_HZ     80
 enum { AXIS_X, AXIS_Y, AXIS_Z, AXIS_E, NAXIS };
 
 typedef struct KeAxis {
@@ -89,6 +100,17 @@ struct KeState {
     KeHeater hotend, bed;
     KeDriver driver[3];
     double room;
+
+    /* CR-Touch */
+    uint64_t touch_rise;            /* CPU cycle at which its control pin went high */
+    bool touch_down, touch_mode, touch_hit;
+    QEMUTimer *touch_timer;
+
+    /* HX711 */
+    uint32_t gauge_value;           /* the conversion being clocked out */
+    int gauge_bit;                  /* clock pulses of this read so far */
+    unsigned gauge_noise;
+    QEMUTimer *gauge_timer;
 };
 
 #define IFCNT       0x02
@@ -283,6 +305,118 @@ static void driver_pin(KeDriver *d, int level)
     timer_mod(d->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 12 * NANOSECONDS_PER_SECOND / 9000);
 }
 
+/* ---- CR-Touch ---- */
+
+/*
+ * A BLTouch-type probe is told what to do by the width of servo pulses: 650 us pin down,
+ * 1475 us pin up, 1160 us "touch mode", 2190 us reset.  Its signal: with the pin down it is
+ * low until the pin is pushed in; in touch mode it is then high for as long as the pin is in
+ * (and whenever the pin is up), otherwise it gives a 10 ms pulse and pulls the pin up.
+ */
+static void touch_update(KeState *s)
+{
+    gd32_set_pin(&s->mcu, GD32_PIN('C', 14), s->touch_mode ? !s->touch_down || s->touch_hit : s->touch_hit);
+}
+
+static void touch_pulse_end(void *opaque)
+{
+    KeState *s = opaque;
+
+    if (!s->touch_mode) {
+        s->touch_hit = false;
+        touch_update(s);
+    }
+}
+
+static void touch_check(KeState *s)
+{
+    KeAxis *z = &s->axis[AXIS_Z];
+
+    bool pushed = z->pos / z->steps_per_mm <= KE_TOUCH_Z;
+
+    if (!s->touch_down) {
+        return;
+    }
+    if (s->touch_mode) {                        /* the signal follows the pin: it drops out again when lifted */
+        if (s->touch_hit != pushed) {
+            s->touch_hit = pushed;
+            touch_update(s);
+        }
+    } else if (pushed && !s->touch_hit) {
+        s->touch_hit = true;
+        s->touch_down = false;
+        timer_mod(s->touch_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 10 * SCALE_MS);
+        touch_update(s);
+    }
+}
+
+static void touch_control(KeState *s, int level)
+{
+    uint64_t now = gd32_cycles(&s->mcu);
+    unsigned us;
+
+    if (level > 0) {
+        s->touch_rise = now;
+        return;
+    }
+    us = (now - s->touch_rise) / (GD32_HZ / 1000000);
+    if (us > 550 && us < 750) {                 /* pin down */
+        s->touch_down = true;
+        s->touch_mode = s->touch_hit = false;
+    } else if (us > 1375 && us < 1575) {        /* pin up */
+        s->touch_down = s->touch_mode = s->touch_hit = false;
+    } else if (us > 1060 && us < 1260) {        /* touch mode */
+        s->touch_mode = true;
+    } else if (us > 2090 && us < 2290) {        /* reset */
+        s->touch_mode = s->touch_hit = false;
+    } else {
+        return;
+    }
+    touch_update(s);
+    touch_check(s);
+}
+
+/* ---- the strain gauge's converter ---- */
+
+/*
+ * HX711: the data line goes low when a conversion is ready; 24 clock pulses bring it out,
+ * top bit first, and one to three more choose the next conversion's input.  Then the line is
+ * high until the next conversion, 1/80 s on.
+ */
+static void gauge_ready(void *opaque)
+{
+    KeState *s = opaque;
+    KeAxis *z = &s->axis[AXIS_Z];
+    double height = z->pos / z->steps_per_mm;
+    int32_t v = KE_GAUGE_REST;
+
+    s->gauge_noise = s->gauge_noise * 1103515245 + 12345;
+    v += (int)(s->gauge_noise >> 16 & 63) - 32;
+    if (height < 0) {
+        v += -height * KE_GAUGE_PER_MM;
+    }
+    s->gauge_value = v & 0xffffff;
+    s->gauge_bit = 0;
+    gd32_set_pin(&s->mcu, GD32_PIN('C', 6), 0);
+}
+
+static void gauge_clock(KeState *s, int level)
+{
+    if (level <= 0) {
+        return;
+    }
+    if (timer_pending(s->gauge_timer)) {
+        return;                                 /* nothing ready: the line stays high */
+    }
+    s->gauge_bit++;
+    if (s->gauge_bit <= 24) {
+        gd32_set_pin(&s->mcu, GD32_PIN('C', 6), s->gauge_value >> (24 - s->gauge_bit) & 1);
+    } else {
+        gd32_set_pin(&s->mcu, GD32_PIN('C', 6), 1);
+        timer_mod(s->gauge_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / KE_GAUGE_HZ);
+    }
+}
+
 /* ---- motion ---- */
 
 static void axis_stop_update(KeState *s, KeAxis *a)
@@ -302,6 +436,9 @@ static void axis_step(KeState *s, KeAxis *a, int level)
     }
     a->pos += up ? 1 : -1;
     axis_stop_update(s, a);
+    if (a == &s->axis[AXIS_Z]) {
+        touch_check(s);
+    }
 }
 
 static void ke_pin_out(void *opaque, int pin, int level)
@@ -320,6 +457,14 @@ static void ke_pin_out(void *opaque, int pin, int level)
             driver_pin(&s->driver[i], level);
             return;
         }
+    }
+    if (pin == GD32_PIN('C', 13)) {
+        touch_control(s, level);
+        return;
+    }
+    if (pin == GD32_PIN('A', 4)) {
+        gauge_clock(s, level);
+        return;
     }
     if (pin == s->hotend.pin || pin == s->bed.pin) {
         KeHeater *h = pin == s->hotend.pin ? &s->hotend : &s->bed;
@@ -365,6 +510,11 @@ static void ke_board_init(KeState *s)
         gd32_set_idle(&s->mcu, d->pin, 1);
     }
     gd32_set_pin(&s->mcu, GD32_PIN('C', 15), 0);
+    s->touch_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, touch_pulse_end, s);
+    touch_update(s);
+    s->gauge_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gauge_ready, s);
+    gd32_set_pin(&s->mcu, GD32_PIN('C', 6), 1);
+    timer_mod(s->gauge_timer, now + NANOSECONDS_PER_SECOND / KE_GAUGE_HZ);
 }
 
 static void ke_reset(void *opaque)
@@ -406,11 +556,13 @@ static char *ke_get_state(Object *obj, Error **errp)
     heater_advance(s, &s->hotend);
     heater_advance(s, &s->bed);
     return g_strdup_printf("x=%.3f y=%.3f z=%.3f e=%.3f hotend=%.1f bed=%.1f hotend_on=%d bed_on=%d "
-                           "x_stop=%d y_stop=%d",
+                           "x_stop=%d y_stop=%d touch=%s%s gauge=%d",
                            a[AXIS_X].pos / a[AXIS_X].steps_per_mm, a[AXIS_Y].pos / a[AXIS_Y].steps_per_mm,
                            a[AXIS_Z].pos / a[AXIS_Z].steps_per_mm, a[AXIS_E].pos / a[AXIS_E].steps_per_mm,
                            s->hotend.temp, s->bed.temp, s->hotend.on, s->bed.on,
-                           !gd32_get_pin(&s->mcu, a[AXIS_X].stop_pin), !gd32_get_pin(&s->mcu, a[AXIS_Y].stop_pin));
+                           !gd32_get_pin(&s->mcu, a[AXIS_X].stop_pin), !gd32_get_pin(&s->mcu, a[AXIS_Y].stop_pin),
+                           s->touch_down ? "down" : "up", s->touch_hit ? ",hit" : "",
+                           (int)(s->gauge_value ^ 0x800000) - 0x800000);
 }
 
 static void ke_class_init(ObjectClass *oc, const void *data)

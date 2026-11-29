@@ -592,6 +592,24 @@ Existing front ends (virt-manager, GNOME Boxes, Quickgui, UTM) drive one emulato
 devices through libvirt; a printer here is two to four emulators, a shared world, a custom
 machine and a config-derived description, so none of them fits.
 
+00. **The slow-downs are off by default since 2026-11-29, on trust** (the owner's decision:
+   assume the indexed TLB lookup made them unnecessary, keep them as settings for slower
+   computers: `busy_slow` / `probe_slow` in a printer's settings, BUSY_SLOW / PROBE_SLOW for
+   run-machine.sh). What that rests on: the K1's input-shaping sweep with BUSY_SLOW=1 ran to
+   its end twice (once in the A/B measurement, once on 2026-11-29 with a firmware being
+   unpacked beside it); before the index it died of "Move queue overflow" every time.
+   **Not shown, to do with a spare hour and nothing else running** -
+   `tools/checks/slowdowns-off.sh` does all of it and writes one verdict line per run:
+   - the K1 sweep three times with BUSY_SLOW=1 (passed: "Recommended shaper_type_y");
+   - the CR-10 SE's whole first-start self-check twice with PROBE_SLOW=1 and BUSY_SLOW=1
+     (CR-Touch on the other chip than the Z motor: before, "Communication timeout during
+     homing z" without the slow-down). **Never run with it off**;
+   - then, by hand: a whole K1 print and a KE print with nothing slowed (the KE has neither
+     case: its accelerometer is not simulated and its probe is on the Z motor's chip).
+   If the CR-10 SE fails, give `cr10-se` in models.json a `probe_slow` of 3 as its default
+   rather than slowing every printer again. The scripts in tools/checks were the session's
+   scratch scripts (they expect ~/nocry-work/vm/images/k1-work.img and cr10se.img and the
+   unpacked firmware in ~/nocry-work/k1rootfs and f003rootfs).
 0. From the night of 2026-11-29 (the owner's list). **The indexed guest-TLB lookup is
    measured and in the patch** (one run each way, K1 input shaping at full speed with
    BUSY_SLOW=1, nothing else running): `r4k_map_address` falls from 9.5 % of the pad

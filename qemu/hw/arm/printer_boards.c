@@ -850,8 +850,9 @@ static void accel_sample(void *opaque)
  *   SoC now and then takes 14 ("Communication timeout during homing z").
  *   Half speed was not enough for that: the reports are then further apart as well, and
  *   what is left for the SoC to be late by grows from 13 to 20 ms only; it was late by 19.
- * NOCRY_BUSY_SLOW is the factor for the first, 2 unless given, NOCRY_PROBE_SLOW for the
- * second, 3 unless given; 1 leaves time alone.  With both at once the larger counts.  Every
+ * NOCRY_BUSY_SLOW is the factor for the first, NOCRY_PROBE_SLOW for the second; 1, and
+ * neither given, leaves time alone.  Both were needed (2 and 3) until the SoC's emulator got
+ * its indexed TLB lookup; they stay for slower computers.  With both at once the larger counts.  Every
  * change is reported on the emulator's stderr.
  */
 static int slow_factor_pct(const char *name, int otherwise)
@@ -865,8 +866,8 @@ static int slow_factor_pct(const char *name, int otherwise)
 static int board_slow_apply(BoardState *s)
 {
     int32_t now = qatomic_read(&s->w->slow);
-    int pct = MAX(now & SLOW_ACCEL ? slow_factor_pct("NOCRY_BUSY_SLOW", 200) : 0,
-                  now & SLOW_PROBE ? slow_factor_pct("NOCRY_PROBE_SLOW", 300) : 0);
+    int pct = MAX(now & SLOW_ACCEL ? slow_factor_pct("NOCRY_BUSY_SLOW", 100) : 0,
+                  now & SLOW_PROBE ? slow_factor_pct("NOCRY_PROBE_SLOW", 100) : 0);
 
     pct = MAX(pct, qatomic_read(&s->w->lag_pct));
     cpu_clock_set_slow(pct > 100 ? pct : 0);

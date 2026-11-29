@@ -1506,14 +1506,14 @@ private:
             s->setRange(0, max);
             s->setSingleStep(0.5);
             s->setDecimals(1);
-            s->setSpecialValueText(tr("as usual"));
+            s->setSpecialValueText(tr("as usual"));       // lag: 20 times; the others: not slowed
             s->setSuffix(tr(" times"));
             s->setToolTip(tip);
             form->addRow(label, s);
             return s;
         };
-        setBusy = spin(tr("Slower while the accelerometer measures"), 10, tr("Klipper on the emulated board cannot keep up with an accelerometer at full speed. Usual: 2 times."));
-        setProbe = spin(tr("Slower while a probe on another chip probes"), 10, tr("Usual: 3 times."));
+        setBusy = spin(tr("Slower while the accelerometer measures"), 10, tr("For a slower computer: if input shaping ends with Klipper shutting down (\"Move queue overflow\"), let time pass 2 times slower while the accelerometer measures. Off unless set."));
+        setProbe = spin(tr("Slower while a probe on another chip probes"), 10, tr("For a slower computer: if homing or levelling with a probe on the tool head ends in \"Communication timeout during homing\", try 3 times. Off unless set."));
         setLag = spin(tr("At most this much slower on a busy computer"), 50, tr("When one chip's emulator falls behind, time slows for all so that Klipper sees no clock bend. Usual: at most 20 times."));
         setSlow = spin(tr("Everything slower, always"), 10, tr("Usual: not at all."));
         outer->addLayout(form);

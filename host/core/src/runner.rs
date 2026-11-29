@@ -192,8 +192,8 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
             _ => default.to_string(),
         }
     };
-    let slow = [("NOCRY_SLOW", setting("slow", "1")), ("NOCRY_BUSY_SLOW", setting("busy_slow", "2")),
-                ("NOCRY_PROBE_SLOW", setting("probe_slow", "3")), ("NOCRY_LAG_SLOW", setting("lag_slow", "20"))];
+    let slow = [("NOCRY_SLOW", setting("slow", "1")), ("NOCRY_BUSY_SLOW", setting("busy_slow", "1")),
+                ("NOCRY_PROBE_SLOW", setting("probe_slow", "1")), ("NOCRY_LAG_SLOW", setting("lag_slow", "20"))];
     for f in ["world", "clock", "motion.log"] {
         let _ = std::fs::remove_file(run.join(f));
     }

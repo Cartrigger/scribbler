@@ -100,9 +100,10 @@ mainboard's, the tool head's and the bed's chip, each in an emulator of its own,
 simulated printer. Klipper reports "Printer is ready"; the self-check heats nozzle and bed
 and passes both fan tests; X and Y home against the frame (CoreXY, the drivers' stall
 signal), Z homes on the four load cells under the bed, and input shaping runs to its end
-against a simulated accelerometer (it finds the simulated tool head's resonance). While the
-accelerometer measures, time passes at half speed for the whole printer, by itself - Klipper
-on the emulated pad cannot keep up with that test otherwise (`BUSY_SLOW`, `SLOW`). Bed
+against a simulated accelerometer (it finds the simulated tool head's resonance). On a slower
+computer, where Klipper on the emulated pad cannot keep up with that test, time can pass
+slower for the whole printer while the accelerometer measures (`BUSY_SLOW=2`, or the
+printer's settings in the manager; off unless asked for). Bed
 levelling probes its 5 x 5 points and saves the mesh, and Creality's own sample Benchy from
 the K1's image prints to its end at full speed (27 minutes with heating and calibration;
 `VIEW=1` shows it in the K1's box, the bed going down). Not yet: Wi-Fi (the K1's chip is
@@ -115,9 +116,9 @@ UART the configuration names. KE and K1 run this way and nothing about them is w
 in the simulator. The CR-10 SE (two chips; image from `nocry fetch F003`) passes its whole
 first-start self-check: heating, homing X and Y without end switches and Z with its CR-Touch
 on the other chip, the Z offset from the pressure sensor behind its nozzle, a 7 x 7 bed
-mesh, input shaping. While its CR-Touch probes, time passes at a third of full speed
-(`PROBE_SLOW`): Klipper has 25 ms to pass each chip's "still homing" on to the other, and
-the emulated SoC is now and then late by 14. 
+mesh, input shaping. While its CR-Touch probes, Klipper has 25 ms to pass each chip's
+"still homing" on to the other; where the emulated SoC is too often late for that, time can
+pass slower meanwhile (`PROBE_SLOW=3`, likewise off unless asked for).
 
 On a busy host the emulators of one printer's chips drift apart, and Klipper ends a print
 with an internal error; so each says how far behind it is, and time is slowed for the whole

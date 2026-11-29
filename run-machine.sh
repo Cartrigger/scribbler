@@ -11,9 +11,10 @@
 #                  nebula (the Nebula Pad, as on the Ender-3 V3 KE and CR-10 SE) otherwise.
 #   ROTATE=90      how the picture is turned (default: 90 for nebula, the board's own for k1)
 #   VIEW=1         also serve a picture of the printer at work on http://127.0.0.1:8125/ (VIEW=<port>)
-#   BUSY_SLOW=2    how much slower time passes while an accelerometer measures: Klipper on the
-#                  emulated SoC cannot keep up with that otherwise.  1: not at all
-#   PROBE_SLOW=3   the same while a CR-Touch probes from another chip than the Z motor's
+#   BUSY_SLOW=2   for a slower computer: how much slower time passes while an accelerometer
+#                 measures, where Klipper on the emulated SoC cannot keep up with that otherwise
+#   PROBE_SLOW=3  the same while a CR-Touch probes from another chip than the Z motor's.
+#                 Both are off (1) unless given
 #   LAG_SLOW=20    at most this much slower when a chip's emulator falls behind the others on a
 #                  busy host (slowed by what it needs, so that Klipper sees no chip's clock
 #                  bend).  1: never
@@ -63,7 +64,7 @@ CHIPS=$(grep -v '^kind\|^size' <<<"$PLAN")
 PAD=${PAD:-$([ "$KIND" = corexy ] && echo k1 || echo nebula)}
 
 rm -f world clock motion.sock tap-*.log
-export NOCRY_SLOW="${SLOW:-1}" NOCRY_BUSY_SLOW="${BUSY_SLOW:-2}" NOCRY_PROBE_SLOW="${PROBE_SLOW:-3}" NOCRY_LAG_SLOW="${LAG_SLOW:-20}" NOCRY_CLOCK_FILE="$PWD/clock"
+export NOCRY_SLOW="${SLOW:-1}" NOCRY_BUSY_SLOW="${BUSY_SLOW:-1}" NOCRY_PROBE_SLOW="${PROBE_SLOW:-1}" NOCRY_LAG_SLOW="${LAG_SLOW:-20}" NOCRY_CLOCK_FILE="$PWD/clock"
 # One emulator for each chip, all on the same simulated printer (the file "world").  A chip's
 # clock is its count of instructions, held to real time.  The first chip's emulator also
 # reports the motion.

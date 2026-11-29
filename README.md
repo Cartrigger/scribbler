@@ -168,6 +168,12 @@ state is the machine's `state` property (QMP `qom-get /machine state` on `mcu-qm
 
 ### Watching it print
 
+![The simulated printer with a finished 3DBenchy on its bed](docs/printer-view.png)
+
+*A 3DBenchy sliced with OrcaSlicer's Ender-3 V3 KE profile, sent to the emulated pad with
+`tools/creality-lan.py` and printed by Creality's firmware on the emulated mainboard: 240
+layers, 46 minutes.*
+
     VIEW=1 ./run-printer.sh <eMMC image> <mcu0_*.bin>      # then open http://127.0.0.1:8125/
 
 shows the printer in 3D in a browser (WebGL 2, nothing loaded from the network): the frame,

@@ -19,7 +19,7 @@ newest() { ls "$FW"/$1 | sort | tail -1; }      # the firmware for the newest bo
 rm -f mcu.sock nozzle.sock bed.sock pad-mcu.sock pad-nozzle.sock pad-bed.sock tap-*.log
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 
-"$WORK/build/qemu-system-arm" -display none -icount shift=3,sleep=on,align=on \
+"$WORK/build/qemu-system-arm" -display none -icount "shift=${ICOUNT_SHIFT:-2},sleep=on,align=on" \
     -M "k1-boards,mcu-fw=$(newest 'mcu0_*_G32-*.bin'),nozzle-fw=$(newest 'noz0_*_G30-*.bin'),bed-fw=$(newest 'bed0_*_G21-*.bin')" \
     -serial unix:mcu.sock,server=on,wait=off -serial unix:nozzle.sock,server=on,wait=off \
     -serial unix:bed.sock,server=on,wait=off \

@@ -97,6 +97,10 @@ typedef struct BoardDesc {
         double x, y;                /* where under the bed it sits; with one gauge it is the nozzle's own */
     } gauge[NGAUGE];
     int held_low[4];                /* switches that say "filament is there" */
+    struct {
+        int drive[2];               /* the pins that switch it on (either), NOPIN: none */
+        int tach;                   /* its speed signal: two pulses a turn */
+    } fan[2];
     int wire[2];                    /* two pins joined by a trace (the probe's step/pressure line), or NOPIN */
 } BoardDesc;
 
@@ -132,6 +136,7 @@ static const BoardDesc ke_desc = {
     .touch_control = P(0, 'C', 13), .touch_signal = P(0, 'C', 14),
     .ngauge = 1, .gauge = { { P(0, 'A', 4), P(0, 'C', 6) } },
     .held_low = { P(0, 'C', 15), NOPIN, NOPIN, NOPIN },
+    .fan = { { { NOPIN, NOPIN }, NOPIN }, { { NOPIN, NOPIN }, NOPIN } },
     .wire = { NOPIN, NOPIN },
 };
 
@@ -145,6 +150,8 @@ static const BoardDesc ke_desc = {
  *   0: PC10 - 2: PB1                      the line by which the probe ties steps to pressure samples
  *   1: PB1/PB0, PB10 > PB11               extruder step/direction, its driver's serial line (out, in)
  *   1: PB7 / PA0                          hotend heater / its thermistor (channel 0)
+ *   1: PB5 > PB4, 0: PB2 > PC6            fans with a speed signal: heat break, mainboard
+ *                                         (switched on together: "multi_pin heater_fans")
  *   2: PA5/PA1 PA2/PA0 PA6/PA3 PA7/PA4    clock/data of the four HX711 under the bed's corners
  */
 static const BoardDesc k1_desc = {
@@ -174,6 +181,7 @@ static const BoardDesc k1_desc = {
         { P(2, 'A', 6), P(2, 'A', 3), 15, 205 }, { P(2, 'A', 7), P(2, 'A', 4), 205, 205 },
     },
     .held_low = { P(0, 'C', 15), P(1, 'A', 10), NOPIN, NOPIN },
+    .fan = { { { P(1, 'B', 5), NOPIN }, P(1, 'B', 4) }, { { P(0, 'B', 2), NOPIN }, P(0, 'C', 6) } },
     .wire = { P(0, 'C', 10), P(2, 'B', 1) },
 };
 
@@ -181,6 +189,7 @@ static const BoardDesc k1_desc = {
 #define GAUGE_REST      83000       /* a gauge's reading with nothing pressing */
 #define GAUGE_PER_MM    150000      /* how much the readings rise, together, per mm the nozzle is pushed into the bed */
 #define GAUGE_HZ        80
+#define FAN_RPM         4800        /* a fan that is switched on */
 
 /*
  * A stepper driver's serial line (Trinamic's one-wire UART; the KE's MS35774 speak it too):
@@ -242,6 +251,11 @@ struct BoardState {
     /* HX711s */
     Gauge gauge[NGAUGE];
     unsigned gauge_noise;
+
+    /* fans' speed signals */
+    int64_t fan_on_at[2];           /* when its drive was last seen high */
+    bool fan_high[2], fan_tach[2];
+    QEMUTimer *fan_timer;
 
     /* the report of the motion */
     CharFrontend motion;
@@ -634,6 +648,31 @@ static void gauge_clock(Gauge *g, int level)
     }
 }
 
+/* ---- fans ---- */
+
+/*
+ * A fan's speed signal is a square wave, two pulses a turn, for as long as the fan runs.  It
+ * is driven with pulses of its own (the speed setting), so "runs" is: was driven within the
+ * last tenth of a second.
+ */
+static void fan_tick(void *opaque)
+{
+    BoardState *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        if (s->d->fan[i].tach == NOPIN) {
+            continue;
+        }
+        if (s->fan_high[i] || now - s->fan_on_at[i] < 100 * SCALE_MS) {
+            s->fan_tach[i] = !s->fan_tach[i];
+            pin_set(s, s->d->fan[i].tach, s->fan_tach[i]);
+        }
+    }
+    timer_mod(s->fan_timer, now + NANOSECONDS_PER_SECOND * 60 / (FAN_RPM * 4));
+}
+
 /* ---- motion ---- */
 
 static void axis_stop_update(BoardState *s, int axis)
@@ -705,6 +744,15 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
         h->on = level > 0;
         return;
     }
+    for (i = 0; i < 4; i++) {
+        if (pin == d->fan[i / 2].drive[i % 2]) {
+            s->fan_high[i / 2] = level > 0;
+            if (level > 0) {
+                s->fan_on_at[i / 2] = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+            }
+            return;
+        }
+    }
     for (i = 0; i < 2; i++) {
         if (pin == d->wire[i]) {                /* what one chip puts on the trace the other reads */
             pin_set(s, d->wire[!i], level);
@@ -759,6 +807,12 @@ static void board_init(BoardState *s)
     for (i = 0; i < 4; i++) {
         pin_set(s, d->held_low[i], 0);
     }
+    s->fan_on_at[0] = s->fan_on_at[1] = -NANOSECONDS_PER_SECOND;
+    for (i = 0; i < 2; i++) {
+        pin_set(s, d->fan[i].tach, 0);
+    }
+    s->fan_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, fan_tick, s);
+    timer_mod(s->fan_timer, now + SCALE_MS);
     s->touch_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, touch_pulse_end, s);
     touch_update(s);
     for (i = 0; i < d->ngauge; i++) {

@@ -183,6 +183,7 @@ struct GT9xxState {
     uint8_t mem[0x200];             /* registers 0x8040.. */
     int ax, ay;
     bool down, was_down;
+    unsigned posted, taken;         /* reports put into the status / read by the driver */
     QEMUTimer *report, *pulse;
 };
 
@@ -219,6 +220,7 @@ static void gt9xx_report(void *opaque)
     stw_le_p(p + 3, CLAMP(py, 0, GT9XX_H - 1));
     stw_le_p(p + 5, 0x20);
     *gt9xx_at(s, 0x814e) = 0x80 | (s->down ? 1 : 0);
+    s->posted++;
     s->was_down = s->down;
     /* a pulse: both edges, whichever the driver was told to take */
     qemu_set_irq(s->m->gpio_in[GT9XX_GPIO_INT], 1);
@@ -244,6 +246,15 @@ static int gt9xx_send(I2CSlave *i2c, uint8_t data)
         s->reg = data << 8;
     } else if (s->byte == 1) {
         s->reg |= data;
+    } else if (s->reg == 0x814e && !data && s->taken != s->posted) {
+        /*
+         * The driver clears the status after it has taken a report.  A newer one that came
+         * between its reading and this must stay, or it is lost - and when it is the one
+         * that says "finger lifted", the button stays pressed for good.
+         */
+        s->reg++;
+        qemu_set_irq(s->m->gpio_in[GT9XX_GPIO_INT], 1);
+        timer_mod(s->pulse, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + SCALE_MS);
     } else {
         *gt9xx_at(s, s->reg++) = data;
     }
@@ -255,6 +266,9 @@ static uint8_t gt9xx_recv(I2CSlave *i2c)
 {
     GT9xxState *s = X2000_GT9XX(i2c);
 
+    if (s->reg == 0x814e) {
+        s->taken = s->posted;
+    }
     return *gt9xx_at(s, s->reg++);
 }
 

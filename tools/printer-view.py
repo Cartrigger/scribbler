@@ -355,10 +355,15 @@ document.getElementById('v-iso').onclick = () => setView(views.iso);
 document.getElementById('v-front').onclick = () => setView(views.front);
 document.getElementById('v-top').onclick = () => setView(views.top);
 document.getElementById('v-part').onclick = () => {             // look at what has been printed
-  if (!plastic.n) return; let lo = [1e9, 1e9], hi = [-1e9, -1e9];
-  for (let i = 0; i < plastic.n; i++) for (const o of [0, 3]) for (const k of [0, 1]) { const v = plastic.data[i * STRIDE + o + k]; lo[k] = Math.min(lo[k], v); hi[k] = Math.max(hi[k], v); }
+  if (!plastic.n) return;
+  // where the bulk of the strands is: a purge line at the bed's edge must not count
+  const xs = [], ys = [];
+  for (let i = 0; i < plastic.n; i++) { const d = plastic.data, o = i * STRIDE; xs.push((d[o] + d[o + 3]) / 2); ys.push((d[o + 1] + d[o + 4]) / 2); }
+  xs.sort((a, b) => a - b); ys.sort((a, b) => a - b);
+  const q = (v, f) => v[Math.min(v.length - 1, Math.floor(v.length * f))], trim = plastic.n > 80 ? 0.025 : 0;
+  const lo = [q(xs, trim), q(ys, trim)], hi = [q(xs, 1 - trim), q(ys, 1 - trim)];
   const bedY = showMachine && pos ? YF - pos[2] : 0, size = Math.max(hi[0] - lo[0], hi[1] - lo[1], zmax, 10);
-  cam.at = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2 + bedY, zmax / 2]; cam.dist = size * 2.6; cam.az = -0.6; cam.el = 0.55; };
+  cam.at = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2 + bedY, zmax / 2]; cam.dist = size * 3.4; cam.az = -0.7; cam.el = 0.42; };
 document.getElementById('machine').onclick = e => { showMachine = !showMachine; e.target.classList.toggle('on', showMachine); };
 document.getElementById('byheight').onclick = e => { byHeight = !byHeight; e.target.classList.toggle('on', byHeight); };
 document.getElementById('clear').onclick = () => fetch('clear', { method: 'POST' });

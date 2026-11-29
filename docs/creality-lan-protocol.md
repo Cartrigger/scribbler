@@ -58,6 +58,13 @@ come as strings.
 `autohome` says which axes are homed (`"X:1 Y:1 Z:1"`). During a print `printProgress`
 (per cent), `layer`, `printJobTime`, `printLeftTime` (seconds) and `curPosition` move.
 
+Pausing (**tried**): `state` 1 -> 0 -> 5 within a second, the nozzle's target drops to
+140 and the head parks. Going on: 5 -> 0 while the nozzle heats up again, and 1 once it
+prints. **Do not send `stop` in that 0 after going on**: the targets went to 0, `state`
+stayed 0 with `deviceState` 1, the pad's job page stayed up with dead buttons, and neither
+another `stop`, `CANCEL_PRINT` nor heating again got it out - only switching the printer
+off and on. A stop while it prints or is paused is what Creality Print's pages offer.
+
 Seen in a three-layer test print (**tried**): `state` 4 -> 1 at once, target temperatures
 set, `autohome` going to 1 axis by axis, `printProgress` counting up, `layer` 1..3,
 then targets to 0, `printProgress` 100, `state` 2, `deviceState` 0.
@@ -77,9 +84,9 @@ The printer answers a `set` with the text `ok` at most; its effect shows in the 
 | Send | Meaning | |
 | --- | --- | --- |
 | `set {"opGcodeFile": "printprt:/usr/data/printer_data/gcodes/NAME", "enableSelfTest": 0}` | print a file that is on the printer (`enableSelfTest` 1: level the bed first) | **tried** |
-| `set {"opGcodeFile": "deleteprt:/usr/data/printer_data/gcodes/NAME"}` | delete a file | |
-| `set {"pause": 1}` / `set {"pause": 0}` | pause / go on | |
-| `set {"stop": 1}` | abandon the job | |
+| `set {"opGcodeFile": "deleteprt:/usr/data/printer_data/gcodes/NAME"}` | delete a file; answered with the new list | **tried** |
+| `set {"pause": 1}` / `set {"pause": 0}` | pause / go on | **tried** |
+| `set {"stop": 1}` | abandon the job | **tried**, see below |
 | `get {"reqGcodeFile": 1}` | list the files | **tried** |
 | `get {"reqHistory": 1}` | past jobs | **tried** |
 | `set {"deleteHistory": [ID, ...]}` | forget past jobs | |
@@ -92,8 +99,9 @@ Answers:
       "/usr/data/printer_data/gcodes:square.gcode:8324:0.000000:1795904559:0:/tmp/creality/local_gcode/humbnail/square.png;" } }
 
 `fileInfo` is one string, an entry per file ending in `;`, its fields separated by `:` -
-directory, name, bytes, a number (0 here), time of upload (Unix), a number (0 here),
-thumbnail on the printer.
+directory, name, bytes, layer height in mm, time of upload (Unix), filament in mm, thumbnail
+on the printer. The two numbers are 0 for a file whose comments the printer cannot read them
+from (this hand-made one); for a file from a slicer they read `0.200000` and `3783`.
 
     { "totalJob": 3, "totalUsageTime": 360, "totalUsageMaterial": 348, "historyList": [
       { "id": 1795905077, "filename": "/usr/data/printer_data/gcodes/square.gcode", "size": 8324,

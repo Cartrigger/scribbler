@@ -87,7 +87,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
 | `qemu/hw/arm/gd32f303.c` | the printers' microcontrollers: GD32F303 (KE and K1 mainboards, K1 tool head) and GD32E230 (K1 bed) - clocks, GPIO, ADC, USART, timers |
-| `qemu/hw/arm/ke_mainboard.c` | the K1's three chips side by side (`k1-boards`, bare so far), and the KE mainboard around its chip: axes and end switches, stepper drivers' serial lines, heaters and thermistors, CR-Touch, the nozzle's strain gauge |
+| `qemu/hw/arm/creality_boards.c` | the simulated printers on the chips. pins, one description per printer (KE, K1): axes and end switches, stepper drivers' serial lines, heaters and thermistors, CR-Touch, the nozzle's strain gauge |
 | `patches/` | the changes to QEMU's own files: build entries, the `XBurst2` CPU, position-independent translation for MIPS32, a translation-cache flush that does not stop the CPUs for 100 ms |
 
 The `XBurst2` CPU is QEMU's MIPS32 release 5 core with a 64-bit FPU and MSA, plus what this

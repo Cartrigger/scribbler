@@ -160,6 +160,7 @@ static void x2000_init(MachineState *ms)
     }
     if (xc->gt9xx) {
         x2000_gt9xx_init(s, s->i2c[4]);
+        x2000_bl24c16_init(s, s->i2c[2]);       /* the K1 has the configuration memory on its own board */
     }
 
     /* MSC1: the Wi-Fi chip */

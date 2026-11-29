@@ -1102,12 +1102,12 @@ static void board_look(void *opaque)
                                                   : read(s->notify_fd, buf, sizeof(buf))) > 0) {
     }
     if (d->wire[0] != NOPIN && pin_here(s, d->wire[0]) != pin_here(s, d->wire[1])) {
-        int far = pin_here(s, d->wire[0]) ? 1 : 0;
-        int32_t level = w->wire[far];
+        int far_end = pin_here(s, d->wire[0]) ? 1 : 0;
+        int32_t level = w->wire[far_end];
 
         if (level != s->wire_seen) {
             s->wire_seen = level;
-            pin_set(s, d->wire[!far], level);
+            pin_set(s, d->wire[!far_end], level);
         }
     }
     if (pin_here(s, d->touch_signal)) {

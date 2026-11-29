@@ -40,7 +40,7 @@ index 4313864..31bb20d 100644
  
      tcg_region_reset_all();
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
-index 6f5b2ad..c97bc97 100644
+index 6f5b2ad..bcfd7ab 100644
 --- a/hw/arm/Kconfig
 +++ b/hw/arm/Kconfig
 @@ -460,6 +460,7 @@ config NPCM7XX
@@ -51,7 +51,7 @@ index 6f5b2ad..c97bc97 100644
      select A9MPCORE
      select ADM1266
      select ADM1272
-@@ -727,3 +728,10 @@ config ARMSSE
+@@ -727,3 +728,23 @@ config ARMSSE
      select UNIMP
      select SSE_COUNTER
      select SSE_TIMER
@@ -62,14 +62,28 @@ index 6f5b2ad..c97bc97 100644
 +    depends on TCG && ARM
 +    select ARM_V7M
 +    select UNIMP
++
++config CREALITY_T113
++    bool
++    default y
++    depends on TCG && ARM
++    select ALLWINNER_A10_PIT
++    select ALLWINNER_I2C
++    select ALLWINNER_WDT
++    select SERIAL_MM
++    select ARM_TIMER
++    select ARM_GIC
++    select UNIMP
++    select SD
 diff --git a/hw/arm/meson.build b/hw/arm/meson.build
-index 4233a80..c0462ef 100644
+index 4233a80..dae4d03 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
-@@ -15,6 +15,7 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
+@@ -15,6 +15,8 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
  arm_common_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa-ref.c'))
  arm_common_ss.add(when: 'CONFIG_STELLARIS', if_true: files('stellaris.c'))
  arm_common_ss.add(when: 'CONFIG_STM32VLDISCOVERY', if_true: files('stm32vldiscovery.c'))
++arm_common_ss.add(when: 'CONFIG_CREALITY_T113', if_true: files('t113.c'))
 +arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'printer_boards.c'))
  arm_common_ss.add(when: 'CONFIG_ZYNQ', if_true: files('xilinx_zynq.c'))
  arm_common_ss.add(when: 'CONFIG_SABRELITE', if_true: files('sabrelite.c'))
@@ -152,6 +166,37 @@ index d9902d9..68f89d1 100644
                  }
              }
              gmac->phy_regs[pa][gr] = data;
+diff --git a/hw/sd/allwinner-sdhost.c b/hw/sd/allwinner-sdhost.c
+index 87bb7df..59eabe1 100644
+--- a/hw/sd/allwinner-sdhost.c
++++ b/hw/sd/allwinner-sdhost.c
+@@ -111,6 +111,7 @@ enum {
+     SD_RISR_AUTOCMD_DONE    = (1 << 14),
+     SD_RISR_DATA_COMPLETE   = (1 << 3),
+     SD_RISR_CMD_COMPLETE    = (1 << 2),
++    SD_RISR_RESP_TIMEOUT    = (1 << 8),
+     SD_RISR_NO_RESPONSE     = (1 << 1),
+ };
+ 
+@@ -270,7 +271,8 @@ static void allwinner_sdhost_send_command(AwSdHostState *s)
+     return;
+ 
+ error:
+-    s->irq_status |= SD_RISR_NO_RESPONSE;
++    /* no answer at all is a timeout (bit 8), which loaders tell from a bad answer (bit 1) */
++    s->irq_status |= SD_RISR_NO_RESPONSE | SD_RISR_RESP_TIMEOUT;
+ }
+ 
+ static void allwinner_sdhost_auto_stop(AwSdHostState *s)
+@@ -699,7 +701,7 @@ static void allwinner_sdhost_write(void *opaque, hwaddr offset,
+         s->hardware_rst = value;
+         break;
+     case REG_SD_DMAC:      /* Internal DMA Controller Control */
+-        s->dmac = value;
++        s->dmac = value & ~1u;      /* bit 0 resets the DMA part and clears itself */
+         allwinner_sdhost_update_irq(s);
+         break;
+     case REG_SD_DLBA:      /* Descriptor List Base Address */
 diff --git a/hw/sd/sd.c b/hw/sd/sd.c
 index 780e9f6..78bd4ec 100644
 --- a/hw/sd/sd.c

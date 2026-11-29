@@ -32,6 +32,7 @@ fi
 # our own files: linked, so that edits in this repository are what gets built
 for f in "$HERE"/qemu/hw/mips/*; do ln -sf "$f" hw/mips/; done
 for f in "$HERE"/qemu/hw/arm/*; do ln -sf "$f" hw/arm/; done
+for f in "$HERE"/qemu/hw/misc/*; do ln -sf "$f" hw/misc/; done
 
 mkdir -p "$WORK/build"; cd "$WORK/build"
 if [ ! -f build.ninja ] || ! grep -q arm-softmmu config.status; then

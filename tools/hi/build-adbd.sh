@@ -13,6 +13,17 @@ sed -i 's/local_init(5554)/local_init(5555)/' core/adbd/adb.c
 # nocry's rescue listens on the machine itself only (a relay opens it); here: on the network
 sed -i 's/socket_loopback_server(port, SOCK_STREAM)/socket_inaddr_any_server(port, SOCK_STREAM)/' core/adbd/transport_local.c
 grep -q 'socket_inaddr_any_server(port, SOCK_STREAM)' core/adbd/transport_local.c
+# started before the loopback interface is up it cannot listen on 127.0.0.1:5037 (which only
+# programs on the printer itself would use) and gave up: four starts in a boot's log
+python3 - <<'PY'
+import re
+p='core/adbd/adb.c'; s=open(p).read()
+a="""        if(install_listener(local_name, "*smartsocket*", NULL, 0)) {
+            exit(1);
+        }"""
+assert a in s
+open(p,'w').write(s.replace(a,"""        install_listener(local_name, "*smartsocket*", NULL, 0);"""))
+PY
 # musl has no sys/cdefs.h
 mkdir -p inc/sys; cat > inc/sys/cdefs.h <<'H'
 #ifdef __cplusplus

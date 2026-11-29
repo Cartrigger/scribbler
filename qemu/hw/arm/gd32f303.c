@@ -317,10 +317,117 @@ static void usart_update(GD32State *s)
     qemu_set_irq(s->us_irq, on && (s->us_ctl[0] & s->us_stat & (US_RBNE | US_TC | US_TBE)));
 }
 
+/*
+ * Creality's boot loader.  On a printer the chips start in it and stay there until the
+ * printer's system has asked each for its version and told it to start its firmware
+ * (/etc/init.d/mcu_update with /usr/bin/mcu_util; a newer firmware in the system's image is
+ * written to the chip first).  The chips emulated here run the firmware file itself, so the
+ * boot loader is played on the serial line only: while it has the line, the firmware hears
+ * nothing and what it sends is dropped.
+ *
+ *   0x75                  "are you there": 0x75
+ *   00 ff                 the version: 25 characters "mcu0_110_G32-mcu0_020_000" (board, firmware)
+ *                         and a check sum, the complement of their sum
+ *   02 fd                 start the firmware: 75 8a, and the line is the firmware's
+ *   03 fc, 01 fe, ...     a new firmware (sector size, length, data): not taken, answered 0x21
+ *   04 fb                 "pass my line on to the chip behind you" (the tool head's board has
+ *                         one on the Hi): declined with 1f e0 - what is behind it is not modelled
+ *   05 fa                 back from that: 0x75
+ *
+ * A printer that is switched on again finds its chips in the boot loader again.  Here the
+ * chips' emulators outlive the printer's; so a 0x75 where one of Klipper's messages would
+ * begin (its first byte is a length, 5 to 64) is taken for a printer starting up, and the
+ * boot loader has the line again.  Without mcu_update nothing changes: the first byte that
+ * can only be Klipper's gives the line to the firmware.
+ *
+ * From /usr/bin/mcu_util (the Hi's firmware 1.1.0.79), usart_send_Process and usart_rec_Process.
+ */
+static void boot_put(GD32State *s, const uint8_t *data, size_t len)
+{
+    if (s->us_tx_len + len <= sizeof(s->us_tx)) {
+        memcpy(s->us_tx + s->us_tx_len, data, len);
+        s->us_tx_len += len;
+    }
+    qemu_bh_schedule(s->us_tx_bh);
+}
+
+static void boot_answer(GD32State *s, uint8_t v)
+{
+    uint8_t a[2] = { v, ~v };
+
+    boot_put(s, a, 2);
+}
+
+/* a byte for the boot loader; false: it is not for it, and the firmware has the line from now */
+static bool boot_byte(GD32State *s, uint8_t b)
+{
+    uint8_t out[26], sum = 0;
+    int i;
+
+    if (s->boot_cmd >= 0) {
+        int cmd = s->boot_cmd;
+
+        s->boot_cmd = -1;
+        if (b != (uint8_t)~cmd) {
+            return true;
+        }
+        switch (cmd) {
+        case 0x00:
+            for (i = 0; i < 25; i++) {
+                out[i] = s->boot_version[i];
+                sum += out[i];
+            }
+            out[25] = ~sum;
+            boot_put(s, out, 26);
+            break;
+        case 0x02:
+            boot_answer(s, 0x75);
+            s->boot = false;
+            s->boot_frame = false;
+            break;
+        case 0x04:
+            boot_answer(s, 0x1f);       /* two bytes: the tool waits for as many before it looks */
+            break;
+        case 0x05:
+            out[0] = 0x75;
+            boot_put(s, out, 1);
+            break;
+        default:
+            boot_answer(s, 0x21);
+            break;
+        }
+        return true;
+    }
+    if (b == 0x75) {
+        boot_put(s, &b, 1);
+        return true;
+    }
+    if (b <= 5) {
+        s->boot_cmd = b;
+        return true;
+    }
+    s->boot = false;
+    s->boot_frame = false;
+    return false;
+}
+
+void gd32_boot_loader(GD32State *s, const char *version)
+{
+    size_t n = strlen(version);
+
+    memset(s->boot_version, '0', sizeof(s->boot_version));
+    memcpy(s->boot_version, version, MIN(n, sizeof(s->boot_version)));
+    s->boot_have = s->boot = true;
+    s->boot_cmd = -1;
+}
+
 static int usart_can_receive(void *opaque)
 {
     GD32State *s = opaque;
 
+    if (s->boot) {
+        return 1;
+    }
     return (s->us_ctl[0] & (1 << 13 | 1 << 2)) == (1 << 13 | 1 << 2) && !(s->us_stat & US_RBNE);
 }
 
@@ -328,6 +435,24 @@ static void usart_receive(void *opaque, const uint8_t *buf, int size)
 {
     GD32State *s = opaque;
 
+    if (s->boot_have) {
+        if (s->boot && boot_byte(s, buf[0])) {
+            return;
+        }
+        /* the firmware's time: where do Klipper's messages begin? */
+        if (!s->boot_frame || !s->boot_left) {
+            if (buf[0] == 0x75) {
+                s->boot = true;
+                s->boot_cmd = -1;
+                boot_byte(s, buf[0]);
+                return;
+            }
+            s->boot_frame = buf[0] >= 5 && buf[0] <= 64;
+            s->boot_left = s->boot_frame ? buf[0] - 1 : 0;
+        } else {
+            s->boot_left--;
+        }
+    }
     s->us_rx = buf[0];
     s->us_stat |= US_RBNE;
     usart_update(s);
@@ -400,6 +525,9 @@ static void usart_tx_bh(void *opaque)
 
 static void usart_send(GD32State *s, uint8_t ch)
 {
+    if (s->boot) {
+        return;                     /* the boot loader has the line */
+    }
     if (s->us_ctl[0] & (1 << 3)) {
         /* sent at once as far as the chip is concerned: the register is free again */
         if (s->us_tx_len < sizeof(s->us_tx)) {

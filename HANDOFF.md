@@ -981,3 +981,36 @@ network adapter unplugged.
   /sys/class/addr_mgt/addr_wifi shows ours. U-Boot's other messages (eMMC cmd 8/55 timeouts
   and tuning: it probes for an SD card first and has no boot0 header to read timing from;
   "set disp... fail") were left.
+
+**Hi: where a boot's time goes; the chips' boot loader; Wi-Fi begun (2026-11-29/30).**
+- The start-up scripts run one after another; `logread`, /tmp/mcu_update.log and the start
+  times of the processes (/proc/PID/stat field 22) show the holes. /etc/init.d/mcu_update
+  (S13) took 27 s: three handshakes with boot loaders that were not there, then RS-485
+  addressing (mcu_util_485: ADDR_MOTOR three times, BELT, RFID, CFS three times, 1 to 2 s
+  each). That wait is fixed, which is why no emulator speed-up moved the 72 s.
+- **The chips' boot loader** (qemu/hw/arm/gd32f303.c, machine option `bootloader=on` of
+  printer-boards; tools/hi/chips.sh sets it): the protocol of /usr/bin/mcu_util (decompiled)
+  is played on the chip's serial line until "start the firmware": 0x75 -> 0x75; 00 ff -> the
+  version, the firmware file's name (25 characters) with a check sum; 02 fd -> 75 8a.
+  "Transparent mode" (04 fb: the tool head's board passing its line on to an "extruder" chip
+  behind it) is declined: not modelled. A 0x75 where a Klipper message would start puts a
+  running chip back into the boot loader, since the chips' emulators outlive the printer's.
+  All three handshakes, versions and starts succeed; Klipper identifies the three chips after.
+  The boot is no shorter yet (76 s): 18 s of RS-485 addressing remain, 3 s of the declined
+  transparent mode. The motors, an RFID board and the filament box have boot loaders of their
+  own on that bus (firmware in fw/F018/motor and /rfid): frames f7 fd 05 00 a1 fd fd ce
+  (motors), fc belt, fb RFID, fe box; the answers are in mcu_util_485, not yet read.
+- The boot animation (S01play) cannot find the video decoder and waits a second per frame,
+  95 times: the screen is green that long. It does not delay the interface (tried without).
+- Other finds in logread: S10boot cannot mount the app partition and misses the U-Boot
+  variables appAB_now/appAB_next; a program `wipe_data` runs from 7.5 s on - not looked at.
+- Our adb daemon no longer gives up when 127.0.0.1 is not up yet (tools/hi/build-adbd.sh).
+- **Wi-Fi, so far**: qemu/hw/misc/nocry_wifi_ap.c - the two networks every emulated Wi-Fi
+  chip is to find: "nocry-vm" (open) and "nocry-vm-pass" (WPA2, AES, password "nocry111"),
+  their beacons, and the access point's side of the 4-way handshake; tried outside QEMU
+  against a client written in Python (right password: keys agreed; wrong: refused at the
+  second message). Not used by a chip model yet. The Allwinner SD controller has an input
+  for an SDIO card's interrupt ("sdio-irq"). The Hi's chip is an AIC8800 (D80 or DC) on
+  sdmmc1; what its driver sends and expects is written down in
+  ~/nocry-work/src/aic8800-protocol.md (from the open driver source,
+  github.com/radxa-pkg/aic8800, a newer release than the printer's 2024_0929).

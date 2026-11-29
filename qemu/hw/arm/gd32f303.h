@@ -66,6 +66,14 @@ struct GD32State {
     uint8_t us_rx;
     qemu_irq us_irq;
 
+    /* Creality's boot loader, played on the serial line (see gd32f303.c) */
+    bool boot_have;                 /* the chip has one (gd32_boot_loader()) */
+    bool boot;                      /* it has the line now, the firmware has not */
+    bool boot_frame;                /* in the firmware's time: inside one of Klipper's messages */
+    int boot_cmd;                   /* a command's first byte, waiting for its complement; -1 none */
+    unsigned boot_left;             /* bytes still to come of Klipper's message */
+    char boot_version[25];
+
     /* E230: TIMER2, the 16-bit counter Klipper keeps time with */
     uint32_t t2_ctl0, t2_inten, t2_intf, t2_psc, t2_car;
     uint16_t t2_cnt;                /* the count at t2_since */
@@ -78,6 +86,8 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
 /* Klipper firmware as Creality ships it: the application, started the way their boot loader does */
 void gd32_load_app(GD32State *s, const char *file);
 void gd32_reset(GD32State *s);
+/* the chip has Creality's boot loader, which gives VERSION as the board's and the firmware's (25 characters) */
+void gd32_boot_loader(GD32State *s, const char *version);
 uint64_t gd32_cycles(GD32State *s);                     /* CPU cycles since power-on */
 void gd32_set_pin(GD32State *s, int pin, int level);    /* the board drives a pin; -1: lets go */
 void gd32_set_idle(GD32State *s, int pin, int level);

@@ -191,7 +191,7 @@ index 4313864..31bb20d 100644
  
      tcg_region_reset_all();
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
-index 6f5b2ad..4bac13b 100644
+index 6f5b2ad..b03a1e1 100644
 --- a/hw/arm/Kconfig
 +++ b/hw/arm/Kconfig
 @@ -321,7 +321,6 @@ config ALLWINNER_H3
@@ -210,7 +210,7 @@ index 6f5b2ad..4bac13b 100644
      select A9MPCORE
      select ADM1266
      select ADM1272
-@@ -727,3 +727,26 @@ config ARMSSE
+@@ -727,3 +727,27 @@ config ARMSSE
      select UNIMP
      select SSE_COUNTER
      select SSE_TIMER
@@ -226,6 +226,7 @@ index 6f5b2ad..4bac13b 100644
 +    bool
 +    default y
 +    depends on TCG && ARM
++    select NOCRY_WIFI_AP
 +    select ALLWINNER_A10_PIT
 +    select AT24C
 +    select USB_EHCI_SYSBUS
@@ -275,7 +276,7 @@ index c879e50..9d32e06 100644
      case TWI_EFR_REG:
          s->efr = value & TWI_EFR_MASK;
 diff --git a/hw/mips/Kconfig b/hw/mips/Kconfig
-index b59cb2f..665e14a 100644
+index b59cb2f..62e2160 100644
 --- a/hw/mips/Kconfig
 +++ b/hw/mips/Kconfig
 @@ -66,6 +66,7 @@ config LOONGSON3V
@@ -286,7 +287,7 @@ index b59cb2f..665e14a 100644
  
  config MIPS_CPS
      bool
-@@ -86,3 +87,14 @@ config MIPS_BOSTON
+@@ -86,3 +87,15 @@ config MIPS_BOSTON
  
  config FW_CFG_MIPS
      bool
@@ -295,6 +296,7 @@ index b59cb2f..665e14a 100644
 +    bool
 +    default y
 +    depends on MIPS && !MIPS64
++    select NOCRY_WIFI_AP
 +    select SERIAL_MM
 +    select SDHCI
 +    select SD
@@ -313,6 +315,27 @@ index 390f0fd..4819dec 100644
  mips_ss.add(when: 'CONFIG_MIPS_CPS', if_true: files('cps.c'))
  
  if 'CONFIG_TCG' in config_all_accel
+diff --git a/hw/misc/Kconfig b/hw/misc/Kconfig
+index 1543ee6..3d283d5 100644
+--- a/hw/misc/Kconfig
++++ b/hw/misc/Kconfig
+@@ -258,3 +258,6 @@ config XLNX_ZYNQ_DDRC
+     bool
+ 
+ source macio/Kconfig
++
++config NOCRY_WIFI_AP
++    bool
+diff --git a/hw/misc/meson.build b/hw/misc/meson.build
+index 23265f6..60cc914 100644
+--- a/hw/misc/meson.build
++++ b/hw/misc/meson.build
+@@ -168,3 +168,5 @@ system_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa_ec.c'))
+ 
+ # HPPA devices
+ system_ss.add(when: 'CONFIG_LASI', if_true: files('lasi.c'))
++
++system_ss.add(when: 'CONFIG_NOCRY_WIFI_AP', if_true: files('nocry_wifi_ap.c'))
 diff --git a/hw/net/Kconfig b/hw/net/Kconfig
 index b56a173..5edcbb1 100644
 --- a/hw/net/Kconfig
@@ -353,7 +376,7 @@ index d9902d9..68f89d1 100644
              }
              gmac->phy_regs[pa][gr] = data;
 diff --git a/hw/sd/allwinner-sdhost.c b/hw/sd/allwinner-sdhost.c
-index 87bb7df..59eabe1 100644
+index 87bb7df..4a6e97f 100644
 --- a/hw/sd/allwinner-sdhost.c
 +++ b/hw/sd/allwinner-sdhost.c
 @@ -111,6 +111,7 @@ enum {
@@ -364,7 +387,17 @@ index 87bb7df..59eabe1 100644
      SD_RISR_NO_RESPONSE     = (1 << 1),
  };
  
-@@ -270,7 +271,8 @@ static void allwinner_sdhost_send_command(AwSdHostState *s)
+@@ -186,6 +187,9 @@ static void allwinner_sdhost_update_irq(AwSdHostState *s)
+ {
+     uint32_t irq;
+ 
++    if (s->sdio_line) {
++        s->irq_status |= SD_RISR_SDIO_INTR;     /* as long as the card holds its line */
++    }
+     if (s->global_ctl & SD_GCTL_INT_ENB) {
+         irq = s->irq_status & s->irq_mask;
+     } else {
+@@ -270,7 +274,8 @@ static void allwinner_sdhost_send_command(AwSdHostState *s)
      return;
  
  error:
@@ -374,7 +407,17 @@ index 87bb7df..59eabe1 100644
  }
  
  static void allwinner_sdhost_auto_stop(AwSdHostState *s)
-@@ -699,7 +701,7 @@ static void allwinner_sdhost_write(void *opaque, hwaddr offset,
+@@ -423,7 +428,8 @@ static void allwinner_sdhost_dma(AwSdHostState *s)
+     }
+ 
+     /* Raise IRQ to signal DMA is completed */
+-    s->irq_status |= SD_RISR_DATA_COMPLETE | SD_RISR_SDIO_INTR;
++    /* (upstream set "SDIO interrupt" here as well: that is the card's line, see sdio_line) */
++    s->irq_status |= SD_RISR_DATA_COMPLETE;
+ 
+     /* Update DMAC bits */
+     s->dmac_status |= SD_IDST_INT_SUMMARY;
+@@ -699,7 +705,7 @@ static void allwinner_sdhost_write(void *opaque, hwaddr offset,
          s->hardware_rst = value;
          break;
      case REG_SD_DMAC:      /* Internal DMA Controller Control */
@@ -383,6 +426,29 @@ index 87bb7df..59eabe1 100644
          allwinner_sdhost_update_irq(s);
          break;
      case REG_SD_DLBA:      /* Descriptor List Base Address */
+@@ -810,6 +816,14 @@ static const Property allwinner_sdhost_properties[] = {
+                      TYPE_MEMORY_REGION, MemoryRegion *),
+ };
+ 
++static void allwinner_sdhost_sdio_irq(void *opaque, int n, int level)
++{
++    AwSdHostState *s = opaque;
++
++    s->sdio_line = level;
++    allwinner_sdhost_update_irq(s);
++}
++
+ static void allwinner_sdhost_init(Object *obj)
+ {
+     AwSdHostState *s = AW_SDHOST(obj);
+@@ -821,6 +835,7 @@ static void allwinner_sdhost_init(Object *obj)
+                            TYPE_AW_SDHOST, 4 * KiB);
+     sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->iomem);
+     sysbus_init_irq(SYS_BUS_DEVICE(s), &s->irq);
++    qdev_init_gpio_in_named(DEVICE(s), allwinner_sdhost_sdio_irq, "sdio-irq", 1);
+ }
+ 
+ static void allwinner_sdhost_realize(DeviceState *dev, Error **errp)
 diff --git a/hw/sd/sd.c b/hw/sd/sd.c
 index 780e9f6..78bd4ec 100644
 --- a/hw/sd/sd.c
@@ -501,6 +567,20 @@ index f7f7020..186a9d2 100644
  
  /**
   * tlb_flush_by_mmuidx_all_cpus_synced:
+diff --git a/include/hw/sd/allwinner-sdhost.h b/include/hw/sd/allwinner-sdhost.h
+index d154d81..dad8099 100644
+--- a/include/hw/sd/allwinner-sdhost.h
++++ b/include/hw/sd/allwinner-sdhost.h
+@@ -72,6 +72,9 @@ struct AwSdHostState {
+     /** Interrupt output signal to notify CPU */
+     qemu_irq irq;
+ 
++    /** The card's interrupt line (an SDIO card's; input "sdio-irq") */
++    bool sdio_line;
++
+     /** Memory region where DMA transfers are done */
+     MemoryRegion *dma_mr;
+ 
 diff --git a/include/qemu/qht.h b/include/qemu/qht.h
 index 758c7ac..c04f627 100644
 --- a/include/qemu/qht.h

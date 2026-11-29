@@ -252,6 +252,7 @@ struct BoardState {
     McuLink link[NMCU];
     char *desc_path;
     int chip;                       /* the chip this emulator runs */
+    bool bootloader;                /* it starts in Creality's boot loader (gd32f303.c) */
     char *world_path;
     World *w, own_world;
     int notify_fd, peer_fd[NMCU];   /* how the printer's emulators tell each other to look at what they share */
@@ -1817,6 +1818,12 @@ static void boards_init(MachineState *machine)
     if (machine->kernel_filename) {
         gd32_load_app(mcu, machine->kernel_filename);
     }
+    if (s->bootloader) {
+        /* Creality's firmware files are named by what the boot loader says: board-firmware.bin */
+        g_autofree char *base = g_path_get_basename(machine->kernel_filename ?: "");
+
+        gd32_boot_loader(mcu, base);
+    }
     armv7m_load_kernel(mcu->armv7m.cpu, NULL, 0, 0);
     board_init(s);
     qemu_register_reset(board_reset, s);
@@ -2066,6 +2073,16 @@ static void boards_set_chip(Object *obj, Visitor *v, const char *name, void *opa
 }
 
 
+static bool boards_get_bootloader(Object *obj, Error **errp)
+{
+    return BOARDS_MACHINE(obj)->bootloader;
+}
+
+static void boards_set_bootloader(Object *obj, bool value, Error **errp)
+{
+    BOARDS_MACHINE(obj)->bootloader = value;
+}
+
 static void boards_class_init(ObjectClass *oc, const void *data)
 {
     static const char * const valid_cpu_types[] = { ARM_CPU_TYPE_NAME("cortex-m4"), NULL };
@@ -2081,6 +2098,9 @@ static void boards_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "desc", "The file that describes the printer (tools/printer-desc.py)");
     object_class_property_add(oc, "chip", "int", boards_get_chip, boards_set_chip, NULL, NULL);
     object_class_property_set_description(oc, "chip", "Which of the printer's chips this emulator is (0 unless given)");
+    object_class_property_add_bool(oc, "bootloader", boards_get_bootloader, boards_set_bootloader);
+    object_class_property_set_description(oc, "bootloader", "The chip answers as Creality's boot loader until the "
+                                          "printer's system starts its firmware (the Hi's mcu_update expects that)");
     object_class_property_add_str(oc, "world", boards_get_world, boards_set_world);
     object_class_property_set_description(oc, "world", "A file through which the emulators of one printer's chips share "
                                           "where its axes are, how warm it is and what one chip's pin does to another's");

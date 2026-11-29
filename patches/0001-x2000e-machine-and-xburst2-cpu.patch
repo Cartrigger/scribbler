@@ -40,10 +40,18 @@ index 4313864..31bb20d 100644
  
      tcg_region_reset_all();
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
-index 6f5b2ad..bcfd7ab 100644
+index 6f5b2ad..447cfb8 100644
 --- a/hw/arm/Kconfig
 +++ b/hw/arm/Kconfig
-@@ -460,6 +460,7 @@ config NPCM7XX
+@@ -321,7 +321,6 @@ config ALLWINNER_H3
+     default y
+     depends on TCG && ARM
+     select ALLWINNER_A10_PIT
+-    select ALLWINNER_SUN8I_EMAC
+     select ALLWINNER_I2C
+     select ALLWINNER_WDT
+     select SERIAL_MM
+@@ -460,6 +459,7 @@ config NPCM7XX
      bool
      default y
      depends on TCG && ARM
@@ -51,7 +59,7 @@ index 6f5b2ad..bcfd7ab 100644
      select A9MPCORE
      select ADM1266
      select ADM1272
-@@ -727,3 +728,23 @@ config ARMSSE
+@@ -727,3 +727,23 @@ config ARMSSE
      select UNIMP
      select SSE_COUNTER
      select SSE_TIMER
@@ -88,6 +96,30 @@ index 4233a80..dae4d03 100644
  arm_common_ss.add(when: 'CONFIG_ZYNQ', if_true: files('xilinx_zynq.c'))
  arm_common_ss.add(when: 'CONFIG_SABRELITE', if_true: files('sabrelite.c'))
  
+diff --git a/hw/i2c/allwinner-i2c.c b/hw/i2c/allwinner-i2c.c
+index c879e50..9d32e06 100644
+--- a/hw/i2c/allwinner-i2c.c
++++ b/hw/i2c/allwinner-i2c.c
+@@ -388,6 +388,19 @@ static void allwinner_i2c_write(void *opaque, hwaddr offset,
+             device_cold_reset(DEVICE(s));
+         }
+         s->srst = value & TWI_SRST_MASK;
++        if (s->srst) {
++            /*
++             * On the chips the bit resets the unit and clears itself (Allwinner's own
++             * driver writes 1 and goes on); kept set, every later write would be ignored.
++             */
++            uint8_t cntr = s->cntr, ccr = s->ccr;
++
++            device_cold_reset(DEVICE(s));
++            /* only the transfer in progress is given up: the bus stays switched on and set up */
++            s->cntr = cntr & (TWI_CNTR_BUS_EN | TWI_CNTR_INT_EN);
++            s->ccr = ccr;
++            s->srst = 0;
++        }
+         break;
+     case TWI_EFR_REG:
+         s->efr = value & TWI_EFR_MASK;
 diff --git a/hw/mips/Kconfig b/hw/mips/Kconfig
 index b59cb2f..665e14a 100644
 --- a/hw/mips/Kconfig

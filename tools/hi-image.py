@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Makes an eMMC image for the emulated Creality Hi from Creality's firmware update.
 
-  hi-image.py UPDATE.img IMAGE [--size BYTES]
+  hi-image.py UPDATE.img IMAGE [--size BYTES] [--shell]
 
 UPDATE.img is the update as Creality offers it (a swupdate archive with kernel, rootfs,
 uboot).  What an update does not carry is made up here, and will be wrong in details until
@@ -9,8 +9,12 @@ it has been compared with a real printer: the identity (a made-up serial number 
 address, model F018), the partition table (the names are those the
 firmware's scripts use; the order and sizes are guesses) and U-Boot's environment (the usual
 one of Allwinner's Tina SDK for a system in two slots on an eMMC).
+
+--shell adds a start-up service to the printer, as if installed on it, that runs a shell on
+its unused second UART (-M creality-hi,debug-uart=on switches that on): a way in for
+development, which a printer from the factory does not offer.
 """
-import io, os, struct, sys, uuid, zlib
+import io, os, shutil, struct, subprocess, sys, tempfile, uuid, zlib
 
 SECTOR = 512
 MiB = 1 << 20
@@ -27,10 +31,23 @@ ENV = {
     'init': '/init', 'loglevel': '8', 'cma': '16M', 'bootdelay': '0',
     'boot_partition': 'bootA', 'root_partition': 'rootfsA', 'mmc_root': '/dev/mmcblk0p5',
     'setargs_mmc': 'setenv bootargs earlycon=${earlycon} initcall_debug=${initcall_debug} console=${console} '
-                   'loglevel=${loglevel} root=${mmc_root} init=${init} partitions=${partitions} cma=${cma} gpt=1',
+                   'loglevel=${loglevel} root=${mmc_root} init=${init} partitions=${partitions} cma=${cma} snum=${snum} wifi_mac=${wifi_mac} gpt=1',
     'boot_normal': 'sunxi_flash read 45000000 ${boot_partition};bootm 45000000',
     'bootcmd': 'run setargs_mmc boot_normal',
 }
+
+SHELL_SERVICE = """#!/bin/sh /etc/rc.common
+# nocry-vm: a shell for development on the printer's unused second UART (tools/hi-image.py --shell;
+# the emulator switches that UART on with -M creality-hi,debug-uart=on)
+START=11
+USE_PROCD=1
+start_service() {
+	procd_open_instance
+	procd_set_param command /bin/sh -c "stty -F /dev/ttyS1 115200 raw -echo; exec /bin/sh </dev/ttyS1 >/dev/ttyS1 2>&1"
+	procd_set_param respawn
+	procd_close_instance
+}
+"""
 
 def cpio(data):
     """the files of a "new ASCII" cpio archive: {name: bytes}"""
@@ -90,6 +107,8 @@ def main():
     size = 7818182656
     if '--size' in a:
         i = a.index('--size'); size = int(a[i + 1], 0); del a[i:i + 2]
+    shell = '--shell' in a
+    a = [x for x in a if x != '--shell']
     if len(a) != 2:
         sys.exit(__doc__)
     files = cpio(open(a[0], 'rb').read())
@@ -111,11 +130,37 @@ def main():
         f.seek(SST_AT * SECTOR); f.write(secure_storage(identity))
         f.seek((total - 33) * SECTOR); f.write(tail)
         f.seek(UBOOT_AT * SECTOR); f.write(files['uboot'])
+        # the serial number and the Wi-Fi address reach the system on the kernel's command line
+        ENV.update(snum=serial, wifi_mac=identity['wifi_mac'])
         for name, redundant in (('env', True), ('env-redund', True)):
             f.seek(where[name] * SECTOR); f.write(environment(redundant))
         for slot in 'AB':
             f.seek(where['boot' + slot] * SECTOR); f.write(files['kernel'])
             f.seek(where['rootfs' + slot] * SECTOR); f.write(files['rootfs'])
+    # The firmware formats its data partitions at its first start, which takes minutes in the
+    # emulator; done here, it finds them ready ("already format by ext4") and only mounts them.
+    mke2fs = shutil.which('mke2fs') or shutil.which('mke2fs', path='/usr/sbin:/sbin')
+    for name, first, count in parts:
+        if name in ('rootfs_data', 'sec_storage', 'UDISK') and mke2fs:
+            r = subprocess.run([mke2fs, '-q', '-F', '-t', 'ext4', '-m', '0', '-O', '^orphan_file,^metadata_csum_seed',
+                                '-E', 'offset=%d,lazy_itable_init=1,lazy_journal_init=1' % (first * SECTOR),
+                                a[1], '%dk' % (count * SECTOR // 1024)], capture_output=True, text=True)
+            if r.returncode:
+                print('could not format %s here (the printer will at its first start): %s' % (name, r.stderr.strip()[:200]))
+    if not mke2fs:
+        print('no mke2fs here: the printer formats its data partitions at its first start (some minutes)')
+    if shell:
+        # A way in for development: a start-up service, put into the settings partition as if
+        # installed on the printer, that runs a shell on the second UART.
+        debugfs = shutil.which('debugfs') or shutil.which('debugfs', path='/usr/sbin:/sbin')
+        first = next(f for n, f, c in parts if n == 'rootfs_data')
+        with tempfile.NamedTemporaryFile('w', suffix='.sh') as t:
+            t.write(SHELL_SERVICE); t.flush()
+            for c in ('mkdir /upper', 'mkdir /upper/etc', 'mkdir /upper/etc/init.d', 'mkdir /upper/etc/rc.d',
+                      'write %s /upper/etc/init.d/nocry-shell' % t.name, 'sif /upper/etc/init.d/nocry-shell mode 0100755',
+                      'symlink /upper/etc/rc.d/S11nocry-shell ../init.d/nocry-shell'):
+                subprocess.run([debugfs, '-w', '-R', c, '%s?offset=%d' % (a[1], first * SECTOR)], capture_output=True)
+        print('shell: a service on the printer runs a shell on its second UART (start the emulator with debug-uart=on)')
     print('identity: model %s, board %s, a made-up serial number and MAC address' % (MODEL, BOARD))
     for n, (name, first, count) in enumerate(parts, 1):
         print('%2d %-12s %8.1f MiB at sector %d' % (n, name, count * SECTOR / MiB, first))

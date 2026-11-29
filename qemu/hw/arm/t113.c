@@ -22,6 +22,10 @@
 #include "hw/core/loader.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/char/serial-mm.h"
+#include "hw/i2c/i2c.h"
+#include "hw/i2c/allwinner-i2c.h"
+#include "qapi/visitor.h"
+#include "ui/input.h"
 #include "hw/intc/arm_gic.h"
 #include "hw/misc/unimp.h"
 #include "hw/sd/allwinner-sdhost.h"
@@ -31,6 +35,9 @@
 #include "hw/timer/allwinner-a10-pit.h"
 #include "system/address-spaces.h"
 #include "system/reset.h"
+#include "system/device_tree.h"
+#include <libfdt.h>
+#include "migration/vmstate.h"
 #include "ui/console.h"
 #include "ui/pixel_ops.h"
 #include "qemu/timer.h"
@@ -38,6 +45,7 @@
 #include "target/arm/cpu.h"
 #include "target/arm/cpu-qom.h"
 #include "target/arm/gtimer.h"
+#include "target/arm/arm-powerctl.h"
 
 #define T113_NCPU       2
 #define T113_RAM_BASE   0x40000000u
@@ -48,10 +56,13 @@
 #define T113_CCU        0x02001000u
 #define T113_IOMMU      0x02010000u
 #define T113_TIMER      0x02050000u
+#define T113_TWI3       0x02502c00u     /* the I2C bus the touch chip is on */
 #define T113_UART0      0x02500000u     /* six of them, 0x400 apart */
 #define T113_MMC2       0x04022000u     /* the eMMC's controller */
 #define T113_DE         0x05000000u     /* display engine: 4 MiB of registers */
 #define T113_TCON       0x05460000u     /* its timing controllers */
+#define T113_R_CPUCFG   0x07000400u     /* where each processor is to start (0x1c4, 0x1c8) */
+#define T113_CPUCFG     0x09010000u     /* the processors' reset lines */
 #define T113_GIC_DIST   0x03021000u
 #define T113_GIC_CPU    0x03022000u
 #define T113_GIC_HYP    0x03024000u
@@ -59,7 +70,9 @@
 
 /* shared interrupts, as the device tree counts them (without the GIC's first 32) */
 #define T113_IRQ_UART0  2
+#define T113_IRQ_TWI3   12
 #define T113_IRQ_MMC2   42
+#define T113_IRQ_PB     69              /* the pins of port B; each further port two on */
 #define T113_IRQ_TIMER0 59
 #define T113_IRQ_LCD     90
 #define T113_IRQ_TIMER1 60
@@ -76,6 +89,9 @@
 /* where boot0 leaves the kernel's device tree for U-Boot (found by trying: U-Boot looks nowhere else) */
 #define T113_DTB_ADDR   0x43200000u
 
+#define PIO_PORTS        7               /* A (not there on this chip) to G */
+#define T113_DE_SIZE     0x400000
+
 #define TYPE_T113_MACHINE MACHINE_TYPE_NAME("creality-hi")
 OBJECT_DECLARE_SIMPLE_TYPE(T113State, T113_MACHINE)
 
@@ -88,12 +104,22 @@ struct T113State {
     uint32_t ccu_regs[0x1000 / 4];
     uint32_t optee_entry, uboot_entry;
 
-    MemoryRegion iommu;
+    MemoryRegion iommu, cpucfg, r_cpucfg;
+    uint32_t cpucfg_regs[0x100 / 4], r_cpucfg_regs[0x400 / 4];
     uint32_t iommu_regs[0x400 / 4];
+    bool debug_uart;                    /* the unused second UART switched on in the device tree */
+    uint32_t rotate;                    /* the window shows the picture turned clockwise by 0, 90, 180 or 270 degrees */
+
+    /* the pins */
+    MemoryRegion pio;
+    uint32_t pio_regs[0x400 / 4];
+    uint32_t pin_level[PIO_PORTS];      /* what is put on each pin from outside */
+    qemu_irq pio_irq[PIO_PORTS];
+    qemu_irq *pin_in;                   /* PIO_PORTS * 32: to put a level on a pin */
 
     /* the screen */
     MemoryRegion de, tcon;
-    uint32_t *de_regs;                  /* T113_DE_SIZE / 4 */
+    uint32_t de_regs[T113_DE_SIZE / 4];
     uint32_t tcon_regs[0x12000 / 4];
     QemuConsole *con;
     QEMUTimer *frame;
@@ -109,7 +135,6 @@ struct T113State {
  * The timing controller reports the start of each picture (60 a second), which the driver
  * waits for when it changes anything.
  */
-#define T113_DE_SIZE    0x400000
 /*
  * A layer's registers, in words: 0 attributes (bit 0: shown; bits 1-2: how transparent, 0 by
  * each pixel's own value, 1 by bits 24-31 here; bits 8-12: pixel format), 1 size (height - 1
@@ -185,6 +210,338 @@ static void t113_frame(void *opaque)
         t113_lcd_irq(s);
     }
     timer_mod(s->frame, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / 60);
+}
+
+/*
+ * Starting the second processor.  The firmware (OP-TEE, asked by the kernel) writes where it
+ * is to begin into the "soft entry" register of its number and lets go of its reset line: a
+ * bit for each processor in the first register here.  On the chip the processor then runs
+ * the boot ROM, which jumps to that address, still in the secure world; here it starts there.
+ */
+static uint64_t t113_cpucfg_read(void *opaque, hwaddr addr, unsigned size)
+{
+    T113State *s = opaque;
+
+    return s->cpucfg_regs[addr / 4];
+}
+
+static void t113_cpucfg_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+{
+    T113State *s = opaque;
+    uint32_t was = s->cpucfg_regs[addr / 4];
+    int i;
+
+    s->cpucfg_regs[addr / 4] = value;
+    for (i = 1; addr == 0 && i < T113_NCPU; i++) {
+        if ((value & ~was) & BIT(i)) {
+            arm_set_cpu_on(arm_cpu_mp_affinity(s->cpu[i]), s->r_cpucfg_regs[(0x1c4 + i * 4) / 4], 0, 3, false);
+        } else if ((was & ~value) & BIT(i)) {
+            arm_set_cpu_off(arm_cpu_mp_affinity(s->cpu[i]));
+        }
+    }
+}
+
+static uint64_t t113_r_cpucfg_read(void *opaque, hwaddr addr, unsigned size)
+{
+    T113State *s = opaque;
+
+    return s->r_cpucfg_regs[addr / 4];
+}
+
+static void t113_r_cpucfg_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+{
+    T113State *s = opaque;
+
+    s->r_cpucfg_regs[addr / 4] = value;
+}
+
+static const MemoryRegionOps t113_cpucfg_ops = {
+    .read = t113_cpucfg_read,
+    .write = t113_cpucfg_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
+
+static const MemoryRegionOps t113_r_cpucfg_ops = {
+    .read = t113_r_cpucfg_read,
+    .write = t113_r_cpucfg_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
+
+/*
+ * The pins.  Each port has 0x30 bytes of registers: what each pin is for (four bits a pin;
+ * 0 input, 1 output, 14 interrupt), then at 0x10 the levels.  From 0x200 each port has 0x20
+ * bytes for its interrupts: when a pin asks (four bits a pin: 0 rising, 1 falling, 2 while
+ * high, 3 while low, 4 any change), at 0x10 which pins may, at 0x14 which have.  Read back,
+ * the levels are what the chip drives on its outputs and what is put on the others from
+ * outside; nothing outside pulls a pin up, so an unconnected input reads 0.
+ */
+static bool t113_pin_is_output(T113State *s, int port, int pin)
+{
+    return ((s->pio_regs[(port * 0x30 + (pin / 8) * 4) / 4] >> (pin % 8 * 4)) & 0xf) == 1;
+}
+
+static uint32_t t113_pio_levels(T113State *s, int port)
+{
+    uint32_t v = 0;
+    int pin;
+
+    for (pin = 0; pin < 32; pin++) {
+        uint32_t from = t113_pin_is_output(s, port, pin) ? s->pio_regs[(port * 0x30 + 0x10) / 4] : s->pin_level[port];
+
+        v |= from & BIT(pin);
+    }
+    return v;
+}
+
+static void t113_pio_irqs(T113State *s, int port)
+{
+    uint32_t *e = &s->pio_regs[(0x200 + port * 0x20) / 4];
+    int pin;
+
+    for (pin = 0; pin < 32; pin++) {        /* a pin that asks while high or low goes on asking */
+        int how = (e[pin / 8] >> (pin % 8 * 4)) & 0xf;
+        bool level = s->pin_level[port] & BIT(pin);
+
+        if ((how == 2 && level) || (how == 3 && !level)) {
+            e[5] |= BIT(pin);
+        }
+    }
+    qemu_set_irq(s->pio_irq[port], (e[5] & e[4]) != 0);
+}
+
+static void t113_pin_set(void *opaque, int n, int level)
+{
+    T113State *s = opaque;
+    int port = n / 32, pin = n % 32;
+    uint32_t *e = &s->pio_regs[(0x200 + port * 0x20) / 4];
+    int how = (e[pin / 8] >> (pin % 8 * 4)) & 0xf;
+    bool was = s->pin_level[port] & BIT(pin);
+
+    s->pin_level[port] = deposit32(s->pin_level[port], pin, 1, !!level);
+    if (was != !!level && (how == 4 || (how == 0 && level) || (how == 1 && !level))) {
+        e[5] |= BIT(pin);
+    }
+    t113_pio_irqs(s, port);
+}
+
+static uint64_t t113_pio_read(void *opaque, hwaddr addr, unsigned size)
+{
+    T113State *s = opaque;
+
+    if (addr < PIO_PORTS * 0x30 && addr % 0x30 == 0x10) {
+        return t113_pio_levels(s, addr / 0x30);
+    }
+    return s->pio_regs[addr / 4];
+}
+
+static void t113_pio_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+{
+    T113State *s = opaque;
+
+    if (addr >= 0x200 && addr < 0x200 + PIO_PORTS * 0x20) {
+        int port = (addr - 0x200) / 0x20;
+
+        if ((addr - 0x200) % 0x20 == 0x14) {        /* writing 1 says "seen" */
+            s->pio_regs[addr / 4] &= ~value;
+        } else {
+            s->pio_regs[addr / 4] = value;
+        }
+        t113_pio_irqs(s, port);
+        return;
+    }
+    s->pio_regs[addr / 4] = value;
+}
+
+static const MemoryRegionOps t113_pio_ops = {
+    .read = t113_pio_read,
+    .write = t113_pio_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
+
+/*
+ * The touch chip: a Goodix GT9xx at address 0x14 of I2C bus 3, its interrupt line on PE15
+ * (the device tree's ctp node), reporting on a 480 x 800 grid whatever the panel has.  It is
+ * the chip of the K1's screen and works as written down there (hw/mips/x2000_touch.c):
+ * registers with 16-bit addresses, 0x8047.. the configuration, 0x8140 the name, 0x814e the
+ * status (bit 7 "there is data", low bits the number of fingers), from 0x814f eight bytes a
+ * finger.  The driver reads the status when the line pulses and writes 0 to it; while a
+ * finger is down the chip reports about a hundred times a second, and once more when it lifts.
+ */
+#define TYPE_T113_GT9XX "t113-gt9xx"
+OBJECT_DECLARE_SIMPLE_TYPE(T113TouchState, T113_GT9XX)
+
+#define GT9XX_PIN       (4 * 32 + 15)   /* PE15 */
+#define GT9XX_BASE      0x8040
+#define GT9XX_W         480
+#define GT9XX_H         800
+
+struct T113TouchState {
+    I2CSlave parent_obj;
+    T113State *m;
+    uint16_t reg;
+    unsigned byte;
+    uint8_t mem[0x200];             /* registers 0x8040.. */
+    int ax, ay;                     /* the pointer in the window, 0..INPUT_EVENT_ABS_MAX */
+    bool down, was_down;
+    unsigned posted, taken;         /* reports put into the status / read by the driver */
+    QEMUTimer *report, *pulse;
+};
+
+static uint8_t *gt9xx_at(T113TouchState *s, uint16_t reg)
+{
+    static uint8_t nothing;
+
+    nothing = 0;
+    return reg >= GT9XX_BASE && reg < GT9XX_BASE + sizeof(s->mem) ? &s->mem[reg - GT9XX_BASE] : &nothing;
+}
+
+static void gt9xx_pulse_end(void *opaque)
+{
+    T113TouchState *s = opaque;
+
+    qemu_set_irq(s->m->pin_in[GT9XX_PIN], 0);
+}
+
+static void gt9xx_pulse(T113TouchState *s)
+{
+    /* both edges, whichever the driver was told to take */
+    qemu_set_irq(s->m->pin_in[GT9XX_PIN], 1);
+    timer_mod(s->pulse, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + SCALE_MS);
+}
+
+static void gt9xx_report(void *opaque)
+{
+    T113TouchState *s = opaque;
+    double wx = s->ax / (INPUT_EVENT_ABS_MAX + 1.0), wy = s->ay / (INPUT_EVENT_ABS_MAX + 1.0);
+    unsigned turn = s->m->rotate / 90;
+    /* from the place in the window, turned as it is, to the place on the panel */
+    int px = GT9XX_W * (turn == 0 ? wx : turn == 1 ? wy : turn == 2 ? 1 - wx : 1 - wy);
+    int py = GT9XX_H * (turn == 0 ? wy : turn == 1 ? 1 - wx : turn == 2 ? 1 - wy : wx);
+    uint8_t *p = gt9xx_at(s, 0x814f);
+
+    if (!s->down && !s->was_down) {
+        return;
+    }
+    p[0] = 0;
+    stw_le_p(p + 1, CLAMP(px, 0, GT9XX_W - 1));
+    stw_le_p(p + 3, CLAMP(py, 0, GT9XX_H - 1));
+    stw_le_p(p + 5, 0x20);
+    *gt9xx_at(s, 0x814e) = 0x80 | (s->down ? 1 : 0);
+    s->posted++;
+    s->was_down = s->down;
+    gt9xx_pulse(s);
+    if (s->down) {
+        timer_mod(s->report, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 10 * SCALE_MS);
+    }
+}
+
+static int gt9xx_event(I2CSlave *i2c, enum i2c_event event)
+{
+    if (event == I2C_START_SEND) {
+        T113_GT9XX(i2c)->byte = 0;
+    }
+    return 0;
+}
+
+static int gt9xx_send(I2CSlave *i2c, uint8_t data)
+{
+    T113TouchState *s = T113_GT9XX(i2c);
+
+    if (s->byte == 0) {
+        s->reg = data << 8;
+    } else if (s->byte == 1) {
+        s->reg |= data;
+    } else if (s->reg == 0x814e && !data && s->taken != s->posted) {
+        /* a newer report came between the driver's reading and this clearing: it must stay */
+        s->reg++;
+        gt9xx_pulse(s);
+    } else {
+        *gt9xx_at(s, s->reg++) = data;
+    }
+    s->byte++;
+    return 0;
+}
+
+static uint8_t gt9xx_recv(I2CSlave *i2c)
+{
+    T113TouchState *s = T113_GT9XX(i2c);
+
+    if (s->reg == 0x814e) {
+        s->taken = s->posted;
+    }
+    return *gt9xx_at(s, s->reg++);
+}
+
+static void gt9xx_input_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
+{
+    T113TouchState *s = T113_GT9XX(dev);
+
+    if (evt->type == INPUT_EVENT_KIND_ABS) {
+        if (evt->abs.axis == INPUT_AXIS_X) {
+            s->ax = evt->abs.value;
+        } else if (evt->abs.axis == INPUT_AXIS_Y) {
+            s->ay = evt->abs.value;
+        }
+    } else if (evt->type == INPUT_EVENT_KIND_BTN && evt->btn.button == INPUT_BUTTON_LEFT) {
+        s->down = evt->btn.down;
+    }
+}
+
+static void gt9xx_input_sync(DeviceState *dev)
+{
+    T113TouchState *s = T113_GT9XX(dev);
+
+    if (s->down != s->was_down && !timer_pending(s->report)) {
+        timer_mod(s->report, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    }
+}
+
+static const QemuInputHandler gt9xx_input = {
+    .name = "Creality Hi touch panel",
+    .mask = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_ABS,
+    .event = gt9xx_input_event,
+    .sync = gt9xx_input_sync,
+};
+
+static void gt9xx_class_init(ObjectClass *klass, const void *data)
+{
+    I2CSlaveClass *k = I2C_SLAVE_CLASS(klass);
+
+    k->event = gt9xx_event;
+    k->send = gt9xx_send;
+    k->recv = gt9xx_recv;
+}
+
+static void t113_touch_init(T113State *m, I2CBus *bus)
+{
+    T113TouchState *s = T113_GT9XX(i2c_slave_create_simple(bus, TYPE_T113_GT9XX, 0x14));
+    uint8_t *cfg = gt9xx_at(s, 0x8047), sum = 0;
+    int i;
+
+    s->m = m;
+    s->report = timer_new_ns(QEMU_CLOCK_VIRTUAL, gt9xx_report, s);
+    s->pulse = timer_new_ns(QEMU_CLOCK_VIRTUAL, gt9xx_pulse_end, s);
+    cfg[0] = 0x41;                              /* configuration version */
+    stw_le_p(cfg + 1, GT9XX_W);
+    stw_le_p(cfg + 3, GT9XX_H);
+    cfg[5] = 2;                                 /* fingers */
+    cfg[6] = 0x34;                              /* data on the rising edge */
+    for (i = 0; i < 0x80ff - 0x8047; i++) {
+        sum += cfg[i];
+    }
+    cfg[0x80ff - 0x8047] = -sum;
+    cfg[0x8100 - 0x8047] = 1;
+    memcpy(gt9xx_at(s, 0x8140), "911", 4);
+    stw_le_p(gt9xx_at(s, 0x8144), 0x1060);      /* firmware version */
+    stw_le_p(gt9xx_at(s, 0x8146), GT9XX_W);
+    stw_le_p(gt9xx_at(s, 0x8148), GT9XX_H);
+    qemu_input_handler_activate(qemu_input_handler_register(DEVICE(s), &gt9xx_input));
 }
 
 /*
@@ -273,20 +630,26 @@ static bool t113_screen_update(void *opaque)
     int ubytes = ufmt >= 10 ? 2 : ufmt >= 8 ? 3 : 4;
     DisplaySurface *surface = qemu_console_surface(s->con);
     g_autofree uint8_t *line = NULL, *ly = NULL, *lu = NULL, *lv = NULL;
+    g_autofree uint32_t *pic = NULL;
+    unsigned turn = s->rotate / 90 % 4;
+    int sw, sh;
 
     if ((!vi_on && !ui_on) || w > 2048 || h > 2048) {
         return true;    /* nothing shown yet: the picture stays as it was */
     }
-    if (surface_width(surface) != w || surface_height(surface) != h) {
-        qemu_console_resize(s->con, w, h);
+    sw = turn & 1 ? h : w;
+    sh = turn & 1 ? w : h;
+    if (surface_width(surface) != sw || surface_height(surface) != sh) {
+        qemu_console_resize(s->con, sw, sh);
         surface = qemu_console_surface(s->con);
     }
+    pic = g_new(uint32_t, w * h);
     line = g_malloc(w * 4);
     ly = g_malloc0(w);
     lu = g_malloc0(w);
     lv = g_malloc0(w);
     for (y = 0; y < h; y++) {
-        uint32_t *to = (uint32_t *)((uint8_t *)surface_data(surface) + y * surface_stride(surface));
+        uint32_t *to = pic + y * w;
         /* underneath: the video layer (three planes, colour at half the resolution), else black */
         bool video = vi_on && vfmt >= 8 && vfmt <= 10 && ((vi[1] & 0x1fff) + 1 == w) &&
                      t113_line(s, vi[6] + y * vi[3], ly, w);
@@ -339,6 +702,17 @@ static bool t113_screen_update(void *opaque)
                 b = (tb * a + b * (255 - a)) / 255;
             }
             to[x] = rgb_to_pixel32(r, g, b);
+        }
+    }
+    /* to the window, turned as the machine's "rotate" says */
+    for (y = 0; y < sh; y++) {
+        uint32_t *to = (uint32_t *)((uint8_t *)surface_data(surface) + y * surface_stride(surface));
+
+        for (x = 0; x < sw; x++) {
+            int px = turn == 0 ? x : turn == 1 ? y : turn == 2 ? w - 1 - x : w - 1 - y;
+            int py = turn == 0 ? y : turn == 1 ? h - 1 - x : turn == 2 ? h - 1 - y : x;
+
+            to[x] = pic[py * w + px];
         }
     }
     qemu_console_update_full(s->con);
@@ -404,6 +778,25 @@ static void t113_load_package(T113State *s, const char *name)
             continue;
         }
         if (!strcmp((const char *)item, "dtb")) {
+            if (s->debug_uart) {
+                /*
+                 * For development: the printer's second UART, which nothing on it uses and
+                 * its device tree leaves switched off, switched on - a line of our own into
+                 * the running system (tools/hi-image.py --shell puts a shell on it).
+                 */
+                int node = fdt_path_offset(b + off, "/soc@3000000/uart@2500400");
+                int plen = 0;
+
+                if (node < 0 || !fdt_getprop(b + off, node, "status", &plen) || plen < 5 ||
+                    fdt_setprop_inplace(b + off, node, "status", "okay\0\0\0\0\0\0\0\0\0\0\0", plen) < 0) {
+                    error_report("debug-uart: no second UART in this device tree");
+                    exit(1);
+                }
+                /* it takes no pins: those its node names belong to parts the printer does use */
+                fdt_nop_property(b + off, node, "pinctrl-names");
+                fdt_nop_property(b + off, node, "pinctrl-0");
+                fdt_nop_property(b + off, node, "pinctrl-1");
+            }
             rom_add_blob_fixed("t113.dtb", b + off, size, T113_DTB_ADDR);
             continue;
         }
@@ -431,6 +824,24 @@ static void t113_load_package(T113State *s, const char *name)
     }
 }
 
+/* what a saved state keeps of the parts made in this file, so that a started printer can be taken up again */
+static const VMStateDescription vmstate_t113 = {
+    .name = "creality-t113",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(ccu_regs, T113State, 0x1000 / 4),
+        VMSTATE_UINT32_ARRAY(iommu_regs, T113State, 0x400 / 4),
+        VMSTATE_UINT32_ARRAY(pio_regs, T113State, 0x400 / 4),
+        VMSTATE_UINT32_ARRAY(cpucfg_regs, T113State, 0x100 / 4),
+        VMSTATE_UINT32_ARRAY(r_cpucfg_regs, T113State, 0x400 / 4),
+        VMSTATE_UINT32_ARRAY(pin_level, T113State, PIO_PORTS),
+        VMSTATE_UINT32_ARRAY(tcon_regs, T113State, 0x12000 / 4),
+        VMSTATE_UINT32_ARRAY(de_regs, T113State, T113_DE_SIZE / 4),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static void t113_reset(void *opaque)
 {
     T113State *s = opaque;
@@ -440,8 +851,11 @@ static void t113_reset(void *opaque)
         cpu_reset(CPU(s->cpu[i]));
     }
     memset(s->ccu_regs, 0, sizeof(s->ccu_regs));
-    memset(s->de_regs, 0, T113_DE_SIZE);
+    memset(s->de_regs, 0, sizeof(s->de_regs));
     memset(s->iommu_regs, 0, sizeof(s->iommu_regs));
+    memset(s->pio_regs, 0, sizeof(s->pio_regs));
+    memset(s->cpucfg_regs, 0, sizeof(s->cpucfg_regs));
+    memset(s->r_cpucfg_regs, 0, sizeof(s->r_cpucfg_regs));
     memset(s->tcon_regs, 0, sizeof(s->tcon_regs));
     /* what boot0 leaves switched on: the console's UART (OP-TEE finds its console by this) */
     s->ccu_regs[0x90c / 4] = BIT(16) | BIT(0);
@@ -548,16 +962,33 @@ static void t113_init(MachineState *machine)
         }
     }
 
+    memory_region_init_io(&s->cpucfg, OBJECT(machine), &t113_cpucfg_ops, s, "t113.cpucfg", sizeof(s->cpucfg_regs));
+    memory_region_add_subregion(sysmem, T113_CPUCFG, &s->cpucfg);
+    memory_region_init_io(&s->r_cpucfg, OBJECT(machine), &t113_r_cpucfg_ops, s, "t113.r-cpucfg", sizeof(s->r_cpucfg_regs));
+    memory_region_add_subregion(sysmem, T113_R_CPUCFG, &s->r_cpucfg);
+    memory_region_init_io(&s->pio, OBJECT(machine), &t113_pio_ops, s, "t113.pio", sizeof(s->pio_regs));
+    memory_region_add_subregion(sysmem, T113_PIO, &s->pio);
+    s->pin_in = qemu_allocate_irqs(t113_pin_set, s, PIO_PORTS * 32);
+    for (i = 1; i < PIO_PORTS; i++) {
+        s->pio_irq[i] = qdev_get_gpio_in(s->gic, T113_IRQ_PB + (i - 1) * 2);
+    }
+    {
+        DeviceState *twi = qdev_new(TYPE_AW_I2C_SUN6I);
+
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(twi), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(twi), 0, T113_TWI3);
+        sysbus_connect_irq(SYS_BUS_DEVICE(twi), 0, qdev_get_gpio_in(s->gic, T113_IRQ_TWI3));
+        t113_touch_init(s, I2C_BUS(qdev_get_child_bus(twi, "i2c")));
+    }
     memory_region_init_io(&s->iommu, OBJECT(machine), &t113_iommu_ops, s, "t113.iommu", sizeof(s->iommu_regs));
     memory_region_add_subregion(sysmem, T113_IOMMU, &s->iommu);
-    s->de_regs = g_new0(uint32_t, T113_DE_SIZE / 4);
     memory_region_init_io(&s->de, OBJECT(machine), &t113_de_ops, s, "t113.de", T113_DE_SIZE);
     memory_region_add_subregion(sysmem, T113_DE, &s->de);
     memory_region_init_io(&s->tcon, OBJECT(machine), &t113_tcon_ops, s, "t113.tcon", sizeof(s->tcon_regs));
     memory_region_add_subregion(sysmem, T113_TCON, &s->tcon);
     s->lcd_irq = qdev_get_gpio_in(s->gic, T113_IRQ_LCD);
     s->con = qemu_graphic_console_create(NULL, 0, &t113_screen_ops, s);
-    qemu_console_resize(s->con, 240, 320);
+    qemu_console_resize(s->con, s->rotate / 90 % 2 ? 320 : 240, s->rotate / 90 % 2 ? 240 : 320);
     s->frame = timer_new_ns(QEMU_CLOCK_VIRTUAL, t113_frame, s);
     timer_mod(s->frame, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / 60);
 
@@ -568,6 +999,41 @@ static void t113_init(MachineState *machine)
         t113_load_package(s, machine->firmware);
     }
     qemu_register_reset(t113_reset, s);
+    vmstate_register(NULL, 0, &vmstate_t113, s);
+}
+
+static void t113_get_rotate(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &T113_MACHINE(obj)->rotate, errp);
+}
+
+static void t113_set_rotate(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    uint32_t value;
+
+    if (!visit_type_uint32(v, name, &value, errp)) {
+        return;
+    }
+    if (value % 90 || value >= 360) {
+        error_setg(errp, "rotate: 0, 90, 180 or 270");
+        return;
+    }
+    T113_MACHINE(obj)->rotate = value;
+}
+
+static bool t113_get_debug_uart(Object *obj, Error **errp)
+{
+    return T113_MACHINE(obj)->debug_uart;
+}
+
+static void t113_set_debug_uart(Object *obj, bool value, Error **errp)
+{
+    T113_MACHINE(obj)->debug_uart = value;
+}
+
+static void t113_instance_init(Object *obj)
+{
+    T113_MACHINE(obj)->rotate = 270;    /* the panel is mounted on its side */
 }
 
 static void t113_machine_class_init(ObjectClass *oc, const void *data)
@@ -583,6 +1049,12 @@ static void t113_machine_class_init(ObjectClass *oc, const void *data)
     mc->default_ram_size = 512 * MiB;
     mc->default_ram_id = "t113.ram";
     mc->no_floppy = mc->no_cdrom = mc->no_parallel = 1;
+    object_class_property_add(oc, "rotate", "uint32", t113_get_rotate, t113_set_rotate, NULL, NULL);
+    object_class_property_add_bool(oc, "debug-uart", t113_get_debug_uart, t113_set_debug_uart);
+    object_class_property_set_description(oc, "debug-uart", "For development: switch the printer's unused second UART on "
+                                          "(the second -serial), for a shell of one's own on it");
+    object_class_property_set_description(oc, "rotate", "The window shows the picture turned clockwise by this many "
+                                          "degrees: 0, 90, 180 or 270 (270: upright, as the screen sits in the printer)");
 }
 
 static const TypeInfo t113_machine_types[] = {
@@ -590,8 +1062,15 @@ static const TypeInfo t113_machine_types[] = {
         .name = TYPE_T113_MACHINE,
         .parent = TYPE_MACHINE,
         .instance_size = sizeof(T113State),
+        .instance_init = t113_instance_init,
         .class_init = t113_machine_class_init,
         .interfaces = arm_machine_interfaces,
+    },
+    {
+        .name = TYPE_T113_GT9XX,
+        .parent = TYPE_I2C_SLAVE,
+        .instance_size = sizeof(T113TouchState),
+        .class_init = gt9xx_class_init,
     },
 };
 

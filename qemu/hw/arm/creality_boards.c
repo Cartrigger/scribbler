@@ -7,13 +7,12 @@
  *   -M k1-boards      K1: GD32F303 on the mainboard and in the tool head, GD32E230 under the bed
  *
  * usage: qemu-system-arm -M ke-mainboard -kernel <mcu0_*.bin> -serial <the pad's UART1> [-serial <motion>]
- *        qemu-system-arm -M k1-boards,mcu-fw=<mcu0_*.bin>,nozzle-fw=<noz0_*.bin>,bed-fw=<bed0_*.bin>
- *                        -serial <the K1's UART7> -serial <its UART1> -serial <its UART9> [-serial <motion>]
+ *        qemu-system-arm -M k1-boards,chip=<0, 1 or 2>,world=<file> -kernel <that chip's firmware>
+ *                        -serial <its line to the SoC> [-serial <motion>]        (once for each chip)
  * The firmware files are in the printer's image, /usr/share/klipper/fw/.  They are the
  * application only; gd32_load_app() starts it the way Creality's boot loader does.
  *
- * All chips of a printer run in one emulator on one clock, so that a step pulse on one and
- * a pressure sample on another are in step to the cycle.  The last -serial gets what the
+ * The last -serial gets what the
  * printer does, for a program that draws it (tools/printer-view.py): 250 times a second
  * while something moves, else once a second, a line "<ms> <x> <y> <z> <e> <hotend> <bed>" -
  * millimetres as counted from the step pulses, degrees Celsius.
@@ -28,6 +27,8 @@
 #include "qemu/units.h"
 #include "qemu/log.h"
 #include "qapi/error.h"
+#include "qapi/visitor.h"
+#include <sys/mman.h>
 #include "qemu/error-report.h"
 #include "hw/core/boards.h"
 #include "hw/arm/boot.h"
@@ -56,7 +57,6 @@ typedef struct Axis {
     int driver;                     /* its driver; -1: none that matters (steps on rising edges) */
     int stop_pin;                   /* end switch, NOPIN: none */
     double stop_at;                 /* pressed at and below this coordinate */
-    int64_t pos;                    /* microsteps from coordinate 0 */
 } Axis;
 
 typedef struct Heater {
@@ -220,6 +220,20 @@ typedef struct Gauge {
     QEMUTimer *timer;
 } Gauge;
 
+/*
+ * What the chips of one printer have in common: where the axes are, how warm things are, the
+ * trace between two boards.  Each chip runs in an emulator of its own (-M ...,chip=N), at
+ * full speed and to its own exact clock - three in one emulator take turns, and a chip kept
+ * waiting for its turn misses the 25 us bits of its stepper drivers' serial lines.  The
+ * emulators share this through a file (world=PATH); every field has one writer, the
+ * emulator of the chip whose pins move it.
+ */
+typedef struct World {
+    int64_t pos[4];                 /* each axis: microsteps from coordinate 0 */
+    double temp[2];                 /* hotend, bed */
+    int32_t wire[2];                /* what each end of the trace is driven to; -1: not driven */
+} World;
+
 typedef struct McuLink {            /* what a chip is given to find its board by */
     struct BoardState *board;
     int index;
@@ -237,6 +251,11 @@ struct BoardState {
     McuLink link[NMCU];
     char *fw[NMCU];
     QEMUTimer *turn;
+    int chip;                       /* the one chip this emulator runs; -1: all of the printer's */
+    char *world_path;
+    World *w, own_world;
+    QEMUTimer *wire_timer;
+    int32_t wire_seen;
 
     Axis axis[NAXIS];
     Heater hotend, bed;
@@ -275,16 +294,22 @@ static GD32State *pin_mcu(BoardState *s, int pin)
     return &s->mcu[pin >> 8];
 }
 
+/* is the pin one of a chip that runs in this emulator? */
+static bool pin_here(BoardState *s, int pin)
+{
+    return pin != NOPIN && (s->chip < 0 || s->chip == pin >> 8);
+}
+
 static void pin_set(BoardState *s, int pin, int level)
 {
-    if (pin != NOPIN) {
+    if (pin_here(s, pin)) {
         gd32_set_pin(pin_mcu(s, pin), pin & 0xff, level);
     }
 }
 
 static int pin_get(BoardState *s, int pin)
 {
-    return gd32_get_pin(pin_mcu(s, pin), pin & 0xff);
+    return pin_here(s, pin) ? gd32_get_pin(pin_mcu(s, pin), pin & 0xff) : 0;
 }
 
 /* ---- where things are ---- */
@@ -292,13 +317,14 @@ static int pin_get(BoardState *s, int pin)
 static double coordinate(BoardState *s, int axis)
 {
     Axis *a = s->axis;
+    int64_t *pos = s->w->pos;
 
     if (s->d->corexy && axis <= AXIS_Y) {
-        double ma = a[AXIS_X].pos / a[AXIS_X].steps_per_mm, mb = a[AXIS_Y].pos / a[AXIS_Y].steps_per_mm;
+        double ma = pos[AXIS_X] / a[AXIS_X].steps_per_mm, mb = pos[AXIS_Y] / a[AXIS_Y].steps_per_mm;
 
         return axis == AXIS_X ? (ma + mb) / 2 : (ma - mb) / 2;
     }
-    return a[axis].pos / a[axis].steps_per_mm;
+    return pos[axis] / a[axis].steps_per_mm;
 }
 
 /* ---- heaters and thermistors ---- */
@@ -309,8 +335,13 @@ static void heater_advance(BoardState *s, Heater *h)
     double dt = (now - h->since) / 1e9;
     double settle = s->room + (h->on ? h->watts * h->k_per_watt : 0);
 
+    if (!pin_here(s, h->pin)) {
+        h->temp = s->w->temp[h == &s->bed];     /* another emulator's: as it last said */
+        return;
+    }
     h->temp = settle + (h->temp - settle) * exp(-dt / (h->k_per_watt * h->joule_per_k));
     h->since = now;
+    s->w->temp[h == &s->bed] = h->temp;
 }
 
 /*
@@ -673,6 +704,25 @@ static void fan_tick(void *opaque)
     timer_mod(s->fan_timer, now + NANOSECONDS_PER_SECOND * 60 / (FAN_RPM * 4));
 }
 
+/* ---- the trace between two boards ---- */
+
+/* the other end is another emulator's: look what it drives the trace to, often */
+#define WIRE_NS     (20 * SCALE_US)
+
+static void wire_poll(void *opaque)
+{
+    BoardState *s = opaque;
+    const BoardDesc *d = s->d;
+    int far = pin_here(s, d->wire[0]) ? 1 : 0;
+    int32_t level = s->w->wire[far];
+
+    if (level != s->wire_seen) {
+        s->wire_seen = level;
+        pin_set(s, d->wire[!far], level);
+    }
+    timer_mod(s->wire_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + WIRE_NS);
+}
+
 /* ---- motion ---- */
 
 static void axis_stop_update(BoardState *s, int axis)
@@ -692,12 +742,12 @@ static void axis_step(BoardState *s, int axis, int level)
     if (!level && !both) {
         return;
     }
-    a->pos += up ? 1 : -1;
+    s->w->pos[axis] += up ? 1 : -1;
     if (d->sensorless && axis <= AXIS_Y) {
         double x = coordinate(s, AXIS_X), y = coordinate(s, AXIS_Y);
 
         if (x < d->travel[0][0] || x > d->travel[0][1] || y < d->travel[1][0] || y > d->travel[1][1]) {
-            a->pos -= up ? 1 : -1;              /* against the frame: the motor does not turn */
+            s->w->pos[axis] -= up ? 1 : -1;     /* against the frame: the motor does not turn */
             driver_stall(&s->driver[a->driver]);
             return;
         }
@@ -722,7 +772,7 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
         }
     }
     for (i = 0; i < d->ndriver; i++) {
-        if (pin == s->driver[i].tx_pin) {
+        if (pin == s->driver[i].tx_pin && s->driver[i].timer) {
             driver_pin(&s->driver[i], level);
             return;
         }
@@ -732,7 +782,7 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
         return;
     }
     for (i = 0; i < d->ngauge; i++) {
-        if (pin == d->gauge[i].clock_pin) {
+        if (pin == d->gauge[i].clock_pin && s->gauge[i].timer) {
             gauge_clock(&s->gauge[i], level);
             return;
         }
@@ -755,6 +805,7 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
     }
     for (i = 0; i < 2; i++) {
         if (pin == d->wire[i]) {                /* what one chip puts on the trace the other reads */
+            s->w->wire[i] = level;
             pin_set(s, d->wire[!i], level);
             return;
         }
@@ -771,15 +822,23 @@ static void board_init(BoardState *s)
 
     s->room = 24;
     memcpy(s->axis, d->axis, sizeof(s->axis));
-    /* where the head was left: somewhere over the bed, the nozzle a little above it */
-    if (d->corexy) {
-        s->axis[AXIS_X].pos = (d->start[0] + d->start[1]) * s->axis[AXIS_X].steps_per_mm;
-        s->axis[AXIS_Y].pos = (d->start[0] - d->start[1]) * s->axis[AXIS_Y].steps_per_mm;
-    } else {
-        s->axis[AXIS_X].pos = d->start[0] * s->axis[AXIS_X].steps_per_mm;
-        s->axis[AXIS_Y].pos = d->start[1] * s->axis[AXIS_Y].steps_per_mm;
+    if (s->chip <= 0) {
+        /*
+         * The emulator with the first chip sets the scene: where the head was left -
+         * somewhere over the bed, the nozzle a little above it - and a cold printer.
+         */
+        if (d->corexy) {
+            s->w->pos[AXIS_X] = (d->start[0] + d->start[1]) * s->axis[AXIS_X].steps_per_mm;
+            s->w->pos[AXIS_Y] = (d->start[0] - d->start[1]) * s->axis[AXIS_Y].steps_per_mm;
+        } else {
+            s->w->pos[AXIS_X] = d->start[0] * s->axis[AXIS_X].steps_per_mm;
+            s->w->pos[AXIS_Y] = d->start[1] * s->axis[AXIS_Y].steps_per_mm;
+        }
+        s->w->pos[AXIS_Z] = d->start[2] * s->axis[AXIS_Z].steps_per_mm;
+        s->w->pos[AXIS_E] = 0;
+        s->w->temp[0] = s->w->temp[1] = s->room;
+        s->w->wire[0] = s->w->wire[1] = -1;
     }
-    s->axis[AXIS_Z].pos = d->start[2] * s->axis[AXIS_Z].steps_per_mm;
     for (i = 0; i < NAXIS; i++) {
         axis_stop_update(s, i);
     }
@@ -795,6 +854,9 @@ static void board_init(BoardState *s)
         dr->rx_pin = d->driver[i].rx_pin;
         dr->diag_pin = d->driver[i].diag_pin;
         dr->version = d->driver[i].version;
+        if (!pin_here(s, dr->tx_pin)) {
+            continue;
+        }
         dr->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, driver_timer, dr);
         dr->stall_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, driver_stall_end, dr);
         if (dr->rx_pin == dr->tx_pin) {
@@ -820,6 +882,9 @@ static void board_init(BoardState *s)
 
         g->board = s;
         g->index = i;
+        if (!pin_here(s, d->gauge[i].clock_pin)) {
+            continue;
+        }
         g->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gauge_ready, g);
         pin_set(s, d->gauge[i].data_pin, 1);
         timer_mod(g->timer, now + NANOSECONDS_PER_SECOND / GAUGE_HZ + i * SCALE_MS);
@@ -836,8 +901,8 @@ static void motion_report(void *opaque)
     int i;
 
     for (i = 0; i < NAXIS; i++) {
-        moved |= s->axis[i].pos != s->motion_pos[i];
-        s->motion_pos[i] = s->axis[i].pos;
+        moved |= s->w->pos[i] != s->motion_pos[i];
+        s->motion_pos[i] = s->w->pos[i];
     }
     if (moved || now - s->motion_at >= NANOSECONDS_PER_SECOND) {
         g_autofree char *line = NULL;
@@ -855,11 +920,14 @@ static void motion_report(void *opaque)
 }
 
 /*
- * With the instruction count as the clock, one chip runs until the next timer of any of
- * them is due, then the next chip.  This timer keeps those turns short, so that a chip
- * answers its own timer or another chip's signal within some tens of microseconds.
+ * With the instruction count as the clock, the chips take turns: between two timer events
+ * each runs for a third of the time and stands still for the rest.  A chip that bit-bangs
+ * a stepper driver's serial line makes an edge every 25 us; kept waiting for half of that,
+ * the edge is read as belonging to the neighbouring bit and the message is lost (seen as
+ * "Unable to write tmc uart ... register GCONF").  This timer does nothing but end the
+ * turns often enough: no chip waits longer than about 3 us.
  */
-#define TURN_NS     (25 * SCALE_US)
+#define TURN_NS     (2 * SCALE_US)
 
 static void board_turn(void *opaque)
 {
@@ -874,7 +942,9 @@ static void board_reset(void *opaque)
     int i;
 
     for (i = 0; i < s->d->nmcu; i++) {
-        gd32_reset(&s->mcu[i]);
+        if (s->chip < 0 || i == s->chip) {
+            gd32_reset(&s->mcu[i]);
+        }
     }
 }
 
@@ -885,16 +955,36 @@ static void boards_init(MachineState *machine)
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     int i;
 
+    int nserial = 0;
+
     s->d = d;
-    if (machine->kernel_filename && !s->fw[0]) {
-        s->fw[0] = g_strdup(machine->kernel_filename);
+    if (s->chip >= d->nmcu) {
+        error_report("chip: this printer has chips 0 to %d", d->nmcu - 1);
+        exit(1);
+    }
+    s->w = &s->own_world;
+    if (s->world_path) {
+        int fd = open(s->world_path, O_RDWR | O_CREAT, 0600);
+
+        if (fd < 0 || ftruncate(fd, sizeof(World)) < 0 ||
+            (s->w = mmap(NULL, sizeof(World), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) == MAP_FAILED) {
+            error_report("world: cannot share %s", s->world_path);
+            exit(1);
+        }
+        close(fd);
+    }
+    if (machine->kernel_filename && !s->fw[MAX(s->chip, 0)]) {
+        s->fw[MAX(s->chip, 0)] = g_strdup(machine->kernel_filename);
     }
     for (i = 0; i < d->nmcu; i++) {
+        if (s->chip >= 0 && i != s->chip) {
+            continue;
+        }
         s->link[i] = (McuLink){ s, i };
         s->mcu[i].board = &s->link[i];
         s->mcu[i].pin_out = board_pin_out;
         s->mcu[i].adc_read = board_adc_read;
-        gd32_init(&s->mcu[i], OBJECT(machine), d->mcu_name[i], d->family[i], serial_hd(i));
+        gd32_init(&s->mcu[i], OBJECT(machine), d->mcu_name[i], d->family[i], serial_hd(nserial++));
         if (s->fw[i]) {
             gd32_load_app(&s->mcu[i], s->fw[i]);
         }
@@ -902,12 +992,17 @@ static void boards_init(MachineState *machine)
     }
     board_init(s);
     qemu_register_reset(board_reset, s);
-    if (d->nmcu > 1) {
+    if (nserial > 1) {
         s->turn = timer_new_ns(QEMU_CLOCK_VIRTUAL, board_turn, s);
         timer_mod(s->turn, now + TURN_NS);
     }
-    if (serial_hd(d->nmcu)) {
-        qemu_chr_fe_init(&s->motion, serial_hd(d->nmcu), &error_fatal);
+    if (s->chip >= 0 && d->wire[0] != NOPIN && (pin_here(s, d->wire[0]) || pin_here(s, d->wire[1]))) {
+        s->wire_seen = -1;
+        s->wire_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, wire_poll, s);
+        timer_mod(s->wire_timer, now + WIRE_NS);
+    }
+    if (serial_hd(nserial)) {
+        qemu_chr_fe_init(&s->motion, serial_hd(nserial), &error_fatal);
         s->motion_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, motion_report, s);
         timer_mod(s->motion_timer, now + MOTION_NS);
     }
@@ -929,12 +1024,12 @@ static char *boards_get_state(Object *obj, Error **errp)
     g_string_printf(out, "x=%.3f y=%.3f z=%.3f e=%.3f hotend=%.1f bed=%.1f hotend_on=%d bed_on=%d",
                     coordinate(s, AXIS_X), coordinate(s, AXIS_Y), coordinate(s, AXIS_Z), coordinate(s, AXIS_E),
                     s->hotend.temp, s->bed.temp, s->hotend.on, s->bed.on);
-    if (s->axis[AXIS_X].stop_pin != NOPIN) {
+    if (pin_here(s, s->axis[AXIS_X].stop_pin)) {
         g_string_append_printf(out, " x_stop=%d y_stop=%d", !pin_get(s, s->axis[AXIS_X].stop_pin),
                                !pin_get(s, s->axis[AXIS_Y].stop_pin));
     }
     for (i = 0; i < d->ndriver; i++) {
-        if (s->driver[i].diag_pin != NOPIN) {
+        if (pin_here(s, s->driver[i].diag_pin)) {
             g_string_append_printf(out, " stall%d=%d", i, pin_get(s, s->driver[i].diag_pin));
         }
     }
@@ -962,6 +1057,38 @@ FW_PROPERTY(mcu, 0)
 FW_PROPERTY(nozzle, 1)
 FW_PROPERTY(bed, 2)
 
+static char *boards_get_world(Object *obj, Error **errp)
+{
+    return g_strdup(BOARDS_MACHINE(obj)->world_path);
+}
+
+static void boards_set_world(Object *obj, const char *value, Error **errp)
+{
+    g_free(BOARDS_MACHINE(obj)->world_path);
+    BOARDS_MACHINE(obj)->world_path = g_strdup(value);
+}
+
+static void boards_get_chip(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    int64_t chip = BOARDS_MACHINE(obj)->chip;
+
+    visit_type_int(v, name, &chip, errp);
+}
+
+static void boards_set_chip(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    int64_t chip;
+
+    if (visit_type_int(v, name, &chip, errp)) {
+        BOARDS_MACHINE(obj)->chip = chip;
+    }
+}
+
+static void boards_instance_init(Object *obj)
+{
+    BOARDS_MACHINE(obj)->chip = -1;
+}
+
 static void boards_class_init(ObjectClass *oc, const void *data)
 {
     static const char * const valid_cpu_types[] = { ARM_CPU_TYPE_NAME("cortex-m4"), NULL };
@@ -976,13 +1103,20 @@ static void boards_class_init(ObjectClass *oc, const void *data)
     mc->init = boards_init;
     mc->valid_cpu_types = valid_cpu_types;
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("cortex-m4");
-    mc->default_cpus = mc->min_cpus = mc->max_cpus = d->nmcu;
+    mc->default_cpus = mc->min_cpus = 1;
+    mc->max_cpus = d->nmcu;
     mc->no_floppy = mc->no_cdrom = mc->no_parallel = 1;
     object_class_property_add_str(oc, "state", boards_get_state, NULL);
     object_class_property_set_description(oc, "state", "Positions, temperatures and switches of the simulated printer");
     object_class_property_add_str(oc, "mcu-fw", boards_get_mcu, boards_set_mcu);
     object_class_property_set_description(oc, "mcu-fw", "Firmware of the mainboard's chip (mcu0_*.bin); -kernel does the same");
     if (d->nmcu > 1) {
+        object_class_property_add(oc, "chip", "int", boards_get_chip, boards_set_chip, NULL, NULL);
+        object_class_property_set_description(oc, "chip", "Run only this chip of the printer (0: mainboard, 1: tool head, "
+                                              "2: bed) and share the printer with the emulators of the others (world)");
+        object_class_property_add_str(oc, "world", boards_get_world, boards_set_world);
+        object_class_property_set_description(oc, "world", "A file through which the emulators of one printer's chips "
+                                              "share where its axes are and how warm it is");
         object_class_property_add_str(oc, "nozzle-fw", boards_get_nozzle, boards_set_nozzle);
         object_class_property_set_description(oc, "nozzle-fw", "Firmware of the tool head's chip (noz0_*.bin)");
         object_class_property_add_str(oc, "bed-fw", boards_get_bed, boards_set_bed);
@@ -996,6 +1130,7 @@ static const TypeInfo boards_types[] = {
         .parent = TYPE_MACHINE,
         .abstract = true,
         .instance_size = sizeof(BoardState),
+        .instance_init = boards_instance_init,
         .class_size = sizeof(BoardsClass),
     }, {
         .name = MACHINE_TYPE_NAME("ke-mainboard"),

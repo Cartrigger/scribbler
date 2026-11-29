@@ -57,13 +57,15 @@ The `k1` machine (K1 firmware 1.3.3.5, an image made with `nocry restore --model
 the first-start language page appears and answers taps (Goodix GT9xx touch on I2C4). It then
 shows "key:110" as long as its microcontrollers are missing. `./run-k1.sh <image> <the
 image's /usr/share/klipper/fw/K1>` adds them: Creality's firmware for the mainboard's, the tool
-head's and the bed's chip runs in a second emulator (`-M k1-boards`), and Klipper connects
-to all three. No printer is simulated around them yet, so Klipper then misses its stepper
-drivers and thermistors and shuts down.
+head's and the bed's chip, each in an emulator of its own (`-M k1-boards,chip=N`), on one
+simulated printer. Klipper reports "Printer is ready"; the self-check heats nozzle and bed
+and passes both fan tests; X and Y home against the frame (CoreXY, the drivers' stall
+signal). Not yet: the accelerometer (input shaping), probing with the four load cells under
+the bed, Wi-Fi (the K1's chip is not the Nebula Pad's), and the 3D view for a CoreXY machine.
 
 Not there yet, in the order planned:
 
-1. A simulated K1 around its microcontrollers (CoreXY, sensorless homing, four load cells under the bed).
+1. The rest of the K1: accelerometer, the load cells' probing, Wi-Fi, CoreXY in the 3D view.
 2. Wi-Fi with a password (WPA), more than one network, losing the connection.
 3. nocryboot, nocry-rtos and the rescue kernel (not run yet).
 4. Backlight, sound; the video unit's H.264 encoder and the H.264 decoder next to it (camera, time-lapse).
@@ -87,7 +89,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
 | `qemu/hw/arm/gd32f303.c` | the printers' microcontrollers: GD32F303 (KE and K1 mainboards, K1 tool head) and GD32E230 (K1 bed) - clocks, GPIO, ADC, USART, timers |
-| `qemu/hw/arm/creality_boards.c` | the simulated printers on the chips. pins, one description per printer (KE, K1): axes and end switches, stepper drivers' serial lines, heaters and thermistors, CR-Touch, the nozzle's strain gauge |
+| `qemu/hw/arm/creality_boards.c` | the simulated printers on the chips' pins, one description per printer (KE, K1): axes and end switches, stepper drivers' serial lines, heaters and thermistors, CR-Touch, the nozzle's strain gauge |
 | `patches/` | the changes to QEMU's own files: build entries, the `XBurst2` CPU, position-independent translation for MIPS32, a translation-cache flush that does not stop the CPUs for 100 ms |
 
 The `XBurst2` CPU is QEMU's MIPS32 release 5 core with a 64-bit FPU and MSA, plus what this

@@ -304,17 +304,29 @@ the description; what it leaves out:
   with `pres_cnt: 4`. All three images start at 0x08003000 like the KE's. The plan: turn
   ke_mainboard.c into a board simulator driven by a description per printer (MCUs, pins,
   kinematics), then the K1's description; the 3D view takes bed size and kinematics from it.
-  Done so far for the microcontrollers: a chip is its own address space (`gd32_init` takes
-  a name and a family, `gd32_load_app` loads Creality's application image), and
-  `qemu-system-arm -M k1-boards,mcu-fw=..,nozzle-fw=..,bed-fw=..` runs all three firmware
-  images side by side on one clock - one emulator, not three, so that step pulses on one
-  chip and pressure samples on another share a clock exactly; a 25 us timer (`k1_turn`)
-  keeps the chips' turns short. `./run-k1.sh IMAGE FW-DIRECTORY` joins them to the K1's
-  UART7, UART1 and UART9 (one tap log each). **Klipper on the K1 then loads and configures
-  `mcu`, `nozzle_mcu` and `leveling_mcu`** and stops where nothing is simulated yet: "Unable
-  to read tmc uart 'stepper_x' register IFCNT" (and y, z, extruder), "ADC out of range" on
-  mcu and nozzle_mcu (no thermistors), and "MCU 'rpi' shutdown: Unable write i2c device"
-  (the K1 machine has no BL24C16F configuration memory yet - which I2C bus is to be found).
+  The microcontrollers: `qemu/hw/arm/creality_boards.c` is one simulator for all printers,
+  a table per printer (`BoardDesc`: chips, pins, CoreXY or not, end switches or sensorless,
+  gauges, fans). **Each chip runs in its own emulator** (`-M k1-boards,chip=N,world=FILE
+  -kernel FIRMWARE`), sharing positions, temperatures and the one trace between boards
+  (mcu PC10 - bed PB1) through the file; `./run-k1.sh IMAGE FW-DIRECTORY` starts the three
+  and joins them to the K1's UART7, UART1, UART9. Why not one emulator for the three (it
+  was tried first, and `chip=-1` still does it): with the instruction count as the clock they
+  take turns, a chip stands still two thirds of the time, and the 25 us bits of the stepper
+  drivers' serial lines get lost - "Unable to write tmc uart 'stepper_y' register GCONF",
+  sometimes at start, always once motors moved. Shorter turns (25, 5, 2 us) and a doubled
+  instruction rate made it rarer, not right. Separately each chip is as exact as the KE's;
+  between chips the clocks agree to a few ms, which the trace (polled every 20 us) and the
+  shared positions can live with.
+  State (K1 firmware 1.3.3.5): "Printer is ready"; the self-check passes nozzle heating,
+  bed heating, heat break fan, mainboard fan (fan speed signals: nozzle PB4 and mcu PC6, a
+  4800 rpm square wave while the fans' common switch pins are driven), then stops at input
+  shaping - no ADXL345 yet (software SPI on the tool head: cs PA4, clk PA5, mosi PA7, miso
+  PA6). From the control page "home XY" works: sensorless, the carriage runs against the
+  frame at X 229.2 / Y -0.7, the drivers' DIAG pins (PB12, PB13) go high for 50 ms on a
+  step that is refused, Klipper backs off 10 mm. Not tried: Z homing and levelling (four
+  HX711 on the bed's chip; the force is shared among them by distance from the nozzle, a
+  guess), printing. The first-start pages: language, two "remove the screws" pages, privacy
+  (tick at 165,359), network (Skip, twice), time zone, cloud (Next), self-check.
   The bed's chip is a GD32E230x8 (Cortex-M23, run here on QEMU's Cortex-M4; "G21" in the
   file name is Creality's code for it), modelled from Creality's Klipper source
   (src/gd32/gd32e23x*.c): ports at 0x48000000 with STM32F0-style registers, USART0 at

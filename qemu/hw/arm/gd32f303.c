@@ -51,13 +51,13 @@
 
 uint64_t gd32_cycles(GD32State *s)
 {
-    return muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), GD32_HZ, NANOSECONDS_PER_SECOND);
+    return muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), s->hz, NANOSECONDS_PER_SECOND);
 }
 
 static void systick_arm(GD32State *s)
 {
     if (s->st_armed && (s->st_ctrl & 1)) {
-        timer_mod(s->st_timer, muldiv64_round_up(s->st_zero_at, NANOSECONDS_PER_SECOND, GD32_HZ));
+        timer_mod(s->st_timer, muldiv64_round_up(s->st_zero_at, NANOSECONDS_PER_SECOND, s->hz));
     } else {
         timer_del(s->st_timer);
     }
@@ -161,7 +161,16 @@ static void port_drive(GD32Port *p, uint16_t *drive, uint16_t *level)
     int n;
 
     *drive = *level = 0;
-    for (n = 0; n < 16; n++) {
+    for (n = 0; n < 16 && p->e230; n++) {
+        bool high = p->octl >> n & 1;
+
+        if (((p->mode >> (2 * n)) & 3) != 1 || ((p->omode >> n & 1) && high)) {
+            continue;                           /* not an output, or open drain and released */
+        }
+        *drive |= 1 << n;
+        *level |= high << n;
+    }
+    for (n = 0; n < 16 && !p->e230; n++) {
         unsigned m = (p->ctl >> (4 * n)) & 0xf;
         bool high = p->octl >> n & 1;
 
@@ -182,11 +191,13 @@ static uint16_t port_levels(GD32Port *p)
     int n;
 
     for (n = 0; n < 16; n++) {
-        if (((p->ctl >> (4 * n)) & 0xf) == 8) { /* input with the chip's own pull, up or down by OCTL */
+        if (p->e230) {                          /* the chip's own pull: 1 up, 2 down */
+            v |= (((p->pud >> (2 * n)) & 3) == 1) << n;
+        } else if (((p->ctl >> (4 * n)) & 0xf) == 8) { /* input with the chip's own pull, up or down by OCTL */
             pulled |= 1 << n;
         }
     }
-    v = p->octl & pulled;
+    v |= p->octl & pulled;
     v = (v & ~p->pulled) | (p->idle & p->pulled);   /* the board's resistor is the stronger one */
     v = (v & ~p->ext_drive) | (p->ext_level & p->ext_drive);
     port_drive(p, &drive, &level);
@@ -257,6 +268,38 @@ static void gpio_write(GD32State *s, int n, unsigned reg, uint32_t val)
     case 0x10: p->octl = (p->octl | (val & 0xffff)) & ~(val >> 16); break;
     case 0x14: p->octl &= ~val; break;
     default: return;                            /* lock, speed */
+    }
+    port_changed(s, n);
+}
+
+/* the E230's ports: registers as in the STM32F0 */
+static uint32_t gpio_e230_read(GD32State *s, int n, unsigned reg)
+{
+    GD32Port *p = &s->port[n];
+
+    switch (reg) {
+    case 0x00: return p->mode;
+    case 0x04: return p->omode;
+    case 0x0c: return p->pud;
+    case 0x10: return port_levels(p);
+    case 0x14: return p->octl;
+    }
+    return 0;
+}
+
+static void gpio_e230_write(GD32State *s, int n, unsigned reg, uint32_t val)
+{
+    GD32Port *p = &s->port[n];
+
+    switch (reg) {
+    case 0x00: p->mode = val; break;
+    case 0x04: p->omode = val & 0xffff; break;
+    case 0x0c: p->pud = val; break;
+    case 0x14: p->octl = val & 0xffff; break;
+    case 0x18: p->octl = (p->octl | (val & 0xffff)) & ~(val >> 16); break;
+    case 0x28: p->octl &= ~val; break;
+    case 0x2c: p->octl ^= val & 0xffff; break;
+    default: return;                            /* speed, lock, alternate functions */
     }
     port_changed(s, n);
 }
@@ -355,6 +398,122 @@ static void usart_tx_bh(void *opaque)
     }
 }
 
+static void usart_send(GD32State *s, uint8_t ch)
+{
+    if (s->us_ctl[0] & (1 << 3)) {
+        /* sent at once as far as the chip is concerned: the register is free again */
+        if (s->us_tx_len < sizeof(s->us_tx)) {
+            s->us_tx[s->us_tx_len++] = ch;
+        }
+        qemu_bh_schedule(s->us_tx_bh);
+    }
+}
+
+/*
+ * The E230's USART (registers as in the STM32F0).  Its control register 0 is kept in the
+ * F303's form - the same bits but for "enabled", which is bit 0 here and bit 13 there.
+ */
+static uint32_t usart_e230_read(GD32State *s, unsigned reg)
+{
+    switch (reg) {
+    case 0x00: return (s->us_ctl[0] & ~(1 << 13)) | (s->us_ctl[0] >> 13 & 1);
+    case 0x04: case 0x08: return s->us_ctl[reg / 4];
+    case 0x0c: return s->us_baud;
+    case 0x1c: return s->us_stat;
+    case 0x24:
+        s->us_stat &= ~US_RBNE;
+        usart_update(s);
+        qemu_chr_fe_accept_input(&s->chr);
+        return s->us_rx;
+    }
+    return 0;
+}
+
+static void usart_e230_write(GD32State *s, unsigned reg, uint32_t val)
+{
+    switch (reg) {
+    case 0x00: s->us_ctl[0] = (val & ~(1 << 13 | 1)) | (val & 1) << 13; break;
+    case 0x04: case 0x08: s->us_ctl[reg / 4] = val; break;
+    case 0x0c: s->us_baud = val; break;
+    case 0x20: s->us_stat &= ~(val & US_TC); break;
+    case 0x28: usart_send(s, val); break;
+    }
+    usart_update(s);
+}
+
+/*
+ * The E230's TIMER2 as Creality's Klipper uses it (src/gd32/gd32e23x_timer.c): a 16-bit
+ * counter at half the CPU clock that the firmware reads as a free-running clock, with the
+ * "reload" register as the moment of the next interrupt.  So it is modelled: the count runs
+ * round its 16 bits, and reaching the reload value raises the update flag.  (By the data
+ * sheet the count would start again at 0 there; the firmware's arithmetic, and printers
+ * that keep time, say it does not.)
+ */
+static uint64_t t2_ticks(GD32State *s)
+{
+    return gd32_cycles(s) / (s->t2_psc + 1);
+}
+
+static uint16_t t2_count(GD32State *s)
+{
+    return s->t2_ctl0 & 1 ? s->t2_cnt + (t2_ticks(s) - s->t2_since) : s->t2_cnt;
+}
+
+static void t2_update(GD32State *s)
+{
+    uint16_t left = (uint16_t)s->t2_car - t2_count(s);
+    uint64_t at;
+
+    qemu_set_irq(s->t2_irq, s->t2_intf & s->t2_inten & 1);
+    if (!(s->t2_ctl0 & 1)) {
+        timer_del(s->t2_timer);
+        return;
+    }
+    at = (t2_ticks(s) + (left ? left : 0x10000)) * (s->t2_psc + 1);
+    timer_mod(s->t2_timer, muldiv64_round_up(at, NANOSECONDS_PER_SECOND, s->hz));
+}
+
+static void t2_expired(void *opaque)
+{
+    GD32State *s = opaque;
+
+    s->t2_intf |= 1;
+    t2_update(s);
+}
+
+static void t2_sync(GD32State *s)
+{
+    s->t2_cnt = t2_count(s);
+    s->t2_since = t2_ticks(s);
+}
+
+static uint32_t t2_read(GD32State *s, unsigned reg)
+{
+    switch (reg) {
+    case 0x00: return s->t2_ctl0;
+    case 0x0c: return s->t2_inten;
+    case 0x10: return s->t2_intf;
+    case 0x24: return t2_count(s);
+    case 0x28: return s->t2_psc;
+    case 0x2c: return s->t2_car;
+    }
+    return 0;
+}
+
+static void t2_write(GD32State *s, unsigned reg, uint32_t val)
+{
+    t2_sync(s);
+    switch (reg) {
+    case 0x00: s->t2_ctl0 = val; break;
+    case 0x0c: s->t2_inten = val; break;
+    case 0x10: s->t2_intf &= val; break;        /* a flag is cleared by writing 0 to it */
+    case 0x24: s->t2_cnt = val; break;
+    case 0x28: s->t2_psc = val & 0xffff; t2_sync(s); break;
+    case 0x2c: s->t2_car = val & 0xffff; break;
+    }
+    t2_update(s);
+}
+
 static void usart_write(GD32State *s, unsigned reg, uint32_t val)
 {
     uint8_t ch = val;
@@ -364,13 +523,7 @@ static void usart_write(GD32State *s, unsigned reg, uint32_t val)
         s->us_stat &= val | ~(US_RBNE | US_TC);         /* these two are cleared by writing 0 */
         break;
     case 0x04:
-        if (s->us_ctl[0] & (1 << 3)) {
-            /* sent at once as far as the chip is concerned: the register is free again */
-            if (s->us_tx_len < sizeof(s->us_tx)) {
-                s->us_tx[s->us_tx_len++] = ch;
-            }
-            qemu_bh_schedule(s->us_tx_bh);
-        }
+        usart_send(s, ch);
         break;
     case 0x08:
         s->us_baud = val;
@@ -489,6 +642,84 @@ static void periph_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     qemu_log_mask(LOG_UNIMP, "gd32: write %08x = %08x\n", (unsigned)(PERIPH_BASE + addr), (unsigned)val);
 }
 
+static uint64_t e230_read(void *opaque, hwaddr addr, unsigned size)
+{
+    GD32State *s = opaque;
+    unsigned page = addr & ~0x3ff, reg = addr & 0x3fc;
+    uint32_t v;
+
+    switch (page) {
+    case 0x00400: return t2_read(s, reg);
+    case 0x03000: return reg < 0x0c ? s->fwdgt[reg / 4] : 0;
+    case 0x04400: case 0x13800: return usart_e230_read(s, reg);
+    case 0x21000:
+        if (reg >= 0x40) {
+            return 0;
+        }
+        v = s->rcu[reg / 4];
+        if (reg == 0x00) {                      /* each oscillator and PLL is stable when enabled */
+            v = (v & ~0x2a020002) | ((v & 0x15010001) << 1);
+        } else if (reg == 0x04) {               /* the system clock is the one chosen */
+            v = (v & ~0xc) | ((v & 3) << 2);
+        } else if (reg == 0x24) {               /* the watchdog's oscillator too */
+            v |= (v & 1) << 1;
+        }
+        return v;
+    case 0x22000: return reg < 0x10 ? s->fmc[reg / 4] : 0;
+    }
+    qemu_log_mask(LOG_UNIMP, "gd32e230: read  %08x\n", (unsigned)(PERIPH_BASE + addr));
+    return 0;
+}
+
+static void e230_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    GD32State *s = opaque;
+    unsigned page = addr & ~0x3ff, reg = addr & 0x3fc;
+
+    switch (page) {
+    case 0x00400: t2_write(s, reg, val); return;
+    case 0x03000:
+        if (reg < 0x0c) {
+            s->fwdgt[reg / 4] = val;
+        }
+        return;
+    case 0x04400: case 0x13800: usart_e230_write(s, reg, val); return;
+    case 0x21000:
+        if (reg < 0x40) {
+            s->rcu[reg / 4] = val;
+        }
+        return;
+    case 0x22000:
+        if (reg < 0x10) {
+            s->fmc[reg / 4] = val;
+        }
+        return;
+    }
+    qemu_log_mask(LOG_UNIMP, "gd32e230: write %08x = %08x\n", (unsigned)(PERIPH_BASE + addr), (unsigned)val);
+}
+
+static const MemoryRegionOps e230_ops = {
+    .read = e230_read, .write = e230_write, .endianness = DEVICE_LITTLE_ENDIAN,
+    .impl.min_access_size = 4, .impl.max_access_size = 4,
+};
+
+static uint64_t e230_gpio_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return addr / 0x400 < GD32_NPORT ? gpio_e230_read(opaque, addr / 0x400, addr & 0x3fc) : 0;
+}
+
+static void e230_gpio_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    if (addr / 0x400 < GD32_NPORT) {
+        gpio_e230_write(opaque, addr / 0x400, addr & 0x3fc, val);
+    }
+}
+
+static const MemoryRegionOps e230_gpio_ops = {
+    .read = e230_gpio_read, .write = e230_gpio_write, .endianness = DEVICE_LITTLE_ENDIAN,
+    .impl.min_access_size = 4, .impl.max_access_size = 4,
+};
+
 static const MemoryRegionOps periph_ops = {
     .read = periph_read, .write = periph_write, .endianness = DEVICE_LITTLE_ENDIAN,
     .impl.min_access_size = 4, .impl.max_access_size = 4,
@@ -511,6 +742,8 @@ void gd32_reset(GD32State *s)
     memset(s->adc, 0, sizeof(s->adc));
     for (n = 0; n < GD32_NPORT; n++) {
         s->port[n].ctl = 0x4444444444444444ull; /* every pin a floating input */
+        s->port[n].mode = s->port[n].pud = s->port[n].omode = 0;
+        s->port[n].e230 = s->family == GD32_E230;
         s->port[n].octl = 0;
         port_changed(s, n);
     }
@@ -518,6 +751,12 @@ void gd32_reset(GD32State *s)
     memset(s->us_ctl, 0, sizeof(s->us_ctl));
     s->us_baud = 0;
     usart_update(s);
+    if (s->family == GD32_E230) {
+        s->t2_ctl0 = s->t2_inten = s->t2_intf = s->t2_psc = 0;
+        s->t2_car = 0xffff;
+        s->t2_cnt = 0;
+        t2_update(s);
+    }
 }
 
 void gd32_load_app(GD32State *s, const char *file)
@@ -540,16 +779,20 @@ void gd32_load_app(GD32State *s, const char *file)
     memcpy(flash, data, 8);
 }
 
-void gd32_init(GD32State *s, Object *owner, const char *name, Chardev *usart1)
+void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family, Chardev *usart1)
 {
+    bool e230 = family == GD32_E230;
     g_autofree char *n_mem = g_strdup_printf("%s.mem", name), *n_flash = g_strdup_printf("%s.flash", name);
     g_autofree char *n_alias = g_strdup_printf("%s.flash.alias", name), *n_sram = g_strdup_printf("%s.sram", name);
     g_autofree char *n_periph = g_strdup_printf("%s.periph", name), *n_clk = g_strdup_printf("%s.sysclk", name);
     g_autofree char *n_st = g_strdup_printf("%s.systick", name), *n_dwt = g_strdup_printf("%s.dwt", name);
+    g_autofree char *n_gpio = g_strdup_printf("%s.gpio", name);
     DeviceState *armv7m;
 
+    s->family = family;
+    s->hz = e230 ? 72000000 : GD32_HZ;
     s->sysclk = clock_new(owner, n_clk);
-    clock_set_hz(s->sysclk, GD32_HZ);
+    clock_set_hz(s->sysclk, s->hz);
 
     memory_region_init(&s->mem, owner, n_mem, UINT64_MAX);
     memory_region_init_rom(&s->flash, NULL, n_flash, FLASH_SIZE, &error_fatal);
@@ -558,8 +801,12 @@ void gd32_init(GD32State *s, Object *owner, const char *name, Chardev *usart1)
     memory_region_add_subregion(&s->mem, 0, &s->flash_alias);
     memory_region_init_ram(&s->sram, NULL, n_sram, SRAM_SIZE, &error_fatal);
     memory_region_add_subregion(&s->mem, SRAM_BASE, &s->sram);
-    memory_region_init_io(&s->io_periph, owner, &periph_ops, s, n_periph, PERIPH_SIZE);
+    memory_region_init_io(&s->io_periph, owner, e230 ? &e230_ops : &periph_ops, s, n_periph, PERIPH_SIZE);
     memory_region_add_subregion(&s->mem, PERIPH_BASE, &s->io_periph);
+    if (e230) {
+        memory_region_init_io(&s->io_gpio, owner, &e230_gpio_ops, s, n_gpio, 0x400 * GD32_NPORT);
+        memory_region_add_subregion(&s->mem, 0x48000000, &s->io_gpio);
+    }
 
     object_initialize_child(owner, name, &s->armv7m, TYPE_ARMV7M);
     armv7m = DEVICE(&s->armv7m);
@@ -579,7 +826,11 @@ void gd32_init(GD32State *s, Object *owner, const char *name, Chardev *usart1)
     memory_region_init_io(&s->io_dwt, owner, &dwt_ops, s, n_dwt, 0x1000);
     memory_region_add_subregion_overlap(&s->armv7m.container, 0xe0001000, &s->io_dwt, 10);
 
-    s->us_irq = qdev_get_gpio_in(armv7m, USART1_IRQ);
+    s->us_irq = qdev_get_gpio_in(armv7m, e230 ? 27 : USART1_IRQ);    /* the E230's firmware uses USART0 */
+    if (e230) {
+        s->t2_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, t2_expired, s);
+        s->t2_irq = qdev_get_gpio_in(armv7m, 16);
+    }
     qemu_chr_fe_init(&s->chr, usart1, &error_abort);
     s->us_tx_bh = qemu_bh_new(usart_tx_bh, s);
     qemu_chr_fe_set_handlers(&s->chr, usart_can_receive, usart_receive, NULL, NULL, s, NULL, true);

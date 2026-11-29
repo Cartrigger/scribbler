@@ -304,18 +304,27 @@ the description; what it leaves out:
   with `pres_cnt: 4`. All three images start at 0x08003000 like the KE's. The plan: turn
   ke_mainboard.c into a board simulator driven by a description per printer (MCUs, pins,
   kinematics), then the K1's description; the 3D view takes bed size and kinematics from it.
-  Done so far for the microcontrollers: a chip is its own address space now (`gd32_init`
-  takes a name, `gd32_load_app` loads Creality's application image), and `qemu-system-arm -M
-  k1-boards,mcu-fw=FILE,nozzle-fw=FILE -serial ... -serial ...` runs the mainboard's and the
-  tool head's firmware side by side on one clock; both answer Klipper's identify
-  (gd32f303xe, gd32f303xb). Nothing is on their pins yet and they have not been joined to
-  the K1's UART7/UART1. One emulator, not three, so that step pulses on one chip and
-  pressure samples on another share a clock exactly; a 25 us timer (`k1_turn`) keeps the
-  chips' turns short. The bed's chip is a GD32E230x8 (Cortex-M23; "G21" in the file name is
-  Creality's code for it): Creality's Klipper source has it (src/gd32/gd32e23x*.c - GPIO at
-  0x48000000, a 16-bit TIMER2 as the clock) together with hx711s.c and the pressure probe
-  as ready-made objects (src/prtouch_v2_cm23.o, _cm3.o, _cm4.o). It needs a chip model of
-  its own; the F303 one does not get an answer out of it.
+  Done so far for the microcontrollers: a chip is its own address space (`gd32_init` takes
+  a name and a family, `gd32_load_app` loads Creality's application image), and
+  `qemu-system-arm -M k1-boards,mcu-fw=..,nozzle-fw=..,bed-fw=..` runs all three firmware
+  images side by side on one clock - one emulator, not three, so that step pulses on one
+  chip and pressure samples on another share a clock exactly; a 25 us timer (`k1_turn`)
+  keeps the chips' turns short. `./run-k1.sh IMAGE FW-DIRECTORY` joins them to the K1's
+  UART7, UART1 and UART9 (one tap log each). **Klipper on the K1 then loads and configures
+  `mcu`, `nozzle_mcu` and `leveling_mcu`** and stops where nothing is simulated yet: "Unable
+  to read tmc uart 'stepper_x' register IFCNT" (and y, z, extruder), "ADC out of range" on
+  mcu and nozzle_mcu (no thermistors), and "MCU 'rpi' shutdown: Unable write i2c device"
+  (the K1 machine has no BL24C16F configuration memory yet - which I2C bus is to be found).
+  The bed's chip is a GD32E230x8 (Cortex-M23, run here on QEMU's Cortex-M4; "G21" in the
+  file name is Creality's code for it), modelled from Creality's Klipper source
+  (src/gd32/gd32e23x*.c): ports at 0x48000000 with STM32F0-style registers, USART0 at
+  0x40013800 (interrupt 27), TIMER2 at 0x40000400 (interrupt 16) as the clock. The firmware
+  uses that 16-bit timer as a free-running count with the reload register as the next
+  interrupt's moment; the model does what the firmware expects, not what the data sheet says
+  (a restart from 0 at the reload value). It ticks at 36 MHz (prescaler 1) although the
+  firmware declares 72 MHz; Klipper measures the rate and copes - its log shows
+  "mcu_freq=72000000 ... 35988253". The pressure probe is in the firmware as ready-made
+  objects (src/prtouch_v2_cm23.o, _cm3.o, _cm4.o), next to hx711s.c.
   Its touch is a Goodix GT9xx at 0x14 on I2C4, interrupt PA03, loaded by
   `/module_driver/gt9xx_touch.sh`; the driver says "Firmware error, no config sent" and works.
   The interrupt line must rest low: held high from power-on the loader never starts the kernel.

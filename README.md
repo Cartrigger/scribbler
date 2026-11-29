@@ -55,11 +55,15 @@ Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
 The `k1` machine (K1 firmware 1.3.3.5, an image made with `nocry restore --model "CR-K1"
 --board CR4CU220812S12`): loader, boot-logo program, kernel and Creality's interface start;
 the first-start language page appears and answers taps (Goodix GT9xx touch on I2C4). It then
-shows "key:110" - the K1's three microcontrollers (mainboard, tool head, bed) are not there yet.
+shows "key:110" as long as its microcontrollers are missing. `./run-k1.sh <image> <the
+image's /usr/share/klipper/fw/K1>` adds them: Creality's firmware for the mainboard's, the tool
+head's and the bed's chip runs in a second emulator (`-M k1-boards`), and Klipper connects
+to all three. No printer is simulated around them yet, so Klipper then misses its stepper
+drivers and thermistors and shuts down.
 
 Not there yet, in the order planned:
 
-1. The K1's microcontrollers and a simulated K1 around them (CoreXY, four load cells under the bed).
+1. A simulated K1 around its microcontrollers (CoreXY, sensorless homing, four load cells under the bed).
 2. Wi-Fi with a password (WPA), more than one network, losing the connection.
 3. nocryboot, nocry-rtos and the rescue kernel (not run yet).
 4. Backlight, sound; the video unit's H.264 encoder and the H.264 decoder next to it (camera, time-lapse).
@@ -82,8 +86,8 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_vpu.c` | the video unit's JPEG decoder (baseline, 4:2:0), which the boot animation is played with |
 | `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
-| `qemu/hw/arm/gd32f303.c` | the KE mainboard's chip, a GD32F303 (Cortex-M4): clocks, GPIO, ADC, USART, its timers |
-| `qemu/hw/arm/ke_mainboard.c` | the KE mainboard around it: axes and end switches, stepper drivers' serial lines, heaters and thermistors, CR-Touch, the nozzle's strain gauge |
+| `qemu/hw/arm/gd32f303.c` | the printers' microcontrollers: GD32F303 (KE and K1 mainboards, K1 tool head) and GD32E230 (K1 bed) - clocks, GPIO, ADC, USART, timers |
+| `qemu/hw/arm/ke_mainboard.c` | the K1's three chips side by side (`k1-boards`, bare so far), and the KE mainboard around its chip: axes and end switches, stepper drivers' serial lines, heaters and thermistors, CR-Touch, the nozzle's strain gauge |
 | `patches/` | the changes to QEMU's own files: build entries, the `XBurst2` CPU, position-independent translation for MIPS32, a translation-cache flush that does not stop the CPUs for 100 ms |
 
 The `XBurst2` CPU is QEMU's MIPS32 release 5 core with a 64-bit FPU and MSA, plus what this

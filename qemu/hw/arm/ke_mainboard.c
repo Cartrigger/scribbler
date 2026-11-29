@@ -570,7 +570,7 @@ static void ke_init(MachineState *machine)
     s->mcu.board = s;
     s->mcu.pin_out = ke_pin_out;
     s->mcu.adc_read = ke_adc_read;
-    gd32_init(&s->mcu, OBJECT(machine), "mcu", serial_hd(0));
+    gd32_init(&s->mcu, OBJECT(machine), "mcu", GD32_F303, serial_hd(0));
     qemu_register_reset(ke_reset, s);
     if (serial_hd(1)) {
         qemu_chr_fe_init(&s->motion, serial_hd(1), &error_fatal);
@@ -618,16 +618,16 @@ static void ke_class_init(ObjectClass *oc, const void *data)
 
 /*
  * The K1: three microcontrollers in one emulator, on one clock - its mainboard's (mcu), the
- * tool head's (nozzle_mcu) and the bed's (leveling_mcu).  So far the first two, as bare
- * chips: nothing is connected to their pins yet.
+ * tool head's (nozzle_mcu), both GD32F303, and the bed's (leveling_mcu), a GD32E230.  So far
+ * as bare chips: nothing is connected to their pins yet.
  *
- * usage: qemu-system-arm -M k1-boards,mcu-fw=<mcu0_*.bin>,nozzle-fw=<noz0_*.bin>
- *                        -serial <the K1's UART7> -serial <its UART1>
+ * usage: qemu-system-arm -M k1-boards,mcu-fw=<mcu0_*.bin>,nozzle-fw=<noz0_*.bin>,bed-fw=<bed0_*.bin>
+ *                        -serial <the K1's UART7> -serial <its UART1> -serial <its UART9>
  */
 #define TYPE_K1_MACHINE MACHINE_TYPE_NAME("k1-boards")
 OBJECT_DECLARE_SIMPLE_TYPE(K1State, K1_MACHINE)
 
-enum { K1_MCU, K1_NOZZLE, K1_NMCU };
+enum { K1_MCU, K1_NOZZLE, K1_BED, K1_NMCU };
 
 struct K1State {
     MachineState parent_obj;
@@ -662,12 +662,12 @@ static void k1_reset(void *opaque)
 
 static void k1_init(MachineState *machine)
 {
-    static const char * const names[K1_NMCU] = { "mcu", "nozzle" };
+    static const char * const names[K1_NMCU] = { "mcu", "nozzle", "bed" };
     K1State *s = K1_MACHINE(machine);
     int i;
 
     for (i = 0; i < K1_NMCU; i++) {
-        gd32_init(&s->mcu[i], OBJECT(machine), names[i], serial_hd(i));
+        gd32_init(&s->mcu[i], OBJECT(machine), names[i], i == K1_BED ? GD32_E230 : GD32_F303, serial_hd(i));
         if (s->fw[i]) {
             gd32_load_app(&s->mcu[i], s->fw[i]);
         }
@@ -690,6 +690,7 @@ static void k1_init(MachineState *machine)
     }
 K1_FW_PROPERTY(mcu, K1_MCU)
 K1_FW_PROPERTY(nozzle, K1_NOZZLE)
+K1_FW_PROPERTY(bed, K1_BED)
 
 static void k1_instance_init(Object *obj)
 {
@@ -697,6 +698,8 @@ static void k1_instance_init(Object *obj)
     object_property_set_description(obj, "mcu-fw", "Firmware of the mainboard's chip (mcu0_*.bin)");
     object_property_add_str(obj, "nozzle-fw", k1_get_nozzle, k1_set_nozzle);
     object_property_set_description(obj, "nozzle-fw", "Firmware of the tool head's chip (noz0_*.bin)");
+    object_property_add_str(obj, "bed-fw", k1_get_bed, k1_set_bed);
+    object_property_set_description(obj, "bed-fw", "Firmware of the bed's chip (bed0_*.bin)");
 }
 
 static void k1_class_init(ObjectClass *oc, const void *data)
@@ -704,7 +707,7 @@ static void k1_class_init(ObjectClass *oc, const void *data)
     static const char * const valid_cpu_types[] = { ARM_CPU_TYPE_NAME("cortex-m4"), NULL };
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    mc->desc = "Creality K1: mainboard, tool head (GD32F303)";
+    mc->desc = "Creality K1: the chips of mainboard, tool head and bed";
     mc->init = k1_init;
     mc->valid_cpu_types = valid_cpu_types;
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("cortex-m4");

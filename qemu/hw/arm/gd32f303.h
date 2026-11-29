@@ -16,8 +16,13 @@
 
 typedef struct GD32State GD32State;
 
+/* the families Creality's boards use: F303 (Cortex-M4, 120 MHz) and E230 (Cortex-M23, 72 MHz) */
+typedef enum { GD32_F303, GD32_E230 } GD32Family;
+
 typedef struct GD32Port {
-    uint64_t ctl;                   /* four mode bits a pin */
+    uint64_t ctl;                   /* four mode bits a pin (F303) */
+    uint32_t mode, pud, omode;      /* E230: two mode bits and two pull bits a pin, open-drain pins */
+    bool e230;
     uint32_t octl;
     uint16_t ext_drive, ext_level;  /* what the board drives */
     uint16_t pulled, idle;          /* pins with a pull resistor on the board, and which way it pulls */
@@ -25,10 +30,12 @@ typedef struct GD32Port {
 } GD32Port;
 
 struct GD32State {
+    GD32Family family;
+    uint32_t hz;                    /* CPU clock */
     ARMv7MState armv7m;
     MemoryRegion mem;               /* this chip's address space: a board can carry several chips */
     MemoryRegion flash, flash_alias, sram;
-    MemoryRegion io_periph, io_systick, io_dwt;
+    MemoryRegion io_periph, io_gpio, io_systick, io_dwt;
     Clock *sysclk;
 
     /* the board */
@@ -58,9 +65,16 @@ struct GD32State {
     uint32_t us_stat, us_ctl[3], us_baud;
     uint8_t us_rx;
     qemu_irq us_irq;
+
+    /* E230: TIMER2, the 16-bit counter Klipper keeps time with */
+    uint32_t t2_ctl0, t2_inten, t2_intf, t2_psc, t2_car;
+    uint16_t t2_cnt;                /* the count at t2_since */
+    uint64_t t2_since;              /* in CPU cycles */
+    QEMUTimer *t2_timer;
+    qemu_irq t2_irq;
 };
 
-void gd32_init(GD32State *s, Object *owner, const char *name, Chardev *usart1);
+void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family, Chardev *usart);
 /* Klipper firmware as Creality ships it: the application, started the way their boot loader does */
 void gd32_load_app(GD32State *s, const char *file);
 void gd32_reset(GD32State *s);

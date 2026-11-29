@@ -465,6 +465,29 @@ index bb99531..e4560e1 100644
              }
              if (s->control[index] & AW_A10_PIT_TIMER_EN) {
                  int oneshot = 0;
+diff --git a/hw/usb/hcd-ohci.c b/hw/usb/hcd-ohci.c
+index 03e923d..ac8be2b 100644
+--- a/hw/usb/hcd-ohci.c
++++ b/hw/usb/hcd-ohci.c
+@@ -1190,10 +1190,14 @@ static int ohci_service_ed_list(OHCIState *ohci, uint32_t head)
+             }
+ 
+             if (ed_cnt++ > ED_LINK_LIMIT) {
+-                qemu_log_mask(LOG_GUEST_ERROR,
+-                              "ohci: Too many endpoint descriptors in loop\n");
+-                ohci_die(ohci);
+-                return 0;
++                /*
++                 * As many packets as this on one endpoint in one frame is no fault of
++                 * the guest's: two queued network frames at full speed are 48 packets of
++                 * 64 bytes.  Upstream declared the controller dead here ("Unrecoverable
++                 * Error": a USB network adapter died under the first large transfer).
++                 * A real controller runs out of frame: the rest in the next one.
++                 */
++                break;
+             }
+         }
+ 
 diff --git a/include/exec/cputlb.h b/include/exec/cputlb.h
 index f7f7020..186a9d2 100644
 --- a/include/exec/cputlb.h

@@ -57,6 +57,7 @@
 /* where things are (the chip's manual; the same in the board's device tree) */
 #define T113_PIO        0x02000000u
 #define T113_CCU        0x02001000u
+#define T113_RTC        0x07090000u
 #define T113_IOMMU      0x02010000u
 #define T113_TIMER      0x02050000u
 #define T113_TWI1       0x02502400u     /* the I2C bus with the mainboard's small memory chip */
@@ -108,8 +109,10 @@ struct T113State {
 
     ARMCPU *cpu[T113_NCPU];
     DeviceState *gic;
-    MemoryRegion ccu, sram, rom;
+    MemoryRegion ccu, sram, rom, rtc;
     uint32_t ccu_regs[0x1000 / 4];
+    uint32_t rtc_regs[0x400 / 4];
+    int64_t rtc_offset;                 /* the RTC's seconds less those of the machine's clock */
     uint32_t optee_entry, uboot_entry;
 
     MemoryRegion iommu, cpucfg, r_cpucfg;
@@ -747,14 +750,18 @@ static const GraphicHwOps t113_screen_ops = {
 
 /*
  * The clock controller: what is written is read back.  A phase-locked loop that is switched
- * on (bit 31) says at once that it has locked (bit 28), which the loaders wait for.
+ * on (bit 31) says at once that it has locked (bit 28), which the loaders wait for.  So does
+ * one whose lock detection is on (bit 29) while it is off: the kernel sets the video decoder's
+ * loop to a new rate that way (boot-play: 0x58 <- 0x28001801) and warns after 70 ms without
+ * the lock bit.  Whether the chip says "locked" then is a guess: to be looked at on a real
+ * printer (dmesg | grep -c ccu_nkmp_set_rate).
  */
 static uint64_t t113_ccu_read(void *opaque, hwaddr addr, unsigned size)
 {
     T113State *s = opaque;
     uint32_t v = s->ccu_regs[addr / 4];
 
-    if (addr < 0x100 && (v & BIT(31))) {
+    if (addr < 0x100 && (v & (BIT(31) | BIT(29)))) {
         v |= BIT(28);
     }
     return v;
@@ -766,6 +773,58 @@ static void t113_ccu_write(void *opaque, hwaddr addr, uint64_t value, unsigned s
 
     s->ccu_regs[addr / 4] = value;
 }
+
+/*
+ * The real-time clock (and the registers kept through a reset, and its clock gates): what is
+ * written is read back - the driver tries that before anything else and gives the clock up
+ * otherwise - and the two registers of the time count on: days (0x10) and hours, minutes,
+ * seconds (0x14).  It starts at this computer's time.  The driver counts the days from 1 on
+ * 2020-01-01 (its own value for an unset alarm says so).
+ */
+#define RTC_DAY_ONE     18261           /* 2019-12-31 in days from 1970 */
+static int64_t t113_rtc_seconds(T113State *s)
+{
+    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / NANOSECONDS_PER_SECOND + s->rtc_offset;
+}
+
+static uint64_t t113_rtc_read(void *opaque, hwaddr addr, unsigned size)
+{
+    T113State *s = opaque;
+    int64_t t = t113_rtc_seconds(s);
+
+    switch (addr) {
+    case 0x00:
+        return s->rtc_regs[0] & ~(BIT(7) | BIT(8));     /* a time just written has been taken */
+    case 0x10:
+        return MAX(t / 86400 - RTC_DAY_ONE, 1);
+    case 0x14:
+        return ((t % 86400 / 3600) << 16) | ((t % 3600 / 60) << 8) | (t % 60);
+    default:
+        return s->rtc_regs[addr / 4];
+    }
+}
+
+static void t113_rtc_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+{
+    T113State *s = opaque;
+    int64_t t = t113_rtc_seconds(s), want = t;
+
+    s->rtc_regs[addr / 4] = value;
+    if (addr == 0x10) {
+        want = ((int64_t)(value & 0xffff) + RTC_DAY_ONE) * 86400 + t % 86400;
+    } else if (addr == 0x14) {
+        want = t / 86400 * 86400 + ((value >> 16) & 0x1f) * 3600 + ((value >> 8) & 0x3f) * 60 + (value & 0x3f);
+    }
+    s->rtc_offset += want - t;
+}
+
+static const MemoryRegionOps t113_rtc_ops = {
+    .read = t113_rtc_read,
+    .write = t113_rtc_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
 
 static const MemoryRegionOps t113_ccu_ops = {
     .read = t113_ccu_read,
@@ -849,10 +908,12 @@ static void t113_load_package(T113State *s, const char *name)
 /* what a saved state keeps of the parts made in this file, so that a started printer can be taken up again */
 static const VMStateDescription vmstate_t113 = {
     .name = "creality-t113",
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_ARRAY(ccu_regs, T113State, 0x1000 / 4),
+        VMSTATE_UINT32_ARRAY(rtc_regs, T113State, 0x400 / 4),
+        VMSTATE_INT64(rtc_offset, T113State),
         VMSTATE_UINT32_ARRAY(iommu_regs, T113State, 0x400 / 4),
         VMSTATE_UINT32_ARRAY(pio_regs, T113State, 0x400 / 4),
         VMSTATE_UINT32_ARRAY(cpucfg_regs, T113State, 0x100 / 4),
@@ -881,6 +942,12 @@ static void t113_reset(void *opaque)
     memset(s->tcon_regs, 0, sizeof(s->tcon_regs));
     /* what boot0 leaves switched on: the console's UART (OP-TEE finds its console by this) */
     s->ccu_regs[0x90c / 4] = BIT(16) | BIT(0);
+    /* the chip's own value: the bus clock beside the (absent) RISC-V core's divided by 2; as
+       zero the kernel warns of a divider that cannot be */
+    s->ccu_regs[0xd00 / 4] = 0x100;
+    memset(s->rtc_regs, 0, sizeof(s->rtc_regs));
+    s->rtc_offset = qemu_clock_get_ns(QEMU_CLOCK_HOST) / NANOSECONDS_PER_SECOND -
+                    qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / NANOSECONDS_PER_SECOND;
     if (s->optee_entry) {
         /* as boot0 hands over: OP-TEE in the secure world, U-Boot to follow, the device tree */
         CPUARMState *env = &s->cpu[0]->env;
@@ -961,6 +1028,8 @@ static void t113_init(MachineState *machine)
 
     memory_region_init_io(&s->ccu, OBJECT(machine), &t113_ccu_ops, s, "t113.ccu", 0x1000);
     memory_region_add_subregion(sysmem, T113_CCU, &s->ccu);
+    memory_region_init_io(&s->rtc, OBJECT(machine), &t113_rtc_ops, s, "t113.rtc", 0x400);
+    memory_region_add_subregion(sysmem, T113_RTC, &s->rtc);
 
     for (i = 0; i < 6; i++) {
         serial_mm_init(sysmem, T113_UART0 + i * 0x400, 2, qdev_get_gpio_in(s->gic, T113_IRQ_UART0 + i),

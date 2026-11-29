@@ -941,3 +941,22 @@ network adapter unplugged.
   the next start); U-Boot calls the Wi-Fi MAC in the identity data illegal; the touch chip
   refuses its configuration ("Firmware error, no config sent"); six seconds of the Wi-Fi
   module being powered on and off in vain.
+
+**Hi, the faults of the serial log put right (2026-11-29, evening).**
+- *USB controller died under traffic.* QEMU's OHCI (hw/usb/hcd-ohci.c) took more than 32
+  packets on one endpoint in one frame for a broken list and raised "Unrecoverable Error";
+  two queued Ethernet frames at full speed are 48 packets of 64 bytes. Any larger transfer
+  from the printer through the USB network adapter did it (adb pull, a download). Now the
+  rest waits for the next frame. Checked: 4 MiB pushed and pulled through adb, identical.
+- *RTC* (0x07090000, t113.c): registers read back what was written (the driver's first test),
+  days (0x10, day 1 = 2020-01-01) and h:m:s (0x14) count from this computer's time. rtc0
+  registers; /proc/driver/rtc shows the right date.
+- *Clock controller*: 0xd00 starts as 0x100 as on the chip (the "riscv-axi" divider warning
+  gone); a PLL with lock detection on (bit 29) reports locked also while off - a guess that
+  silences ccu_nkmp_set_rate's warning from boot-play; to be checked on a real printer.
+- *Wi-Fi MAC*: U-Boot's "format illegal and reset addr ... success" is about the copy in the
+  secure storage (12 hex digits, as the firmware's keybox wants it); it goes on with our
+  address. The environment's copy now has colons. Left so.
+- A boot's log now has no "cut here" at all. Still there: the touch chip's "Firmware error,
+  no config sent"; the Wi-Fi module's six seconds; U-Boot's eMMC and display messages.
+- The saved-state format of the machine is version 2 (RTC added): states saved before do not load.

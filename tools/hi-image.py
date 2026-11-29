@@ -192,7 +192,8 @@ def main():
         f.seek((total - 33) * SECTOR); f.write(tail)
         f.seek(UBOOT_AT * SECTOR); f.write(files['uboot'])
         # the serial number and the Wi-Fi address reach the system on the kernel's command line
-        ENV.update(snum=serial, wifi_mac=identity['wifi_mac'])
+        # U-Boot wants the address with colons ("format illegal" otherwise, and it makes one up)
+        ENV.update(snum=serial, wifi_mac=':'.join(identity['wifi_mac'][i:i + 2] for i in range(0, 12, 2)))
         for name, redundant in (('env', True), ('env-redund', True)):
             f.seek(where[name] * SECTOR); f.write(environment(redundant))
         for slot in 'AB':

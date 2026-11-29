@@ -1,5 +1,5 @@
 diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
-index b2f4c80..1e551db 100644
+index b2f4c80..19b5378 100644
 --- a/accel/tcg/cpu-exec.c
 +++ b/accel/tcg/cpu-exec.c
 @@ -37,6 +37,7 @@
@@ -26,6 +26,157 @@ index b2f4c80..1e551db 100644
          } else {
              sc->diff_clk = 0;
          }
+@@ -374,10 +377,30 @@ static inline bool check_for_breakpoints(CPUState *cpu, vaddr pc,
+  * If found, return the code pointer.  If not found, return
+  * the tcg epilogue so that we return into cpu_tb_exec.
+  */
++/* the jump cache had it not: the long way, apart, so that the short one stays short */
++static const void * __attribute__((noinline)) lookup_tb_ptr_slow(CPUState *cpu, const TCGTBCPUState *state,
++                                                    uint32_t cflags)
++{
++    TCGTBCPUState s = *state;
++    TranslationBlock *tb;
++
++    s.cflags = cflags;
++    tb = tb_lookup(cpu, s);
++    if (tb == NULL) {
++        return tcg_code_gen_epilogue;
++    }
++    if (qemu_loglevel_mask(CPU_LOG_TB_CPU | CPU_LOG_EXEC)) {
++        log_cpu_exec(s.pc, cpu, tb);
++    }
++    return tb->tc.ptr;
++}
++
+ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+ {
+     CPUState *cpu = env_cpu(env);
+     TranslationBlock *tb;
++    CPUJumpCache *jc;
++    uint32_t hash, cflags;
+ 
+     /*
+      * By definition we've just finished a TB, so I/O is OK.
+@@ -389,22 +412,30 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+     cpu->neg.can_do_io = true;
+ 
+     TCGTBCPUState s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
+-    s.cflags = curr_cflags(cpu);
++    cflags = curr_cflags(cpu);
+ 
+-    if (check_for_breakpoints(cpu, s.pc, &s.cflags)) {
++    if (check_for_breakpoints(cpu, s.pc, &cflags)) {
+         cpu_loop_exit(cpu);
+     }
+ 
+-    tb = tb_lookup(cpu, s);
+-    if (tb == NULL) {
+-        return tcg_code_gen_epilogue;
+-    }
+-
+-    if (qemu_loglevel_mask(CPU_LOG_TB_CPU | CPU_LOG_EXEC)) {
+-        log_cpu_exec(s.pc, cpu, tb);
++    /*
++     * The jump cache first, here and field by field: this is run tens of millions of
++     * times a second (every return from a function comes here), and passing the state
++     * on as a whole made the compiler copy it - a store followed by a wider load, which
++     * the processor waits on - before it knew whether the copy was needed.
++     */
++    hash = tb_jmp_cache_hash_func(s.pc);
++    jc = cpu->tb_jmp_cache;
++    tb = qatomic_read(&jc->array[hash].tb);
++    if (likely(tb &&
++               jc->array[hash].pc == s.pc &&
++               tb->cs_base == s.cs_base &&
++               tb->flags == s.flags &&
++               tb_cflags(tb) == cflags &&
++               !qemu_loglevel_mask(CPU_LOG_TB_CPU | CPU_LOG_EXEC))) {
++        return tb->tc.ptr;
+     }
+-
+-    return tb->tc.ptr;
++    return lookup_tb_ptr_slow(cpu, &s, cflags);
+ }
+ 
+ /* Return the current PC from CPU, which may be cached in TB. */
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index dc83f3b..7f60eca 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -45,6 +45,7 @@
+ #include "tb-internal.h"
+ #include "trace.h"
+ #include "tb-hash.h"
++#include "tb-jmp-cache.h"
+ #include "tlb-bounds.h"
+ #include "internal-common.h"
+ #include "system-page-protection.h"
+@@ -407,6 +408,38 @@ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
+     }
+ }
+ 
++/*
++ * As tlb_flush_by_mmuidx for this processor, but of the shortcuts to translated blocks
++ * (the jump cache, looked up by address alone) those are kept whose block's flags KEEP
++ * accepts: for a target that knows that the mappings those blocks were made under stay.
++ */
++void tlb_flush_by_mmuidx_keep_jmp(CPUState *cpu, MMUIdxMap idxmap, bool (*keep)(uint32_t tb_flags))
++{
++    CPUJumpCache *jc = cpu->tb_jmp_cache;
++    MMUIdxMap to_clean, work;
++    int64_t now = get_clock_realtime();
++
++    assert_cpu_is_self(cpu);
++    qemu_spin_lock(&cpu->neg.tlb.c.lock);
++    to_clean = idxmap & cpu->neg.tlb.c.dirty;
++    cpu->neg.tlb.c.dirty &= ~to_clean;
++    for (work = to_clean; work != 0; work &= work - 1) {
++        tlb_flush_one_mmuidx_locked(cpu, ctz32(work), now);
++    }
++    qemu_spin_unlock(&cpu->neg.tlb.c.lock);
++    if (jc) {
++        for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
++            TranslationBlock *tb = qatomic_read(&jc->array[i].tb);
++
++            if (tb && !keep(tb->flags)) {
++                qatomic_set(&jc->array[i].tb, NULL);
++            }
++        }
++    }
++    qatomic_set(&cpu->neg.tlb.c.part_flush_count,
++                cpu->neg.tlb.c.part_flush_count + ctpop16(to_clean));
++}
++
+ void tlb_flush_by_mmuidx(CPUState *cpu, MMUIdxMap idxmap)
+ {
+     tlb_debug("mmu_idx: 0x%" PRIx16 "\n", idxmap);
+@@ -554,6 +587,26 @@ static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
+     tb_jmp_cache_clear_page(cpu, addr);
+ }
+ 
++/*
++ * One page out of these indexes of this processor, the shortcuts to translated blocks left
++ * alone: for a target that knows no block was made from the page under these indexes
++ * (a page of data whose access rights changed).
++ */
++void tlb_flush_page_by_mmuidx_keep_jmp(CPUState *cpu, vaddr addr, MMUIdxMap idxmap)
++{
++    int mmu_idx;
++
++    assert_cpu_is_self(cpu);
++    addr &= TARGET_PAGE_MASK;
++    qemu_spin_lock(&cpu->neg.tlb.c.lock);
++    for (mmu_idx = 0; mmu_idx < NB_MMU_MODES; mmu_idx++) {
++        if ((idxmap >> mmu_idx) & 1) {
++            tlb_flush_page_locked(cpu, mmu_idx, addr);
++        }
++    }
++    qemu_spin_unlock(&cpu->neg.tlb.c.lock);
++}
++
+ /**
+  * tlb_flush_page_by_mmuidx_async_1:
+  * @cpu: cpu on which to flush
 diff --git a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
 index 4313864..31bb20d 100644
 --- a/accel/tcg/tb-maint.c
@@ -314,6 +465,19 @@ index bb99531..e4560e1 100644
              }
              if (s->control[index] & AW_A10_PIT_TIMER_EN) {
                  int oneshot = 0;
+diff --git a/include/exec/cputlb.h b/include/exec/cputlb.h
+index f7f7020..186a9d2 100644
+--- a/include/exec/cputlb.h
++++ b/include/exec/cputlb.h
+@@ -174,6 +174,8 @@ void tlb_flush_page_by_mmuidx_all_cpus_synced(CPUState *cpu, vaddr addr,
+  * MMU indexes.
+  */
+ void tlb_flush_by_mmuidx(CPUState *cpu, MMUIdxMap idxmap);
++void tlb_flush_page_by_mmuidx_keep_jmp(CPUState *cpu, vaddr addr, MMUIdxMap idxmap);
++void tlb_flush_by_mmuidx_keep_jmp(CPUState *cpu, MMUIdxMap idxmap, bool (*keep)(uint32_t tb_flags));
+ 
+ /**
+  * tlb_flush_by_mmuidx_all_cpus_synced:
 diff --git a/include/qemu/qht.h b/include/qemu/qht.h
 index 758c7ac..c04f627 100644
 --- a/include/qemu/qht.h
@@ -342,6 +506,18 @@ index a1abed0..0cdc9c7 100644
  
  void qemu_timer_notify_cb(void *opaque, QEMUClockType type);
  
+diff --git a/include/tcg/tcg-op-common.h b/include/tcg/tcg-op-common.h
+index c7d1529..d1ed0e2 100644
+--- a/include/tcg/tcg-op-common.h
++++ b/include/tcg/tcg-op-common.h
+@@ -84,6 +84,7 @@ void tcg_gen_goto_tb(unsigned idx);
+  * this op is equivalent to calling tcg_gen_exit_tb() with 0 as the argument.
+  */
+ void tcg_gen_lookup_and_goto_ptr(void);
++void tcg_gen_goto_ptr(TCGv_ptr ptr);
+ 
+ void tcg_gen_plugin_cb(unsigned from);
+ void tcg_gen_plugin_mem_cb(TCGv_i64 addr, unsigned meminfo);
 diff --git a/stubs/cpu-get-clock.c b/stubs/cpu-get-clock.c
 index 53b9c83..ba45f52 100644
 --- a/stubs/cpu-get-clock.c
@@ -477,10 +653,10 @@ index 9919b46..3c45762 100644
      qemu_spin_init(&timers_state.vm_clock_lock);
      vmstate_register(NULL, 0, &vmstate_timers, &timers_state);
 diff --git a/target/arm/cpu.h b/target/arm/cpu.h
-index c0492c8..fa60da5 100644
+index c0492c8..9f782a0 100644
 --- a/target/arm/cpu.h
 +++ b/target/arm/cpu.h
-@@ -578,6 +578,25 @@ typedef struct CPUArchState {
+@@ -578,6 +578,34 @@ typedef struct CPUArchState {
          uint64_t vmecid_a_el2;
      } cp15;
  
@@ -498,24 +674,38 @@ index c0492c8..fa60da5 100644
 +     * alone are taken out.  Linux built to run old programs too (OABI_COMPAT) reads the
 +     * calling instruction from user memory on every system call: one such page each time.
 +     */
++#define DACR_PL1_PAGES 32
 +    uint32_t dacr_volatile;
-+    uint32_t dacr_pl1_page[8];
-+    uint8_t dacr_pl1_page_domain[8];
-+    uint8_t dacr_pl1_pages;             /* how many; more than 8: too many to know */
++    uint32_t dacr_pl1_page[DACR_PL1_PAGES];
++    uint8_t dacr_pl1_page_domain[DACR_PL1_PAGES];
++    uint8_t dacr_pl1_pages;             /* how many; more than DACR_PL1_PAGES: too many to know */
++    /* kernel mode has run code from a page of such a domain: translated blocks may depend on it */
++    bool pl1_exec_volatile;
++    /*
++     * The kernel-mode cache may hold a page that is not global (one of a process) besides
++     * those in the list above.  While it does not, and the list is empty, a change of
++     * process (the ASID in CONTEXTIDR) leaves the kernel-mode cache alone.
++     */
++    bool pl1_ng_untracked;
 +
      struct {
          /* GICv5 CPU interface data */
          uint64_t icc_icsr_el1;
 diff --git a/target/arm/helper.c b/target/arm/helper.c
-index 4ed91ac..d556bac 100644
+index 4ed91ac..ffd7cf2 100644
 --- a/target/arm/helper.c
 +++ b/target/arm/helper.c
-@@ -365,12 +365,98 @@ static CPAccessResult access_tacr(CPUARMState *env, const ARMCPRegInfo *ri,
+@@ -365,12 +365,121 @@ static CPAccessResult access_tacr(CPUARMState *env, const ARMCPRegInfo *ri,
      return CP_ACCESS_OK;
  }
  
++static bool tb_any(uint32_t tb_flags)
++{
++    return true;
++}
++
 +static int dacr_stats = -1;             /* NOCRY_DACR_STATS: count what the writes cost */
-+static unsigned long dacr_n[5];
++static unsigned long dacr_n[7];
 +
  static void dacr_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value)
  {
@@ -529,8 +719,8 @@ index 4ed91ac..d556bac 100644
 +        dacr_stats = getenv("NOCRY_DACR_STATS") != NULL;
 +    }
 +    if (dacr_stats && !(++dacr_n[0] & 0x3ffff)) {
-+        fprintf(stderr, "DACR: %lu writes, %lu unchanged, %lu emptied the kernel-mode cache, %lu took single pages out, %lu emptied the user-mode cache\n",
-+                dacr_n[0], dacr_n[1], dacr_n[2], dacr_n[3], dacr_n[4]);
++        fprintf(stderr, "DACR: %lu writes, %lu unchanged, %lu emptied the kernel-mode cache, %lu took single pages out, %lu emptied the user-mode cache; process changes: %lu emptied everything, %lu kept the kernel's\n",
++                dacr_n[0], dacr_n[1], dacr_n[2], dacr_n[3], dacr_n[4], dacr_n[5], dacr_n[6]);
 +    }
 +    if (old == (uint32_t)value) {
 +        dacr_n[1]++;
@@ -560,21 +750,39 @@ index 4ed91ac..d556bac 100644
 +        }
 +    }
 +    if (removed & env->dacr_pl1_cached) {
-+        bool all = env->dacr_pl1_pages > 8 || (removed & env->dacr_pl1_cached & ~env->dacr_volatile);
++        bool all = env->dacr_pl1_pages > DACR_PL1_PAGES || (removed & env->dacr_pl1_cached & ~env->dacr_volatile);
 +        int i, kept = 0;
 +
-+        env->dacr_volatile |= removed;
 +        if (all) {
-+            tlb_flush_by_mmuidx(CPU(cpu), ARMMMUIdxBit_E10_1 | ARMMMUIdxBit_E10_1_PAN);
++            /*
++             * The translated blocks' shortcuts stay if kernel mode never ran code from a
++             * page of a domain that comes and goes (a domain that goes for the first time
++             * is not yet known as such: everything goes then).
++             */
++            if (env->pl1_exec_volatile || (removed & ~env->dacr_volatile)) {
++                tlb_flush_by_mmuidx(CPU(cpu), ARMMMUIdxBit_E10_1 | ARMMMUIdxBit_E10_1_PAN);
++            } else {
++                tlb_flush_by_mmuidx_keep_jmp(CPU(cpu), ARMMMUIdxBit_E10_1 | ARMMMUIdxBit_E10_1_PAN,
++                                             tb_any);
++            }
 +            env->dacr_pl1_cached = 0;
 +            env->dacr_pl1_pages = 0;
++            env->pl1_ng_untracked = false;
 +            dacr_n[2]++;
++            env->dacr_volatile |= removed;
 +        } else {
++            env->dacr_volatile |= removed;
 +            /* the few pages of the domains that went, and nothing else */
 +            for (i = 0; i < env->dacr_pl1_pages; i++) {
 +                if (removed & (1u << env->dacr_pl1_page_domain[i])) {
-+                    tlb_flush_page_by_mmuidx(CPU(cpu), env->dacr_pl1_page[i],
-+                                             ARMMMUIdxBit_E10_1 | ARMMMUIdxBit_E10_1_PAN);
++                    if (env->pl1_exec_volatile) {
++                        tlb_flush_page_by_mmuidx(CPU(cpu), env->dacr_pl1_page[i],
++                                                 ARMMMUIdxBit_E10_1 | ARMMMUIdxBit_E10_1_PAN);
++                    } else {
++                        /* else the shortcuts to the program's own code there would go too */
++                        tlb_flush_page_by_mmuidx_keep_jmp(CPU(cpu), env->dacr_pl1_page[i],
++                                                          ARMMMUIdxBit_E10_1 | ARMMMUIdxBit_E10_1_PAN);
++                    }
 +                } else {
 +                    env->dacr_pl1_page[kept] = env->dacr_pl1_page[i];
 +                    env->dacr_pl1_page_domain[kept++] = env->dacr_pl1_page_domain[i];
@@ -610,7 +818,48 @@ index 4ed91ac..d556bac 100644
  }
  
  static void fcse_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value)
-@@ -8396,6 +8482,9 @@ void cpsr_write(CPUARMState *env, uint32_t val, uint32_t mask,
+@@ -387,6 +496,12 @@ static void fcse_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value)
+     }
+ }
+ 
++/* a translated block of kernel (or any other than user) mode, by its flags */
++static bool tb_not_user(uint32_t tb_flags)
++{
++    return FIELD_EX32(tb_flags, TBFLAG_ANY, MMUIDX) != arm_to_core_mmu_idx(ARMMMUIdx_E10_0);
++}
++
+ static void contextidr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+                              uint64_t value)
+ {
+@@ -399,7 +514,26 @@ static void contextidr_write(CPUARMState *env, const ARMCPRegInfo *ri,
+          * format) this register includes the ASID, so do a TLB flush.
+          * For PMSA it is purely a process ID and no action is needed.
+          */
+-        tlb_flush(CPU(cpu));
++        if ((ri->secure & ARM_CP_SECSTATE_NS) && !env->pl1_ng_untracked && !env->dacr_pl1_pages) {
++            /*
++             * Another process.  The kernel-mode cache holds global pages only (see
++             * cpu.h): those stay, and the translated kernel code's shortcuts with them.
++             * Linux changes this register at every change of process; emptying
++             * everything each time cost about a quarter of a busy system's time.
++             */
++            tlb_flush_by_mmuidx_keep_jmp(CPU(cpu), ARMMMUIdxBit_E10_0, tb_not_user);
++            dacr_n[6]++;
++        } else {
++            tlb_flush(CPU(cpu));
++            if (ri->secure & ARM_CP_SECSTATE_NS) {
++                env->dacr_pl1_cached = 0;
++                env->dacr_pl1_pages = 0;
++                env->pl1_ng_untracked = false;
++            }
++            dacr_n[5]++;
++        }
++        env->dacr_el0_cached = 0;
++        env->dacr_el0_mixed = false;
+     }
+     raw_write(env, ri, value);
+ }
+@@ -8396,6 +8530,9 @@ void cpsr_write(CPUARMState *env, uint32_t val, uint32_t mask,
                            aarch32_mode_name(env->uncached_cpsr),
                            aarch32_mode_name(val), env->regs[15]);
              switch_mode(env, val & CPSR_M);
@@ -621,15 +870,16 @@ index 4ed91ac..d556bac 100644
      }
      mask &= ~CACHED_CPSR_BITS;
 diff --git a/target/arm/ptw.c b/target/arm/ptw.c
-index ce256fc..3135f38 100644
+index ce256fc..9f23649 100644
 --- a/target/arm/ptw.c
 +++ b/target/arm/ptw.c
-@@ -1131,6 +1131,38 @@ static int simple_ap_to_rw_prot(CPUARMState *env, ARMMMUIdx mmu_idx, int ap)
+@@ -1131,6 +1131,60 @@ static int simple_ap_to_rw_prot(CPUARMState *env, ARMMMUIdx mmu_idx, int ap)
      return simple_ap_to_rw_prot_is_user(ap, regime_is_user(mmu_idx));
  }
  
 +/* a page of this domain goes into the cache for user mode or for kernel mode (see cpu.h) */
-+static void dacr_note(CPUARMState *env, ARMMMUIdx mmu_idx, int domain, uint32_t address)
++static void dacr_note(CPUARMState *env, ARMMMUIdx mmu_idx, int domain, uint32_t address,
++                      MMUAccessType access_type)
 +{
 +    uint32_t field = 3u << (domain * 2);
 +    int i;
@@ -639,14 +889,17 @@ index ce256fc..3135f38 100644
 +    }
 +    if (!regime_is_user(mmu_idx)) {
 +        env->dacr_pl1_cached |= 1u << domain;
-+        if ((env->dacr_volatile & (1u << domain)) && env->dacr_pl1_pages <= 8) {
++        if (access_type == MMU_INST_FETCH && (env->dacr_volatile & (1u << domain))) {
++            env->pl1_exec_volatile = true;
++        }
++        if ((env->dacr_volatile & (1u << domain)) && env->dacr_pl1_pages <= DACR_PL1_PAGES) {
 +            address &= ~0xfffu;
 +            for (i = 0; i < env->dacr_pl1_pages; i++) {
 +                if (env->dacr_pl1_page[i] == address) {
 +                    return;
 +                }
 +            }
-+            if (env->dacr_pl1_pages < 8) {
++            if (env->dacr_pl1_pages < DACR_PL1_PAGES) {
 +                env->dacr_pl1_page[env->dacr_pl1_pages] = address;
 +                env->dacr_pl1_page_domain[env->dacr_pl1_pages] = domain;
 +            }
@@ -660,25 +913,108 @@ index ce256fc..3135f38 100644
 +    }
 +}
 +
++/* a page that is not global goes into the cache (see cpu.h) */
++static void ng_note(CPUARMState *env, ARMMMUIdx mmu_idx, uint32_t address)
++{
++    int i;
++
++    if (regime_el(mmu_idx) != 1 || regime_is_user(mmu_idx)) {
++        return;
++    }
++    if (env->dacr_pl1_pages <= DACR_PL1_PAGES) {
++        for (i = 0; i < env->dacr_pl1_pages; i++) {
++            if (env->dacr_pl1_page[i] == (address & ~0xfffu)) {
++                return;
++            }
++        }
++    }
++    env->pl1_ng_untracked = true;
++}
++
  static bool get_phys_addr_v5(CPUARMState *env, S1Translate *ptw,
                               uint32_t address, MMUAccessType access_type,
                               GetPhysAddrResult *result, ARMMMUFaultInfo *fi)
-@@ -1167,6 +1199,7 @@ static bool get_phys_addr_v5(CPUARMState *env, S1Translate *ptw,
+@@ -1167,6 +1221,8 @@ static bool get_phys_addr_v5(CPUARMState *env, S1Translate *ptw,
          dacr = env->cp15.dacr_s;
      }
      domain_prot = (dacr >> (domain * 2)) & 3;
-+    dacr_note(env, ptw->in_mmu_idx, domain, address);
++    dacr_note(env, ptw->in_mmu_idx, domain, address, access_type);
++    ng_note(env, ptw->in_mmu_idx, address);
      if (type == 0) {
          /* Section translation fault.  */
          fi->type = ARMFault_Translation;
-@@ -1309,6 +1342,7 @@ static bool get_phys_addr_v6(CPUARMState *env, S1Translate *ptw,
+@@ -1309,6 +1365,7 @@ static bool get_phys_addr_v6(CPUARMState *env, S1Translate *ptw,
          level = 2;
      }
      domain_prot = (dacr >> (domain * 2)) & 3;
-+    dacr_note(env, mmu_idx, domain, address);
++    dacr_note(env, mmu_idx, domain, address, access_type);
      if (domain_prot == 0 || domain_prot == 2) {
          /* Section or Page domain fault */
          fi->type = ARMFault_Domain;
+@@ -1330,6 +1387,9 @@ static bool get_phys_addr_v6(CPUARMState *env, S1Translate *ptw,
+         xn = desc & (1 << 4);
+         pxn = desc & 1;
+         ns = extract32(desc, 19, 1);
++        if (desc & (1 << 17)) {         /* nG */
++            ng_note(env, mmu_idx, address);
++        }
+     } else {
+         if (cpu_isar_feature(aa32_pxn, cpu)) {
+             pxn = (desc >> 2) & 1;
+@@ -1345,6 +1405,9 @@ static bool get_phys_addr_v6(CPUARMState *env, S1Translate *ptw,
+             goto do_fault;
+         }
+         ap = ((desc >> 4) & 3) | ((desc >> 7) & 4);
++        if (desc & (1 << 11)) {         /* nG */
++            ng_note(env, mmu_idx, address);
++        }
+         switch (desc & 3) {
+         case 0: /* Page translation fault.  */
+             fi->type = ARMFault_Translation;
+diff --git a/target/arm/tcg/helper-defs.h b/target/arm/tcg/helper-defs.h
+index 0077aeb..5b6690f 100644
+--- a/target/arm/tcg/helper-defs.h
++++ b/target/arm/tcg/helper-defs.h
+@@ -106,6 +106,7 @@ DEF_HELPER_FLAGS_1(rebuild_hflags_m32_newel, TCG_CALL_NO_RWG, void, env)
+ DEF_HELPER_FLAGS_2(rebuild_hflags_m32, TCG_CALL_NO_RWG, void, env, int)
+ DEF_HELPER_FLAGS_1(rebuild_hflags_a32_newel, TCG_CALL_NO_RWG, void, env)
+ DEF_HELPER_FLAGS_2(rebuild_hflags_a32, TCG_CALL_NO_RWG, void, env, int)
++DEF_HELPER_FLAGS_3(tb_predict_check, TCG_CALL_NO_RWG, void, env, i32, i32)
+ DEF_HELPER_FLAGS_2(rebuild_hflags_a64, TCG_CALL_NO_RWG, void, env, int)
+ 
+ DEF_HELPER_FLAGS_5(probe_access, TCG_CALL_NO_WG, void, env, vaddr, i32, i32, i32)
+diff --git a/target/arm/tcg/hflags.c b/target/arm/tcg/hflags.c
+index 0716ca9..9366437 100644
+--- a/target/arm/tcg/hflags.c
++++ b/target/arm/tcg/hflags.c
+@@ -615,6 +615,27 @@ void HELPER(rebuild_hflags_a32_newel)(CPUARMState *env)
+     env->hflags = rebuild_hflags_a32(env, fp_el, mmu_idx);
+ }
+ 
++/*
++ * NOCRY_TB_VERIFY: the translator predicted the state at the end of a block that jumps
++ * through a register (see gen_goto_ptr_predicted in translate.c); is it what it really is?
++ */
++void HELPER(tb_predict_check)(CPUARMState *env, uint32_t flags, uint32_t flags2)
++{
++    static unsigned long n, bad;
++    TCGTBCPUState s = arm_get_tb_cpu_state(env_cpu(env));
++
++    n++;
++    if (s.flags != flags || (uint32_t)s.cs_base != flags2 || s.cs_base >> 32) {
++        if (bad++ < 20) {
++            fprintf(stderr, "TB PREDICT WRONG at pc %08x: flags %08x/%08x, predicted %08x/%08x\n",
++                    env->regs[15], s.flags, (uint32_t)s.cs_base, flags, flags2);
++        }
++    }
++    if (!(n & 0xffffff)) {
++        fprintf(stderr, "TB predict: %lu checked, %lu wrong\n", n, bad);
++    }
++}
++
+ void HELPER(rebuild_hflags_a32)(CPUARMState *env, int el)
+ {
+     int fp_el = fp_exception_el(env, el);
 diff --git a/target/arm/tcg/op_helper.c b/target/arm/tcg/op_helper.c
 index 56d7983..2a435e4 100644
 --- a/target/arm/tcg/op_helper.c
@@ -728,6 +1064,184 @@ index 56d7983..2a435e4 100644
  }
  
  #ifndef CONFIG_USER_ONLY
+diff --git a/target/arm/tcg/translate.c b/target/arm/tcg/translate.c
+index 86c3c30..7a32bbe 100644
+--- a/target/arm/tcg/translate.c
++++ b/target/arm/tcg/translate.c
+@@ -20,6 +20,8 @@
+  * License along with this library; if not, see <http://www.gnu.org/licenses/>.
+  */
+ #include "qemu/osdep.h"
++#include "qemu/rcu.h"
++#include "../../../accel/tcg/tb-jmp-cache.h"
+ 
+ #include "translate.h"
+ #include "translate-a32.h"
+@@ -1312,6 +1314,109 @@ static void gen_goto_ptr(void)
+     tcg_gen_lookup_and_goto_ptr();
+ }
+ 
++/* the place in this processor's jump cache for the address in the pc: tb_jmp_cache_hash_func() */
++static TCGv_ptr gen_jmp_cache_entry(void)
++{
++#if !defined(CONFIG_USER_ONLY)
++    TCGv_ptr jc = tcg_temp_new_ptr(), e = tcg_temp_new_ptr();
++    TCGv_i32 h = tcg_temp_new_i32(), t = tcg_temp_new_i32();
++    int shift = TARGET_PAGE_BITS - TB_JMP_CACHE_BITS / 2;
++    uint32_t low = (1u << (TB_JMP_CACHE_BITS / 2)) - 1;
++
++    tcg_gen_shri_i32(t, cpu_R[15], shift);
++    tcg_gen_xor_i32(t, t, cpu_R[15]);
++    tcg_gen_shri_i32(h, t, shift);
++    tcg_gen_andi_i32(h, h, (TB_JMP_CACHE_SIZE - 1) & ~low);
++    tcg_gen_andi_i32(t, t, low);
++    tcg_gen_or_i32(h, h, t);
++    tcg_gen_muli_i32(h, h, sizeof(((CPUJumpCache *)0)->array[0]));
++    tcg_gen_ld_ptr(jc, tcg_env, offsetof(ArchCPU, parent_obj.tb_jmp_cache) - offsetof(ArchCPU, env));
++    tcg_gen_ext_i32_ptr(e, h);
++    tcg_gen_add_ptr(e, e, jc);
++    return e;
++#else
++    return NULL;
++#endif
++}
++
++/*
++ * The end of a block that jumps through a register (a return from a function, mostly;
++ * the pc is written, env->thumb too).  The helper that finds the next block gathers the
++ * processor's state, calls three functions and looks in the jump cache: some 90 host
++ * cycles, tens of millions of times a second in ordinary programs.  Here the look in the
++ * jump cache is in the translated code itself.  The state the next block must have been
++ * translated for is this block's own, but for two things: Thumb or not (from env->thumb,
++ * just written) and the IT bits (known here).  Nothing else that is part of a block's
++ * flags can change inside a block that ends this way: what changes them ends the block
++ * by another road (DISAS_UPDATE_*, DISAS_EXIT).  NOCRY_TB_VERIFY=1 checks every such
++ * prediction against the real thing; NOCRY_TB_INLINE=0 switches this and the links to
++ * other pages off.  Any doubt - nothing in the cache, another block, breakpoints set,
++ * logging of executed blocks - goes to the helper as before.
++ */
++static int nocry_tb_inline = -1, nocry_tb_verify;
++
++static bool tb_inline_on(DisasContext *s)
++{
++    if (nocry_tb_inline < 0) {
++        const char *v = getenv("NOCRY_TB_INLINE");
++        nocry_tb_verify = getenv("NOCRY_TB_VERIFY") != NULL;
++        nocry_tb_inline = !(v && v[0] == '0');
++    }
++#if !defined(CONFIG_USER_ONLY) && TCG_TARGET_REG_BITS == 64
++    return nocry_tb_inline &&
++           (tb_cflags(s->base.tb) & (CF_PCREL | CF_NO_GOTO_PTR | CF_NO_GOTO_TB | CF_COUNT_MASK |
++                                     CF_SINGLE_STEP | CF_NOIRQ)) == CF_PCREL &&
++           !qemu_loglevel_mask(CPU_LOG_EXEC | CPU_LOG_TB_CPU);
++#else
++    return false;
++#endif
++}
++
++static void gen_goto_ptr_predicted(DisasContext *s)
++{
++#if !defined(CONFIG_USER_ONLY) && TCG_TARGET_REG_BITS == 64
++    if (tb_inline_on(s) && !arm_dc_feature(s, ARM_FEATURE_M)) {
++        TCGLabel *slow = gen_new_label();
++        uint32_t flags = s->base.tb->flags, flags2 = s->base.tb->cs_base;
++        uint32_t it = s->condexec_mask ? (s->condexec_cond << 4) | (s->condexec_mask >> 1) : 0;
++        TCGv_i32 thumb = tcg_temp_new_i32(), f = tcg_temp_new_i32();
++        TCGv_i64 have = tcg_temp_new_i64(), at = tcg_temp_new_i64(), pc = tcg_temp_new_i64();
++        TCGv_i64 want = tcg_temp_new_i64();
++        TCGv_ptr tb = tcg_temp_new_ptr(), e, bp = tcg_temp_new_ptr();
++
++        tcg_gen_ld8u_i32(thumb, tcg_env, offsetof(CPUARMState, thumb));
++        flags2 &= ~(R_TBFLAG_AM32_THUMB_MASK | R_TBFLAG_AM32_CONDEXEC_MASK);
++        flags2 |= it << R_TBFLAG_AM32_CONDEXEC_SHIFT;
++        tcg_gen_shli_i32(thumb, thumb, R_TBFLAG_AM32_THUMB_SHIFT);
++        tcg_gen_ori_i32(thumb, thumb, flags2);
++        if (nocry_tb_verify) {
++            gen_helper_tb_predict_check(tcg_env, tcg_constant_i32(flags), thumb);
++        }
++        e = gen_jmp_cache_entry();
++        tcg_gen_ld_i64(have, e, offsetof(CPUJumpCache, array[0].tb));
++        tcg_gen_ld_i64(at, e, offsetof(CPUJumpCache, array[0].pc));
++        tcg_gen_brcondi_i64(TCG_COND_EQ, have, 0, slow);
++        tcg_gen_extu_i32_i64(pc, cpu_R[15]);
++        tcg_gen_brcond_i64(TCG_COND_NE, at, pc, slow);
++        tcg_gen_trunc_i64_ptr(tb, have);
++        tcg_gen_ld_i32(f, tb, offsetof(TranslationBlock, flags));
++        tcg_gen_brcondi_i32(TCG_COND_NE, f, flags, slow);
++        tcg_gen_ld_i64(at, tb, offsetof(TranslationBlock, cs_base));
++        tcg_gen_extu_i32_i64(want, thumb);
++        tcg_gen_brcond_i64(TCG_COND_NE, at, want, slow);
++        tcg_gen_ld_i32(f, tb, offsetof(TranslationBlock, cflags));
++        tcg_gen_brcondi_i32(TCG_COND_NE, f, tb_cflags(s->base.tb), slow);
++        tcg_gen_ld_ptr(bp, tcg_env, offsetof(ArchCPU, parent_obj.breakpoints.tqh_first) -
++                                    offsetof(ArchCPU, env));
++        tcg_gen_brcondi_ptr(TCG_COND_NE, bp, 0, slow);
++        tcg_gen_ld_ptr(bp, tb, offsetof(TranslationBlock, tc.ptr));
++        tcg_gen_goto_ptr(bp);
++        gen_set_label(slow);
++    }
++#endif
++    tcg_gen_lookup_and_goto_ptr();
++}
++
+ /* This will end the TB but doesn't guarantee we'll return to
+  * cpu_loop_exec. Any live exit_requests will be processed as we
+  * enter the next TB.
+@@ -1335,6 +1440,40 @@ static void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff)
+             gen_update_pc(s, diff);
+         }
+         tcg_gen_exit_tb(s->base.tb, tb_slot_idx);
++#if !defined(CONFIG_USER_ONLY) && TCG_TARGET_REG_BITS == 64
++    } else if (tb_inline_on(s)) {
++        /*
++         * To another page.  A block may not be linked to one on another page for good:
++         * what is mapped there differs between processors and between the address spaces
++         * the same block runs in.  But this processor's jump cache says what is valid for
++         * it now (it is emptied whenever its mappings change): if its entry for the
++         * target is the very block this exit is linked to, take the link; otherwise the
++         * usual lookup, which also fills the cache.  Without this every call of a function
++         * on another page went through the lookup helper - with the returns, tens of
++         * millions of times a second in ordinary programs.
++         */
++        TCGLabel *slow = gen_new_label();
++        TCGv_ptr e;
++        TCGv_i64 have = tcg_temp_new_i64(), want = tcg_temp_new_i64();
++        TCGv_i64 at = tcg_temp_new_i64(), pc = tcg_temp_new_i64();
++
++        gen_update_pc(s, diff);
++        e = gen_jmp_cache_entry();
++        tcg_gen_ld_i64(have, e, offsetof(CPUJumpCache, array[0].tb));
++        tcg_gen_ld_i64(at, e, offsetof(CPUJumpCache, array[0].pc));
++        tcg_gen_ld_i64(want, tcg_constant_ptr(&s->base.tb->jmp_dest[tb_slot_idx]), 0);
++        tcg_gen_extu_i32_i64(pc, cpu_R[15]);
++        tcg_gen_xor_i64(want, want, have);
++        tcg_gen_xor_i64(at, at, pc);
++        tcg_gen_or_i64(want, want, at);
++        tcg_gen_setcondi_i64(TCG_COND_EQ, have, have, 0);       /* nothing there (and not linked) */
++        tcg_gen_or_i64(want, want, have);
++        tcg_gen_brcondi_i64(TCG_COND_NE, want, 0, slow);
++        tcg_gen_goto_tb(tb_slot_idx);
++        tcg_gen_exit_tb(s->base.tb, tb_slot_idx);
++        gen_set_label(slow);
++        gen_goto_ptr();
++#endif
+     } else {
+         gen_update_pc(s, diff);
+         gen_goto_ptr();
+@@ -6884,10 +7023,11 @@ static void arm_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
+             break;
+         case DISAS_UPDATE_NOCHAIN:
+             gen_update_pc(dc, curr_insn_len(dc));
+-            /* fall through */
+-        case DISAS_JUMP:
+             gen_goto_ptr();
+             break;
++        case DISAS_JUMP:
++            gen_goto_ptr_predicted(dc);
++            break;
+         case DISAS_UPDATE_EXIT:
+             gen_update_pc(dc, curr_insn_len(dc));
+             /* fall through */
 diff --git a/target/mips/cpu-defs.c.inc b/target/mips/cpu-defs.c.inc
 index cc19162..26e40ca 100644
 --- a/target/mips/cpu-defs.c.inc
@@ -1701,6 +2215,24 @@ index 1145f35..6868062 100644
  }
  
  static void tcg_region_bounds(size_t curr_region, void **pstart, void **pend)
+diff --git a/tcg/tcg-op.c b/tcg/tcg-op.c
+index 4d15d1a..4a3898b 100644
+--- a/tcg/tcg-op.c
++++ b/tcg/tcg-op.c
+@@ -2625,6 +2625,13 @@ void tcg_gen_goto_tb(unsigned idx)
+     tcg_gen_op1i(INDEX_op_goto_tb, 0, idx);
+ }
+ 
++/* jump to translated code at PTR: for a front end that has found the block itself */
++void tcg_gen_goto_ptr(TCGv_ptr ptr)
++{
++    plugin_gen_disable_mem_helpers();
++    tcg_gen_op1i(INDEX_op_goto_ptr, TCG_TYPE_PTR, tcgv_ptr_arg(ptr));
++}
++
+ void tcg_gen_lookup_and_goto_ptr(void)
+ {
+     TCGv_ptr ptr;
 diff --git a/util/qemu-timer.c b/util/qemu-timer.c
 index d93a020..ff73cad 100644
 --- a/util/qemu-timer.c

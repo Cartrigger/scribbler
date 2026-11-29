@@ -905,3 +905,39 @@ network adapter unplugged.
   it, `tools/hi/ameasure.sh` measures through it. `HI_WRAP="perf record ... --" win.sh` runs
   the emulator under a wrapper. The quiet image is built with `--without` and the list in
   the section above, minus S80adbd.
+
+**Hi speed, third round (2026-11-29, afternoon).** What was measured and what is in the patch:
+- The emulator itself runs about 270 million guest instructions a second (counted with
+  tests/tcg/plugins/libinsn.so: `HI_DEBUG="-plugin .../libinsn.so,inline=true -d plugin -D FILE"`),
+  a usual speed for TCG; a real T113 does perhaps four times that. An earlier comparison of
+  a Python loop with this computer's own Python (60 times slower) was unfair: the firmware's
+  Python needs about 1,700 ARM instructions for one `x += i`.
+- A change of process (CONTEXTIDR) empties only the user-mode cache when the kernel-mode
+  cache is known to hold global pages only (cpu.h `pl1_ng_untracked`, ptw.c `ng_note`).
+  46,000 process changes in a boot, two thirds keep the kernel's: no gain measured in boot
+  time by itself.
+- The domain-register code tracks 32 user pages instead of 8 and leaves the shortcuts to
+  translated blocks alone (cputlb.c `tlb_flush_*_keep_jmp`): full flushes of the kernel-mode
+  cache in a boot from 367,000 to about 180,000.
+- Translated blocks: every call of a function on another page and every return went through
+  `helper_lookup_tb_ptr`, 20 to 30 million times a second, about 40 % of the time in
+  ordinary programs. Now (target/arm/tcg/translate.c): a direct jump to another page takes
+  the link when this processor's jump cache holds the very block the exit is linked to; a
+  jump through a register looks in the jump cache in the translated code, predicting the
+  next block's flags from this block's (Thumb from env, the IT bits known).
+  `NOCRY_TB_VERIFY=1` checks every prediction against arm_get_tb_cpu_state: 570 million in a
+  boot and the tests, none wrong. `NOCRY_TB_INLINE=0` switches both off. Python loop
+  (tools/hi/user-speed.sh) 12.2-13.5 s -> 10.5-10.9 s; shell loop about 12 s -> 7.5-10 s.
+  The lookup helper's own short path was also tidied (no gain measured).
+- The whole firmware still takes 72 s to the drawn interface: of 141 processor-seconds 59 are
+  kernel, 39 programs, 42 idle. What the kernel does in them is the next thing to look at
+  (contrib/plugins/libhotblocks.so and /proc/kallsyms through adb).
+- Not tried on the MIPS boards yet: the lookup helper and cputlb.c are shared with them.
+- The serial log of a boot, read in full for the first time, shows faults the search for
+  "oops" never matched: the RTC fails its register test (0x7090000: writes 0x12345678, reads
+  0); the clock controller (the divider "riscv-axi" reads zero; ccu_nkmp_set_rate warns
+  when boot-play sets the video decoder's clock); the USB controller dies under a large
+  transfer over adb ("OHCI Unrecoverable Error", then irq 60 nobody cared: no network until
+  the next start); U-Boot calls the Wi-Fi MAC in the identity data illegal; the touch chip
+  refuses its configuration ("Firmware error, no config sent"); six seconds of the Wi-Fi
+  module being powered on and off in vain.

@@ -446,6 +446,30 @@ analogue input, where KE and K1 have HX711s - and nothing answers. Next: that ga
 printer-desc.py and the simulator (a reading that rises with the force, as the HX711's).
 Its first-start pages are the KE's; the language is not always kept across a restart.
 
+**CR-10 SE, state after 2026-11-29's second round.** The gauge on the analogue input is
+described (printer-desc.py: `presN_adc_pins`) and simulated (printer_boards.c,
+board_adc_read: 3500 of 4095 at rest, falling 20000 per mm pressed, no noise - one count of
+noise was taken for a touch: "Ceramic pressure sensitive mistrigger", key401). With it the
+nozzle no longer dives; whether the Z-offset calibration that uses it comes out right is
+open ([RES_Z] gave the start height five times in the last run - a touch seen at once, or
+none at all? not looked into; the direction of the signal is a guess from "4096 minus the
+reading").
+**Homing across the two chips is not reliable**: of six self-check runs since the SD fix,
+three got through every Z homing and three ended in "Communication timeout during homing
+z". Measured each time (crcheck.sh in the scratch scripts: decode both taps, pair every
+chip's trsync_state report with the renewal the pad sends the other chip): the chips
+report every 10 ms and keep the host's time to 0.1 %; a renewal normally arrives with 23 of
+the 25 ms to spare; what fails is the pad answering late - median 0.7 ms, but 4 to 14 ms
+some dozens of times in a run, and over about 13 ms is too late. With the probes for long
+device accesses, long main-loop turns and stops of all CPUs back in, a whole self-check
+showed two lines: the emulator is not what stalls any more. The lateness is inside the
+guest (its scheduler, its two slow processors) - the same "the emulated pad is slower than
+the real one" as with the accelerometer. Half the instruction rate for the chips
+(-icount shift=4: 25 % and 36 % of a processor instead of 45 % and 68 %) did not change it
+(one run passed, two failed) and is not in the launcher. Ways on: slow time while the
+CR-Touch's pin is out and its chip is not the Z motor's (as for the accelerometer), or a
+faster pad (needs a host-side profile).
+
 ## To do (agreed with the owner 2026-11-28, in this order after "printers from their config")
 
 Done of it: `tools/printer-desc.py` + `-M printer-boards,desc=FILE`. Every boards machine

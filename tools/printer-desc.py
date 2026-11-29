@@ -187,18 +187,25 @@ def describe(path, fw=None):
         if not t:
             continue
         n = int(t.get('pres_cnt', 1))
+        analogue = False
         inset = 15
         corners = [(inset, inset), (bed[0] - inset, inset), (inset, bed[1] - inset), (bed[0] - inset, bed[1] - inset)]
         for i in range(n):
             ck, da = p.pin(t.get('pres%d_clk_pins' % i)), p.pin(t.get('pres%d_sdo_pins' % i))
+            adc = p.adc(t.get('pres%d_adc_pins' % i))
+            x, y = corners[i] if n == 4 else (0, 0)
             if ck and da:
-                x, y = corners[i] if n == 4 else (0, 0)
                 d['gauges'].append({'clock': ck, 'data': da, 'x': x, 'y': y})
+            elif adc:           # the gauge's amplifier on an analogue input instead of an HX711
+                d['gauges'].append({'adc_mcu': adc[0], 'adc_channel': adc[1], 'x': x, 'y': y})
+                analogue = True
+        d['gauge_per_mm'] = 150000
         if len(d['gauges']) > 1:
-            d['gauge_per_mm'] = 150000
             p.guesses.append('%d gauges under the bed, at its corners in the order given; how stiff the bed is' % len(d['gauges']))
-        else:
-            d['gauge_per_mm'] = 150000
+        if analogue:
+            # 12 bits instead of 24: full scale after a fifth of a millimetre
+            d['gauge_per_mm'] = 20000
+            p.guesses.append('the gauge on an analogue input: 3500 of 4095 at rest, falling 20000 per mm pressed')
         a, b = p.pin(t.get('step_swap_pin')), p.pin(t.get('pres_swap_pin'))
         if a and b and a != b:
             d['wire'] = {'0': a, '1': b}

@@ -104,7 +104,8 @@ typedef struct BoardDesc {
     int ngauge;
     double gauge_per_mm;            /* how much the readings rise, together, per mm the nozzle is pushed into the bed */
     struct {
-        int clock_pin, data_pin;
+        int clock_pin, data_pin;    /* an HX711's, or NOPIN: */
+        int adc_mcu, adc_channel;   /* the gauge's amplifier on an analogue input */
         double x, y;                /* where under the bed it sits; with one gauge it is the nozzle's own */
     } gauge[NGAUGE];
     int held_low[4];                /* switches that say "filament is there" */
@@ -355,6 +356,24 @@ static unsigned board_adc_read(void *opaque, int channel)
     if (s->d->chamber_mcu == l->index && s->d->chamber_channel == channel) {
         heater_advance(s, &s->bed);             /* the chamber: the room, a little warmed by the bed */
         return thermistor_adc(s->room + (s->bed.temp - s->room) * 0.15);
+    }
+    for (i = 0; i < s->d->ngauge; i++) {
+        /*
+         * A gauge on an analogue input (CR-10 SE: the nozzle's).  Creality's probe code takes
+         * 4096 minus the reading for the pressure, so the voltage falls as the nozzle is
+         * pressed.  No noise: it calls a change of 2 a touch, and one count of noise went
+         * through its filter as that ("Ceramic pressure sensitive mistrigger").
+         */
+        if (s->d->gauge[i].clock_pin == NOPIN && s->d->gauge[i].adc_mcu == l->index &&
+            s->d->gauge[i].adc_channel == channel) {
+            double height = coordinate(s, AXIS_Z);
+            int v = 3500;
+
+            if (height < 0) {
+                v -= -height * s->d->gauge_per_mm;
+            }
+            return MAX(v, 0);
+        }
     }
     if (channel == 16) {            /* the chip's own sensor: 1.43 V at 25 C, 4.3 mV less per degree */
         return (unsigned)((1.43 - (s->room + 12 - 25) * 0.0043) / 3.3 * 4095);
@@ -1206,6 +1225,9 @@ static char *boards_get_description(Object *obj, Error **errp)
         g_string_append_printf(o, "%s{", i ? ", " : "");
         desc_put_pin(o, "clock", d->gauge[i].clock_pin);
         desc_put_pin(o, "data", d->gauge[i].data_pin);
+        if (d->gauge[i].clock_pin == NOPIN) {
+            g_string_append_printf(o, "\"adc_mcu\": %d, \"adc_channel\": %d, ", d->gauge[i].adc_mcu, d->gauge[i].adc_channel);
+        }
         g_string_append_printf(o, "\"x\": %g, \"y\": %g}", d->gauge[i].x, d->gauge[i].y);
     }
     g_string_append(o, "], \"held_low\": {");
@@ -1377,6 +1399,8 @@ static const BoardDesc *desc_load(const char *path)
             if (sub && d->ngauge < NGAUGE) {
                 d->gauge[d->ngauge].clock_pin = desc_pin(sub, "clock");
                 d->gauge[d->ngauge].data_pin = desc_pin(sub, "data");
+                d->gauge[d->ngauge].adc_mcu = desc_num(sub, "adc_mcu", -1);
+                d->gauge[d->ngauge].adc_channel = desc_num(sub, "adc_channel", -1);
                 d->gauge[d->ngauge].x = desc_num(sub, "x", 0);
                 d->gauge[d->ngauge++].y = desc_num(sub, "y", 0);
             }

@@ -508,6 +508,43 @@ it ended at 51 to 72.)
 Being tried next: an index for r4k_map_address (then a larger guest TLB, to see what the
 guest's 20 to 60 thousand TLB misses a second cost).
 
+## Keeping the chips' emulators together on a busy host (2026-11-29)
+
+A print on the K1 died with key 2060, "Internal error in MCU 'nozzle_mcu' stepcompress"
+(a step before the previous one), while a benchmark ran next to it on the host. Each
+chip's emulator keeps to the host's time by itself; on a busy host one falls behind - the
+tool head's first, it has least to spare - then runs to catch up, and Klipper, which
+reckons every chip's clock from the SoC's, sees that clock bend (its estimate of the
+nozzle chip's frequency was 1.8 % off afterwards, the mainboard's 0.01 %).
+`lag_tick()` in printer_boards.c: every chip's emulator writes into the shared file each
+millisecond how far behind it is (VIRTUAL_RT minus VIRTUAL); chip 0's slows time for all
+of the printer's emulators and the SoC's through the shared clock factor - 3 % slower each
+millisecond while one is more than 1.5 ms behind, 2 % faster each millisecond once all are
+within 0.5 ms, at most NOCRY_LAG_SLOW times (20; LAG_SLOW=1 for run-machine.sh: never).
+`qom-get /machine state` shows "behind=a/b/c ms slowed=f"; each episode is a line "lag at
+..." on chip 0's stderr.
+Measured with /tmp/nocry-pc/loadtest.sh (K1, Creality's Benchy, once it lays plastic N
+processes spinning for 150 s):
+
+| host | without | with |
+|---|---|---|
+| idle | - | 0.0 ms behind, nothing happens |
+| 12 spinning (load 16) | nozzle chip 47 s behind, no plastic after 30 s, Klipper shuts down | 0 to 12 ms behind (41 once), prints on, factor 1.3 to 2.2 (13.7 once), full speed after |
+| 24 spinning (load 38), at most 4 times | 87 s behind, dead in 15 s | prints on at 1/4, but 1.9 s behind, and dies when the load ends: the chip runs to catch up |
+
+The last line is why the limit is 20 and the factor keeps rising while anyone is behind:
+what is not let pile up need not be caught up. (24 spinning with the limit at 20: not run.)
+On a quiet host a KE levelling run has some fifty episodes of a few hundredths of a second
+at 1/1.04 to 1/1.4. It does not help when the SoC's emulator is the one that cannot keep
+up (Klipper late: the accelerometer's and the probe's slowing are for that).
+
+**Not committed, in the QEMU tree only** (so `git diff` there is not the patch file any
+more): an index for r4k_map_address (target/mips/tcg/system/tlb_helper.c, internal.h,
+cpu.c: entries chained by page, NOCRY_TLB_CHECK=1 compares every answer with the search of
+all - a KE boot and levelling run agreed throughout; NOCRY_TLB_INDEX=0 uses the search of
+all). Whether it is faster has not been measured (the run was stopped when it turned out to
+disturb a print); a larger guest TLB was to be tried on top of it.
+
 ## To do (agreed with the owner 2026-11-28, in this order after "printers from their config")
 
 Done of it: `tools/printer-desc.py` + `-M printer-boards,desc=FILE`. Every boards machine

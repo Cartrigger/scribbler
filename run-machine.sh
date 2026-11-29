@@ -13,6 +13,9 @@
 #   BUSY_SLOW=2    how much slower time passes while an accelerometer measures: Klipper on the
 #                  emulated SoC cannot keep up with that otherwise.  1: not at all
 #   PROBE_SLOW=3   the same while a CR-Touch probes from another chip than the Z motor's
+#   LAG_SLOW=20    at most this much slower when a chip's emulator falls behind the others on a
+#                  busy host (slowed by what it needs, so that Klipper sees no chip's clock
+#                  bend).  1: never
 #   SLOW=2         everything slower, always
 #   RUN=dir      where the sockets and logs go (default: a new directory under /tmp; socket
 #                paths must stay short)
@@ -57,7 +60,7 @@ CHIPS=$(grep -v '^kind' <<<"$PLAN")
 PAD=${PAD:-$([ "$KIND" = corexy ] && echo k1 || echo nebula)}
 
 rm -f world clock motion.sock tap-*.log
-export NOCRY_SLOW="${SLOW:-1}" NOCRY_BUSY_SLOW="${BUSY_SLOW:-2}" NOCRY_PROBE_SLOW="${PROBE_SLOW:-3}" NOCRY_CLOCK_FILE="$PWD/clock"
+export NOCRY_SLOW="${SLOW:-1}" NOCRY_BUSY_SLOW="${BUSY_SLOW:-2}" NOCRY_PROBE_SLOW="${PROBE_SLOW:-3}" NOCRY_LAG_SLOW="${LAG_SLOW:-20}" NOCRY_CLOCK_FILE="$PWD/clock"
 # One emulator for each chip, all on the same simulated printer (the file "world").  A chip's
 # clock is its count of instructions, held to real time.  The first chip's emulator also
 # reports the motion.

@@ -78,7 +78,12 @@ first-start self-check: heating, homing X and Y without end switches and Z with 
 on the other chip, the Z offset from the pressure sensor behind its nozzle, a 7 x 7 bed
 mesh, input shaping. While its CR-Touch probes, time passes at a third of full speed
 (`PROBE_SLOW`): Klipper has 25 ms to pass each chip's "still homing" on to the other, and
-the emulated SoC is now and then late by 14. The tool
+the emulated SoC is now and then late by 14. 
+
+On a busy host the emulators of one printer's chips drift apart, and Klipper ends a print
+with an internal error; so each says how far behind it is, and time is slowed for the whole
+printer by what the one furthest behind needs (`LAG_SLOW`). A K1 print that died within
+half a minute of the host being loaded now prints on, a little slower. The tool
 also describes the K1C, K1 Max and K1 Max SE; those have not been run.
 
 Not there yet, in the order planned:

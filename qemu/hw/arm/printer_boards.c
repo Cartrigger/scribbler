@@ -205,6 +205,9 @@ typedef struct World {
     int32_t wire[2];                /* what each end of the trace is driven to; -1: not driven */
     int32_t touch_down, touch_mode, touch_hit;      /* the CR-Touch: its pin is out, it is in touch mode, pushed in */
     int32_t slow;                   /* why time is slowed for the whole printer: SLOW_... */
+    int32_t lag_us[NMCU];           /* how far each chip's emulator is behind the time it should keep */
+    uint32_t lag_seq[NMCU];         /* counts its reports of that: a chip that stops counting is gone */
+    int32_t lag_pct;                /* the factor by which time is slowed for the one furthest behind */
 } World;
 
 enum { SLOW_ACCEL = 1, SLOW_PROBE = 2 };
@@ -244,6 +247,12 @@ struct BoardState {
     int64_t fan_on_at[2];           /* when its drive was last seen high */
     bool fan_high[2], fan_tach[2];
     QEMUTimer *fan_timer;
+
+    /* keeping the chips' emulators together: see lag_tick() */
+    QEMUTimer *lag_timer;
+    uint32_t lag_seen[NMCU];
+    int lag_quiet[NMCU], lag_peak_pct, lag_peak_us, lag_worst;
+    int64_t lag_since;
 
     Accel accel;
 
@@ -783,19 +792,96 @@ static int slow_factor_pct(const char *name, int otherwise)
     return env && atof(env) >= 1 ? atof(env) * 100 + 0.5 : otherwise;
 }
 
-static void board_slow(BoardState *s, int reason, bool on, const char *why)
+/* the largest of the factors anything asks for is the one in force, for all of the printer's emulators */
+static int board_slow_apply(BoardState *s)
 {
-    int32_t old = on ? qatomic_fetch_or(&s->w->slow, reason) : qatomic_fetch_and(&s->w->slow, ~reason);
     int32_t now = qatomic_read(&s->w->slow);
     int pct = MAX(now & SLOW_ACCEL ? slow_factor_pct("NOCRY_BUSY_SLOW", 200) : 0,
                   now & SLOW_PROBE ? slow_factor_pct("NOCRY_PROBE_SLOW", 300) : 0);
 
+    pct = MAX(pct, qatomic_read(&s->w->lag_pct));
+    cpu_clock_set_slow(pct > 100 ? pct : 0);
+    return pct;
+}
+
+static void board_slow(BoardState *s, int reason, bool on, const char *why)
+{
+    int32_t old = on ? qatomic_fetch_or(&s->w->slow, reason) : qatomic_fetch_and(&s->w->slow, ~reason);
+    int pct;
+
     if (!!(old & reason) == on) {
         return;
     }
-    cpu_clock_set_slow(pct > 100 ? pct : 0);
+    pct = board_slow_apply(s);
     fprintf(stderr, "%s at %.3f s: %s; time now passes at 1/%.3g\n", reason == SLOW_ACCEL ? "accelerometer" : "probe",
             qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, why, MAX(pct, 100) / 100.0);
+}
+
+/*
+ * Keeping the chips' emulators together.  Each keeps to the host's time by itself, and on a
+ * busy host one falls behind - the tool head's first, it computes all the time - and then
+ * runs to catch up.  Klipper, which reckons each chip's clock from the SoC's, sees that
+ * chip's clock bend, and a print ends in "Internal error in MCU 'nozzle_mcu' stepcompress"
+ * (a step before the last one).  So every chip's emulator says each millisecond how far
+ * behind it is, and the first chip's slows time for all of the printer's emulators, the
+ * SoC's too, by as much as the one furthest behind needs: while one is more than 1.5 ms
+ * behind, 3 % slower every millisecond, at most NOCRY_LAG_SLOW times (20; 1: never); once
+ * all are within half a millisecond, 2 % faster every millisecond.  Klipper sees none of
+ * it: all its clocks slow as one.
+ *   The factor must be free to go as high as it takes.  With at most 4 and a host busier
+ * than that could make up for, a chip was 1.9 s behind when the host had time again - and
+ * ran to catch up, which bent its clock just as falling behind does.
+ */
+#define LAG_TICK_NS     SCALE_MS
+#define LAG_FREE_US     1500
+#define LAG_CLOSE_US    500
+#define LAG_GONE_TICKS  500
+
+static void lag_tick(void *opaque)
+{
+    BoardState *s = opaque;
+    World *w = s->w;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t lag = (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL_RT) - now) / 1000;
+    int i;
+
+    w->lag_us[s->chip] = MAX(lag, 0);
+    w->lag_seq[s->chip]++;
+    if (s->chip == 0) {
+        int max_pct = slow_factor_pct("NOCRY_LAG_SLOW", 2000), worst = 0, worst_chip = 0, want, cur = MAX(w->lag_pct, 100);
+
+        for (i = 0; i < s->d->nmcu; i++) {
+            uint32_t seq = w->lag_seq[i];
+
+            s->lag_quiet[i] = seq == s->lag_seen[i] ? s->lag_quiet[i] + 1 : 0;
+            s->lag_seen[i] = seq;
+            if (s->lag_quiet[i] < LAG_GONE_TICKS && w->lag_us[i] > worst) {
+                worst = w->lag_us[i];
+                worst_chip = i;
+            }
+        }
+        want = worst > LAG_FREE_US ? MIN(max_pct, cur + cur * 3 / 100 + 1) :
+               worst < LAG_CLOSE_US ? MAX(100, cur - cur * 2 / 100 - 1) : cur;
+        if (want != cur) {
+            qatomic_set(&w->lag_pct, want > 100 ? want : 0);
+            board_slow_apply(s);
+            if (cur <= 100) {
+                s->lag_since = now;
+                s->lag_peak_pct = s->lag_peak_us = 0;
+            }
+            if (want > s->lag_peak_pct) {
+                s->lag_peak_pct = want;
+                s->lag_worst = worst_chip;
+            }
+            s->lag_peak_us = MAX(s->lag_peak_us, worst);
+            if (want <= 100) {
+                fprintf(stderr, "lag at %.3f s: %s was up to %.1f ms behind; time passed at down to 1/%.3g for %.2f s\n",
+                        now / 1e9, s->d->mcu_name[s->lag_worst], s->lag_peak_us / 1e3, s->lag_peak_pct / 100.0,
+                        (now - s->lag_since) / 1e9);
+            }
+        }
+    }
+    timer_mod(s->lag_timer, now + LAG_TICK_NS);
 }
 
 /*
@@ -1080,6 +1166,8 @@ static void board_init(BoardState *s)
         s->w->wire[0] = s->w->wire[1] = -1;
         s->w->touch_down = s->w->touch_mode = s->w->touch_hit = 0;
         s->w->slow = 0;
+        s->w->lag_pct = 0;
+        memset(s->w->lag_us, 0, sizeof(s->w->lag_us));
     }
     for (i = 0; i < NAXIS; i++) {
         axis_stop_update(s, i);
@@ -1117,6 +1205,10 @@ static void board_init(BoardState *s)
     }
     s->fan_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, fan_tick, s);
     timer_mod(s->fan_timer, now + SCALE_MS);
+    if (s->world_path) {
+        s->lag_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, lag_tick, s);
+        timer_mod(s->lag_timer, now + NANOSECONDS_PER_SECOND);     /* not while the emulators are being started */
+    }
     s->touch_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, touch_pulse_end, s);
     touch_update(s);
     if (pin_here(s, d->accel.cs)) {
@@ -1561,6 +1653,13 @@ static char *boards_get_state(Object *obj, Error **errp)
     for (i = 0; i < d->ngauge; i++) {
         g_string_append_printf(out, " gauge%s=%d", d->ngauge > 1 ? (const char *[]){ "0", "1", "2", "3" }[i] : "",
                                (int)(s->gauge[i].value ^ 0x800000) - 0x800000);
+    }
+    if (s->lag_timer) {
+        g_string_append_printf(out, " behind=");
+        for (i = 0; i < d->nmcu; i++) {
+            g_string_append_printf(out, "%s%.1f", i ? "/" : "", s->w->lag_us[i] / 1e3);
+        }
+        g_string_append_printf(out, "ms slowed=%.2f", MAX(s->w->lag_pct, 100) / 100.0);
     }
     return g_string_free(out, false);
 }

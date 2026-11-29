@@ -122,6 +122,7 @@ pub const IMAGE_BYTES: u64 = 7_819_231_232; // the 8 GB eMMC of these boards
 /// slots, an identity record with a generated serial number, empty data partitions.
 pub fn new_image(image: &Path, os: &Path, boot: Option<&Path>, model: Option<&str>, board: Option<&str>, say: &dyn Fn(&str)) -> Result<()> {
     let f = std::fs::File::create(image)?;
+    crate::disk::make_sparse(&f);
     f.set_len(IMAGE_BYTES)?;
     drop(f);
     let pkg = restore::Package::load(os)?;

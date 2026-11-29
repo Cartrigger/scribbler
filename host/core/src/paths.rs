@@ -93,16 +93,25 @@ pub fn tool(name: &str) -> PathBuf {
     PathBuf::from(file)
 }
 
-/// This program's command line tool ("nocry-vm"), which also keeps a running printer together.
+static AM_CLI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Said by the command line tool about itself, so that `cli` is this very program.
+pub fn i_am_the_cli() {
+    AM_CLI.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// This project's command line tool ("nocry-vm"), which also keeps a running printer together:
+/// this program if it is that, else beside it (in a macOS bundle the window has that name, and
+/// the tool is "nocry-vm-cli").
 pub fn cli() -> PathBuf {
     let file = format!("nocry-vm{}", std::env::consts::EXE_SUFFIX);
     if let Ok(me) = std::env::current_exe() {
-        if me.file_name().map(|n| n == file.as_str()).unwrap_or(false) {
+        if AM_CLI.load(std::sync::atomic::Ordering::SeqCst) {
             return me;
         }
         if let Some(d) = me.parent() {
-            for p in [d.join(&file), d.join("nocry-vm-cli")] {
-                if p.is_file() {
+            for p in [d.join("nocry-vm-cli"), d.join(&file)] {
+                if p.is_file() && p != me {
                     return p;
                 }
             }

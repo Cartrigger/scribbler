@@ -115,3 +115,21 @@ impl<'a> Fs<'a> {
         Ok(())
     }
 }
+
+/// Tells the file system that the file will be mostly holes. Unix file systems need no telling;
+/// on Windows a file is stored in full otherwise, all 8 GB of an image.
+pub fn make_sparse(f: &File) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use std::ptr::null_mut;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn DeviceIoControl(h: *mut std::ffi::c_void, code: u32, inb: *mut std::ffi::c_void, inl: u32, outb: *mut std::ffi::c_void, outl: u32, ret: *mut u32, ov: *mut std::ffi::c_void) -> i32;
+        }
+        let mut ret = 0u32;
+        // FSCTL_SET_SPARSE
+        unsafe { DeviceIoControl(f.as_raw_handle() as *mut _, 0x0009_00C4, null_mut(), 0, null_mut(), 0, &mut ret, null_mut()) };
+    }
+    let _ = f;
+}

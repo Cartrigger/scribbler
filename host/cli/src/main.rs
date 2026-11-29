@@ -43,6 +43,7 @@ fn show(v: &serde_json::Value) {
 }
 
 fn main() {
+    nocry_vm_core::paths::i_am_the_cli();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(e) = go(&args) {
         eprintln!("nocry-vm: {e:#}");

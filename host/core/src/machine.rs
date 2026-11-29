@@ -599,6 +599,7 @@ fn copy_sparse(from: &Path, to: &Path, say: &dyn Fn(&str)) -> Result<()> {
     let mut src = std::fs::File::open(from)?;
     let len = src.metadata()?.len();
     let mut dst = std::fs::File::create(to)?;
+    disk::make_sparse(&dst);
     dst.set_len(len)?;
     let mut buf = vec![0u8; 1 << 20];
     let (mut at, mut said) = (0u64, 0u64);

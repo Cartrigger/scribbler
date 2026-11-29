@@ -5,7 +5,9 @@
 # usage: build.sh            build (first run: fetch QEMU, configure)
 #        build.sh --clean    throw the QEMU tree and the build away first
 # Work directory: $NOCRY_VM_WORK (default ~/nocry-work/vm).  Result: <work>/build/qemu-system-{mipsel,arm}
-# Needs: git, a C compiler, meson, ninja, glib2, pixman, GTK 3 (and SDL2 if wanted).
+# Needs: git, a C compiler, meson, ninja, glib2, pixman, libslirp (the printers' network), GTK 3
+# for run.sh's window (and SDL2 if wanted).  NOCRY_VM_CONFIGURE replaces "--enable-gtk" among
+# the options for QEMU's configure: the manager needs no window of QEMU's ("--disable-gtk").
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${NOCRY_VM_WORK:-$HOME/nocry-work/vm}
@@ -33,8 +35,8 @@ for f in "$HERE"/qemu/hw/arm/*; do ln -sf "$f" hw/arm/; done
 
 mkdir -p "$WORK/build"; cd "$WORK/build"
 if [ ! -f build.ninja ] || ! grep -q arm-softmmu config.status; then
-    "$WORK/qemu/configure" --target-list=mipsel-softmmu,arm-softmmu --enable-gtk --disable-docs \
-        --disable-werror --disable-guest-agent --disable-tools
+    "$WORK/qemu/configure" --target-list=mipsel-softmmu,arm-softmmu --disable-docs \
+        --disable-werror --disable-guest-agent --disable-tools ${NOCRY_VM_CONFIGURE:---enable-gtk}
 fi
 ninja qemu-system-mipsel qemu-system-arm
 echo "built: $WORK/build/qemu-system-mipsel and qemu-system-arm"

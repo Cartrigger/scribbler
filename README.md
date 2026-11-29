@@ -63,7 +63,7 @@ and passes both fan tests; X and Y home against the frame (CoreXY, the drivers' 
 signal), Z homes on the four load cells under the bed, and input shaping runs to its end
 against a simulated accelerometer (it finds the simulated tool head's resonance). While the
 accelerometer measures, time passes at half speed for the whole printer, by itself - Klipper
-on the emulated pad cannot keep up with that test otherwise (`ACCEL_SLOW`, `SLOW`). Bed
+on the emulated pad cannot keep up with that test otherwise (`BUSY_SLOW`, `SLOW`). Bed
 levelling probes its 5 x 5 points and saves the mesh, and Creality's own sample Benchy from
 the K1's image prints to its end at full speed (27 minutes with heating and calibration;
 `VIEW=1` shows it in the K1's box, the bed going down). Not yet: Wi-Fi (the K1's chip is
@@ -73,15 +73,17 @@ Any printer: `run-machine.sh` starts a printer from its own Klipper configuratio
 `tools/printer-desc.py` reads from it the chips, pins, motors, drivers, probes and fans,
 `-M printer-boards,desc=<file>` simulates that, one emulator for each chip on the SoC's
 UART the configuration names. KE and K1 run this way and nothing about them is written out
-in the simulator. The CR-10 SE (two chips; image from `nocry fetch F003`) heats, homes X
-and Y without end switches and Z with its CR-Touch on the other chip, and stops in bed
-levelling: its nozzle's pressure sensor on an analogue input is not simulated yet. The tool
+in the simulator. The CR-10 SE (two chips; image from `nocry fetch F003`) passes its whole
+first-start self-check: heating, homing X and Y without end switches and Z with its CR-Touch
+on the other chip, the Z offset from the pressure sensor behind its nozzle, a 7 x 7 bed
+mesh, input shaping. While its CR-Touch probes, time passes at a third of full speed
+(`PROBE_SLOW`): Klipper has 25 ms to pass each chip's "still homing" on to the other, and
+the emulated SoC is now and then late by 14. The tool
 also describes the K1C, K1 Max and K1 Max SE; those have not been run.
 
 Not there yet, in the order planned:
 
-1. More printers from their descriptions: the CR-10 SE's pressure sensor, the K1C, K1 Max,
-   Ender-5 Max; CoreXZ
+1. More printers from their descriptions: the K1C, K1 Max, Ender-5 Max; CoreXZ
    (Ender-3 V3) in simulator and view; the bed's size in the view.
 2. Network for the K1 (its Wi-Fi chip), and Creality Print itself against an emulated printer.
 3. Wi-Fi with a password (WPA), more than one network, losing the connection.

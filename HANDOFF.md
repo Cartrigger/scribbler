@@ -470,6 +470,44 @@ the real one" as with the accelerometer. Half the instruction rate for the chips
 CR-Touch's pin is out and its chip is not the Z motor's (as for the accelerometer), or a
 faster pad (needs a host-side profile).
 
+## 2026-11-29, third round: the CR-10 SE passes its self-check; what profiling the pad showed
+
+**CR-10 SE: "self-check completed".** What it took after the SD fix:
+- the sensor behind its nozzle (`pres0_adc_pins`) is a piezo piece, not a strain gauge:
+  nothing at rest, more the harder it is pressed, and no noise at all - Creality's code
+  takes a change of 2 for a touch (one count of noise, and a steady resting level, each
+  gave "Ceramic pressure sensitive mistrigger", key401). With that the firmware measures the
+  CR-Touch's offset itself: 1.72 to 1.745 mm for a simulated 1.8.
+- time is slowed while the CR-Touch's pin is out and the probe's chip is not the Z
+  motor's (printer_boards.c: board_slow, SLOW_PROBE; NOCRY_PROBE_SLOW, 3 unless given).
+  Factor 2 passed six homings and failed the seventh by a millisecond: the reports are
+  further apart too when time is slowed, so the pad may be late by 20 ms instead of 13, and
+  it was late by 19. Bed levelling (49 points) takes 1 min 43 s of the printer's time,
+  five minutes of ours.
+- the accelerometer's slowing no longer comes back from the measurements the firmware
+  fetches after telling it to stop (it stayed at 1/2 for ever). Checked on the K1: slowed
+  at the first measurement, full speed at "stopped".
+The reasons for slowing are bits in the shared file (World.slow), so that one ending does
+not end the other; every change is a line on the chip's emulator's stderr.
+
+**perf.** `perf record -p` cannot attach here (ptrace_scope=1); starting the emulator under
+perf can: QEMU=<a script that execs `perf record -e cpu-clock:u -F 999 -o FILE --
+qemu-system-mipsel "$@"`> for run.sh; the data is written when the emulator quits (QMP
+quit). The pad during a K1 boot and the start of the resonance sweep: 27 % of the time in
+translated code, 22 % finding the next block after a jump (helper_lookup_tb_ptr 11,
+qht_lookup_custom 5), 14 % refilling QEMU's TLB (r4k_map_address 5 to 8: all 288 entries
+looked at each time), 5 % finding a block after an exception, 7 % the boot animation.
+**Tried and taken out again: QEMU's TLB and jump cache put aside per ASID** instead of
+flushed at every ASID change (tlb_park_switch in cputlb.c, six sets). It did what it was
+for - 85 flushes in a run instead of 770000 - and made the pad slower: every flush of a
+page had to go through all the sets (8 % of the time), and finding the next block did not
+get cheaper (22 against 25 %), so the ASID changes were not what emptied the jump cache.
+Same build, NOCRY_TLB_PARK=1 against 0, K1 sweep at full speed: overflow at 55 Hz against
+still running at 85 Hz. (With the SD fix the sweep at full speed gets past 85 Hz; before
+it ended at 51 to 72.)
+Being tried next: an index for r4k_map_address (then a larger guest TLB, to see what the
+guest's 20 to 60 thousand TLB misses a second cost).
+
 ## To do (agreed with the owner 2026-11-28, in this order after "printers from their config")
 
 Done of it: `tools/printer-desc.py` + `-M printer-boards,desc=FILE`. Every boards machine

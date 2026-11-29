@@ -204,7 +204,10 @@ typedef struct World {
     double temp[2];                 /* hotend, bed */
     int32_t wire[2];                /* what each end of the trace is driven to; -1: not driven */
     int32_t touch_down, touch_mode, touch_hit;      /* the CR-Touch: its pin is out, it is in touch mode, pushed in */
+    int32_t slow;                   /* why time is slowed for the whole printer: SLOW_... */
 } World;
+
+enum { SLOW_ACCEL = 1, SLOW_PROBE = 2 };
 
 typedef struct McuLink {            /* what a chip is given to find its board by */
     struct BoardState *board;
@@ -258,6 +261,8 @@ struct BoardState {
 /* ---- pins of the printer's chips ---- */
 
 static void board_notify(BoardState *s, int pin);
+
+static void board_slow(BoardState *s, int reason, bool on, const char *why);
 
 static GD32State *pin_mcu(BoardState *s, int pin)
 {
@@ -359,20 +364,16 @@ static unsigned board_adc_read(void *opaque, int channel)
     }
     for (i = 0; i < s->d->ngauge; i++) {
         /*
-         * A gauge on an analogue input (CR-10 SE: the nozzle's).  Creality's probe code takes
-         * 4096 minus the reading for the pressure, so the voltage falls as the nozzle is
-         * pressed.  No noise: it calls a change of 2 a touch, and one count of noise went
-         * through its filter as that ("Ceramic pressure sensitive mistrigger").
+         * A sensor on an analogue input (CR-10 SE: the "ceramic pressure sensitive" piece
+         * behind the nozzle).  Nothing at rest, more the harder the nozzle is pressed.  No
+         * noise, no resting level: Creality's probe code calls a change of 2 a touch, and
+         * took one count of noise, and a steady 3500, for one ("mistrigger").
          */
         if (s->d->gauge[i].clock_pin == NOPIN && s->d->gauge[i].adc_mcu == l->index &&
             s->d->gauge[i].adc_channel == channel) {
             double height = coordinate(s, AXIS_Z);
-            int v = 3500;
 
-            if (height < 0) {
-                v -= -height * s->d->gauge_per_mm;
-            }
-            return MAX(v, 0);
+            return height < 0 ? MIN(-height * s->d->gauge_per_mm, 4095) : 0;
         }
     }
     if (channel == 16) {            /* the chip's own sensor: 1.43 V at 25 C, 4.3 mV less per degree */
@@ -553,6 +554,8 @@ static void touch_update(BoardState *s)
 
     pin_set(s, s->d->touch_signal, w->touch_mode ? !w->touch_down || w->touch_hit : w->touch_hit);
     board_notify(s, s->d->touch_signal);        /* the signal may be another emulator's pin (the Z motor's is not the probe's chip) */
+    board_slow(s, SLOW_PROBE, w->touch_down && s->d->touch_signal >> 8 != s->axis[AXIS_Z].step_pin >> 8,
+               w->touch_down ? "the probe's pin is out" : "the probe's pin is in");
 }
 
 static void touch_pulse_end(void *opaque)
@@ -760,31 +763,51 @@ static void accel_sample(void *opaque)
 }
 
 /*
- * While the accelerometer measures, Klipper on the pad has more to compute than the emulated
- * pad manages in time: shaking the head at up to 133 Hz, every step computed in Python, and
- * 3200 measurements a second coming in (it ends in "Move queue overflow").  So for as long
- * as it measures, time passes slower for all the printer's emulators: NOCRY_ACCEL_SLOW,
- * a factor, 2 unless given; 1 leaves time alone.
+ * Time passes slower for all the printer's emulators (the SoC's too) while the simulated
+ * printer does something that Klipper on the emulated SoC cannot keep up with at full speed:
+ * - an accelerometer measures: the head shaken at up to 133 Hz, every step computed in
+ *   Python, 3200 measurements a second coming in (it ends in "Move queue overflow");
+ * - a CR-Touch's pin is out and the probe is on another chip than the Z motor: Klipper
+ *   then has 25 ms to pass each chip's "still homing" on to the other, and the emulated
+ *   SoC now and then takes 14 ("Communication timeout during homing z").
+ *   Half speed was not enough for that: the reports are then further apart as well, and
+ *   what is left for the SoC to be late by grows from 13 to 20 ms only; it was late by 19.
+ * NOCRY_BUSY_SLOW is the factor for the first, 2 unless given, NOCRY_PROBE_SLOW for the
+ * second, 3 unless given; 1 leaves time alone.  With both at once the larger counts.  Every
+ * change is reported on the emulator's stderr.
  */
-static int accel_slow_pct(void)
+static int slow_factor_pct(const char *name, int otherwise)
 {
-    const char *slow = getenv("NOCRY_ACCEL_SLOW");
+    const char *env = getenv(name);
 
-    return slow && atof(slow) >= 1 ? atof(slow) * 100 + 0.5 : 200;
+    return env && atof(env) >= 1 ? atof(env) * 100 + 0.5 : otherwise;
+}
+
+static void board_slow(BoardState *s, int reason, bool on, const char *why)
+{
+    int32_t old = on ? qatomic_fetch_or(&s->w->slow, reason) : qatomic_fetch_and(&s->w->slow, ~reason);
+    int32_t now = qatomic_read(&s->w->slow);
+    int pct = MAX(now & SLOW_ACCEL ? slow_factor_pct("NOCRY_BUSY_SLOW", 200) : 0,
+                  now & SLOW_PROBE ? slow_factor_pct("NOCRY_PROBE_SLOW", 300) : 0);
+
+    if (!!(old & reason) == on) {
+        return;
+    }
+    cpu_clock_set_slow(pct > 100 ? pct : 0);
+    fprintf(stderr, "%s at %.3f s: %s; time now passes at 1/%.3g\n", reason == SLOW_ACCEL ? "accelerometer" : "probe",
+            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, why, MAX(pct, 100) / 100.0);
 }
 
 /*
- * Slow only while somebody measures: from the first measurement taken to the chip being
- * told to stop - or reset, or left alone for a second with its queue running over (Klipper
- * shut down in the middle of it).  Every change is reported (the chip's emulator's stderr).
+ * The accelerometer: slow from the first measurement taken to the chip being told to stop -
+ * or reset, or left alone for a second with its queue running over (Klipper shut down in
+ * the middle of it).
  */
 static void accel_slow(Accel *a, bool slow, const char *why)
 {
     if (slow != a->slow) {
         a->slow = slow;
-        cpu_clock_set_slow(slow ? accel_slow_pct() : 0);
-        fprintf(stderr, "accelerometer: time %s at %.3f s (%s)\n", slow ? "slowed" : "at full speed again",
-                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, why);
+        board_slow(a->board, SLOW_ACCEL, slow, why);
     }
 }
 
@@ -796,7 +819,9 @@ static uint8_t accel_reg_read(Accel *a, int addr)
     case 0x32:                                  /* reading a measurement takes it from the queue */
         if (a->count) {
             a->unread = 0;
-            accel_slow(a, true, "measuring");
+            if (a->reg[0x2d] & 8) {             /* not for what is fetched after it was told to stop */
+                accel_slow(a, true, "measuring");
+            }
             memcpy(a->cur, a->fifo[a->head], sizeof(a->cur));
             a->head = (a->head + 1) % ACCEL_FIFO;
             a->count--;
@@ -1054,6 +1079,7 @@ static void board_init(BoardState *s)
         s->w->temp[0] = s->w->temp[1] = s->room;
         s->w->wire[0] = s->w->wire[1] = -1;
         s->w->touch_down = s->w->touch_mode = s->w->touch_hit = 0;
+        s->w->slow = 0;
     }
     for (i = 0; i < NAXIS; i++) {
         axis_stop_update(s, i);
@@ -1150,6 +1176,10 @@ static void board_reset(void *opaque)
         timer_del(s->accel.timer);
         s->accel.reg[0x2d] = 0;
         accel_slow(&s->accel, false, "reset");
+    }
+    if (pin_here(s, s->d->touch_control)) {     /* a probe loses its orders with its chip: the pin goes in */
+        s->w->touch_down = s->w->touch_mode = s->w->touch_hit = 0;
+        touch_update(s);
     }
 }
 

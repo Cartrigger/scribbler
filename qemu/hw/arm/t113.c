@@ -366,7 +366,7 @@ static const MemoryRegionOps t113_pio_ops = {
 
 /*
  * The touch chip: a Goodix GT9xx at address 0x14 of I2C bus 3, its interrupt line on PE15
- * (the device tree's ctp node), reporting on a 480 x 800 grid whatever the panel has.  It is
+ * (the device tree's ctp node; its "480 x 800" there is not what the chip is set to).  It is
  * the chip of the K1's screen and works as written down there (hw/mips/x2000_touch.c):
  * registers with 16-bit addresses, 0x8047.. the configuration, 0x8140 the name, 0x814e the
  * status (bit 7 "there is data", low bits the number of fingers), from 0x814f eight bytes a
@@ -378,8 +378,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(T113TouchState, T113_GT9XX)
 
 #define GT9XX_PIN       (4 * 32 + 15)   /* PE15 */
 #define GT9XX_BASE      0x8040
-#define GT9XX_W         480
-#define GT9XX_H         800
+#define GT9XX_W         240             /* the panel's own dots: Creality's screen program takes the */
+#define GT9XX_H         320             /* chip's numbers as places on the picture, unscaled */
 
 struct T113TouchState {
     I2CSlave parent_obj;

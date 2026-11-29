@@ -65,8 +65,8 @@
 
 #define T113_STORAGE_EMMC 2
 
-/* the device tree for U-Boot and the kernel: where boot0 leaves it is not known yet */
-#define T113_DTB_ADDR   0x44000000u
+/* where boot0 leaves the kernel's device tree for U-Boot (found by trying: U-Boot looks nowhere else) */
+#define T113_DTB_ADDR   0x43200000u
 
 #define TYPE_T113_MACHINE MACHINE_TYPE_NAME("creality-hi")
 OBJECT_DECLARE_SIMPLE_TYPE(T113State, T113_MACHINE)

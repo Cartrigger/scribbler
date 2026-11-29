@@ -758,3 +758,24 @@ list (and its boot0), or a reconstruction from Allwinner Tina's usual env.cfg. W
 wants the kernel's device tree (the package's "dtb" item, now put at 0x44000000) is also
 open: it reports a bad FDT magic. Everything else reads as 0 through one catch-all region
 (`-d unimp` lists what was asked for: PIO 0x02000000 a lot, RTC, SID, DMA, TCON).
+
+**Later the same day: the Hi's Linux starts.** `tools/hi-image.py UPDATE.img IMAGE` builds a
+guessed eMMC (GPT from sector 0x12000: env, env-redund, bootA, rootfsA, bootB, rootfsB,
+rootfs_data, sec_storage, app, app_sub, UDISK; the boot package at sector 32800; a Tina-style
+environment, redundant format, 0x20000 bytes with CRC and flag byte: U-Boot accepts it).
+The kernel's device tree belongs at **0x43200000** (found by putting marked copies at every
+MiB; U-Boot looks nowhere else, and without it hands the kernel its own small tree, which has
+no timer: the kernel then hangs in "Calibrating delay loop"). With that: U-Boot "Starting
+kernel", Linux 5.4.61 mounts the squashfs root from mmcblk0p4, procd runs the init scripts
+to "Please press Enter to activate this console" and beyond (kmodloader; Creality's
+"Invalid DEVICE_NUM: 00000000000000", i.e. no serial number yet). Reading the kernel's log
+before the console works: `pmemsave 0x40000000 0x2000000` in the monitor and look for
+"Booting Linux on physical CPU 0x0".
+Known wrong or missing at this point: CPU1 does not come online; the RTC fails its register
+check (expects 0x12345678 read back); the clock tree gives a divider warning; USB, IOMMU,
+DSP, Wi-Fi (aic8800) and touch (gt9xxnew_ts) modules do not probe; rootfs_data is "not
+formatted yet" and `mkfs.f2fs` is not in the image, so the overlay is a tmpfs (to find out:
+how the factory formats it); something writes 0x01c0e1e4 (video engine) in a loop; the boot
+takes about 70 s of the guest's time. No screen, no Klipper chips attached yet. Everything
+guessed in hi-image.py is to be checked against a real Hi when the owner has one
+(`fw_printenv`, `ls -l /dev/by-name`, `cat /proc/partitions`, the first 16 MiB for boot0).

@@ -243,6 +243,8 @@ static void t113_init(MachineState *machine)
     }
 
     timer = qdev_new(TYPE_AW_A10_PIT);
+    qdev_prop_set_uint32(timer, "clk0-freq", 32768);
+    qdev_prop_set_uint32(timer, "clk1-freq", 24 * 1000 * 1000);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(timer), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(timer), 0, T113_TIMER);
     sysbus_connect_irq(SYS_BUS_DEVICE(timer), 0, qdev_get_gpio_in(s->gic, T113_IRQ_TIMER0));

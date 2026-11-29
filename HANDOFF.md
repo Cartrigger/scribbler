@@ -736,3 +736,25 @@ Creality's download, `swu/` its parts, `root/` the root file system, `hi.dts`, `
   New to the simulator: `prtouch_v3`, two `lis2dw`, `stepper_z1` with `z_tilt`, `bl24c16f`,
   `io_remap`, `steer`, `box`. `nocry-vm describe` stops at the chip without firmware: a chip
   must be allowed to be absent.
+
+**The Hi's machine, state 2026-11-29** (`qemu/hw/arm/t113.c`, `-M creality-hi -bios
+<update's uboot> -drive if=sd,file=IMAGE,format=raw`; scratch runner /tmp/nocry-hi/go.sh):
+OP-TEE 3.7 prints its banner and hands over to U-Boot 2018 in the normal world; U-Boot finds
+the eMMC (QEMU's allwinner-sdhost, with two fixes in the patch: a missing answer is a timeout,
+bit 8; the DMA reset bit clears itself), tunes it, sets the display up and then stops for
+want of a disk layout: "Get bootloader and boot-resource partition number fail", bad
+secure-storage magic, no valid environment. What boot0 had to be imitated for so far: parts
+loaded where their headers say (offset 0x2c: U-Boot 0x43000000, OP-TEE 0x41B00000), entry in
+OP-TEE with lr = U-Boot and r2 = device tree, the console UART's clock gate on (CCU 0x90c;
+OP-TEE finds its console by it), in U-Boot's header storage_type (0xe4) = 2 for eMMC,
+secureos_exist (0x4e8) = 1, dram_scan_size (0x4f8) in MB; SRAM at 0x20000 and something
+readable at 0 (U-Boot does a strlen(NULL)); the sun4i timer's reload bit must clear itself.
+**Open: the partition table and U-Boot's environment are factory data** - not in the update,
+not built into U-Boot (its only default is `bootcmd=run distro_bootcmd` and a bootargs
+template with `root=${mmc_root}`). Names the system uses: env, env-redund, boot-res, boot
+(bootA/bootB), rootfs (rootfsA/B), rootfs_data, app, app_sub, sec_storage, UDISK; U-Boot also
+asks for "bootloader" and "boot-resource". Either a real Hi's `fw_printenv` and partition
+list (and its boot0), or a reconstruction from Allwinner Tina's usual env.cfg. Where U-Boot
+wants the kernel's device tree (the package's "dtb" item, now put at 0x44000000) is also
+open: it reports a bad FDT magic. Everything else reads as 0 through one catch-all region
+(`-d unimp` lists what was asked for: PIO 0x02000000 a lot, RTC, SID, DMA, TCON).

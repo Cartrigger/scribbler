@@ -266,6 +266,19 @@ index 780e9f6..78bd4ec 100644
  
          if (sd->data_offset >= io_len) {
              sd->data_start += io_len;
+diff --git a/hw/timer/allwinner-a10-pit.c b/hw/timer/allwinner-a10-pit.c
+index bb99531..e4560e1 100644
+--- a/hw/timer/allwinner-a10-pit.c
++++ b/hw/timer/allwinner-a10-pit.c
+@@ -122,6 +122,8 @@ static void a10_pit_write(void *opaque, hwaddr offset, uint64_t value,
+             a10_pit_set_freq(s, index);
+             if (s->control[index] & AW_A10_PIT_TIMER_RELOAD) {
+                 ptimer_set_count(s->timer[index], s->interval[index]);
++                /* the bit clears itself once the count is loaded; loaders wait for that */
++                s->control[index] &= ~AW_A10_PIT_TIMER_RELOAD;
+             }
+             if (s->control[index] & AW_A10_PIT_TIMER_EN) {
+                 int oneshot = 0;
 diff --git a/include/qemu/qht.h b/include/qemu/qht.h
 index 758c7ac..c04f627 100644
 --- a/include/qemu/qht.h

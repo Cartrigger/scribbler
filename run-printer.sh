@@ -10,6 +10,7 @@
 #   ROTATE=90    how the pad's picture is turned (default 90: the KE's screen stands upright)
 #   SCALE=2      the window's size, as for run.sh
 #   SERIAL=...   the pad's console, as for run.sh (default: the file console.log in RUN)
+#   DESC=file    the printer as described in that file (tools/printer-desc.py) instead of the KE
 #   VIEW=1       also serve a picture of the printer at work on http://127.0.0.1:8125/
 #                (VIEW=<port> for another port; tools/printer-view.py)
 # In RUN: console.log, tap.log (what passed between pad and mainboard: tools/klipper-proto.py
@@ -26,7 +27,7 @@ rm -f mcu.sock pad.sock motion.sock
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 
 # the mainboard: its clock is the count of instructions, held to real time
-"$WORK/build/qemu-system-arm" -M ke-mainboard -kernel "$FW" -display none \
+"$WORK/build/qemu-system-arm" -M "$([ -n "${DESC:-}" ] && echo "printer-boards,desc=$(realpath "$DESC")" || echo ke-mainboard)" -kernel "$FW" -display none \
     -icount shift=3,sleep=on,align=on \
     -serial unix:mcu.sock,server=on,wait=off \
     -serial unix:motion.sock,server=on,wait=off \

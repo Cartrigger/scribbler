@@ -64,18 +64,28 @@ signal), Z homes on the four load cells under the bed, and input shaping runs to
 against a simulated accelerometer (it finds the simulated tool head's resonance). While the
 accelerometer measures, time passes at half speed for the whole printer, by itself - Klipper
 on the emulated pad cannot keep up with that test otherwise (`ACCEL_SLOW`, `SLOW` in
-`run-k1.sh`). Bed levelling probes its 5 x 5 points and saves the mesh. Not yet: printing, Wi-Fi (the K1's chip is not the Nebula
-Pad's), and the 3D view for a CoreXY machine.
+`run-k1.sh`). Bed levelling probes its 5 x 5 points and saves the mesh, and Creality's own
+sample Benchy from the K1's image prints to its end at full speed (27 minutes with heating
+and calibration; `VIEW=1` shows it in the K1's box, the bed going down). Not yet: Wi-Fi
+(the K1's chip is not the Nebula Pad's).
+
+Other printers: `tools/printer-desc.py <the image's printer.cfg> --fw <its firmware folder>`
+writes a description of the printer's chips, pins, motors, drivers, probes, fans from the
+printer's own Klipper configuration, and `-M printer-boards,desc=<that file>` simulates it.
+For the KE and the K1 it gives what was written by hand before (the KE's levelling passes on
+it). It also describes the K1C, K1 Max, K1 Max SE and CR-10 SE from the configurations in
+the two images at hand; those have not been run.
 
 Not there yet, in the order planned:
 
-1. The rest of the K1: a print, Wi-Fi, CoreXY in the 3D view.
-2. Wi-Fi with a password (WPA), more than one network, losing the connection.
-3. nocryboot, nocry-rtos and the rescue kernel (not run yet).
-4. Backlight, sound; the video unit's H.264 encoder and the H.264 decoder next to it (camera, time-lapse).
-5. USB (the controller is not modelled: no adb, no flash drives), and USB boot mode for `nocry` itself.
-6. The K1's microcontrollers (three of them); on the KE's mainboard: fans' speed signals, the
-   accelerometer, a bed that is not perfectly flat, filament.
+1. More printers from their descriptions: one launcher for any of them (which chip on which
+   of the SoC's UARTs, which firmware), then the K1C, K1 Max, CR-10 SE, Ender-5 Max; CoreXZ
+   (Ender-3 V3) in simulator and view; the bed's size in the view.
+2. Network for the K1 (its Wi-Fi chip), and Creality Print itself against an emulated printer.
+3. Wi-Fi with a password (WPA), more than one network, losing the connection.
+4. nocryboot, nocry-rtos and the rescue kernel (not run yet).
+5. Backlight, sound; the video unit's H.264 encoder and the H.264 decoder next to it (camera, time-lapse).
+6. USB (the controller is not modelled: no adb, no flash drives), and USB boot mode for `nocry` itself.
 7. A front end with buttons (BOOT, power, "hold the screen"), snapshots, image management.
 
 The serial console can be shared: `tools/serial-hub.py` (a read-only watch socket, an input socket, a transcript).

@@ -29,6 +29,10 @@
 #include "qapi/error.h"
 #include "system/cpu-timers.h"
 #include "qapi/visitor.h"
+#include "qobject/qdict.h"
+#include "qobject/qlist.h"
+#include "qobject/qnum.h"
+#include "qobject/qjson.h"
 #include <sys/mman.h>
 #include "qemu/error-report.h"
 #include "hw/core/boards.h"
@@ -79,6 +83,7 @@ typedef struct BoardDesc {
      * Sensorless: no end switches; a motor that is driven against the end of its travel
      * stalls and its driver says so on its DIAG pin.
      */
+    bool from_file;                 /* not a printer: stands for one described in a file (desc=FILE) */
     bool corexy, sensorless;
     double travel[2][2];            /* X and Y: where the carriage hits the frame */
     double start[3];                /* where the head is at power-on */
@@ -201,6 +206,12 @@ static const BoardDesc k1_desc = {
     .accel = { P(1, 'A', 4), P(1, 'A', 5), P(1, 'A', 7), P(1, 'A', 6), { 1, 3, -2 } },
 };
 
+/* any printer: described in a file that tools/printer-desc.py makes from the printer's printer.cfg */
+static const BoardDesc file_desc = {
+    .desc = "A Creality printer's chips, as described in a file (desc=FILE from tools/printer-desc.py)",
+    .nmcu = NMCU, .from_file = true,
+};
+
 #define TOUCH_Z         1.8         /* mm: the CR-Touch's pin reaches the bed with the nozzle this high */
 #define GAUGE_REST      83000       /* a gauge's reading with nothing pressing */
 #define GAUGE_HZ        80
@@ -298,6 +309,7 @@ struct BoardState {
     McuLink link[NMCU];
     char *fw[NMCU];
     QEMUTimer *turn;
+    char *desc_path;
     int chip;                       /* the one chip this emulator runs; -1: all of the printer's */
     char *world_path;
     World *w, own_world;
@@ -1198,6 +1210,287 @@ static void board_reset(void *opaque)
     }
 }
 
+/* ---- a printer's description as a file ---- */
+
+static void desc_put_pin(GString *o, const char *key, int pin)
+{
+    if (pin == NOPIN) {
+        g_string_append_printf(o, "\"%s\": null, ", key);
+    } else {
+        g_string_append_printf(o, "\"%s\": \"%d:P%c%d\", ", key, pin >> 8, 'A' + (pin & 0xff) / 16, (pin & 0xff) % 16);
+    }
+}
+
+static void desc_put_heater(GString *o, const char *key, const Heater *h)
+{
+    g_string_append_printf(o, "\"%s\": {", key);
+    desc_put_pin(o, "pin", h->pin);
+    g_string_append_printf(o, "\"adc_mcu\": %d, \"adc_channel\": %d, \"watts\": %g, \"k_per_watt\": %g, \"joule_per_k\": %g}, ",
+                           h->adc_mcu, h->adc_channel, h->watts, h->k_per_watt, h->joule_per_k);
+}
+
+/* the description in use, in the form desc=FILE takes */
+static char *boards_get_description(Object *obj, Error **errp)
+{
+    const BoardDesc *d = BOARDS_MACHINE(obj)->d;
+    GString *o = g_string_new("{");
+    int i;
+
+    if (!d) {
+        return g_string_free(o, false);
+    }
+    g_string_append_printf(o, "\"name\": \"%s\", \"mcus\": [", d->desc);
+    for (i = 0; i < d->nmcu; i++) {
+        g_string_append_printf(o, "%s{\"name\": \"%s\", \"family\": \"%s\"}", i ? ", " : "", d->mcu_name[i],
+                               d->family[i] == GD32_E230 ? "gd32e230" : "gd32f303");
+    }
+    g_string_append_printf(o, "], \"corexy\": %s, \"sensorless\": %s, \"travel\": [[%g, %g], [%g, %g]], \"start\": [%g, %g, %g], \"axes\": [",
+                           d->corexy ? "true" : "false", d->sensorless ? "true" : "false", d->travel[0][0], d->travel[0][1],
+                           d->travel[1][0], d->travel[1][1], d->start[0], d->start[1], d->start[2]);
+    for (i = 0; i < NAXIS; i++) {
+        const Axis *a = &d->axis[i];
+
+        g_string_append_printf(o, "%s{", i ? ", " : "");
+        desc_put_pin(o, "step", a->step_pin);
+        desc_put_pin(o, "dir", a->dir_pin);
+        desc_put_pin(o, "stop", a->stop_pin);
+        g_string_append_printf(o, "\"dir_low_is_up\": %s, \"steps_per_mm\": %.6g, \"driver\": %d, \"stop_at\": %g}",
+                               a->dir_low_is_up ? "true" : "false", a->steps_per_mm, a->driver, a->stop_at);
+    }
+    g_string_append(o, "], \"drivers\": [");
+    for (i = 0; i < d->ndriver; i++) {
+        g_string_append_printf(o, "%s{", i ? ", " : "");
+        desc_put_pin(o, "tx", d->driver[i].tx_pin);
+        desc_put_pin(o, "rx", d->driver[i].rx_pin);
+        desc_put_pin(o, "diag", d->driver[i].diag_pin);
+        g_string_append_printf(o, "\"version\": %d}", d->driver[i].version);
+    }
+    g_string_append(o, "], ");
+    desc_put_heater(o, "hotend", &d->hotend);
+    desc_put_heater(o, "bed", &d->bed);
+    if (d->chamber_mcu >= 0) {
+        g_string_append_printf(o, "\"chamber\": {\"mcu\": %d, \"channel\": %d}, ", d->chamber_mcu, d->chamber_channel);
+    }
+    if (d->touch_control != NOPIN) {
+        g_string_append(o, "\"touch\": {");
+        desc_put_pin(o, "control", d->touch_control);
+        desc_put_pin(o, "signal", d->touch_signal);
+        g_string_append(o, "\"\": 0}, ");
+    }
+    g_string_append_printf(o, "\"gauge_per_mm\": %g, \"gauges\": [", d->gauge_per_mm);
+    for (i = 0; i < d->ngauge; i++) {
+        g_string_append_printf(o, "%s{", i ? ", " : "");
+        desc_put_pin(o, "clock", d->gauge[i].clock_pin);
+        desc_put_pin(o, "data", d->gauge[i].data_pin);
+        g_string_append_printf(o, "\"x\": %g, \"y\": %g}", d->gauge[i].x, d->gauge[i].y);
+    }
+    g_string_append(o, "], \"held_low\": {");
+    for (i = 0; i < 4; i++) {
+        desc_put_pin(o, (const char *[]){ "0", "1", "2", "3" }[i], d->held_low[i]);
+    }
+    g_string_append(o, "\"\": 0}, \"fans\": [");
+    for (i = 0; i < 2; i++) {
+        g_string_append_printf(o, "%s{", i ? ", " : "");
+        desc_put_pin(o, "drive0", d->fan[i].drive[0]);
+        desc_put_pin(o, "drive1", d->fan[i].drive[1]);
+        desc_put_pin(o, "tach", d->fan[i].tach);
+        g_string_append(o, "\"\": 0}");
+    }
+    g_string_append(o, "], \"wire\": {");
+    desc_put_pin(o, "0", d->wire[0]);
+    desc_put_pin(o, "1", d->wire[1]);
+    g_string_append(o, "\"\": 0}, \"accel\": {");
+    desc_put_pin(o, "cs", d->accel.cs);
+    desc_put_pin(o, "clk", d->accel.clk);
+    desc_put_pin(o, "mosi", d->accel.mosi);
+    desc_put_pin(o, "miso", d->accel.miso);
+    g_string_append_printf(o, "\"map\": [%d, %d, %d]}}", d->accel.map[0], d->accel.map[1], d->accel.map[2]);
+    return g_string_free(o, false);
+}
+
+static int desc_pin(const QDict *o, const char *key)
+{
+    const char *v = o ? qdict_get_try_str(o, key) : NULL;
+    int mcu, n;
+    char port;
+
+    if (!v) {
+        return NOPIN;
+    }
+    if (sscanf(v, "%d:P%c%d", &mcu, &port, &n) != 3 || mcu < 0 || mcu >= NMCU || port < 'A' || port > 'G' || n < 0 || n > 15) {
+        error_report("desc: \"%s\" is not a pin (\"<chip>:P<port><number>\")", v);
+        exit(1);
+    }
+    return P(mcu, port, n);
+}
+
+static double desc_num(const QDict *o, const char *key, double otherwise)
+{
+    QNum *n = o ? qobject_to(QNum, qdict_get(o, key)) : NULL;
+
+    return n ? qnum_get_double(n) : otherwise;
+}
+
+static double desc_item(const QList *l, int index, double otherwise)
+{
+    const QListEntry *e;
+    int i = 0;
+
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            if (i++ == index) {
+                QNum *n = qobject_to(QNum, qlist_entry_obj(e));
+                QList *sub = qobject_to(QList, qlist_entry_obj(e));
+
+                return n ? qnum_get_double(n) : sub ? 0 : otherwise;
+            }
+        }
+    }
+    return otherwise;
+}
+
+static void desc_heater(const QDict *o, Heater *h, const Heater *otherwise)
+{
+    *h = *otherwise;
+    h->pin = desc_pin(o, "pin");
+    h->adc_mcu = desc_num(o, "adc_mcu", 0);
+    h->adc_channel = desc_num(o, "adc_channel", 0);
+    h->watts = desc_num(o, "watts", otherwise->watts);
+    h->k_per_watt = desc_num(o, "k_per_watt", otherwise->k_per_watt);
+    h->joule_per_k = desc_num(o, "joule_per_k", otherwise->joule_per_k);
+}
+
+static const BoardDesc *desc_load(const char *path)
+{
+    g_autofree char *text = NULL;
+    Error *err = NULL;
+    BoardDesc *d = g_new0(BoardDesc, 1);
+    const QDict *o, *sub;
+    const QList *l;
+    const QListEntry *e;
+    int i;
+
+    if (!path || !g_file_get_contents(path, &text, NULL, NULL)) {
+        error_report("desc: give the printer's description, desc=FILE (tools/printer-desc.py makes one)");
+        exit(1);
+    }
+    o = qobject_to(QDict, qobject_from_json(text, &err));
+    if (!o) {
+        error_report("desc: %s: %s", path, err ? error_get_pretty(err) : "not a description");
+        exit(1);
+    }
+    d->desc = g_strdup(qdict_get_try_str(o, "name") ?: path);
+    l = qdict_get_qlist(o, "mcus");
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && d->nmcu < NMCU) {
+                d->mcu_name[d->nmcu] = g_strdup(qdict_get_try_str(sub, "name") ?: "mcu");
+                d->family[d->nmcu++] = g_strcmp0(qdict_get_try_str(sub, "family"), "gd32e230") ? GD32_F303 : GD32_E230;
+            }
+        }
+    }
+    if (!d->nmcu) {
+        error_report("desc: %s names no chip (\"mcus\")", path);
+        exit(1);
+    }
+    d->corexy = qdict_get_try_bool(o, "corexy", false);
+    d->sensorless = qdict_get_try_bool(o, "sensorless", false);
+    l = qdict_get_qlist(o, "travel");
+    i = 0;
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            if (i < 2) {
+                d->travel[i][0] = desc_item(qobject_to(QList, qlist_entry_obj(e)), 0, 0);
+                d->travel[i][1] = desc_item(qobject_to(QList, qlist_entry_obj(e)), 1, 220);
+                i++;
+            }
+        }
+    }
+    for (i = 0; i < 3; i++) {
+        d->start[i] = desc_item(qdict_get_qlist(o, "start"), i, i < 2 ? 110 : 20);
+    }
+    for (i = 0; i < NAXIS; i++) {
+        d->axis[i] = (Axis){ NOPIN, NOPIN, false, 80, -1, NOPIN, 0 };
+    }
+    l = qdict_get_qlist(o, "axes");
+    i = 0;
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && i < NAXIS) {
+                d->axis[i++] = (Axis){ desc_pin(sub, "step"), desc_pin(sub, "dir"), qdict_get_try_bool(sub, "dir_low_is_up", false),
+                                       desc_num(sub, "steps_per_mm", 80), desc_num(sub, "driver", -1), desc_pin(sub, "stop"),
+                                       desc_num(sub, "stop_at", 0) };
+            }
+        }
+    }
+    l = qdict_get_qlist(o, "drivers");
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && d->ndriver < NDRIVER) {
+                d->driver[d->ndriver].tx_pin = desc_pin(sub, "tx");
+                d->driver[d->ndriver].rx_pin = desc_pin(sub, "rx");
+                d->driver[d->ndriver].diag_pin = desc_pin(sub, "diag");
+                d->driver[d->ndriver++].version = desc_num(sub, "version", 0x21);
+            }
+        }
+    }
+    desc_heater(qdict_get_qdict(o, "hotend"), &d->hotend, &ke_desc.hotend);
+    desc_heater(qdict_get_qdict(o, "bed"), &d->bed, &ke_desc.bed);
+    sub = qdict_get_qdict(o, "chamber");
+    d->chamber_mcu = desc_num(sub, "mcu", -1);
+    d->chamber_channel = desc_num(sub, "channel", 0);
+    sub = qdict_get_qdict(o, "touch");
+    d->touch_control = desc_pin(sub, "control");
+    d->touch_signal = desc_pin(sub, "signal");
+    d->gauge_per_mm = desc_num(o, "gauge_per_mm", 150000);
+    l = qdict_get_qlist(o, "gauges");
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && d->ngauge < NGAUGE) {
+                d->gauge[d->ngauge].clock_pin = desc_pin(sub, "clock");
+                d->gauge[d->ngauge].data_pin = desc_pin(sub, "data");
+                d->gauge[d->ngauge].x = desc_num(sub, "x", 0);
+                d->gauge[d->ngauge++].y = desc_num(sub, "y", 0);
+            }
+        }
+    }
+    sub = qdict_get_qdict(o, "held_low");
+    for (i = 0; i < 4; i++) {
+        d->held_low[i] = desc_pin(sub, (const char *[]){ "0", "1", "2", "3" }[i]);
+    }
+    for (i = 0; i < 2; i++) {
+        d->fan[i].drive[0] = d->fan[i].drive[1] = d->fan[i].tach = NOPIN;
+    }
+    l = qdict_get_qlist(o, "fans");
+    i = 0;
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && i < 2) {
+                d->fan[i].drive[0] = desc_pin(sub, "drive0");
+                d->fan[i].drive[1] = desc_pin(sub, "drive1");
+                d->fan[i++].tach = desc_pin(sub, "tach");
+            }
+        }
+    }
+    sub = qdict_get_qdict(o, "wire");
+    d->wire[0] = desc_pin(sub, "0");
+    d->wire[1] = desc_pin(sub, "1");
+    sub = qdict_get_qdict(o, "accel");
+    d->accel.cs = desc_pin(sub, "cs");
+    d->accel.clk = desc_pin(sub, "clk");
+    d->accel.mosi = desc_pin(sub, "mosi");
+    d->accel.miso = desc_pin(sub, "miso");
+    for (i = 0; i < 3; i++) {
+        d->accel.map[i] = desc_item(sub ? qdict_get_qlist(sub, "map") : NULL, i, i + 1);
+    }
+    return d;
+}
+
 static void boards_init(MachineState *machine)
 {
     BoardState *s = BOARDS_MACHINE(machine);
@@ -1207,6 +1500,9 @@ static void boards_init(MachineState *machine)
 
     int nserial = 0;
 
+    if (d->from_file) {
+        d = desc_load(s->desc_path);
+    }
     s->d = d;
     if (s->chip >= d->nmcu) {
         error_report("chip: this printer has chips 0 to %d", d->nmcu - 1);
@@ -1307,6 +1603,17 @@ FW_PROPERTY(mcu, 0)
 FW_PROPERTY(nozzle, 1)
 FW_PROPERTY(bed, 2)
 
+static char *boards_get_desc(Object *obj, Error **errp)
+{
+    return g_strdup(BOARDS_MACHINE(obj)->desc_path);
+}
+
+static void boards_set_desc(Object *obj, const char *value, Error **errp)
+{
+    g_free(BOARDS_MACHINE(obj)->desc_path);
+    BOARDS_MACHINE(obj)->desc_path = g_strdup(value);
+}
+
 static char *boards_get_world(Object *obj, Error **errp)
 {
     return g_strdup(BOARDS_MACHINE(obj)->world_path);
@@ -1358,6 +1665,12 @@ static void boards_class_init(ObjectClass *oc, const void *data)
     mc->no_floppy = mc->no_cdrom = mc->no_parallel = 1;
     object_class_property_add_str(oc, "state", boards_get_state, NULL);
     object_class_property_set_description(oc, "state", "Positions, temperatures and switches of the simulated printer");
+    object_class_property_add_str(oc, "description", boards_get_description, NULL);
+    object_class_property_set_description(oc, "description", "The printer's description in use, in the form desc=FILE takes");
+    if (d->from_file) {
+        object_class_property_add_str(oc, "desc", boards_get_desc, boards_set_desc);
+        object_class_property_set_description(oc, "desc", "The file that describes the printer (tools/printer-desc.py)");
+    }
     object_class_property_add_str(oc, "mcu-fw", boards_get_mcu, boards_set_mcu);
     object_class_property_set_description(oc, "mcu-fw", "Firmware of the mainboard's chip (mcu0_*.bin); -kernel does the same");
     if (d->nmcu > 1) {
@@ -1393,6 +1706,12 @@ static const TypeInfo boards_types[] = {
         .parent = TYPE_BOARDS_MACHINE,
         .class_init = boards_class_init,
         .class_data = &k1_desc,
+        .interfaces = arm_machine_interfaces,
+    }, {
+        .name = MACHINE_TYPE_NAME("printer-boards"),
+        .parent = TYPE_BOARDS_MACHINE,
+        .class_init = boards_class_init,
+        .class_data = &file_desc,
         .interfaces = arm_machine_interfaces,
     },
 };

@@ -136,7 +136,7 @@ Nebula Pad image has no console login.
    Not modelled: the H.264 encoder in the same unit, "felix" (H.264 decoder) at 0x13300000.
 5. USB (controller unmodelled: no adb, no flash drives) and USB boot mode, so `nocry` itself can
    drive the VM.
-6. Done for the KE (see "The printer's mainboard"); the K1's MCUs are not.
+6. Done for the KE and the K1 (see "The printer's mainboard").
 7. The front end: BOOT/power/"hold screen" buttons, snapshots, image management. This is the
    "polished GUI" the owner asked for.
 
@@ -395,6 +395,43 @@ the description; what it leaves out:
 
 The owner's Nebula Pad now runs KE 1.1.0.12 (flashed with `nocry restore`), standalone, no
 printer attached. Builds may use `-j20` (the owner lifted the earlier limit on 2026-11-28).
+
+## To do (agreed with the owner 2026-11-28, in this order after "printers from their config")
+
+Done of it: `tools/printer-desc.py` + `-M printer-boards,desc=FILE`. Every boards machine
+has a QOM property `description` (the description in use, as JSON); for KE and K1 the
+generated file and the hand-written table give the same but for name and where the head is
+at power-on. Chip kinds come from the firmware's dictionary (--fw). Guessed and said so on
+stderr: heater constants, the bed's stiffness, where the gauges sit, which fan a speed
+signal belongs to (the Nth signal to the Nth heater_fan pin), where the frame stops a
+sensorless axis (0.2 mm beyond the position it homes to, 0.5 mm beyond the other end).
+`DESC=file ./run-printer.sh ...` runs the KE on a file (levelling passes).
+
+1. The K1's loose ends. The first print is done: Creality's 3DBenchy.gcode from the image
+   (Files page, 695,160, Print 700,420, calibration left ticked) finished at full speed in
+   27 minutes, no shutdown, no late step, 4145 mm of filament; the view shows a Benchy
+   48 mm high. The strands are ragged in the view, the KE's are not: at the K1's speeds a
+   position every 4 ms (MOTION_NS) is 1 mm and more apart, and X/Y and the extruder are
+   counted in two emulators a few ms apart. Not tried: my own slice (`benchy-k1` in the
+   image, from OrcaSlicer's K1 profile, ~/nocry-work/benchy/k1), the accelerometer's
+   "nobody reads" safeguard, a picture for the README.
+2. The scratch scripts into the repo (they are in /tmp/nocry-pc and die with a reboot):
+   k1go.sh / k1up.sh (start, first-start pages), tapk.sh (tap and screenshot), isrun.sh,
+   lvk1.sh, k1watch.sh, klog.py (klippy.log out of the image), lvrun.sh (the KE levelling
+   regression), prof/sample.py + ksyms.py + report.py (profiling through the monitor),
+   desc/dump.sh (compare descriptions). One command that says "everything still works".
+3. One launcher for any described printer: the description has each chip's serial device
+   (/dev/ttyS7 -> the SoC's UART7) and firmware file; run-k1.sh has them written out. Then
+   run the other models (the pad side: `nocry restore --model ... --board ...` makes the
+   image; screen and touch per model). Kinematics beyond cartesian and corexy (Ender-3 V3:
+   corexz). The view takes the bed's size and the machine's kind from the description.
+4. A faster emulated pad, so that time need not slow down for the accelerometer: see the
+   measurements under "Time slows down"; wants a host-side profile of QEMU first (perf on
+   the emulator process - ask the owner; it has not been run).
+5. Network for the K1 (its Wi-Fi chip is not the Nebula Pad's; there is no way to upload,
+   files go into the image with debugfs -w while it is stopped). Creality Print itself
+   against the emulated KE (only tools/creality-lan.py has spoken to it).
+6. Small: stop from the printing state; nocry's `--model K1` message; a non-flat bed.
 
 ## How the model is laid out
 

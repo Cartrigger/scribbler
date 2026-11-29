@@ -38,5 +38,6 @@ if [ ! -f build.ninja ] || ! grep -q arm-softmmu config.status; then
     "$WORK/qemu/configure" --target-list=mipsel-softmmu,arm-softmmu --disable-docs \
         --disable-werror --disable-guest-agent --disable-tools ${NOCRY_VM_CONFIGURE:---enable-gtk}
 fi
-ninja qemu-system-mipsel qemu-system-arm
+EXE=$([ "${OS:-}" = Windows_NT ] && echo .exe || true)
+ninja "qemu-system-mipsel$EXE" "qemu-system-arm$EXE"
 echo "built: $WORK/build/qemu-system-mipsel and qemu-system-arm"

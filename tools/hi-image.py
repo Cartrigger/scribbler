@@ -22,7 +22,11 @@ import io, os, shutil, struct, subprocess, sys, tempfile, uuid, zlib
 SECTOR = 512
 MiB = 1 << 20
 # name, MiB (0: the rest)
-PARTS = [('boot-res', 16), ('env', 1), ('env-redund', 1), ('bootA', 32), ('rootfsA', 384), ('bootB', 32), ('rootfsB', 384),
+# The first one's name: U-Boot looks for "bootloader", then "boot-resource" (its start-up
+# picture; "Get bootloader and boot-resource partition number fail!" otherwise).  The firmware's
+# fstab mounts /dev/by-name/boot-res, which is Allwinner's stock file and finds nothing on such
+# a layout.  U-Boot's own code is the better witness; to be compared with a real printer.
+PARTS = [('boot-resource', 16), ('env', 1), ('env-redund', 1), ('bootA', 32), ('rootfsA', 384), ('bootB', 32), ('rootfsB', 384),
          ('rootfs_data', 512), ('sec_storage', 4), ('app', 256), ('app_sub', 256), ('UDISK', 0)]
 FIRST = 0x12000                 # sectors: behind the loaders, where Allwinner's tools start
 UBOOT_AT = 32800                # sector of the boot package, as U-Boot's header says

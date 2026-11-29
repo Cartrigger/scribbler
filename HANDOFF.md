@@ -966,3 +966,18 @@ network adapter unplugged.
   a touch on "Português" selected "Français". So the printer's chip very likely answers as
   ours did before. The model now scales its reports to whatever resolution it is set to
   (0x8048). On a real printer: `dmesg | grep -i -e gt9 -e firmware`.
+- *RTC*: register 0x04 bit 0 set (the driver's "Using internal RC 16M clock source" warning
+  was that bit). *First partition* is named boot-resource now: U-Boot looks for "bootloader",
+  then "boot-resource" and, finding it, for a FAT file system in it with `bootlogo.bmp` and
+  an LCD configuration ("disp_fat_load for lcd config failed", "unable to open logo file
+  bootlogo.bmp"). Neither is in the update package: factory data, to be copied from a real
+  printer (the partition as a whole). The firmware's fstab names /dev/by-name/boot-res,
+  Allwinner's stock entry.
+- *Where the Wi-Fi MAC comes from* (U-Boot disassembled, tools: capstone on u-boot.bin at
+  0x43000000, Thumb): U-Boot takes `wifi_mac` from the identity in the secure storage,
+  wants xx:xx:xx:xx:xx:xx, not all 0 or ff, low two bits of the first byte 0; twelve hex
+  digits it rewrites with colons ("format illegal and reset addr ... success") and passes on
+  as `wifi_mac=` on the kernel's command line. The kernel's addr_mgt then has it:
+  /sys/class/addr_mgt/addr_wifi shows ours. U-Boot's other messages (eMMC cmd 8/55 timeouts
+  and tuning: it probes for an SD card first and has no boot0 header to read timing from;
+  "set disp... fail") were left.

@@ -804,6 +804,8 @@ static uint64_t t113_rtc_read(void *opaque, hwaddr addr, unsigned size)
     switch (addr) {
     case 0x00:
         return s->rtc_regs[0] & ~(BIT(7) | BIT(8));     /* a time just written has been taken */
+    case 0x04:
+        return s->rtc_regs[1] | 1;      /* it counts by the 32768 Hz crystal, not the chip's own oscillator */
     case 0x10:
         return MAX(t / 86400 - RTC_DAY_ONE, 1);
     case 0x14:

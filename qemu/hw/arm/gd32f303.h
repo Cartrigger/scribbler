@@ -50,6 +50,10 @@ struct GD32State {
 
     /* USART1 */
     CharFrontend chr;
+    uint8_t us_tx[65536];           /* sent by the chip, not yet taken by whoever listens */
+    uint32_t us_tx_len;
+    QEMUBH *us_tx_bh;
+    unsigned us_tx_watch;
     uint32_t us_stat, us_ctl[3], us_baud;
     uint8_t us_rx;
     qemu_irq us_irq;

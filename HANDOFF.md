@@ -276,6 +276,15 @@ the description; what it leaves out:
   asks for more now when there is room (`wifi_drop_frame`).
 - `ke-work.img` still has a bed mesh from the runs with late steps (points up to 0.5 mm
   off): the printer follows it, Z moves within a layer. Level again to get a flat one.
+- **The mainboard's serial output is queued, never dropped mid-message** (gd32f303.c,
+  `usart_tx_flush`). It used to write each byte with a call that gives up when the socket is
+  full for a moment; with a busy desktop that lost bytes out of Klipper's messages, the pad
+  retransmitted (`bytes_retransmit` in klippy.log's Stats lines jumps), fell two seconds
+  behind and the firmware shut down: "Stepper too far in past", shown on the pad as
+  "key:2000 An unknown error occurred during printing", 13 minutes into a Benchy. In the tap
+  log it shows as mainboard messages with their beginnings missing. With the queue the
+  Benchy (OrcaSlicer's KE profile, 240 layers, 46 minutes) printed to the end: no "Timer too
+  close", and the view counted 3782.9 mm of filament against the file's 3783.0.
 - Not on the board yet: fan speed signals (`fan_check`), ADXL345, filament motion, an uneven
   bed (the mesh comes out flat), persistence of the EEPROM, the K1's three MCUs.
 - `tools/klipper-proto.py` trap: an MCU's "wrong sequence" answer looks like an acknowledgement

@@ -15,6 +15,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "qemu/osdep.h"
+#include "qemu/main-loop.h"
 #include "qemu/units.h"
 #include "qemu/log.h"
 #include "qemu/timer.h"
@@ -305,6 +306,53 @@ static uint32_t usart_read(GD32State *s, unsigned reg)
     return 0;
 }
 
+/*
+ * What the chip sends is kept until the other end takes it.  A write that gives up when the
+ * socket is full for a moment (each byte is a packet of its own to a Unix socket; a few
+ * hundred of them waiting fill it) lost bytes out of the middle of Klipper's messages: the
+ * pad retransmitted, fell seconds behind and the firmware shut down with "Stepper too far in
+ * past" ten minutes into a print.  Bytes are dropped only when 64 KiB are waiting - nobody
+ * is listening then, and the emulator must not wait for that.
+ */
+static void usart_tx_flush(GD32State *s);
+
+static gboolean usart_tx_ready(void *do_not_use, GIOCondition cond, void *opaque)
+{
+    GD32State *s = opaque;
+
+    s->us_tx_watch = 0;
+    usart_tx_flush(s);
+    return G_SOURCE_REMOVE;
+}
+
+static void usart_tx_flush(GD32State *s)
+{
+    while (s->us_tx_len) {
+        int n = qemu_chr_fe_write(&s->chr, s->us_tx, s->us_tx_len);
+
+        if (n <= 0) {
+            if (!s->us_tx_watch) {
+                s->us_tx_watch = qemu_chr_fe_add_watch(&s->chr, G_IO_OUT | G_IO_HUP, usart_tx_ready, s);
+                if (!s->us_tx_watch) {
+                    s->us_tx_len = 0;           /* nothing connected that could ever take it */
+                }
+            }
+            return;
+        }
+        s->us_tx_len -= n;
+        memmove(s->us_tx, s->us_tx + n, s->us_tx_len);
+    }
+}
+
+static void usart_tx_bh(void *opaque)
+{
+    GD32State *s = opaque;
+
+    if (!s->us_tx_watch) {
+        usart_tx_flush(s);
+    }
+}
+
 static void usart_write(GD32State *s, unsigned reg, uint32_t val)
 {
     uint8_t ch = val;
@@ -315,12 +363,11 @@ static void usart_write(GD32State *s, unsigned reg, uint32_t val)
         break;
     case 0x04:
         if (s->us_ctl[0] & (1 << 3)) {
-            /*
-             * Sent at once; the register is free again.  Not qemu_chr_fe_write_all(): when
-             * nobody takes the bytes (Klipper on the pad has stopped) that would wait for ever
-             * with the emulator locked.  A byte that cannot be passed on is lost, as on a wire.
-             */
-            qemu_chr_fe_write(&s->chr, &ch, 1);
+            /* sent at once as far as the chip is concerned: the register is free again */
+            if (s->us_tx_len < sizeof(s->us_tx)) {
+                s->us_tx[s->us_tx_len++] = ch;
+            }
+            qemu_bh_schedule(s->us_tx_bh);
         }
         break;
     case 0x08:
@@ -508,5 +555,6 @@ void gd32_init(GD32State *s, Object *owner, Chardev *usart1)
 
     s->us_irq = qdev_get_gpio_in(armv7m, USART1_IRQ);
     qemu_chr_fe_init(&s->chr, usart1, &error_abort);
+    s->us_tx_bh = qemu_bh_new(usart_tx_bh, s);
     qemu_chr_fe_set_handlers(&s->chr, usart_can_receive, usart_receive, NULL, NULL, s, NULL, true);
 }

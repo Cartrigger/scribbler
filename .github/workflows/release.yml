@@ -197,8 +197,9 @@ jobs:
             n=$(otool -l "$f" | grep -c "path @executable_path/../../libs/" || true)
             while [ "$n" -gt 1 ]; do install_name_tool -delete_rpath @executable_path/../../libs/ "$f"; n=$((n-1)); done
           done
-          codesign --force --deep -s - $APP     # ad-hoc: no Apple developer certificate
-          for f in $APP/Contents/Resources/qemu/* $APP/Contents/Resources/tools/*; do codesign --force -s - "$f"; done
+          # ad-hoc signatures (no Apple developer certificate): the programs inside first, the bundle that seals them last
+          for f in $APP/Contents/libs/* $APP/Contents/Resources/qemu/* $APP/Contents/Resources/tools/* $APP/Contents/MacOS/nocry-vm-cli; do codesign --force -s - "$f"; done
+          codesign --force --deep -s - $APP
           codesign --verify --deep $APP
       - name: Smoke test
         run: |

@@ -219,6 +219,8 @@ public:
         addDockWidget(Qt::RightDockWidgetArea, machineDock);
         tabifyDockWidget(machineDock, handsDock);
         machineDock->raise();
+        if (qEnvironmentVariableIsSet("NOCRY_VM_SELFTEST_HANDS"))       // the other panel in front, for its picture
+            QTimer::singleShot(1200, handsDock, [handsDock] { handsDock->raise(); });
         view->addAction(machineDock->toggleViewAction());
 
         timeLabel = new QLabel;
@@ -1721,6 +1723,10 @@ int main(int argc, char **argv)
             m.selectId(args[3]);
         QTimer::singleShot(900, [&] { m.showTab(args.value(4).toInt()); });
         QTimer::singleShot(3500, [&] { QApplication::exit(m.grab().save(args[2]) ? 0 : 1); });
+    } else if (args.value(1) == "--selftest-new" && args.size() >= 3) {      // the dialog for a new printer
+        auto *d = new NewPrinterDialog(&m);
+        d->show();
+        QTimer::singleShot(1500, [&, d] { QApplication::exit(d->grab().save(args[2]) ? 0 : 1); });
     } else if (args.value(1) == "--selftest-window" && args.size() >= 4) {
         m.quiet = true;
         PrinterWindow *w = m.openWindow(args[2]);

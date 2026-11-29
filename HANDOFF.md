@@ -304,6 +304,18 @@ the description; what it leaves out:
   with `pres_cnt: 4`. All three images start at 0x08003000 like the KE's. The plan: turn
   ke_mainboard.c into a board simulator driven by a description per printer (MCUs, pins,
   kinematics), then the K1's description; the 3D view takes bed size and kinematics from it.
+  Done so far for the microcontrollers: a chip is its own address space now (`gd32_init`
+  takes a name, `gd32_load_app` loads Creality's application image), and `qemu-system-arm -M
+  k1-boards,mcu-fw=FILE,nozzle-fw=FILE -serial ... -serial ...` runs the mainboard's and the
+  tool head's firmware side by side on one clock; both answer Klipper's identify
+  (gd32f303xe, gd32f303xb). Nothing is on their pins yet and they have not been joined to
+  the K1's UART7/UART1. One emulator, not three, so that step pulses on one chip and
+  pressure samples on another share a clock exactly; a 25 us timer (`k1_turn`) keeps the
+  chips' turns short. The bed's chip is a GD32E230x8 (Cortex-M23; "G21" in the file name is
+  Creality's code for it): Creality's Klipper source has it (src/gd32/gd32e23x*.c - GPIO at
+  0x48000000, a 16-bit TIMER2 as the clock) together with hx711s.c and the pressure probe
+  as ready-made objects (src/prtouch_v2_cm23.o, _cm3.o, _cm4.o). It needs a chip model of
+  its own; the F303 one does not get an answer out of it.
   Its touch is a Goodix GT9xx at 0x14 on I2C4, interrupt PA03, loaded by
   `/module_driver/gt9xx_touch.sh`; the driver says "Firmware error, no config sent" and works.
   The interrupt line must rest low: held high from power-on the loader never starts the kernel.

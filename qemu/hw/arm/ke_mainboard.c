@@ -570,7 +570,7 @@ static void ke_init(MachineState *machine)
     s->mcu.board = s;
     s->mcu.pin_out = ke_pin_out;
     s->mcu.adc_read = ke_adc_read;
-    gd32_init(&s->mcu, OBJECT(machine), serial_hd(0));
+    gd32_init(&s->mcu, OBJECT(machine), "mcu", serial_hd(0));
     qemu_register_reset(ke_reset, s);
     if (serial_hd(1)) {
         qemu_chr_fe_init(&s->motion, serial_hd(1), &error_fatal);
@@ -578,16 +578,7 @@ static void ke_init(MachineState *machine)
         timer_mod(s->motion_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + KE_MOTION_NS);
     }
     if (machine->kernel_filename) {
-        uint8_t start[8];
-        int fd = open(machine->kernel_filename, O_RDONLY | O_BINARY);
-
-        if (fd < 0 || read(fd, start, 8) != 8 ||
-            load_image_targphys(machine->kernel_filename, KE_APP, 512 * KiB - (KE_APP - KE_FLASH), &error_fatal) < 0) {
-            error_report("ke-mainboard: cannot load the firmware %s", machine->kernel_filename);
-            exit(1);
-        }
-        close(fd);
-        rom_add_blob_fixed("ke.start", start, 8, KE_FLASH);
+        gd32_load_app(&s->mcu, machine->kernel_filename);
     }
     armv7m_load_kernel(s->mcu.armv7m.cpu, NULL, 0, 0);
 }
@@ -625,12 +616,115 @@ static void ke_class_init(ObjectClass *oc, const void *data)
     mc->no_floppy = mc->no_cdrom = mc->no_parallel = 1;
 }
 
+/*
+ * The K1: three microcontrollers in one emulator, on one clock - its mainboard's (mcu), the
+ * tool head's (nozzle_mcu) and the bed's (leveling_mcu).  So far the first two, as bare
+ * chips: nothing is connected to their pins yet.
+ *
+ * usage: qemu-system-arm -M k1-boards,mcu-fw=<mcu0_*.bin>,nozzle-fw=<noz0_*.bin>
+ *                        -serial <the K1's UART7> -serial <its UART1>
+ */
+#define TYPE_K1_MACHINE MACHINE_TYPE_NAME("k1-boards")
+OBJECT_DECLARE_SIMPLE_TYPE(K1State, K1_MACHINE)
+
+enum { K1_MCU, K1_NOZZLE, K1_NMCU };
+
+struct K1State {
+    MachineState parent_obj;
+    GD32State mcu[K1_NMCU];
+    char *fw[K1_NMCU];
+    QEMUTimer *turn;
+};
+
+/*
+ * With the instruction count as the clock, one chip runs until the next timer of any of
+ * them is due, then the next chip.  This timer keeps those turns short, so that a chip
+ * answers its own timer or another chip's signal within some tens of microseconds.
+ */
+#define K1_TURN_NS  (25 * SCALE_US)
+
+static void k1_turn(void *opaque)
+{
+    K1State *s = opaque;
+
+    timer_mod(s->turn, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + K1_TURN_NS);
+}
+
+static void k1_reset(void *opaque)
+{
+    K1State *s = opaque;
+    int i;
+
+    for (i = 0; i < K1_NMCU; i++) {
+        gd32_reset(&s->mcu[i]);
+    }
+}
+
+static void k1_init(MachineState *machine)
+{
+    static const char * const names[K1_NMCU] = { "mcu", "nozzle" };
+    K1State *s = K1_MACHINE(machine);
+    int i;
+
+    for (i = 0; i < K1_NMCU; i++) {
+        gd32_init(&s->mcu[i], OBJECT(machine), names[i], serial_hd(i));
+        if (s->fw[i]) {
+            gd32_load_app(&s->mcu[i], s->fw[i]);
+        }
+        armv7m_load_kernel(s->mcu[i].armv7m.cpu, NULL, 0, 0);
+    }
+    qemu_register_reset(k1_reset, s);
+    s->turn = timer_new_ns(QEMU_CLOCK_VIRTUAL, k1_turn, s);
+    timer_mod(s->turn, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + K1_TURN_NS);
+}
+
+#define K1_FW_PROPERTY(name, index)                                             \
+    static char *k1_get_##name(Object *obj, Error **errp)                       \
+    {                                                                           \
+        return g_strdup(K1_MACHINE(obj)->fw[index]);                            \
+    }                                                                           \
+    static void k1_set_##name(Object *obj, const char *value, Error **errp)     \
+    {                                                                           \
+        g_free(K1_MACHINE(obj)->fw[index]);                                     \
+        K1_MACHINE(obj)->fw[index] = g_strdup(value);                           \
+    }
+K1_FW_PROPERTY(mcu, K1_MCU)
+K1_FW_PROPERTY(nozzle, K1_NOZZLE)
+
+static void k1_instance_init(Object *obj)
+{
+    object_property_add_str(obj, "mcu-fw", k1_get_mcu, k1_set_mcu);
+    object_property_set_description(obj, "mcu-fw", "Firmware of the mainboard's chip (mcu0_*.bin)");
+    object_property_add_str(obj, "nozzle-fw", k1_get_nozzle, k1_set_nozzle);
+    object_property_set_description(obj, "nozzle-fw", "Firmware of the tool head's chip (noz0_*.bin)");
+}
+
+static void k1_class_init(ObjectClass *oc, const void *data)
+{
+    static const char * const valid_cpu_types[] = { ARM_CPU_TYPE_NAME("cortex-m4"), NULL };
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    mc->desc = "Creality K1: mainboard, tool head (GD32F303)";
+    mc->init = k1_init;
+    mc->valid_cpu_types = valid_cpu_types;
+    mc->default_cpu_type = ARM_CPU_TYPE_NAME("cortex-m4");
+    mc->default_cpus = mc->min_cpus = mc->max_cpus = K1_NMCU;
+    mc->no_floppy = mc->no_cdrom = mc->no_parallel = 1;
+}
+
 static const TypeInfo ke_types[] = {
     {
         .name = TYPE_KE_MACHINE,
         .parent = TYPE_MACHINE,
         .instance_size = sizeof(KeState),
         .class_init = ke_class_init,
+        .interfaces = arm_machine_interfaces,
+    }, {
+        .name = TYPE_K1_MACHINE,
+        .parent = TYPE_MACHINE,
+        .instance_size = sizeof(K1State),
+        .instance_init = k1_instance_init,
+        .class_init = k1_class_init,
         .interfaces = arm_machine_interfaces,
     },
 };

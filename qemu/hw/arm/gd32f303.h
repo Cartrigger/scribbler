@@ -26,6 +26,7 @@ typedef struct GD32Port {
 
 struct GD32State {
     ARMv7MState armv7m;
+    MemoryRegion mem;               /* this chip's address space: a board can carry several chips */
     MemoryRegion flash, flash_alias, sram;
     MemoryRegion io_periph, io_systick, io_dwt;
     Clock *sysclk;
@@ -59,7 +60,9 @@ struct GD32State {
     qemu_irq us_irq;
 };
 
-void gd32_init(GD32State *s, Object *owner, Chardev *usart1);
+void gd32_init(GD32State *s, Object *owner, const char *name, Chardev *usart1);
+/* Klipper firmware as Creality ships it: the application, started the way their boot loader does */
+void gd32_load_app(GD32State *s, const char *file);
 void gd32_reset(GD32State *s);
 uint64_t gd32_cycles(GD32State *s);                     /* CPU cycles since power-on */
 void gd32_set_pin(GD32State *s, int pin, int level);    /* the board drives a pin; -1: lets go */

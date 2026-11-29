@@ -20,6 +20,7 @@
 #include "qemu/log.h"
 #include "qemu/timer.h"
 #include "qapi/error.h"
+#include "qemu/error-report.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/irq.h"
@@ -29,6 +30,7 @@
 
 #define FLASH_BASE      0x08000000
 #define FLASH_SIZE      (512 * KiB)
+#define GD32_APP_OFFSET 0x3000
 #define SRAM_BASE       0x20000000
 #define SRAM_SIZE       (64 * KiB)
 #define PERIPH_BASE     0x40000000
@@ -518,39 +520,63 @@ void gd32_reset(GD32State *s)
     usart_update(s);
 }
 
-void gd32_init(GD32State *s, Object *owner, Chardev *usart1)
+void gd32_load_app(GD32State *s, const char *file)
 {
-    MemoryRegion *sysmem = get_system_memory();
+    g_autofree char *data = NULL;
+    gsize len;
+    uint8_t *flash = memory_region_get_ram_ptr(&s->flash);
+
+    if (!g_file_get_contents(file, &data, &len, NULL) || len < 8 || len > FLASH_SIZE - GD32_APP_OFFSET) {
+        error_report("gd32: cannot load the firmware %s", file);
+        exit(1);
+    }
+    /*
+     * The file is the application only, linked at 0x08003000.  The first 12 KiB of the chip's
+     * flash hold Creality's boot loader, which is not in the printer's image; what it does
+     * when no update is waiting - take the application's stack pointer and entry and start
+     * it - is done by putting those two words where the chip looks for them after reset.
+     */
+    memcpy(flash + GD32_APP_OFFSET, data, len);
+    memcpy(flash, data, 8);
+}
+
+void gd32_init(GD32State *s, Object *owner, const char *name, Chardev *usart1)
+{
+    g_autofree char *n_mem = g_strdup_printf("%s.mem", name), *n_flash = g_strdup_printf("%s.flash", name);
+    g_autofree char *n_alias = g_strdup_printf("%s.flash.alias", name), *n_sram = g_strdup_printf("%s.sram", name);
+    g_autofree char *n_periph = g_strdup_printf("%s.periph", name), *n_clk = g_strdup_printf("%s.sysclk", name);
+    g_autofree char *n_st = g_strdup_printf("%s.systick", name), *n_dwt = g_strdup_printf("%s.dwt", name);
     DeviceState *armv7m;
 
-    s->sysclk = clock_new(owner, "sysclk");
+    s->sysclk = clock_new(owner, n_clk);
     clock_set_hz(s->sysclk, GD32_HZ);
 
-    memory_region_init_rom(&s->flash, NULL, "gd32.flash", FLASH_SIZE, &error_fatal);
-    memory_region_init_alias(&s->flash_alias, owner, "gd32.flash.alias", &s->flash, 0, FLASH_SIZE);
-    memory_region_add_subregion(sysmem, FLASH_BASE, &s->flash);
-    memory_region_add_subregion(sysmem, 0, &s->flash_alias);
-    memory_region_init_ram(&s->sram, NULL, "gd32.sram", SRAM_SIZE, &error_fatal);
-    memory_region_add_subregion(sysmem, SRAM_BASE, &s->sram);
-    memory_region_init_io(&s->io_periph, owner, &periph_ops, s, "gd32.periph", PERIPH_SIZE);
-    memory_region_add_subregion(sysmem, PERIPH_BASE, &s->io_periph);
+    memory_region_init(&s->mem, owner, n_mem, UINT64_MAX);
+    memory_region_init_rom(&s->flash, NULL, n_flash, FLASH_SIZE, &error_fatal);
+    memory_region_init_alias(&s->flash_alias, owner, n_alias, &s->flash, 0, FLASH_SIZE);
+    memory_region_add_subregion(&s->mem, FLASH_BASE, &s->flash);
+    memory_region_add_subregion(&s->mem, 0, &s->flash_alias);
+    memory_region_init_ram(&s->sram, NULL, n_sram, SRAM_SIZE, &error_fatal);
+    memory_region_add_subregion(&s->mem, SRAM_BASE, &s->sram);
+    memory_region_init_io(&s->io_periph, owner, &periph_ops, s, n_periph, PERIPH_SIZE);
+    memory_region_add_subregion(&s->mem, PERIPH_BASE, &s->io_periph);
 
-    object_initialize_child(owner, "armv7m", &s->armv7m, TYPE_ARMV7M);
+    object_initialize_child(owner, name, &s->armv7m, TYPE_ARMV7M);
     armv7m = DEVICE(&s->armv7m);
     qdev_prop_set_uint32(armv7m, "num-irq", 68);
     qdev_prop_set_uint8(armv7m, "num-prio-bits", 4);
     qdev_prop_set_string(armv7m, "cpu-type", ARM_CPU_TYPE_NAME("cortex-m4"));
     qdev_prop_set_bit(armv7m, "enable-bitband", true);
     qdev_connect_clock_in(armv7m, "cpuclk", s->sysclk);
-    object_property_set_link(OBJECT(armv7m), "memory", OBJECT(sysmem), &error_abort);
+    object_property_set_link(OBJECT(armv7m), "memory", OBJECT(&s->mem), &error_abort);
     sysbus_realize(SYS_BUS_DEVICE(armv7m), &error_fatal);
 
     /* our SysTick over QEMU's, and the cycle counter where QEMU has nothing */
     s->st_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, systick_expired, s);
     s->st_irq = qdev_get_gpio_in_named(DEVICE(&s->armv7m.nvic), "systick-trigger", 0);
-    memory_region_init_io(&s->io_systick, owner, &systick_ops, s, "gd32.systick", 0x10);
+    memory_region_init_io(&s->io_systick, owner, &systick_ops, s, n_st, 0x10);
     memory_region_add_subregion_overlap(&s->armv7m.container, 0xe000e010, &s->io_systick, 10);
-    memory_region_init_io(&s->io_dwt, owner, &dwt_ops, s, "gd32.dwt", 0x1000);
+    memory_region_init_io(&s->io_dwt, owner, &dwt_ops, s, n_dwt, 0x1000);
     memory_region_add_subregion_overlap(&s->armv7m.container, 0xe0001000, &s->io_dwt, 10);
 
     s->us_irq = qdev_get_gpio_in(armv7m, USART1_IRQ);

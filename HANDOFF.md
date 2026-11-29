@@ -615,10 +615,16 @@ signal belongs to (the Nth signal to the Nth heater_fan pin), where the frame st
 sensorless axis (0.2 mm beyond the position it homes to, 0.5 mm beyond the other end).
 The KE's levelling and the K1's pass on it (run-machine.sh).
 
-0. From the night of 2026-11-29 (the owner's list): **measure the indexed guest-TLB lookup**
-   (`patches/untested/r4k-tlb-index.patch`; apply on the tree, A/B with `NOCRY_TLB_INDEX=0/1`,
-   nothing else running; keep only if faster, then the larger guest TLB). **CoreXZ**
-   (Ender-3 V3, board F001): the simulator has cartesian and CoreXY only. Mods that are
+0. From the night of 2026-11-29 (the owner's list). **The indexed guest-TLB lookup is
+   measured and in the patch** (one run each way, K1 input shaping at full speed with
+   BUSY_SLOW=1, nothing else running): `r4k_map_address` falls from 9.5 % of the pad
+   emulator's time to 0.7 %, Klipper's CPU while moving from 0.94 to 0.86 s per second, and
+   the sweep ran to its end ("Recommended shaper_type_y = ei") where the linear search died of
+   "Move queue overflow" as it always had at full speed. `NOCRY_TLB_INDEX=0` gives the linear
+   search back, `NOCRY_TLB_CHECK=1` checks one against the other. Next: repeat it, see
+   whether BUSY_SLOW can default to 1, then the larger guest TLB. **CoreXZ** (Ender-3 V3,
+   board F001): not started - the simulator has cartesian and CoreXY only, nocry's catalogue
+   has no F001 firmware and no firmware at hand carries a corexz configuration to test with. Mods that are
    "not yet": CR-Touch on a printer without one (needs Creality's homing and levelling macros
    rewritten; the K1's Klipper has no bltouch.py at all), `[probe]` switch (Creality's
    prtouch takes the name), Cartographer (needs USB or CAN). The K1 Max and K1C from the

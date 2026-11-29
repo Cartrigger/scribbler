@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shows what the simulated printer does, in 3D: the machine moving, the plastic it lays down.
 
-  printer-view.py MOTION_SOCKET [PORT [MACHINE]]    then open http://127.0.0.1:PORT/  (default 8125)
+  printer-view.py MOTION_SOCKET [PORT [MACHINE [BED_MM HEIGHT_MM]]]    then open http://127.0.0.1:PORT/  (default 8125)
 
 MACHINE is how the printer is built: "ke" (the default; Ender-3 V3 KE: the bed moves in Y, the
 head in X and Z on a gantry) or "k1" (K1: a box, the head moves in X and Y under its top, the
@@ -170,8 +170,9 @@ PAGE = r"""<!doctype html>
 'use strict';
 if (location.search.includes('embed')) document.body.classList.add('embed');
 const KIND = 'ke';                               // how the machine is built (set by the server)
-const BOX = KIND === 'k1', TOP = 250;           // a box: the nozzle stays at this height, the bed comes up to it
-const BED = 220, YF = 110;                      // bed size; where the nozzle's line is on the machine
+const SIZE = [220, 250];                         // the bed's side and the height of the build (set by the server)
+const BOX = KIND === 'k1', TOP = SIZE[1];           // a box: the nozzle stays at this height, the bed comes up to it
+const BED = SIZE[0], YF = BED / 2;                      // bed size; where the nozzle's line is on the machine
 const canvas = document.getElementById('gl');
 const gl = canvas.getContext('webgl2', { antialias: true });
 if (!gl) document.getElementById('nogl').style.display = 'flex';
@@ -335,8 +336,9 @@ function buildMachine() {                       // rebuilt for every picture: it
 }
 
 // ---- the camera: turns about a point ----
-const views = BOX ? { iso: [-0.62, 0.36, 980, [110, 110, 130]], front: [0, 0.10, 800, [110, 110, 140]], top: [0, 1.5607, 620, [110, 110, TOP]] }
-                  : { iso: [-0.62, 0.42, 760, [110, 110, 70]], front: [0, 0.12, 560, [110, 110, 90]], top: [0, 1.5607, 470, [110, 110, 0]] };
+const C = BED / 2, K = BED / 220;                // the middle of the bed; how much bigger than the printers this was drawn for
+const views = BOX ? { iso: [-0.62, 0.36, 980 * K, [C, C, 130 * K]], front: [0, 0.10, 800 * K, [C, C, 140 * K]], top: [0, 1.5607, 620 * K, [C, C, TOP]] }
+                  : { iso: [-0.62, 0.42, 760 * K, [C, C, 70 * K]], front: [0, 0.12, 560 * K, [C, C, 90 * K]], top: [0, 1.5607, 470 * K, [C, C, 0]] };
 const cam = { at: views.iso[3].slice(), dist: views.iso[2], az: views.iso[0], el: views.iso[1] };
 function setView(v) { [cam.az, cam.el, cam.dist] = v; cam.at = v[3].slice(); }
 function eyePos() { const c = Math.cos(cam.el); return [cam.at[0] + cam.dist * c * Math.sin(cam.az), cam.at[1] - cam.dist * c * Math.cos(cam.az), cam.at[2] + cam.dist * Math.sin(cam.el)]; }
@@ -409,7 +411,7 @@ if (gl) {
 </script></body></html>
 """
 
-def handler(pr, kind):
+def handler(pr, kind, size=(220, 250)):
     class H(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
 
@@ -418,7 +420,8 @@ def handler(pr, kind):
 
         def do_GET(self):
             if self.path.split('?')[0] in ('/', '/index.html'):
-                body = PAGE.replace("const KIND = 'ke';", "const KIND = '%s';" % kind).encode()
+                body = PAGE.replace("const KIND = 'ke';", "const KIND = '%s';" % kind).replace(
+                    'const SIZE = [220, 250];', 'const SIZE = [%g, %g];' % size).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.send_header('Content-Length', str(len(body)))
@@ -470,7 +473,8 @@ def main():
     kind = sys.argv[3] if len(sys.argv) > 3 else 'ke'
     if kind not in ('ke', 'k1'):
         sys.exit('MACHINE is "ke" or "k1"')
-    srv = ThreadingHTTPServer(('127.0.0.1', port), handler(pr, kind))
+    size = (float(sys.argv[4]), float(sys.argv[5])) if len(sys.argv) > 5 else (220, 250)
+    srv = ThreadingHTTPServer(('127.0.0.1', port), handler(pr, kind, size))
     srv.daemon_threads = True
     print('printer view: http://127.0.0.1:%d/' % port, flush=True)
     srv.serve_forever()

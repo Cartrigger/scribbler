@@ -54,10 +54,12 @@ for n, m in enumerate(d['mcus']):
         sys.exit('chip "%s": %s' % (m['name'], 'no firmware in ' + sys.argv[1] if not fw else 'not on one of the SoC\'s UARTs (%s)' % m.get('serial')))
     print(n, m['name'], fw, uart.group(1))
 print('kind', 'corexy' if d.get('corexy') else 'cartesian')
+print('size', (d.get('bed_size') or [220])[0], max(250, round((d.get('travel') or [[0, 0], [0, 0], [0, 250]])[2][1])) if len(d.get('travel') or []) > 2 else 250)
 EOF
 )
 KIND=$(awk '$1 == "kind" { print $2 }' <<<"$PLAN")
-CHIPS=$(grep -v '^kind' <<<"$PLAN")
+SIZE=$(awk '$1 == "size" { print $2, $3 }' <<<"$PLAN")
+CHIPS=$(grep -v '^kind\|^size' <<<"$PLAN")
 PAD=${PAD:-$([ "$KIND" = corexy ] && echo k1 || echo nebula)}
 
 rm -f world clock motion.sock tap-*.log
@@ -79,7 +81,7 @@ while read -r n name fw uart; do
 done <<<"$CHIPS"
 if [ -n "${VIEW:-}" ]; then
     python3 "$HERE/tools/printer-view.py" motion.sock "$([ "$VIEW" = 1 ] && echo 8125 || echo "$VIEW")" \
-        "$([ "$KIND" = corexy ] && echo k1 || echo ke)" &
+        "$([ "$KIND" = corexy ] && echo k1 || echo ke)" $SIZE &
 fi
 
 # The SoC's serial ports as its emulator takes them: the console first, then the other UARTs in order.

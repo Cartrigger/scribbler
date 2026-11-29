@@ -236,15 +236,16 @@ index 758c7ac..c04f627 100644
   * qht_resize - resize a QHT
   * @ht: QHT to be resized
 diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
-index a1abed0..ac4d1cb 100644
+index a1abed0..0cdc9c7 100644
 --- a/include/system/cpu-timers.h
 +++ b/include/system/cpu-timers.h
-@@ -35,6 +35,8 @@ int64_t cpu_get_ticks(void);
+@@ -35,6 +35,9 @@ int64_t cpu_get_ticks(void);
   * the time between vm_start and vm_stop
   */
  int64_t cpu_get_clock(void);
 +extern int cpu_clock_slow_pct;     /* guest time runs this many per cent slower than the host's: 100 and up */
 +void cpu_clock_set_slow(int pct);   /* change that, for all emulators sharing the factor; 0: back to the start's */
++void *cpu_clock_share_file(const char *path, size_t size);
  
  void qemu_timer_notify_cb(void *opaque, QEMUClockType type);
  
@@ -262,18 +263,20 @@ index 53b9c83..ba45f52 100644
 +{
 +}
 diff --git a/system/cpu-timers.c b/system/cpu-timers.c
-index 9919b46..e745206 100644
+index 9919b46..3c45762 100644
 --- a/system/cpu-timers.c
 +++ b/system/cpu-timers.c
-@@ -23,6 +23,7 @@
+@@ -23,6 +23,9 @@
   */
  
  #include "qemu/osdep.h"
++#ifndef _WIN32
 +#include <sys/mman.h>
++#endif
  #include "qemu/cutils.h"
  #include "migration/vmstate.h"
  #include "qapi/error.h"
-@@ -71,13 +72,51 @@ int64_t cpu_get_ticks(void)
+@@ -71,13 +74,71 @@ int64_t cpu_get_ticks(void)
      return ticks;
  }
  
@@ -292,6 +295,26 @@ index 9919b46..e745206 100644
 +static int32_t *slow_wanted = &slow_local;
 +static QemuSpin slow_lock;
 +static int64_t slow_from_host, slow_from_guest;
++
++/* A file of that size, made if need be, as memory shared with every other process that asks the same. */
++void *cpu_clock_share_file(const char *path, size_t size)
++{
++#ifdef _WIN32
++    HANDLE f = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                           NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
++    HANDLE m = f == INVALID_HANDLE_VALUE ? NULL : CreateFileMappingA(f, NULL, PAGE_READWRITE, 0, size, NULL);
++
++    return m ? MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, size) : NULL;    /* both stay open with the emulator */
++#else
++    int fd = open(path, O_RDWR | O_CREAT, 0600);
++    void *p = fd < 0 || ftruncate(fd, size) < 0 ? MAP_FAILED : mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++
++    if (fd >= 0) {
++        close(fd);
++    }
++    return p == MAP_FAILED ? NULL : p;
++#endif
++}
 +
 +void cpu_clock_set_slow(int pct)
 +{
@@ -326,7 +349,7 @@ index 9919b46..e745206 100644
      }
  
      return time;
-@@ -110,7 +149,7 @@ void cpu_enable_ticks(void)
+@@ -110,7 +171,7 @@ void cpu_enable_ticks(void)
                         &timers_state.vm_clock_lock);
      if (!timers_state.cpu_ticks_enabled) {
          timers_state.cpu_ticks_offset -= cpu_get_host_ticks();
@@ -335,7 +358,7 @@ index 9919b46..e745206 100644
          timers_state.cpu_ticks_enabled = 1;
      }
      seqlock_write_unlock(&timers_state.vm_clock_seqlock,
-@@ -269,6 +308,27 @@ TimersState timers_state;
+@@ -269,6 +330,24 @@ TimersState timers_state;
  /* initialize timers state and the cpu throttle for convenience */
  void cpu_timers_init(void)
  {
@@ -345,15 +368,12 @@ index 9919b46..e745206 100644
 +        slow_base = slow_local = atof(slow) * 100 + 0.5;
 +    }
 +    if (file) {
-+        int fd = open(file, O_RDWR | O_CREAT, 0600);
-+        void *p = fd < 0 || ftruncate(fd, sizeof(int32_t)) < 0 ? MAP_FAILED :
-+                  mmap(NULL, sizeof(int32_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++        void *p = cpu_clock_share_file(file, sizeof(int32_t));
 +
-+        if (p == MAP_FAILED) {
++        if (!p) {
 +            error_report("NOCRY_CLOCK_FILE: cannot share %s", file);
 +            exit(1);
 +        }
-+        close(fd);
 +        slow_wanted = p;
 +        if (*slow_wanted < 100) {
 +            *slow_wanted = slow_base;

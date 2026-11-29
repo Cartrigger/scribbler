@@ -38,7 +38,7 @@
 #include "qobject/qlist.h"
 #include "qobject/qnum.h"
 #include "qobject/qjson.h"
-#include <sys/mman.h>
+#include "qemu/sockets.h"
 #include "qemu/error-report.h"
 #include "hw/core/boards.h"
 #include "hw/arm/boot.h"
@@ -234,6 +234,7 @@ typedef struct World {
     int32_t lag_us[NMCU];           /* how far each chip's emulator is behind the time it should keep */
     uint32_t lag_seq[NMCU];         /* counts its reports of that: a chip that stops counting is gone */
     int32_t lag_pct;                /* the factor by which time is slowed for the one furthest behind */
+    int32_t notify_port[NMCU];      /* where each chip's emulator listens for "look", if they tell each other by UDP */
 } World;
 
 enum { SLOW_ACCEL = 1, SLOW_PROBE = 2 };
@@ -1064,6 +1065,25 @@ static bool accel_pin(Accel *a, int pin, int level)
 /* ---- what one emulator of the printer tells another ---- */
 
 /*
+ * How the emulators of one printer tell each other: a named pipe of each beside the shared
+ * file, or - where there are no such pipes (Windows), or with NOCRY_NOTIFY=port to try that
+ * way elsewhere - a UDP port of each on this computer, its number in the shared file.
+ */
+static bool notify_by_port(void)
+{
+#ifdef _WIN32
+    return true;
+#else
+    static int by_port = -1;
+
+    if (by_port < 0) {
+        by_port = g_strcmp0(getenv("NOCRY_NOTIFY"), "port") == 0;
+    }
+    return by_port;
+#endif
+}
+
+/*
  * The emulators of one printer's chips share a file.  When one changes something there that
  * moves a pin of another's chip - the trace between two boards, the probe's signal - it
  * says so through the other's pipe (the shared file's name and the chip's number), and
@@ -1078,7 +1098,8 @@ static void board_look(void *opaque)
     World *w = s->w;
     char buf[64];
 
-    while (s->notify_fd >= 0 && read(s->notify_fd, buf, sizeof(buf)) > 0) {
+    while (s->notify_fd >= 0 && (notify_by_port() ? recv(s->notify_fd, buf, sizeof(buf), 0)
+                                                  : read(s->notify_fd, buf, sizeof(buf))) > 0) {
     }
     if (d->wire[0] != NOPIN && pin_here(s, d->wire[0]) != pin_here(s, d->wire[1])) {
         int far = pin_here(s, d->wire[0]) ? 1 : 0;
@@ -1110,6 +1131,16 @@ static void board_notify(BoardState *s, int pin)
     if (pin == NOPIN || pin_here(s, pin) || !s->world_path) {
         return;
     }
+    if (notify_by_port()) {
+        struct sockaddr_in to = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
+                                  .sin_port = htons(s->w->notify_port[chip]) };
+
+        if (to.sin_port && s->notify_fd >= 0) {     /* nobody there: it will look by itself when it starts */
+            sendto(s->notify_fd, "", 1, 0, (struct sockaddr *)&to, sizeof(to));
+        }
+        return;
+    }
+#ifndef _WIN32
     if (s->peer_fd[chip] < 0) {
         g_autofree char *path = g_strdup_printf("%s.%d", s->world_path, chip);
 
@@ -1119,6 +1150,7 @@ static void board_notify(BoardState *s, int pin)
         close(s->peer_fd[chip]);                /* gone; a new one will look by itself when it starts */
         s->peer_fd[chip] = -1;
     }
+#endif
 }
 
 /* ---- a probe that is a switch ---- */
@@ -1767,14 +1799,11 @@ static void boards_init(MachineState *machine)
     }
     s->w = &s->own_world;
     if (s->world_path) {
-        int fd = open(s->world_path, O_RDWR | O_CREAT, 0600);
-
-        if (fd < 0 || ftruncate(fd, sizeof(World)) < 0 ||
-            (s->w = mmap(NULL, sizeof(World), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) == MAP_FAILED) {
+        s->w = cpu_clock_share_file(s->world_path, sizeof(World));
+        if (!s->w) {
             error_report("world: cannot share %s", s->world_path);
             exit(1);
         }
-        close(fd);
     } else if (d->nmcu > 1) {
         error_report("world: this printer has %d chips; their emulators need a file to share (world=FILE)", d->nmcu);
         exit(1);
@@ -1795,7 +1824,22 @@ static void boards_init(MachineState *machine)
     for (i = 0; i < NMCU; i++) {
         s->peer_fd[i] = -1;
     }
-    if (s->world_path) {
+    if (s->world_path && notify_by_port()) {
+        struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        socklen_t len = sizeof(a);
+
+        s->notify_fd = qemu_socket(AF_INET, SOCK_DGRAM, 0);
+        if (s->notify_fd < 0 || bind(s->notify_fd, (struct sockaddr *)&a, sizeof(a)) < 0 ||
+            getsockname(s->notify_fd, (struct sockaddr *)&a, &len) < 0 ||
+            !qemu_set_blocking(s->notify_fd, false, NULL)) {
+            error_report("world: no UDP port on this computer to be told by");
+            exit(1);
+        }
+        s->w->notify_port[s->chip] = ntohs(a.sin_port);
+        qemu_set_fd_handler(s->notify_fd, board_look, NULL, s);
+        board_look(s);
+    } else if (s->world_path) {
+#ifndef _WIN32
         g_autofree char *path = g_strdup_printf("%s.%d", s->world_path, s->chip);
 
         unlink(path);
@@ -1805,6 +1849,7 @@ static void boards_init(MachineState *machine)
         }
         qemu_set_fd_handler(s->notify_fd, board_look, NULL, s);
         board_look(s);
+#endif
     }
     if (serial_hd(1)) {
         qemu_chr_fe_init(&s->motion, serial_hd(1), &error_fatal);

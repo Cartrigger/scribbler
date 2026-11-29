@@ -139,6 +139,7 @@ class Job:
 
     def sh(self, cmd, **kw):
         self.say('$ ' + ' '.join(os.path.basename(c) if i == 0 else c for i, c in enumerate(cmd)))
+        kw.setdefault('cwd', MACHINES)          # nocry keeps a log of the identities it makes where it is run
         r = run(cmd, **kw)
         tail = [l for l in r.stdout.replace('\r', '\n').split('\n') if l.strip()][-4:]
         for line in tail:

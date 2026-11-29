@@ -292,6 +292,27 @@ the description; what it leaves out:
   value. The few `bytes_retransmit` left in a long print (262 bytes in 46 minutes, in three
   events) are Klipper's timeout firing on a late acknowledgement: no frame from the
   mainboard was damaged (229534 checked in the tap log) and `bytes_invalid` stayed 0.
+- **K1, started 2026-11-28.** Image: `nocry restore --target k1.img --os CR4CU220812S11_1.3.3.5.ingenic
+  --model "CR-K1" --board CR4CU220812S12 --yes` (`--model K1` is refused although the
+  message offers it). `./run.sh k1 k1.img` boots to the language page; taps work
+  (`tools/click.py SOCKET x y 800 480`). What the firmware wants next, from its
+  `/usr/share/klipper/config/K1_CR4CU220812S12/printer.cfg` and `/usr/share/klipper/fw/K1/`:
+  three microcontrollers at 230400 baud - `mcu` on ttyS7 (mcu0_*_G32, GD32F303 like the KE),
+  `nozzle_mcu` on ttyS1 (noz0_*_G30: extruder and its driver, hotend, fans, filament
+  switch, ADXL345), `leveling_mcu` on ttyS9 (bed0_*_G21: four pressure sensors as clock/data
+  pin pairs PA5/PA1, PA2/PA0, PA6/PA3, PA7/PA4, `pres_swap_pin` PB1) - CoreXY, `prtouch_v2`
+  with `pres_cnt: 4`. All three images start at 0x08003000 like the KE's. The plan: turn
+  ke_mainboard.c into a board simulator driven by a description per printer (MCUs, pins,
+  kinematics), then the K1's description; the 3D view takes bed size and kinematics from it.
+  Its touch is a Goodix GT9xx at 0x14 on I2C4, interrupt PA03, loaded by
+  `/module_driver/gt9xx_touch.sh`; the driver says "Firmware error, no config sent" and works.
+  The interrupt line must rest low: held high from power-on the loader never starts the kernel.
+- **QEMU's MIPS CPU lost interrupts when the guest wrote Cause** (`cpu_mips_store_cause`
+  rewrote the register, interrupt lines included, without the big lock while another thread
+  raised a line). The K1's boot-logo program writes Cause for every software interrupt and,
+  with a touch chip to talk to, sleeps on its timer: the timer's line was lost, the program
+  slept for ever and the loader waited for it. Found with a trace of the line next to the
+  register's value: "line 1 ... cause 00000100". Fixed in the patch (the lock is taken).
 - Not on the board yet: fan speed signals (`fan_check`), ADXL345, filament motion, an uneven
   bed (the mesh comes out flat), persistence of the EEPROM, the K1's three MCUs.
 - `tools/klipper-proto.py` trap: an MCU's "wrong sequence" answer looks like an acknowledgement

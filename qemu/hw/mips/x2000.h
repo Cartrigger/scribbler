@@ -52,6 +52,8 @@ struct X2000MachineClass {
     MachineClass parent_class;
     int console_uart;               /* the UART the board's serial console is on */
     bool ns2009;                    /* resistive touch panel (Nebula Pad) */
+    bool gt9xx;                     /* capacitive touch panel (K1) */
+    uint32_t rotate;                /* how the screen is mounted: the window's turn unless told otherwise */
 };
 
 typedef struct X2000Gpio {
@@ -140,6 +142,7 @@ void x2000_bl24c16_init(X2000State *s, I2CBus *bus);
 
 /* x2000_touch.c */
 void x2000_ns2009_init(X2000State *s, I2CBus *bus);
+void x2000_gt9xx_init(X2000State *s, I2CBus *bus);
 
 /* x2000_wifi.c */
 void x2000_wifi_init(X2000State *s, BusState *sdbus);

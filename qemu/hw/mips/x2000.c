@@ -158,6 +158,9 @@ static void x2000_init(MachineState *ms)
         x2000_ns2009_init(s, s->i2c[4]);
         x2000_bl24c16_init(s, s->i2c[2]);       /* the printer's configuration memory, through the cable */
     }
+    if (xc->gt9xx) {
+        x2000_gt9xx_init(s, s->i2c[4]);
+    }
 
     /* MSC1: the Wi-Fi chip */
     x2000_wifi_init(s, qdev_get_child_bus(DEVICE(s->msc[1]), "sd-bus"));
@@ -212,6 +215,13 @@ static void k1_class_init(ObjectClass *oc, const void *data)
 {
     MACHINE_CLASS(oc)->desc = "Creality K1 mainboard (Ingenic X2000E)";
     X2000_MACHINE_CLASS(oc)->console_uart = 2;
+    X2000_MACHINE_CLASS(oc)->gt9xx = true;
+    X2000_MACHINE_CLASS(oc)->rotate = 270;      /* a 480 x 800 panel on its side */
+}
+
+static void x2000_instance_init(Object *obj)
+{
+    X2000_MACHINE(obj)->rotate = X2000_MACHINE_GET_CLASS(obj)->rotate;
 }
 
 static const TypeInfo x2000_types[] = {
@@ -220,6 +230,7 @@ static const TypeInfo x2000_types[] = {
         .parent = TYPE_MACHINE,
         .abstract = true,
         .instance_size = sizeof(X2000State),
+        .instance_init = x2000_instance_init,
         .class_size = sizeof(X2000MachineClass),
         .class_init = x2000_machine_class_init,
     }, {

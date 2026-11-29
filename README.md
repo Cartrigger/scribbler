@@ -14,7 +14,8 @@ core and then the kernel. Nothing in the firmware is replaced or patched.
 
     ./build.sh                                   # fetches QEMU 11.1.3, adds the machine, builds
     ./run.sh nebula <eMMC image>                 # a window with the screen; serial console in the terminal
-    ./run.sh k1 <eMMC image>
+    ./run.sh k1 <eMMC image>                     # a K1's mainboard: its 480 x 800 panel lies on its side, the
+                                                 # window shows it upright (rotate=270 unless told otherwise)
     ./run.sh nebula,rotate=90 <eMMC image>       # the picture turned clockwise (90, 180, 270): the
                                                  # KE's screen is mounted on its side; the mouse follows
     ./run-printer.sh <eMMC image> <mcu0_*.bin>   # the pad and the KE's mainboard together (see below)
@@ -51,11 +52,16 @@ Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
   X, Y and Z, heats nozzle and bed, wipes the nozzle, measures the Z offset with the pressure
   sensor and goes on to bed levelling.
 
+The `k1` machine (K1 firmware 1.3.3.5, an image made with `nocry restore --model "CR-K1"
+--board CR4CU220812S12`): loader, boot-logo program, kernel and Creality's interface start;
+the first-start language page appears and answers taps (Goodix GT9xx touch on I2C4). It then
+shows "key:110" - the K1's three microcontrollers (mainboard, tool head, bed) are not there yet.
+
 Not there yet, in the order planned:
 
-1. Touch on the K1 (GT9xx).
+1. The K1's microcontrollers and a simulated K1 around them (CoreXY, four load cells under the bed).
 2. Wi-Fi with a password (WPA), more than one network, losing the connection.
-3. nocryboot, nocry-rtos and the rescue kernel (not run yet). The `k1` machine has not been started at all.
+3. nocryboot, nocry-rtos and the rescue kernel (not run yet).
 4. Backlight, sound; the video unit's H.264 encoder and the H.264 decoder next to it (camera, time-lapse).
 5. USB (the controller is not modelled: no adb, no flash drives), and USB boot mode for `nocry` itself.
 6. The K1's microcontrollers (three of them); on the KE's mainboard: fans' speed signals, the
@@ -72,7 +78,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_soc.c` | CPM (clocks, power domains, reset), watchdog and the TCU counter, RTC, interrupt controller, core control unit (second core, mailboxes), system timer and per-core timers, GPIO, memory controller |
 | `qemu/hw/mips/x2000_msc.c` | eMMC/SD host: QEMU's SDHCI plus what Ingenic's code relies on |
 | `qemu/hw/mips/x2000_dpu.c` | display controller: layers, pixel formats, "frame done" events, the window |
-| `qemu/hw/mips/x2000_touch.c` | the Nebula Pad's touch chip (NS2009 on I2C4); the mouse is the finger |
+| `qemu/hw/mips/x2000_touch.c` | the touch chips: the Nebula Pad's NS2009 and the K1's Goodix GT9xx, both on I2C4; the mouse is the finger |
 | `qemu/hw/mips/x2000_vpu.c` | the video unit's JPEG decoder (baseline, 4:2:0), which the boot animation is played with |
 | `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |

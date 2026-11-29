@@ -25,6 +25,8 @@
 #include "hw/i2c/i2c.h"
 #include "ui/console.h"
 #include "ui/input.h"
+#include "qemu/timer.h"
+#include "qemu/bswap.h"
 #include "x2000.h"
 
 #define TYPE_X2000_NS2009 "x2000-ns2009"
@@ -150,4 +152,189 @@ void x2000_ns2009_init(X2000State *m, I2CBus *bus)
     s->m = m;
     qemu_input_handler_activate(qemu_input_handler_register(DEVICE(s), &ns2009_input));
     qemu_set_irq(m->gpio_in[NS2009_GPIO_PEN], 1);
+}
+
+/*
+ * The K1's touch chip: a Goodix GT9xx (capacitive, up to two fingers used) at address 0x14
+ * of I2C4, its interrupt line on PA03 (Creality's gt9xx_touch.sh: gtp_irq_gpio=PA03,
+ * gtp_reset_gpio=PA00, a 480 x 800 panel).
+ *
+ * Registers have 16-bit addresses, sent high byte first; reads and writes run on from
+ * there.  0x8047..0x80ff is the configuration (version, panel size, number of touches, which
+ * edge of the interrupt line means "data", ..., checksum), 0x8140 the chip's name, 0x814e
+ * the status - bit 7 "there is data", the low bits the number of fingers - and from 0x814f
+ * eight bytes for each finger: number, X, Y, size.  The driver reads the status when the
+ * line pulses, takes the fingers and writes 0 to the status.  As a real chip does, this
+ * reports about a hundred times a second while a finger is down and once more when it lifts.
+ */
+#define TYPE_X2000_GT9XX "x2000-gt9xx"
+OBJECT_DECLARE_SIMPLE_TYPE(GT9xxState, X2000_GT9XX)
+
+#define GT9XX_GPIO_INT      (0 * 32 + 3)    /* PA03 */
+#define GT9XX_BASE          0x8040
+#define GT9XX_W             480
+#define GT9XX_H             800
+
+struct GT9xxState {
+    I2CSlave parent_obj;
+    X2000State *m;
+    uint16_t reg;
+    unsigned byte;
+    uint8_t mem[0x200];             /* registers 0x8040.. */
+    int ax, ay;
+    bool down, was_down;
+    QEMUTimer *report, *pulse;
+};
+
+static uint8_t *gt9xx_at(GT9xxState *s, uint16_t reg)
+{
+    static uint8_t nothing;
+
+    nothing = 0;
+    return reg >= GT9XX_BASE && reg < GT9XX_BASE + sizeof(s->mem) ? &s->mem[reg - GT9XX_BASE] : &nothing;
+}
+
+static void gt9xx_pulse_end(void *opaque)
+{
+    GT9xxState *s = opaque;
+
+    qemu_set_irq(s->m->gpio_in[GT9XX_GPIO_INT], 0);
+}
+
+static void gt9xx_report(void *opaque)
+{
+    GT9xxState *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    double wx = s->ax / (INPUT_EVENT_ABS_MAX + 1.0), wy = s->ay / (INPUT_EVENT_ABS_MAX + 1.0);
+    unsigned turn = s->m->rotate / 90;
+    int px = GT9XX_W * (turn == 0 ? wx : turn == 1 ? wy : turn == 2 ? 1 - wx : 1 - wy);
+    int py = GT9XX_H * (turn == 0 ? wy : turn == 1 ? 1 - wx : turn == 2 ? 1 - wy : wx);
+    uint8_t *p = gt9xx_at(s, 0x814f);
+
+    if (!s->down && !s->was_down) {
+        return;
+    }
+    p[0] = 0;
+    stw_le_p(p + 1, CLAMP(px, 0, GT9XX_W - 1));
+    stw_le_p(p + 3, CLAMP(py, 0, GT9XX_H - 1));
+    stw_le_p(p + 5, 0x20);
+    *gt9xx_at(s, 0x814e) = 0x80 | (s->down ? 1 : 0);
+    s->was_down = s->down;
+    /* a pulse: both edges, whichever the driver was told to take */
+    qemu_set_irq(s->m->gpio_in[GT9XX_GPIO_INT], 1);
+    timer_mod(s->pulse, now + SCALE_MS);
+    if (s->down) {
+        timer_mod(s->report, now + 10 * SCALE_MS);
+    }
+}
+
+static int gt9xx_event(I2CSlave *i2c, enum i2c_event event)
+{
+    if (event == I2C_START_SEND) {
+        X2000_GT9XX(i2c)->byte = 0;
+    }
+    return 0;
+}
+
+static int gt9xx_send(I2CSlave *i2c, uint8_t data)
+{
+    GT9xxState *s = X2000_GT9XX(i2c);
+
+    if (s->byte == 0) {
+        s->reg = data << 8;
+    } else if (s->byte == 1) {
+        s->reg |= data;
+    } else {
+        *gt9xx_at(s, s->reg++) = data;
+    }
+    s->byte++;
+    return 0;
+}
+
+static uint8_t gt9xx_recv(I2CSlave *i2c)
+{
+    GT9xxState *s = X2000_GT9XX(i2c);
+
+    return *gt9xx_at(s, s->reg++);
+}
+
+static void gt9xx_input_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
+{
+    GT9xxState *s = X2000_GT9XX(dev);
+
+    if (evt->type == INPUT_EVENT_KIND_ABS) {
+        if (evt->abs.axis == INPUT_AXIS_X) {
+            s->ax = evt->abs.value;
+        } else if (evt->abs.axis == INPUT_AXIS_Y) {
+            s->ay = evt->abs.value;
+        }
+    } else if (evt->type == INPUT_EVENT_KIND_BTN && evt->btn.button == INPUT_BUTTON_LEFT) {
+        s->down = evt->btn.down;
+    }
+}
+
+static void gt9xx_input_sync(DeviceState *dev)
+{
+    GT9xxState *s = X2000_GT9XX(dev);
+
+    if (s->down != s->was_down && !timer_pending(s->report)) {
+        timer_mod(s->report, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    }
+}
+
+static const QemuInputHandler gt9xx_input = {
+    .name = "K1 touch panel",
+    .mask = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_ABS,
+    .event = gt9xx_input_event,
+    .sync = gt9xx_input_sync,
+};
+
+static void gt9xx_class_init(ObjectClass *klass, const void *data)
+{
+    I2CSlaveClass *k = I2C_SLAVE_CLASS(klass);
+
+    k->event = gt9xx_event;
+    k->send = gt9xx_send;
+    k->recv = gt9xx_recv;
+}
+
+static const TypeInfo gt9xx_types[] = {
+    {
+        .name = TYPE_X2000_GT9XX,
+        .parent = TYPE_I2C_SLAVE,
+        .instance_size = sizeof(GT9xxState),
+        .class_init = gt9xx_class_init,
+    },
+};
+
+DEFINE_TYPES(gt9xx_types)
+
+void x2000_gt9xx_init(X2000State *m, I2CBus *bus)
+{
+    GT9xxState *s = X2000_GT9XX(i2c_slave_create_simple(bus, TYPE_X2000_GT9XX, 0x14));
+    uint8_t *cfg = gt9xx_at(s, 0x8047), sum = 0;
+    int i;
+
+    s->m = m;
+    s->report = timer_new_ns(QEMU_CLOCK_VIRTUAL, gt9xx_report, s);
+    s->pulse = timer_new_ns(QEMU_CLOCK_VIRTUAL, gt9xx_pulse_end, s);
+    cfg[0] = 0x41;                              /* configuration version */
+    stw_le_p(cfg + 1, GT9XX_W);
+    stw_le_p(cfg + 3, GT9XX_H);
+    cfg[5] = 2;                                 /* fingers */
+    cfg[6] = 0x34;                              /* data on the rising edge */
+    for (i = 0; i < 0x80ff - 0x8047; i++) {
+        sum += cfg[i];
+    }
+    cfg[0x80ff - 0x8047] = -sum;
+    cfg[0x8100 - 0x8047] = 1;
+    memcpy(gt9xx_at(s, 0x8140), "911", 4);
+    stw_le_p(gt9xx_at(s, 0x8144), 0x1060);      /* firmware version */
+    stw_le_p(gt9xx_at(s, 0x8146), GT9XX_W);
+    stw_le_p(gt9xx_at(s, 0x8148), GT9XX_H);
+    qemu_input_handler_activate(qemu_input_handler_register(DEVICE(s), &gt9xx_input));
+    /*
+     * The line rests low.  Held high from power-on it stops Creality's loader before the
+     * kernel (PA03 is evidently looked at there), so the pulses go up, not down.
+     */
 }

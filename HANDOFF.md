@@ -396,6 +396,56 @@ the description; what it leaves out:
 The owner's Nebula Pad now runs KE 1.1.0.12 (flashed with `nocry restore`), standalone, no
 printer attached. Builds may use `-j20` (the owner lifted the earlier limit on 2026-11-28).
 
+## Cleanup of 2026-11-29: what is current, and what was learnt
+
+**One path only.** `run-machine.sh IMAGE PRINTER.CFG FWDIR` and `-M printer-boards,desc=FILE,
+chip=N,world=FILE` (qemu/hw/arm/printer_boards.c). Gone: run-printer.sh, run-k1.sh, the
+machines ke-mainboard and k1-boards with their hand-written tables, several chips in one
+emulator (and its 2 us turn timer), the firmware properties (-kernel is the chip's
+firmware). Older sections below still say run-printer.sh / run-k1.sh / ke_mainboard.c /
+creality_boards.c: read them as the above. RUN now has tap-<chip>.log (not tap.log) and
+pad-<chip>.sock.
+
+**Between the emulators of one printer**: no polling. An emulator that changes something
+in the shared file that moves a pin of another's chip (the trace between two boards, the
+CR-Touch's signal when the Z motor is on another chip) writes a byte into that emulator's
+pipe (WORLD.<chip>), which looks. The CR-Touch's state is in the shared file. The polling
+every 20 us that this replaces kept every chip emulator at 100 % of a processor.
+
+**The pad stalled for 3 to 37 ms, a thousand times in a boot**, and that broke Klipper's
+homing across two chips (25 ms to renew a deadline: "Communication timeout during homing
+z" on the CR-10 SE, whose Z motor and CR-Touch are on different chips). QEMU's SD card
+model handed a multi-block transfer over one byte per call - 131072 calls for 128 KiB,
+13 ms, with the global lock held, so the other processor could not reach the serial port.
+hw/sd/sd.c now moves up to a block per call (CMD18, CMD25): 19.3 s of lock in a 150 s boot
+became 3 ms. How it was found, for the next stall: time every device access in
+accel/tcg/cputlb.c (do_ld_mmio_beN / do_st_mmio_leN: before the lock, after it, after the
+access) and the main loop's handlers, print what takes over 3 ms with the region's name.
+Not it, each tried and taken out again: host disk syncs (cache=unsafe), one host request
+per 512 bytes (batched: no change), the serial relay (0.2 ms in, 0.05 ms out).
+
+**Keep QEMU's 3 ms of allowed advance** (VM_CLOCK_ADVANCE in accel/tcg/cpu-exec.c). 0.2 ms
+was tried twice; the second time it cost a busy chip a quarter of its speed: align_clocks()
+sleeps for all that was executed since the last look at the clocks, as if executing took
+no time, and with a small allowance does so thousands of times a second.
+
+**Chips have little to spare.** An emulator runs a chip at about 180 million instructions a
+second at best; -icount shift=3 asks for 125 million (a real Cortex-M4 at 120 MHz does
+fewer: loads take two cycles, branches three). The CR-10 SE's tool head chip uses 70 % of
+a processor doing nothing: Creality's probe code (prtouch_v2, a prebuilt object in their
+Klipper source, src/prtouch_v2_cm4.o) is compiled with software floating point, single and
+double, and computes in the main loop all the time. The host's FPU cannot help: to QEMU
+that is integer code. Not tried: shift=4 (62.5 million; check step timing with
+tools/step-margin.py).
+
+**CR-10 SE** (F003): heats, homes X and Y (sensorless, Creality's soft_homing), homes Z
+with the CR-Touch (428 reports 10 ms apart, each renewed in time), heats to 180/60, then
+bed levelling stops with "Move out of range ... -8.847": at the bed's edge it lowers the
+nozzle onto its pressure sensor - `pres0_adc_pins: nozzle_mcu:PB1` in [prtouch_v2], an
+analogue input, where KE and K1 have HX711s - and nothing answers. Next: that gauge in
+printer-desc.py and the simulator (a reading that rises with the force, as the HX711's).
+Its first-start pages are the KE's; the language is not always kept across a restart.
+
 ## To do (agreed with the owner 2026-11-28, in this order after "printers from their config")
 
 Done of it: `tools/printer-desc.py` + `-M printer-boards,desc=FILE`. Every boards machine
@@ -405,7 +455,7 @@ at power-on. Chip kinds come from the firmware's dictionary (--fw). Guessed and 
 stderr: heater constants, the bed's stiffness, where the gauges sit, which fan a speed
 signal belongs to (the Nth signal to the Nth heater_fan pin), where the frame stops a
 sensorless axis (0.2 mm beyond the position it homes to, 0.5 mm beyond the other end).
-`DESC=file ./run-printer.sh ...` runs the KE on a file (levelling passes).
+The KE's levelling and the K1's pass on it (run-machine.sh).
 
 1. The K1's loose ends. The first print is done: Creality's 3DBenchy.gcode from the image
    (Files page, 695,160, Print 700,420, calibration left ticked) finished at full speed in

@@ -7,7 +7,7 @@ MACHINE is how the printer is built: "ke" (the default; Ender-3 V3 KE: the bed m
 head in X and Z on a gantry) or "k1" (K1: a box, the head moves in X and Y under its top, the
 bed goes down as the part grows).
 
-MOTION_SOCKET is the mainboard emulator's second serial port (run-printer.sh: motion.sock in
+MOTION_SOCKET is the mainboard emulator's second serial port (run-machine.sh: motion.sock in
 the run directory).  It reports where the axes are as counted from the firmware's step pulses,
 so this is what the motors were told, not what the G-code asked for.
 

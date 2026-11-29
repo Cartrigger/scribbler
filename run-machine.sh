@@ -12,7 +12,9 @@
 #   VIEW=1         also serve a picture of the printer at work on http://127.0.0.1:8125/ (VIEW=<port>)
 #   ACCEL_SLOW=2   how much slower time passes while an accelerometer measures; 1: not at all
 #   SLOW=2         everything slower, always
-#   RUN, SCALE, SERIAL as for run-printer.sh.
+#   RUN=dir      where the sockets and logs go (default: a new directory under /tmp; socket
+#                paths must stay short)
+#   SCALE, SERIAL, DISK_CACHE, TB_SIZE as for run.sh.
 # In RUN: printer.json (the description in use), console.log, for each chip <name>.err,
 # <name>-mon.sock, <name>-qmp.sock (qom-get /machine state: the simulated printer) and
 # tap-<name>.log (what passed between SoC and chip: tools/klipper-proto.py decode),

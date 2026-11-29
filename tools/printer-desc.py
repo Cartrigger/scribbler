@@ -195,7 +195,7 @@ def describe(path, fw=None):
                 x, y = corners[i] if n == 4 else (0, 0)
                 d['gauges'].append({'clock': ck, 'data': da, 'x': x, 'y': y})
         if len(d['gauges']) > 1:
-            d['gauge_per_mm'] = 1500000
+            d['gauge_per_mm'] = 150000
             p.guesses.append('%d gauges under the bed, at its corners in the order given; how stiff the bed is' % len(d['gauges']))
         else:
             d['gauge_per_mm'] = 150000

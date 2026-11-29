@@ -18,7 +18,7 @@ core and then the kernel. Nothing in the firmware is replaced or patched.
                                                  # window shows it upright (rotate=270 unless told otherwise)
     ./run.sh nebula,rotate=90 <eMMC image>       # the picture turned clockwise (90, 180, 270): the
                                                  # KE's screen is mounted on its side; the mouse follows
-    ./run-printer.sh <eMMC image> <mcu0_*.bin>   # the pad and the KE's mainboard together (see below)
+    ./run-machine.sh <eMMC image> <printer.cfg> <firmware folder>   # the board and the printer's chips together (see below)
     SCALE=2 ./run.sh nebula,rotate=90 <image>    # the same picture in a window twice the size
 
 An eMMC image is a full-disk image of a board: a backup made with `nocry backup`, or a new one
@@ -47,7 +47,7 @@ Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
 - The firmware's start-up scripts run to the end and Creality's interface appears in the window
   (the first-start language page, about 95 seconds after power-on on a busy computer).
 - Touch on the Nebula Pad (NS2009 on I2C4): the mouse is the finger, and the interface answers it.
-- With the emulated KE mainboard attached (`run-printer.sh`), the firmware's Klipper finds its
+- With the emulated KE mainboard attached (`run-machine.sh`), the firmware's Klipper finds its
   microcontroller, reports "Printer is ready", and the first-start self-check runs: it homes
   X, Y and Z, heats nozzle and bed, wipes the nozzle, measures the Z offset with the pressure
   sensor and goes on to bed levelling.
@@ -55,32 +55,32 @@ Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
 The `k1` machine (K1 firmware 1.3.3.5, an image made with `nocry restore --model "CR-K1"
 --board CR4CU220812S12`): loader, boot-logo program, kernel and Creality's interface start;
 the first-start language page appears and answers taps (Goodix GT9xx touch on I2C4). It then
-shows "key:110" as long as its microcontrollers are missing. `./run-k1.sh <image> <the
-image's /usr/share/klipper/fw/K1>` adds them: Creality's firmware for the mainboard's, the tool
-head's and the bed's chip, each in an emulator of its own (`-M k1-boards,chip=N`), on one
+shows "key:110" as long as its microcontrollers are missing. `./run-machine.sh <image>
+<the image's printer.cfg> <its firmware folder>` adds them: Creality's firmware for the
+mainboard's, the tool head's and the bed's chip, each in an emulator of its own, on one
 simulated printer. Klipper reports "Printer is ready"; the self-check heats nozzle and bed
 and passes both fan tests; X and Y home against the frame (CoreXY, the drivers' stall
 signal), Z homes on the four load cells under the bed, and input shaping runs to its end
 against a simulated accelerometer (it finds the simulated tool head's resonance). While the
 accelerometer measures, time passes at half speed for the whole printer, by itself - Klipper
-on the emulated pad cannot keep up with that test otherwise (`ACCEL_SLOW`, `SLOW` in
-`run-k1.sh`). Bed levelling probes its 5 x 5 points and saves the mesh, and Creality's own
-sample Benchy from the K1's image prints to its end at full speed (27 minutes with heating
-and calibration; `VIEW=1` shows it in the K1's box, the bed going down). Not yet: Wi-Fi
-(the K1's chip is not the Nebula Pad's).
+on the emulated pad cannot keep up with that test otherwise (`ACCEL_SLOW`, `SLOW`). Bed
+levelling probes its 5 x 5 points and saves the mesh, and Creality's own sample Benchy from
+the K1's image prints to its end at full speed (27 minutes with heating and calibration;
+`VIEW=1` shows it in the K1's box, the bed going down). Not yet: Wi-Fi (the K1's chip is
+not the Nebula Pad's).
 
-Other printers: `./run-machine.sh <image> <the image's printer.cfg> <its firmware folder>`
-starts any printer from its own Klipper configuration: `tools/printer-desc.py` reads from
-it the chips, pins, motors, drivers, probes and fans, `-M printer-boards,desc=<file>`
-simulates that, one emulator for each chip on the SoC's UART the configuration names. For
-the KE and the K1 the description equals what was written by hand before; both run this way
-(the KE's levelling passes, the K1 homes). The CR-10 SE (two chips) boots to its first page
-this way with Klipper connected to both chips and no complaint - not driven further. The
-tool also describes the K1C, K1 Max and K1 Max SE; those have not been run.
+Any printer: `run-machine.sh` starts a printer from its own Klipper configuration.
+`tools/printer-desc.py` reads from it the chips, pins, motors, drivers, probes and fans,
+`-M printer-boards,desc=<file>` simulates that, one emulator for each chip on the SoC's
+UART the configuration names. KE and K1 run this way and nothing about them is written out
+in the simulator. The CR-10 SE (two chips; image from `nocry fetch F003`) heats, homes X
+and Y without end switches and Z with its CR-Touch on the other chip, and stops in bed
+levelling: its nozzle's pressure sensor on an analogue input is not simulated yet. The tool
+also describes the K1C, K1 Max and K1 Max SE; those have not been run.
 
 Not there yet, in the order planned:
 
-1. More printers from their descriptions: the CR-10 SE beyond its first page, the K1C, K1 Max,
+1. More printers from their descriptions: the CR-10 SE's pressure sensor, the K1C, K1 Max,
    Ender-5 Max; CoreXZ
    (Ender-3 V3) in simulator and view; the bed's size in the view.
 2. Network for the K1 (its Wi-Fi chip), and Creality Print itself against an emulated printer.
@@ -105,7 +105,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
 | `qemu/hw/arm/gd32f303.c` | the printers' microcontrollers: GD32F303 (KE and K1 mainboards, K1 tool head) and GD32E230 (K1 bed) - clocks, GPIO, ADC, USART, timers |
-| `qemu/hw/arm/creality_boards.c` | the simulated printers on the chips' pins, one description per printer (KE, K1): axes and end switches, stepper drivers' serial lines, heaters and thermistors, CR-Touch, the nozzle's strain gauge |
+| `qemu/hw/arm/printer_boards.c` | the simulated printer on a chip's pins, from a description file (`tools/printer-desc.py`): axes and end switches, stepper drivers' serial lines, heaters and thermistors, CR-Touch, the nozzle's strain gauge |
 | `patches/` | the changes to QEMU's own files: build entries, the `XBurst2` CPU, position-independent translation for MIPS32, a translation-cache flush that does not stop the CPUs for 100 ms |
 
 The `XBurst2` CPU is QEMU's MIPS32 release 5 core with a 64-bit FPU and MSA, plus what this
@@ -154,7 +154,7 @@ only). The pad uses the MAC address stored in its image - `/info` on its web ser
     sudo ip link add link eth0 name padtap0 address <the pad's MAC> type macvtap mode bridge
     sudo ip link set padtap0 up
     sudo chown $USER /dev/tap$(cat /sys/class/net/padtap0/ifindex)
-    ./run-printer.sh board.img mcu0.bin -nic tap,fd=3,mac=<the pad's MAC> 3<>/dev/tap$(cat /sys/class/net/padtap0/ifindex)
+    ./run-machine.sh board.img printer.cfg fw-folder -nic tap,fd=3,mac=<the pad's MAC> 3<>/dev/tap$(cat /sys/class/net/padtap0/ifindex)
 
 The router then gives the pad an address, and other machines reach its web page (port 80) and
 Creality Print can add it by that address. The host itself cannot talk to a macvtap guest
@@ -177,7 +177,7 @@ It works the same against a real printer.
 ## The printer's mainboard
 
 The Ender-3 V3 KE's mainboard (CR4NS200320C13) carries a GD32F303RET6 that runs Klipper's
-microcontroller firmware and talks to the pad over a serial line. `qemu-system-arm -M ke-mainboard`
+microcontroller firmware and talks to the pad over a serial line. `qemu-system-arm -M printer-boards,desc=<file>`
 is that chip running **Creality's own firmware binary**, unchanged: the file
 `/usr/share/klipper/fw/F005/mcu0_*.bin` of the printer's image. Around it the board is simulated
 at the level of its pins: step and direction pulses move axes that press end switches; heater pins
@@ -185,7 +185,7 @@ warm a nozzle and a bed whose thermistors the chip's ADC reads; the stepper driv
 their one-wire serial lines; the CR-Touch takes its servo pulses and gives its signal; an HX711
 reports the force on the nozzle when it is driven into the bed.
 
-`run-printer.sh` starts both emulators and joins the serial line (the pad's UART1, 230400 baud).
+`run-machine.sh` starts the emulators and joins the serial lines (the pad's UART1, 230400 baud).
 The mainboard's clock is the count of executed instructions held to real time
 (`-icount shift=3,sleep=on,align=on`), 120.0 MHz as Klipper measures it. What passes on the line is
 recorded (`tap.log` in the run directory); `tools/klipper-proto.py decode` prints it as Klipper
@@ -208,7 +208,7 @@ layers, 46 minutes.*
 the history - the finished Benchy, and above the test square the first attempt, which ended
 after six minutes when the mainboard's emulator still lost serial bytes.*
 
-    VIEW=1 ./run-printer.sh <eMMC image> <mcu0_*.bin>      # then open http://127.0.0.1:8125/
+    VIEW=1 ./run-machine.sh <eMMC image> <printer.cfg> <firmware folder>    # then open http://127.0.0.1:8125/
 
 shows the printer in 3D in a browser (WebGL 2, nothing loaded from the network): the frame,
 the bed sliding in Y, the head moving in X and Z, and the plastic as it is laid down - each

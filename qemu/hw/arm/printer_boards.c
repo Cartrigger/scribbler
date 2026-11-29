@@ -1,25 +1,29 @@
 /*
- * Creality printers as their microcontrollers see them: the chips that run Klipper's
- * firmware, and a simulated printer on their pins - motors that move axes, end switches,
- * stepper drivers' serial lines, heaters and thermistors, probes, strain gauges.
+ * Creality printers as their microcontrollers see them: a chip that runs Klipper's firmware,
+ * and a simulated printer on its pins - motors that move axes, end switches, stepper
+ * drivers' serial lines, heaters and thermistors, probes, strain gauges, fans, an
+ * accelerometer.
  *
- *   -M ke-mainboard   Ender-3 V3 KE: one GD32F303 on the mainboard (CR4NS200320C13)
- *   -M k1-boards      K1: GD32F303 on the mainboard and in the tool head, GD32E230 under the bed
+ * usage: qemu-system-arm -M printer-boards,desc=<file>[,chip=<number>,world=<file>] -kernel <the chip's firmware>
+ *                        -icount shift=3,sleep=on,align=on -serial <its line to the SoC> [-serial <motion>]
  *
- * usage: qemu-system-arm -M ke-mainboard -kernel <mcu0_*.bin> -serial <the pad's UART1> [-serial <motion>]
- *        qemu-system-arm -M k1-boards,chip=<0, 1 or 2>,world=<file> -kernel <that chip's firmware>
- *                        -serial <its line to the SoC> [-serial <motion>]        (once for each chip)
+ * desc: the printer - which chips, and what is on which pin.  tools/printer-desc.py makes it
+ * from the printer's own printer.cfg; run-machine.sh does all of this.
+ * chip: which of the printer's chips this emulator is (0 unless given).  Each chip gets an
+ * emulator of its own: several in one take turns, and a chip kept waiting for its turn
+ * misses the 25 us bits of its stepper drivers' serial lines.
+ * world: a file through which the emulators of one printer share where its axes are, how
+ * warm it is and what a pin of one chip does to a pin of another.
  * The firmware files are in the printer's image, /usr/share/klipper/fw/.  They are the
  * application only; gd32_load_app() starts it the way Creality's boot loader does.
  *
- * The last -serial gets what the
- * printer does, for a program that draws it (tools/printer-view.py): 250 times a second
- * while something moves, else once a second, a line "<ms> <x> <y> <z> <e> <hotend> <bed>" -
- * millimetres as counted from the step pulses, degrees Celsius.
+ * The second -serial gets what the printer does, for a program that draws it
+ * (tools/printer-view.py): 250 times a second while something moves, else once a second, a
+ * line "<ms> <x> <y> <z> <e> <hotend> <bed>" - millimetres as counted from the step pulses,
+ * degrees Celsius.
  *
- * A printer is a BoardDesc below: which chips, and what is on which pin, taken from
- * Creality's printer.cfg for it.  Heights: z is the nozzle's height over the bed; below zero
- * the nozzle presses on the bed and the strain gauges read the force.
+ * Heights: z is the nozzle's height over the bed; below zero the nozzle presses on the bed
+ * and the strain gauges read the force.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -27,6 +31,7 @@
 #include "qemu/units.h"
 #include "qemu/log.h"
 #include "qapi/error.h"
+#include "qemu/main-loop.h"
 #include "system/cpu-timers.h"
 #include "qapi/visitor.h"
 #include "qobject/qdict.h"
@@ -44,8 +49,8 @@
 #include "gd32f303.h"
 #include <math.h>
 
-#define TYPE_BOARDS_MACHINE MACHINE_TYPE_NAME("creality-boards")
-OBJECT_DECLARE_TYPE(BoardState, BoardsClass, BOARDS_MACHINE)
+#define TYPE_BOARDS_MACHINE MACHINE_TYPE_NAME("printer-boards")
+OBJECT_DECLARE_SIMPLE_TYPE(BoardState, BOARDS_MACHINE)
 
 #define NMCU            3
 #define NDRIVER         4
@@ -83,7 +88,6 @@ typedef struct BoardDesc {
      * Sensorless: no end switches; a motor that is driven against the end of its travel
      * stalls and its driver says so on its DIAG pin.
      */
-    bool from_file;                 /* not a printer: stands for one described in a file (desc=FILE) */
     bool corexy, sensorless;
     double travel[2][2];            /* X and Y: where the carriage hits the frame */
     double start[3];                /* where the head is at power-on */
@@ -115,102 +119,10 @@ typedef struct BoardDesc {
     } accel;
 } BoardDesc;
 
-/*
- * Ender-3 V3 KE (printer.cfg "F005"): Cartesian, the bed moves in Y.
- *   PC2/PB9  PB8/PB7  PB6/PB5  PB4/PB3   step/direction of X, Y, Z and the extruder
- *   PB12  PB13  PB14                     the X, Y, Z drivers' one-wire serial lines
- *   PA5  PA6                             X and Y end switches (low when pressed)
- *   PA1 / PC5, PB2 / PC4                 hotend, bed: heater / thermistor (ADC channels 15, 14)
- *   PC15                                 filament switch
- *   PC13 / PC14                          CR-Touch: control pulses / signal
- *   PA4 / PC6                            clock / data of the HX711 on the nozzle's strain gauge
- */
-static const BoardDesc ke_desc = {
-    .desc = "Creality Ender-3 V3 KE mainboard (GD32F303)",
-    .nmcu = 1, .mcu_name = { "mcu" }, .family = { GD32_F303 },
-    .start = { 110, 90, 12 },
-    .axis = {
-        [AXIS_X] = { P(0, 'C', 2), P(0, 'B', 9), true,  3200 / 40.0, 0, P(0, 'A', 5), -12 },
-        [AXIS_Y] = { P(0, 'B', 8), P(0, 'B', 7), false, 3200 / 60.0, 1, P(0, 'A', 6), -20 },
-        [AXIS_Z] = { P(0, 'B', 6), P(0, 'B', 5), true,  3200 / 8.0,  2, NOPIN },
-        [AXIS_E] = { P(0, 'B', 4), P(0, 'B', 3), false, 3200 / 7.53, -1, NOPIN },
-    },
-    .ndriver = 3,
-    .driver = {
-        { P(0, 'B', 12), P(0, 'B', 12), NOPIN, 0x20 }, { P(0, 'B', 13), P(0, 'B', 13), NOPIN, 0x20 },
-        { P(0, 'B', 14), P(0, 'B', 14), NOPIN, 0x20 },
-    },
-    /* 60 W hotend that would settle near 400 C, 300 W bed that would settle near 160 C */
-    .hotend = { P(0, 'A', 1), 0, 15, 60, 6.3, 18 },
-    .bed = { P(0, 'B', 2), 0, 14, 300, 0.45, 550 },
-    .chamber_mcu = -1,
-    .touch_control = P(0, 'C', 13), .touch_signal = P(0, 'C', 14),
-    .ngauge = 1, .gauge_per_mm = 150000, .gauge = { { P(0, 'A', 4), P(0, 'C', 6) } },
-    .held_low = { P(0, 'C', 15), NOPIN, NOPIN, NOPIN },
-    .fan = { { { NOPIN, NOPIN }, NOPIN }, { { NOPIN, NOPIN }, NOPIN } },
-    .wire = { NOPIN, NOPIN },
-    .accel = { NOPIN },
-};
-
-/*
- * K1 (printer.cfg "K1_CR4CU220812S12"): CoreXY, the bed moves in Z, no end switches.
- * Chip 0 the mainboard's (mcu), 1 the tool head's (nozzle_mcu), 2 the bed's (leveling_mcu).
- *   0: PC2/PB9  PB8/PB7  PB6/PB5          step/direction of the belt motors A, B and of Z
- *   0: PA9  PA10  PA11 / PB12 PB13 PB14   their drivers' serial lines / DIAG pins
- *   0: PB10 / PC4, PC5                    bed heater / its thermistor (channel 14), the chamber's (15)
- *   0: PC15, 1: PA10                      filament switches
- *   0: PC10 - 2: PB1                      the line by which the probe ties steps to pressure samples
- *   1: PB1/PB0, PB10 > PB11               extruder step/direction, its driver's serial line (out, in)
- *   1: PB7 / PA0                          hotend heater / its thermistor (channel 0)
- *   1: PB5 > PB4, 0: PB2 > PC6            fans with a speed signal: heat break, mainboard
- *                                         (switched on together: "multi_pin heater_fans")
- *   1: PA4  PA5  PA7  PA6                 ADXL345 accelerometer: select, clock, data in, data out
- *   2: PA5/PA1 PA2/PA0 PA6/PA3 PA7/PA4    clock/data of the four HX711 under the bed's corners
- */
-static const BoardDesc k1_desc = {
-    .desc = "Creality K1: the chips of mainboard, tool head and bed",
-    .nmcu = 3, .mcu_name = { "mcu", "nozzle", "bed" }, .family = { GD32_F303, GD32_F303, GD32_E230 },
-    .corexy = true, .sensorless = true,
-    .travel = { { -5.5, 229.2 }, { -0.7, 226.5 } },
-    .start = { 110, 110, 30 },
-    .axis = {
-        [AXIS_X] = { P(0, 'C', 2), P(0, 'B', 9), true, 6400 / 72.0, 0, NOPIN },
-        [AXIS_Y] = { P(0, 'B', 8), P(0, 'B', 7), true, 6400 / 72.0, 1, NOPIN },
-        [AXIS_Z] = { P(0, 'B', 6), P(0, 'B', 5), true, 3200 * 3.2 / 8.0, 2, NOPIN },
-        [AXIS_E] = { P(1, 'B', 1), P(1, 'B', 0), false, 3200 / 6.9, 3, NOPIN },
-    },
-    .ndriver = 4,
-    .driver = {
-        { P(0, 'A', 9), P(0, 'A', 9), P(0, 'B', 12), 0x21 }, { P(0, 'A', 10), P(0, 'A', 10), P(0, 'B', 13), 0x21 },
-        { P(0, 'A', 11), P(0, 'A', 11), P(0, 'B', 14), 0x21 }, { P(1, 'B', 10), P(1, 'B', 11), NOPIN, 0x21 },
-    },
-    .hotend = { P(1, 'B', 7), 1, 0, 60, 6.3, 18 },
-    .bed = { P(0, 'B', 10), 0, 14, 300, 0.45, 550 },
-    .chamber_mcu = 0, .chamber_channel = 15,
-    .touch_control = NOPIN, .touch_signal = NOPIN,
-    /*
-     * How stiff is a guess.  It does not show in the mesh: the probe takes the last reading
-     * before the rise for the touch, to one reading (6.3 ms, at 2.5 mm/s 0.016 mm - the
-     * scatter of a flat bed's mesh here), and then adds a correction of its own that falls
-     * from 0.08 mm at the front row to nothing at the back.
-     */
-    .ngauge = 4, .gauge_per_mm = 1500000,
-    .gauge = {
-        { P(2, 'A', 5), P(2, 'A', 1), 15, 15 }, { P(2, 'A', 2), P(2, 'A', 0), 205, 15 },
-        { P(2, 'A', 6), P(2, 'A', 3), 15, 205 }, { P(2, 'A', 7), P(2, 'A', 4), 205, 205 },
-    },
-    .held_low = { P(0, 'C', 15), P(1, 'A', 10), NOPIN, NOPIN },
-    .fan = { { { P(1, 'B', 5), NOPIN }, P(1, 'B', 4) }, { { P(0, 'B', 2), NOPIN }, P(0, 'C', 6) } },
-    .wire = { P(0, 'C', 10), P(2, 'B', 1) },
-    /* printer.cfg: "axes_map: x,-z,y" */
-    .accel = { P(1, 'A', 4), P(1, 'A', 5), P(1, 'A', 7), P(1, 'A', 6), { 1, 3, -2 } },
-};
-
-/* any printer: described in a file that tools/printer-desc.py makes from the printer's printer.cfg */
-static const BoardDesc file_desc = {
-    .desc = "A Creality printer's chips, as described in a file (desc=FILE from tools/printer-desc.py)",
-    .nmcu = NMCU, .from_file = true,
-};
+/* what heaters are made of, where the description does not say: 60 W in the hotend that would
+ * settle near 400 C, 300 W under the bed that would settle near 160 C */
+static const Heater hotend_default = { NOPIN, 0, 0, 60, 6.3, 18 };
+static const Heater bed_default = { NOPIN, 0, 0, 300, 0.45, 550 };
 
 #define TOUCH_Z         1.8         /* mm: the CR-Touch's pin reaches the bed with the nozzle this high */
 #define GAUGE_REST      83000       /* a gauge's reading with nothing pressing */
@@ -290,6 +202,7 @@ typedef struct World {
     int64_t pos[4];                 /* each axis: microsteps from coordinate 0 */
     double temp[2];                 /* hotend, bed */
     int32_t wire[2];                /* what each end of the trace is driven to; -1: not driven */
+    int32_t touch_down, touch_mode, touch_hit;      /* the CR-Touch: its pin is out, it is in touch mode, pushed in */
 } World;
 
 typedef struct McuLink {            /* what a chip is given to find its board by */
@@ -297,23 +210,17 @@ typedef struct McuLink {            /* what a chip is given to find its board by
     int index;
 } McuLink;
 
-struct BoardsClass {
-    MachineClass parent_class;
-    const BoardDesc *desc;
-};
 
 struct BoardState {
     MachineState parent_obj;
     const BoardDesc *d;
     GD32State mcu[NMCU];
     McuLink link[NMCU];
-    char *fw[NMCU];
-    QEMUTimer *turn;
     char *desc_path;
-    int chip;                       /* the one chip this emulator runs; -1: all of the printer's */
+    int chip;                       /* the chip this emulator runs */
     char *world_path;
     World *w, own_world;
-    QEMUTimer *wire_timer;
+    int notify_fd, peer_fd[NMCU];   /* how the printer's emulators tell each other to look at what they share */
     int32_t wire_seen;
 
     Axis axis[NAXIS];
@@ -323,7 +230,6 @@ struct BoardState {
 
     /* CR-Touch */
     uint64_t touch_rise;            /* CPU cycle at which its control pin went high */
-    bool touch_down, touch_mode, touch_hit;
     QEMUTimer *touch_timer;
 
     /* HX711s */
@@ -350,6 +256,8 @@ struct BoardState {
 
 /* ---- pins of the printer's chips ---- */
 
+static void board_notify(BoardState *s, int pin);
+
 static GD32State *pin_mcu(BoardState *s, int pin)
 {
     return &s->mcu[pin >> 8];
@@ -358,7 +266,7 @@ static GD32State *pin_mcu(BoardState *s, int pin)
 /* is the pin one of a chip that runs in this emulator? */
 static bool pin_here(BoardState *s, int pin)
 {
-    return pin != NOPIN && (s->chip < 0 || s->chip == pin >> 8);
+    return pin != NOPIN && s->chip == pin >> 8;
 }
 
 static void pin_set(BoardState *s, int pin, int level)
@@ -622,15 +530,18 @@ static void driver_stall_end(void *opaque)
  */
 static void touch_update(BoardState *s)
 {
-    pin_set(s, s->d->touch_signal, s->touch_mode ? !s->touch_down || s->touch_hit : s->touch_hit);
+    World *w = s->w;
+
+    pin_set(s, s->d->touch_signal, w->touch_mode ? !w->touch_down || w->touch_hit : w->touch_hit);
+    board_notify(s, s->d->touch_signal);        /* the signal may be another emulator's pin (the Z motor's is not the probe's chip) */
 }
 
 static void touch_pulse_end(void *opaque)
 {
     BoardState *s = opaque;
 
-    if (!s->touch_mode) {
-        s->touch_hit = false;
+    if (!s->w->touch_mode) {
+        s->w->touch_hit = false;
         touch_update(s);
     }
 }
@@ -639,17 +550,17 @@ static void touch_check(BoardState *s)
 {
     bool pushed = coordinate(s, AXIS_Z) <= TOUCH_Z;
 
-    if (!s->touch_down || s->d->touch_signal == NOPIN) {
+    if (!s->w->touch_down || s->d->touch_signal == NOPIN) {
         return;
     }
-    if (s->touch_mode) {                        /* the signal follows the pin: it drops out again when lifted */
-        if (s->touch_hit != pushed) {
-            s->touch_hit = pushed;
+    if (s->w->touch_mode) {                        /* the signal follows the pin: it drops out again when lifted */
+        if (s->w->touch_hit != pushed) {
+            s->w->touch_hit = pushed;
             touch_update(s);
         }
-    } else if (pushed && !s->touch_hit) {
-        s->touch_hit = true;
-        s->touch_down = false;
+    } else if (pushed && !s->w->touch_hit) {
+        s->w->touch_hit = true;
+        s->w->touch_down = false;
         timer_mod(s->touch_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 10 * SCALE_MS);
         touch_update(s);
     }
@@ -667,14 +578,14 @@ static void touch_control(BoardState *s, int level)
     }
     us = (now - s->touch_rise) / (mcu->hz / 1000000);
     if (us > 550 && us < 750) {                 /* pin down */
-        s->touch_down = true;
-        s->touch_mode = s->touch_hit = false;
+        s->w->touch_down = true;
+        s->w->touch_mode = s->w->touch_hit = false;
     } else if (us > 1375 && us < 1575) {        /* pin up */
-        s->touch_down = s->touch_mode = s->touch_hit = false;
+        s->w->touch_down = s->w->touch_mode = s->w->touch_hit = false;
     } else if (us > 1060 && us < 1260) {        /* touch mode */
-        s->touch_mode = true;
+        s->w->touch_mode = true;
     } else if (us > 2090 && us < 2290) {        /* reset */
-        s->touch_mode = s->touch_hit = false;
+        s->w->touch_mode = s->w->touch_hit = false;
     } else {
         return;
     }
@@ -952,23 +863,56 @@ static bool accel_pin(Accel *a, int pin, int level)
     return true;
 }
 
-/* ---- the trace between two boards ---- */
+/* ---- what one emulator of the printer tells another ---- */
 
-/* the other end is another emulator's: look what it drives the trace to, often */
-#define WIRE_NS     (20 * SCALE_US)
-
-static void wire_poll(void *opaque)
+/*
+ * The emulators of one printer's chips share a file.  When one changes something there that
+ * moves a pin of another's chip - the trace between two boards, the probe's signal - it
+ * says so through the other's pipe (the shared file's name and the chip's number), and
+ * that one looks.  (Looking every 20 us instead cost each emulator a processor, and a chip
+ * that then falls 25 ms behind its neighbour fails Klipper's homing across two chips:
+ * "Communication timeout during homing".)
+ */
+static void board_look(void *opaque)
 {
     BoardState *s = opaque;
     const BoardDesc *d = s->d;
-    int far = pin_here(s, d->wire[0]) ? 1 : 0;
-    int32_t level = s->w->wire[far];
+    World *w = s->w;
+    char buf[64];
 
-    if (level != s->wire_seen) {
-        s->wire_seen = level;
-        pin_set(s, d->wire[!far], level);
+    while (s->notify_fd >= 0 && read(s->notify_fd, buf, sizeof(buf)) > 0) {
     }
-    timer_mod(s->wire_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + WIRE_NS);
+    if (d->wire[0] != NOPIN && pin_here(s, d->wire[0]) != pin_here(s, d->wire[1])) {
+        int far = pin_here(s, d->wire[0]) ? 1 : 0;
+        int32_t level = w->wire[far];
+
+        if (level != s->wire_seen) {
+            s->wire_seen = level;
+            pin_set(s, d->wire[!far], level);
+        }
+    }
+    if (pin_here(s, d->touch_signal)) {
+        pin_set(s, d->touch_signal, w->touch_mode ? !w->touch_down || w->touch_hit : w->touch_hit);
+    }
+}
+
+/* tell the emulator that has this pin, if it is not this one */
+static void board_notify(BoardState *s, int pin)
+{
+    int chip = pin >> 8;
+
+    if (pin == NOPIN || pin_here(s, pin) || !s->world_path) {
+        return;
+    }
+    if (s->peer_fd[chip] < 0) {
+        g_autofree char *path = g_strdup_printf("%s.%d", s->world_path, chip);
+
+        s->peer_fd[chip] = open(path, O_WRONLY | O_NONBLOCK);
+    }
+    if (s->peer_fd[chip] >= 0 && write(s->peer_fd[chip], "", 1) < 0 && errno != EAGAIN) {
+        close(s->peer_fd[chip]);                /* gone; a new one will look by itself when it starts */
+        s->peer_fd[chip] = -1;
+    }
 }
 
 /* ---- motion ---- */
@@ -1058,6 +1002,7 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
         if (pin == d->wire[i]) {                /* what one chip puts on the trace the other reads */
             s->w->wire[i] = level;
             pin_set(s, d->wire[!i], level);
+            board_notify(s, d->wire[!i]);
             return;
         }
     }
@@ -1073,7 +1018,7 @@ static void board_init(BoardState *s)
 
     s->room = 24;
     memcpy(s->axis, d->axis, sizeof(s->axis));
-    if (s->chip <= 0) {
+    if (s->chip == 0) {
         /*
          * The emulator with the first chip sets the scene: where the head was left -
          * somewhere over the bed, the nozzle a little above it - and a cold printer.
@@ -1089,6 +1034,7 @@ static void board_init(BoardState *s)
         s->w->pos[AXIS_E] = 0;
         s->w->temp[0] = s->w->temp[1] = s->room;
         s->w->wire[0] = s->w->wire[1] = -1;
+        s->w->touch_down = s->w->touch_mode = s->w->touch_hit = 0;
     }
     for (i = 0; i < NAXIS; i++) {
         axis_stop_update(s, i);
@@ -1176,33 +1122,11 @@ static void motion_report(void *opaque)
     timer_mod(s->motion_timer, now + MOTION_NS);
 }
 
-/*
- * With the instruction count as the clock, the chips take turns: between two timer events
- * each runs for a third of the time and stands still for the rest.  A chip that bit-bangs
- * a stepper driver's serial line makes an edge every 25 us; kept waiting for half of that,
- * the edge is read as belonging to the neighbouring bit and the message is lost (seen as
- * "Unable to write tmc uart ... register GCONF").  This timer does nothing but end the
- * turns often enough: no chip waits longer than about 3 us.
- */
-#define TURN_NS     (2 * SCALE_US)
-
-static void board_turn(void *opaque)
-{
-    BoardState *s = opaque;
-
-    timer_mod(s->turn, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + TURN_NS);
-}
-
 static void board_reset(void *opaque)
 {
     BoardState *s = opaque;
-    int i;
 
-    for (i = 0; i < s->d->nmcu; i++) {
-        if (s->chip < 0 || i == s->chip) {
-            gd32_reset(&s->mcu[i]);
-        }
-    }
+    gd32_reset(&s->mcu[s->chip]);
     if (s->accel.timer) {
         timer_del(s->accel.timer);
         s->accel.reg[0x2d] = 0;
@@ -1437,8 +1361,8 @@ static const BoardDesc *desc_load(const char *path)
             }
         }
     }
-    desc_heater(qdict_get_qdict(o, "hotend"), &d->hotend, &ke_desc.hotend);
-    desc_heater(qdict_get_qdict(o, "bed"), &d->bed, &ke_desc.bed);
+    desc_heater(qdict_get_qdict(o, "hotend"), &d->hotend, &hotend_default);
+    desc_heater(qdict_get_qdict(o, "bed"), &d->bed, &bed_default);
     sub = qdict_get_qdict(o, "chamber");
     d->chamber_mcu = desc_num(sub, "mcu", -1);
     d->chamber_channel = desc_num(sub, "channel", 0);
@@ -1494,17 +1418,13 @@ static const BoardDesc *desc_load(const char *path)
 static void boards_init(MachineState *machine)
 {
     BoardState *s = BOARDS_MACHINE(machine);
-    const BoardDesc *d = BOARDS_MACHINE_GET_CLASS(machine)->desc;
+    const BoardDesc *d = desc_load(s->desc_path);
+    GD32State *mcu = &s->mcu[s->chip];
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     int i;
 
-    int nserial = 0;
-
-    if (d->from_file) {
-        d = desc_load(s->desc_path);
-    }
     s->d = d;
-    if (s->chip >= d->nmcu) {
+    if (s->chip < 0 || s->chip >= d->nmcu) {
         error_report("chip: this printer has chips 0 to %d", d->nmcu - 1);
         exit(1);
     }
@@ -1518,37 +1438,39 @@ static void boards_init(MachineState *machine)
             exit(1);
         }
         close(fd);
+    } else if (d->nmcu > 1) {
+        error_report("world: this printer has %d chips; their emulators need a file to share (world=FILE)", d->nmcu);
+        exit(1);
     }
-    if (machine->kernel_filename && !s->fw[MAX(s->chip, 0)]) {
-        s->fw[MAX(s->chip, 0)] = g_strdup(machine->kernel_filename);
+    s->link[s->chip] = (McuLink){ s, s->chip };
+    mcu->board = &s->link[s->chip];
+    mcu->pin_out = board_pin_out;
+    mcu->adc_read = board_adc_read;
+    gd32_init(mcu, OBJECT(machine), d->mcu_name[s->chip], d->family[s->chip], serial_hd(0));
+    if (machine->kernel_filename) {
+        gd32_load_app(mcu, machine->kernel_filename);
     }
-    for (i = 0; i < d->nmcu; i++) {
-        if (s->chip >= 0 && i != s->chip) {
-            continue;
-        }
-        s->link[i] = (McuLink){ s, i };
-        s->mcu[i].board = &s->link[i];
-        s->mcu[i].pin_out = board_pin_out;
-        s->mcu[i].adc_read = board_adc_read;
-        gd32_init(&s->mcu[i], OBJECT(machine), d->mcu_name[i], d->family[i], serial_hd(nserial++));
-        if (s->fw[i]) {
-            gd32_load_app(&s->mcu[i], s->fw[i]);
-        }
-        armv7m_load_kernel(s->mcu[i].armv7m.cpu, NULL, 0, 0);
-    }
+    armv7m_load_kernel(mcu->armv7m.cpu, NULL, 0, 0);
     board_init(s);
     qemu_register_reset(board_reset, s);
-    if (nserial > 1) {
-        s->turn = timer_new_ns(QEMU_CLOCK_VIRTUAL, board_turn, s);
-        timer_mod(s->turn, now + TURN_NS);
+    s->wire_seen = -1;
+    s->notify_fd = -1;
+    for (i = 0; i < NMCU; i++) {
+        s->peer_fd[i] = -1;
     }
-    if (s->chip >= 0 && d->wire[0] != NOPIN && (pin_here(s, d->wire[0]) || pin_here(s, d->wire[1]))) {
-        s->wire_seen = -1;
-        s->wire_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, wire_poll, s);
-        timer_mod(s->wire_timer, now + WIRE_NS);
+    if (s->world_path) {
+        g_autofree char *path = g_strdup_printf("%s.%d", s->world_path, s->chip);
+
+        unlink(path);
+        if (mkfifo(path, 0600) < 0 || (s->notify_fd = open(path, O_RDWR | O_NONBLOCK)) < 0) {
+            error_report("world: cannot make %s", path);
+            exit(1);
+        }
+        qemu_set_fd_handler(s->notify_fd, board_look, NULL, s);
+        board_look(s);
     }
-    if (serial_hd(nserial)) {
-        qemu_chr_fe_init(&s->motion, serial_hd(nserial), &error_fatal);
+    if (serial_hd(1)) {
+        qemu_chr_fe_init(&s->motion, serial_hd(1), &error_fatal);
         s->motion_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, motion_report, s);
         timer_mod(s->motion_timer, now + MOTION_NS);
     }
@@ -1580,7 +1502,7 @@ static char *boards_get_state(Object *obj, Error **errp)
         }
     }
     if (d->touch_signal != NOPIN) {
-        g_string_append_printf(out, " touch=%s%s", s->touch_down ? "down" : "up", s->touch_hit ? ",hit" : "");
+        g_string_append_printf(out, " touch=%s%s", s->w->touch_down ? "down" : "up", s->w->touch_hit ? ",hit" : "");
     }
     for (i = 0; i < d->ngauge; i++) {
         g_string_append_printf(out, " gauge%s=%d", d->ngauge > 1 ? (const char *[]){ "0", "1", "2", "3" }[i] : "",
@@ -1589,19 +1511,6 @@ static char *boards_get_state(Object *obj, Error **errp)
     return g_string_free(out, false);
 }
 
-#define FW_PROPERTY(name, index)                                                \
-    static char *boards_get_##name(Object *obj, Error **errp)                   \
-    {                                                                           \
-        return g_strdup(BOARDS_MACHINE(obj)->fw[index]);                        \
-    }                                                                           \
-    static void boards_set_##name(Object *obj, const char *value, Error **errp) \
-    {                                                                           \
-        g_free(BOARDS_MACHINE(obj)->fw[index]);                                 \
-        BOARDS_MACHINE(obj)->fw[index] = g_strdup(value);                       \
-    }
-FW_PROPERTY(mcu, 0)
-FW_PROPERTY(nozzle, 1)
-FW_PROPERTY(bed, 2)
 
 static char *boards_get_desc(Object *obj, Error **errp)
 {
@@ -1641,77 +1550,37 @@ static void boards_set_chip(Object *obj, Visitor *v, const char *name, void *opa
     }
 }
 
-static void boards_instance_init(Object *obj)
-{
-    BOARDS_MACHINE(obj)->chip = -1;
-}
 
 static void boards_class_init(ObjectClass *oc, const void *data)
 {
     static const char * const valid_cpu_types[] = { ARM_CPU_TYPE_NAME("cortex-m4"), NULL };
     MachineClass *mc = MACHINE_CLASS(oc);
-    const BoardDesc *d = data;
 
-    if (!d) {
-        return;                                 /* the abstract parent */
-    }
-    BOARDS_MACHINE_CLASS(oc)->desc = d;
-    mc->desc = d->desc;
+    mc->desc = "A Creality printer's chip and the printer on its pins, as described in a file (desc=FILE from tools/printer-desc.py)";
     mc->init = boards_init;
     mc->valid_cpu_types = valid_cpu_types;
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("cortex-m4");
-    mc->default_cpus = mc->min_cpus = 1;
-    mc->max_cpus = d->nmcu;
+    mc->default_cpus = mc->min_cpus = mc->max_cpus = 1;
     mc->no_floppy = mc->no_cdrom = mc->no_parallel = 1;
+    object_class_property_add_str(oc, "desc", boards_get_desc, boards_set_desc);
+    object_class_property_set_description(oc, "desc", "The file that describes the printer (tools/printer-desc.py)");
+    object_class_property_add(oc, "chip", "int", boards_get_chip, boards_set_chip, NULL, NULL);
+    object_class_property_set_description(oc, "chip", "Which of the printer's chips this emulator is (0 unless given)");
+    object_class_property_add_str(oc, "world", boards_get_world, boards_set_world);
+    object_class_property_set_description(oc, "world", "A file through which the emulators of one printer's chips share "
+                                          "where its axes are, how warm it is and what one chip's pin does to another's");
     object_class_property_add_str(oc, "state", boards_get_state, NULL);
     object_class_property_set_description(oc, "state", "Positions, temperatures and switches of the simulated printer");
     object_class_property_add_str(oc, "description", boards_get_description, NULL);
     object_class_property_set_description(oc, "description", "The printer's description in use, in the form desc=FILE takes");
-    if (d->from_file) {
-        object_class_property_add_str(oc, "desc", boards_get_desc, boards_set_desc);
-        object_class_property_set_description(oc, "desc", "The file that describes the printer (tools/printer-desc.py)");
-    }
-    object_class_property_add_str(oc, "mcu-fw", boards_get_mcu, boards_set_mcu);
-    object_class_property_set_description(oc, "mcu-fw", "Firmware of the mainboard's chip (mcu0_*.bin); -kernel does the same");
-    if (d->nmcu > 1) {
-        object_class_property_add(oc, "chip", "int", boards_get_chip, boards_set_chip, NULL, NULL);
-        object_class_property_set_description(oc, "chip", "Run only this chip of the printer (0: mainboard, 1: tool head, "
-                                              "2: bed) and share the printer with the emulators of the others (world)");
-        object_class_property_add_str(oc, "world", boards_get_world, boards_set_world);
-        object_class_property_set_description(oc, "world", "A file through which the emulators of one printer's chips "
-                                              "share where its axes are and how warm it is");
-        object_class_property_add_str(oc, "nozzle-fw", boards_get_nozzle, boards_set_nozzle);
-        object_class_property_set_description(oc, "nozzle-fw", "Firmware of the tool head's chip (noz0_*.bin)");
-        object_class_property_add_str(oc, "bed-fw", boards_get_bed, boards_set_bed);
-        object_class_property_set_description(oc, "bed-fw", "Firmware of the bed's chip (bed0_*.bin)");
-    }
 }
 
 static const TypeInfo boards_types[] = {
     {
         .name = TYPE_BOARDS_MACHINE,
         .parent = TYPE_MACHINE,
-        .abstract = true,
         .instance_size = sizeof(BoardState),
-        .instance_init = boards_instance_init,
-        .class_size = sizeof(BoardsClass),
-    }, {
-        .name = MACHINE_TYPE_NAME("ke-mainboard"),
-        .parent = TYPE_BOARDS_MACHINE,
         .class_init = boards_class_init,
-        .class_data = &ke_desc,
-        .interfaces = arm_machine_interfaces,
-    }, {
-        .name = MACHINE_TYPE_NAME("k1-boards"),
-        .parent = TYPE_BOARDS_MACHINE,
-        .class_init = boards_class_init,
-        .class_data = &k1_desc,
-        .interfaces = arm_machine_interfaces,
-    }, {
-        .name = MACHINE_TYPE_NAME("printer-boards"),
-        .parent = TYPE_BOARDS_MACHINE,
-        .class_init = boards_class_init,
-        .class_data = &file_desc,
         .interfaces = arm_machine_interfaces,
     },
 };

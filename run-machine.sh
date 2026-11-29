@@ -6,6 +6,7 @@
 #   printer.cfg          the printer's own Klipper configuration, from its image:
 #                        /usr/share/klipper/config/<board>/printer.cfg (tools/printer-desc.py reads it)
 #   firmware directory   the image's /usr/share/klipper/fw/<model>/ (mcu0_*.bin, noz0_*.bin, bed0_*.bin)
+#   ETHERNET=1    the board has its Ethernet socket (K1 Max): the network is there, not on Wi-Fi
 #   PAD=nebula|k1  the SoC's board (screen, touch, console).  Default: k1 for a CoreXY printer,
 #                  nebula (the Nebula Pad, as on the Ender-3 V3 KE and CR-10 SE) otherwise.
 #   ROTATE=90      how the picture is turned (default: 90 for nebula, the board's own for k1)
@@ -95,5 +96,6 @@ BOARD=$PAD
 
 echo "run directory: $RUN"
 echo "$CHIPS" | awk '{ printf "chip %s (%s): %s on UART%s\n", $1, $2, $3, $4 }'
+[ -z "${ETHERNET:-}" ] || BOARD="$BOARD,ethernet=on"
 SERIAL=${SERIAL:-file:console.log} "$HERE/run.sh" "$BOARD" "$IMG" "${SERIALS[@]}" \
     -monitor unix:pad-mon.sock,server,nowait -qmp unix:pad-qmp.sock,server,nowait "$@"

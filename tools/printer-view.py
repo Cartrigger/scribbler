@@ -141,9 +141,9 @@ PAGE = r"""<!doctype html>
   #link { margin-top: 10px; color: #8b93a1; } #link.off { color: #e0a060; }
   #hint { position: fixed; left: 14px; bottom: 10px; color: #6b7380; font-size: 12px; }
   /* inside another page (?embed): only the picture and the buttons for it */
-  .embed aside { top: auto; bottom: 8px; right: 8px; width: auto; padding: 6px 8px; display: flex; gap: 6px; }
+  .embed aside { top: auto; bottom: 8px; right: 8px; width: auto; max-width: calc(100% - 16px); padding: 6px 8px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
   .embed aside h1, .embed aside table, .embed aside label, .embed #link, .embed #hint, .embed #clear { display: none; }
-  .embed .row { margin-top: 0; flex-wrap: nowrap; } .embed button { font-size: 12px; padding: 3px 7px; }
+  .embed .row { margin-top: 0; flex-wrap: nowrap; } .embed button { font-size: 12px; padding: 3px 7px; white-space: nowrap; }
   #nogl { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; padding: 24px; text-align: center; }
 </style></head><body>
 <canvas id="gl"></canvas>

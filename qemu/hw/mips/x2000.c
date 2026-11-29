@@ -21,6 +21,8 @@
 #include "hw/char/serial-mm.h"
 #include "hw/sd/sd.h"
 #include "hw/i2c/designware_i2c.h"
+#include "hw/net/npcm_gmac.h"
+#include "net/net.h"
 #include "system/address-spaces.h"
 #include "system/block-backend.h"
 #include "system/blockdev.h"
@@ -163,6 +165,20 @@ static void x2000_init(MachineState *ms)
         x2000_bl24c16_init(s, s->i2c[2]);       /* the K1 has the configuration memory on its own board */
     }
 
+    /*
+     * Ethernet: the SoC's MAC is a Synopsys GMAC, and Creality's firmware loads the driver for it
+     * on every board; where no PHY answers (a board without the socket) the driver gives up.
+     * With the socket the network goes to it, and the Wi-Fi chip is left without one.
+     */
+    if (s->ethernet) {
+        DeviceState *dev = qdev_new(TYPE_NPCM_GMAC);
+
+        qemu_configure_nic_device(dev, true, NULL);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, X2000_GMAC0);
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->irq[X2000_IRQ_GMAC0]);
+    }
+
     /* MSC1: the Wi-Fi chip */
     x2000_wifi_init(s, qdev_get_child_bus(DEVICE(s->msc[1]), "sd-bus"));
 
@@ -188,9 +204,23 @@ static void x2000_set_rotate(Object *obj, Visitor *v, const char *name, void *op
     X2000_MACHINE(obj)->rotate = deg;       /* the display takes it up at its next refresh */
 }
 
+static bool x2000_get_ethernet(Object *obj, Error **errp)
+{
+    return X2000_MACHINE(obj)->ethernet;
+}
+
+static void x2000_set_ethernet(Object *obj, bool value, Error **errp)
+{
+    X2000_MACHINE(obj)->ethernet = value;
+}
+
 static void x2000_machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
+
+    object_class_property_add_bool(oc, "ethernet", x2000_get_ethernet, x2000_set_ethernet);
+    object_class_property_set_description(oc, "ethernet",
+        "The board has an Ethernet socket (K1 Max): the network is on it instead of on the Wi-Fi chip");
 
     object_class_property_add(oc, "rotate", "uint32", x2000_get_rotate, x2000_set_rotate, NULL, NULL);
     object_class_property_set_description(oc, "rotate",

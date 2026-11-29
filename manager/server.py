@@ -371,7 +371,17 @@ class Machine:
                 if self.meta.get('settings', {}).get(k.lower()):
                     env[k] = str(self.meta['settings'][k.lower()])
             net = self.meta.get('settings', {}).get('network', 'none')
-            args = ['-display', 'none'] + (['-nic', 'none'] if net == 'none' else [])
+            args = ['-display', 'none']
+            if net == 'none':
+                args += ['-nic', 'none']
+            else:                       # the emulator's own little network; the printer's servers on ports of this host
+                if not self.meta.get('net_port'):
+                    self.meta['net_port'] = free_port('net_port', 8401, 4)
+                p = self.meta['net_port']
+                args += ['-nic', 'user,' + ','.join('hostfwd=tcp:127.0.0.1:%d-:%d' % (p + i, g)
+                                                    for i, g in enumerate(GUEST_PORTS))]
+            if net == 'ethernet':
+                env['ETHERNET'] = '1'
             log = open(os.path.join(self.dir, 'launch.log'), 'w')
             subprocess.Popen([os.path.join(REPO, 'run-machine.sh'), self.image, os.path.join(self.dir, 'printer.json'),
                               os.path.join(self.dir, 'fw')] + args, env=env, stdout=log, stderr=log,
@@ -397,7 +407,8 @@ class Machine:
         s = {'id': self.id, 'name': self.meta['name'], 'model': self.meta['model'], 'model_name': self.model['name'],
              'running': self.running(), 'view_port': self.meta['view_port'], 'mods': self.meta.get('mods', {}),
              'settings': self.meta.get('settings', {}), 'started': self.meta.get('started'),
-             'screen': self.model.get('screen'), 'kinematics': self.model.get('kinematics')}
+             'screen': self.model.get('screen'), 'kinematics': self.model.get('kinematics'),
+             'networks': self.model.get('networks', ['none', 'wifi']), 'net_port': self.meta.get('net_port')}
         if s['running']:
             try:
                 r = qmp(self.sock('%s-qmp.sock' % self.first_chip()), 'qom-get', path='/machine', property='status')
@@ -524,12 +535,17 @@ def machines():
             out.append(m)
     return out
 
-def free_view_port():
-    used = {m.meta.get('view_port') for m in machines()}
-    port = 8301
+GUEST_PORTS = (80, 9999, 4408, 7125)       # its web page, Creality's LAN protocol, and Fluidd and Moonraker where installed
+
+def free_port(key, first, step=1):
+    used = {m.meta.get(key) for m in machines()}
+    port = first
     while port in used:
-        port += 1
+        port += step
     return port
+
+def free_view_port():
+    return free_port('view_port', 8301)
 
 def create(job, name, model_id, source):
     """make a printer: an image (new from the firmware, or a copy of an existing image), configuration, firmware"""

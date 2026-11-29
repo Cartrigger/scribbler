@@ -65,6 +65,7 @@
             <div class="kv" id="row-probe" hidden><span>Probe</span><b id="s-probe">-</b></div>
             <div class="kv"><span>Time</span><b id="s-slow">-</b></div>
             <div class="kv"><span>Chips behind</span><b id="s-lag">-</b></div>
+            <div class="kv" id="row-net" hidden><span>Its web page</span><b><a id="s-net" target="_blank"></a></b></div>
             <div id="leds" hidden><div class="sub">Lights</div><div id="led-strips"></div></div>
           </div>
           <div class="card">
@@ -117,7 +118,8 @@
       <div class="form">
         <label>Name<input id="set-name" type="text" maxlength="60"></label>
         <label>Network
-          <select id="set-network"><option value="none">None</option><option value="wifi">Wi-Fi (the emulator's own network)</option></select>
+          <select id="set-network"></select>
+          <span class="hint" id="set-network-hint"></span>
         </label>
         <label>Slower while the accelerometer measures<input id="set-busy" type="number" min="1" max="10" step="0.5" placeholder="2"></label>
         <label>Slower while a probe on another chip probes<input id="set-probe" type="number" min="1" max="10" step="0.5" placeholder="3"></label>

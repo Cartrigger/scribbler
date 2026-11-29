@@ -30,6 +30,29 @@ made from a firmware file with nocry (7457 MiB is the size of the boards' eMMC; 
 `-bios FILE` starts a first-stage loader from a file instead of the one on the image (like
 `nocry run-spl` on a board). `-d unimp` logs every access to a register that has no model.
 
+## The manager
+
+    manager/server.py            # then http://127.0.0.1:8200/
+
+A page for the printers, as VirtualBox has for its machines: make one from its firmware
+(Ender-3 V3 KE, CR-10 SE, K1; K1 Max and K1C are listed and not yet tried), start it, click
+on its screen, watch the simulated machine, read its logs. Python's own library and the
+project's tools, nothing else; it listens on this computer only.
+
+- **A printer is the firmware's printer until parts are fitted.** A mod is what it is on a
+  real machine: a part on a free pin, and lines in the printer's `printer.cfg` (between two
+  marker comments, removable). There now: a NeoPixel strip (its colours are decoded from the
+  pin's signal and shown), a second runout switch, an extra thermistor. Listed with the
+  reason they are not there yet: CR-Touch on a printer not built for one, switch probes,
+  Cartographer/Beacon, a USB camera.
+- **Things one can do to a running printer:** take the filament out, hold a fan, unplug a
+  thermistor, break a heater, tilt or bow the bed. The firmware answers as it would: with the
+  nozzle's thermistor unplugged the KE shows Creality's "key:2509 Sensor temperature
+  exception".
+- **Network:** Ethernet on the boards that have the socket (K1 Max, the default there), and
+  as a choice on the K1, whose firmware loads the same driver; Wi-Fi on the Nebula Pad. The
+  printer's own web page is put on a port of this computer.
+
 ## What works (2026-11-28)
 
 Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.

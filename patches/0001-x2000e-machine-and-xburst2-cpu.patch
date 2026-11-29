@@ -40,10 +40,18 @@ index 4313864..31bb20d 100644
  
      tcg_region_reset_all();
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
-index 6f5b2ad..b99e82d 100644
+index 6f5b2ad..c97bc97 100644
 --- a/hw/arm/Kconfig
 +++ b/hw/arm/Kconfig
-@@ -727,3 +727,10 @@ config ARMSSE
+@@ -460,6 +460,7 @@ config NPCM7XX
+     bool
+     default y
+     depends on TCG && ARM
++    select NPCM_GMAC
+     select A9MPCORE
+     select ADM1266
+     select ADM1272
+@@ -727,3 +728,10 @@ config ARMSSE
      select UNIMP
      select SSE_COUNTER
      select SSE_TIMER
@@ -67,7 +75,7 @@ index 4233a80..c0462ef 100644
  arm_common_ss.add(when: 'CONFIG_SABRELITE', if_true: files('sabrelite.c'))
  
 diff --git a/hw/mips/Kconfig b/hw/mips/Kconfig
-index b59cb2f..bc8c170 100644
+index b59cb2f..665e14a 100644
 --- a/hw/mips/Kconfig
 +++ b/hw/mips/Kconfig
 @@ -66,6 +66,7 @@ config LOONGSON3V
@@ -78,7 +86,7 @@ index b59cb2f..bc8c170 100644
  
  config MIPS_CPS
      bool
-@@ -86,3 +87,13 @@ config MIPS_BOSTON
+@@ -86,3 +87,14 @@ config MIPS_BOSTON
  
  config FW_CFG_MIPS
      bool
@@ -91,6 +99,7 @@ index b59cb2f..bc8c170 100644
 +    select SDHCI
 +    select SD
 +    select UNIMP
++    select NPCM_GMAC
 +    select DESIGNWARE_I2C
 diff --git a/hw/mips/meson.build b/hw/mips/meson.build
 index 390f0fd..4819dec 100644
@@ -104,6 +113,45 @@ index 390f0fd..4819dec 100644
  mips_ss.add(when: 'CONFIG_MIPS_CPS', if_true: files('cps.c'))
  
  if 'CONFIG_TCG' in config_all_accel
+diff --git a/hw/net/Kconfig b/hw/net/Kconfig
+index b56a173..5edcbb1 100644
+--- a/hw/net/Kconfig
++++ b/hw/net/Kconfig
+@@ -1,3 +1,6 @@
++config NPCM_GMAC
++    bool
++
+ config DP8393X
+     bool
+ 
+diff --git a/hw/net/meson.build b/hw/net/meson.build
+index 84f142d..f8cfe26 100644
+--- a/hw/net/meson.build
++++ b/hw/net/meson.build
+@@ -37,7 +37,8 @@ system_ss.add(when: 'CONFIG_I82596_COMMON', if_true: files('i82596.c'))
+ system_ss.add(when: 'CONFIG_SUNHME', if_true: files('sunhme.c'))
+ system_ss.add(when: 'CONFIG_FTGMAC100', if_true: files('ftgmac100.c'))
+ system_ss.add(when: 'CONFIG_SUNGEM', if_true: files('sungem.c'))
+-system_ss.add(when: 'CONFIG_NPCM7XX', if_true: files('npcm7xx_emc.c', 'npcm_gmac.c'))
++system_ss.add(when: 'CONFIG_NPCM7XX', if_true: files('npcm7xx_emc.c'))
++system_ss.add(when: 'CONFIG_NPCM_GMAC', if_true: files('npcm_gmac.c'))
+ system_ss.add(when: 'CONFIG_NPCM8XX', if_true: files('npcm_pcs.c'))
+ 
+ system_ss.add(when: 'CONFIG_COLDFIRE', if_true: files('mcf_fec.c'))
+diff --git a/hw/net/npcm_gmac.c b/hw/net/npcm_gmac.c
+index d9902d9..68f89d1 100644
+--- a/hw/net/npcm_gmac.c
++++ b/hw/net/npcm_gmac.c
+@@ -681,7 +681,8 @@ static void npcm_gmac_mdio_access(NPCMGMACState *gmac, uint16_t v)
+                     /* sets autonegotiation as complete */
+                     gmac->phy_regs[pa][MII_BMSR] |= MII_BMSR_AN_COMP;
+                     /* Resolve AN automatically->need to set this */
+-                    gmac->phy_regs[0][MII_ANLPAR] = 0x0000;
++                    /* the other end offers 10 and 100 Mbit/s, both duplexes */
++                    gmac->phy_regs[0][MII_ANLPAR] = 0x45e1;
+                 }
+             }
+             gmac->phy_regs[pa][gr] = data;
 diff --git a/hw/sd/sd.c b/hw/sd/sd.c
 index 780e9f6..78bd4ec 100644
 --- a/hw/sd/sd.c

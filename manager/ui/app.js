@@ -78,6 +78,8 @@ function drawStatus(p) {
   $('s-slow').textContent = on ? (slow ? 'at 1/' + p.slow.toFixed(2) + ' (' + (p.slow_for.trim() || 'another printer') + ')' : 'full speed') : '-';
   $('m-speed').hidden = !slow; if (slow) $('m-speed').textContent = 'time at 1/' + p.slow.toFixed(1) + ': ' + (p.slow_for.trim() || 'slowed');
   $('s-lag').textContent = on ? p.behind_ms.map(v => v.toFixed(1)).join(' / ') + ' ms' : '-';
+  const net = st && st.running && (st.settings.network || 'none') !== 'none' && st.net_port;
+  $('row-net').hidden = !net; if (net) { $('s-net').href = 'http://127.0.0.1:' + st.net_port + '/'; $('s-net').textContent = '127.0.0.1:' + st.net_port; }
   if (on) { history.push([p.hotend, p.bed]); if (history.length > 240) history.shift(); }
   drawTemps();
   // lights
@@ -280,6 +282,11 @@ $('upload').onchange = async e => {
 function loadSettings() {
   if (!st) return;
   const s = st.settings || {};
+  const names = { none: 'None', wifi: 'Wi-Fi', ethernet: 'Ethernet' };
+  $('set-network').replaceChildren(...st.networks.map(n => el('option', { value: n }, names[n])));
+  $('set-network-hint').textContent = st.networks.includes('ethernet') && st.networks[0] !== 'ethernet' ?
+    'This printer has no Ethernet socket, but its mainboard has the place for one and its firmware the driver: choosing Ethernet fits it.' :
+    'The network is the emulator\'s own; the printer\'s web page is put on a port of this computer.';
   $('set-name').value = st.name; $('set-network').value = s.network || 'none';
   $('set-busy').value = s.busy_slow || ''; $('set-probe').value = s.probe_slow || ''; $('set-lag').value = s.lag_slow || '';
 }

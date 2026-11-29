@@ -545,6 +545,65 @@ all - a KE boot and levelling run agreed throughout; NOCRY_TLB_INDEX=0 uses the 
 all). Whether it is faster has not been measured (the run was stopped when it turned out to
 disturb a print); a larger guest TLB was to be tried on top of it.
 
+## The manager, live controls, mods, Ethernet (night of 2026-11-29)
+
+**The manager** (`manager/server.py`, page in `manager/ui/`, models in `manager/models.json`,
+mods in `manager/mods.py`). A printer is `~/nocry-work/vm/machines/<id>/`: `machine.json`
+(name, model, mods, settings, ports), `disk.img`, `cfg/` and `fw/` (from the firmware, unpacked
+once into `~/nocry-work/vm/cache/`), `printer.json` (the description, made at every start
+from the printer's *own* printer.cfg read out of the image's `userdata` partition with
+debugfs, falling back to the firmware's), `run/` (sockets and logs of the running printer).
+Making one: `nocry restore` into a blank image, or a copy of an image in `images/`. Starting
+one: `run-machine.sh` with `-display none`, `VIEW=<port>`; the page takes the screen by QMP
+`screendump` (PNG) about six times a second and sends clicks as `input-send-event`.
+Existing front ends (virt-manager, GNOME Boxes, Quickgui, UTM) drive one emulator with stock
+devices through libvirt; a printer here is two to four emulators, a shared world, a custom
+machine and a config-derived description, so none of them fits.
+
+**The simulator while it runs** (`printer_boards.c`): `qom-set /machine control "WORDS"` on
+any chip's QMP socket (the world is shared) with `filament0=out|in`, `fan0=blocked|ok`,
+`hotend_sensor=open|ok`, `bed_sensor=`, `hotend_heater=dead|ok`, `bed_heater=`,
+`bed_tilt_x=MM`, `bed_tilt_y=MM`, `bed_bow=MM`; `qom-get /machine status` gives JSON
+(position, temperatures, heating, the slow-down and why, how far each chip is behind, fans,
+filament, faults, bed shape, probe, light strips). New in the description: `leds` (from
+`[neopixel]`: WS2812 decoded from the pin, a bit is 1 when high for more than 550 ns),
+`probe` (from `[probe]`: a switch that closes `z` above the bed), `thermistors` (any other
+`[temperature_sensor]`: reads the room, a little warmed by the bed), `bed_size`.
+Tried: status, filament, bed tilt, light strip, thermistor unplugged (KE: key 2509).
+Not tried: the switch probe, fan held (the K1's self-check should then fail), heater broken
+(Klipper's "not heating at expected rate"), bed shape against a mesh, the extra thermistor.
+
+**Mods** edit printer.cfg in the image while the printer is off (`debugfs -w`), so a printer
+never started has no printer.cfg of its own yet and gets its mods at the second start (the
+page says so). Free pins: every PA/PB/PC pin the configuration does not name and the
+firmware's dictionary does not reserve - whether a real board brings that pin out to a
+connector is not known to the manager. Found on the way: **Creality's Klipper ships
+neopixel.py without led.py**, which it needs, on KE and K1 alike; the mod puts Klipper
+0.11's led.py into the overlay (`rootfs_data:/upper/usr/share/klipper/klippy/extras/`,
+fetched once from Klipper's repository into the cache, not kept in this repository: it is
+GPL-3). The chips' stock firmware has `config_neopixel`, buttons and analogue inputs; it has
+no I2C, hardware PWM or LDC1612, which rules out eddy-current probes on the stock chips.
+
+**Ethernet.** The SoC's MAC is a Synopsys GMAC at 0x134b0000 (interrupt 55); the firmware's
+driver is mainline stmmac/dwmac1000 as a module (`/module_driver/soc_mac_driver.ko`, RMII,
+PHY reset on PC05), loaded on every model, and `eth0` is brought up by ifupdown/ifplugd with
+DHCP whenever it exists. QEMU's `npcm-gmac` is the same core: `-M k1,ethernet=on`
+(`ETHERNET=1` for run-machine.sh) creates it and gives it the network instead of the Wi-Fi
+chip. With it the stock K1 firmware logs `eth0: PHY ID 03625e6a at 0`, gets 10.0.2.15 by
+DHCP, "Link is Up - 100Mbps/Full", and its web page answers on the forwarded port 80. One
+line changed in npcm_gmac.c: the PHY's link-partner register was 0 after auto-negotiation,
+which Linux reads as 10 Mbit half duplex. Without `ethernet=on` nothing is at the address
+and the driver gives up as before ("Cannot register as MDIO bus"), as on a board without
+the PHY. Not looked at: what the printer's own network page shows, Creality Print over it,
+whether the model's reversed byte order of the MAC address registers matters (the driver
+found them invalid and made an address up, as it does on real hardware without
+`/usr/data/ethmacaddr.txt`).
+
+**A USB keyboard** does nothing on these printers: the kernel has USB HID, but the screen
+program (LVGL `display-server`) only reads a keyboard as the factory's barcode scanner for
+serial numbers (`/dev/input/by-id/usb_keyboard`). The USB host (DWC2 at 0x13500000) is not
+modelled; it would be wanted for a camera or a Cartographer, not for typing.
+
 ## To do (agreed with the owner 2026-11-28, in this order after "printers from their config")
 
 Done of it: `tools/printer-desc.py` + `-M printer-boards,desc=FILE`. Every boards machine
@@ -556,6 +615,14 @@ signal belongs to (the Nth signal to the Nth heater_fan pin), where the frame st
 sensorless axis (0.2 mm beyond the position it homes to, 0.5 mm beyond the other end).
 The KE's levelling and the K1's pass on it (run-machine.sh).
 
+0. From the night of 2026-11-29 (the owner's list): **measure the indexed guest-TLB lookup**
+   (`patches/untested/r4k-tlb-index.patch`; apply on the tree, A/B with `NOCRY_TLB_INDEX=0/1`,
+   nothing else running; keep only if faster, then the larger guest TLB). **CoreXZ**
+   (Ender-3 V3, board F001): the simulator has cartesian and CoreXY only. Mods that are
+   "not yet": CR-Touch on a printer without one (needs Creality's homing and levelling macros
+   rewritten; the K1's Klipper has no bltouch.py at all), `[probe]` switch (Creality's
+   prtouch takes the name), Cartographer (needs USB or CAN). The K1 Max and K1C from the
+   manager's list. The viewer still draws a 220 mm bed whatever the printer.
 1. The K1's loose ends. The first print is done: Creality's 3DBenchy.gcode from the image
    (Files page, 695,160, Print 700,420, calibration left ticked) finished at full speed in
    27 minutes, no shutdown, no late step, 4145 mm of filament; the view shows a Benchy

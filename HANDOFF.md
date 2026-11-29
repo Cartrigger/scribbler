@@ -690,3 +690,49 @@ software waits for, the source file says so. Firmware/rootfs to read: `~/nocry-w
 - `ei; eret` at the end of Ingenic's interrupt handlers must not take an interrupt between the
   two instructions (fixed in the XBurst2 patch; without it the boot-logo program hung on a busy
   host).
+
+## Next: a general printer emulator; the Creality Hi first (decided 2026-11-29)
+
+The owner's direction: more than Creality's Ingenic printers - Creality's Allwinner ones, then
+other makers' (no Creality LAN protocol there). A printer is to be a composition of five
+replaceable parts, each model a small manifest naming one of each:
+**host board** (the Linux computer: emulator, UART-to-chip wiring, screen, touch, storage,
+network; today only the X2000E), **firmware family** (getting a firmware, building a bootable
+image, where Klipper's files and data live; today Creality-Ingenic through nocry-core),
+**controllers** (today GD32F303/E230 running the maker's firmware; later other chips, and a
+protocol-level controller that speaks Klipper's MCU protocol itself for stock-Klipper
+printers), **machine** (the simulator and views; already vendor-free; wants CoreXZ, delta,
+several heads), **remote service** (Creality LAN today; Moonraker; none). Two fidelity levels
+for the host were offered (the vendor's kernel and boot chain, or only its root file system on
+a generic board); **for the Hi the owner chose kernel and boot chain.**
+Order agreed: (1) cut those seams with the existing printers unchanged, (2) Hi groundwork,
+(3) the T113 machine: serial console first, then storage, screen, touch.
+
+**The Hi's firmware, taken apart** (`~/nocry-work/firmware/hi/`: the update 1.1.0.79 from
+Creality's download, `swu/` its parts, `root/` the root file system, `hi.dts`, `vmlinux.bin`):
+- The update is a swupdate archive (cpio): `kernel` (Android boot image, zImage, Linux
+  5.4.61, Allwinner's vendor tree), `rootfs` (squashfs, zlib), `uboot` (Allwinner TOC1:
+  U-Boot, OP-TEE, device tree at 0x126000), `sw-description` (A/B: bootA/B, rootfsA/B by
+  name; the U-Boot environment picks). **boot0 is not in it** (commented out in
+  sw-description): the chain that can be run from the download starts at U-Boot and OP-TEE,
+  the emulator doing boot0's loading; boot0 itself would need a dump of a real Hi.
+- SoC: Allwinner T113-i (`sun8iw20`, two Cortex-A7, GIC at 0x03020000, a HiFi4 DSP with
+  msgbox/rpbuf nodes). Enabled in the device tree: UARTs at 0x02500000 (+0x400 each; console
+  ttyS0), sun4i timer 0x02050000, CCU 0x02001000, pinctrl 0x02000000, PWM 0x02000c00, TWI,
+  SID, DMA, RTC, one MMC host (0x04021000; the other two and SPI-NAND are disabled), GMAC
+  0x04500000, display engine 0x05000000 with lcd0 0x05461000, G2D, video engine, CE, thermal
+  sensor, USB OTG. QEMU has Allwinner A10, H3 and R40 machines whose timer, I2C, SD host, SID,
+  RTC, watchdog and EMAC models are candidates for reuse; there is no T113, no CCU for it, no
+  display engine.
+- Screen: 240 x 320, panel driver `gc9307_9bit_spi_tjc_240_320`; touch `gt9xxnew_ts` on TWI 3
+  at 0x14. Programs: `display-server`, `master-server`, `app-server`, `cam_app`; init scripts
+  for klipper, klipper_mcu, **moonraker**, nginx, webrtc, dropbear, tee-supplicant, swupdate.
+- Klipper: the same layout as the K1 (`/usr/share/klipper/config/F018_CR4NU200360C20`,
+  `fw/F018`); configurations F009 and F010 for the same mainboard are in the same firmware.
+  `[mcu]` ttyS2 and `[mcu nozzle_mcu]` ttyS3 are **GD32F303** with Klipper dictionaries (the
+  chip already emulated); `[mcu bed_mcu]` ttyS4 has no firmware in the package (it carries the
+  Y accelerometer; `mcu_update` has a `skip_bed0`), ttyS5 is RS-485 to the filament box.
+  `fw/F018/motor/mot*.bin`, `fw/cfs`, `fw/ccl` have no Klipper dictionary (other firmware).
+  New to the simulator: `prtouch_v3`, two `lis2dw`, `stepper_z1` with `z_tilt`, `bl24c16f`,
+  `io_remap`, `steer`, `box`. `nocry-vm describe` stops at the chip without firmware: a chip
+  must be allowed to be absent.

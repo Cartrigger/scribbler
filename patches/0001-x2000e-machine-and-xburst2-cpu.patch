@@ -1,3 +1,31 @@
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index b2f4c80..1e551db 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -37,6 +37,7 @@
+ #include "exec/log.h"
+ #include "qemu/main-loop.h"
+ #include "exec/icount.h"
++#include "system/cpu-timers.h"
+ #include "exec/replay-core.h"
+ #include "system/tcg.h"
+ #include "exec/helper-proto-common.h"
+@@ -86,10 +87,12 @@ static void align_clocks(SyncClocks *sc, CPUState *cpu)
+     if (sc->diff_clk > VM_CLOCK_ADVANCE) {
+ #ifndef _WIN32
+         struct timespec sleep_delay, rem_delay;
+-        sleep_delay.tv_sec = sc->diff_clk / 1000000000LL;
+-        sleep_delay.tv_nsec = sc->diff_clk % 1000000000LL;
++        int64_t host_ns = sc->diff_clk / 100 * cpu_clock_slow_pct;
++
++        sleep_delay.tv_sec = host_ns / 1000000000LL;
++        sleep_delay.tv_nsec = host_ns % 1000000000LL;
+         if (nanosleep(&sleep_delay, &rem_delay) < 0) {
+-            sc->diff_clk = rem_delay.tv_sec * 1000000000LL + rem_delay.tv_nsec;
++            sc->diff_clk = (rem_delay.tv_sec * 1000000000LL + rem_delay.tv_nsec) * 100 / cpu_clock_slow_pct;
+         } else {
+             sc->diff_clk = 0;
+         }
 diff --git a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
 index 4313864..31bb20d 100644
 --- a/accel/tcg/tb-maint.c
@@ -90,6 +118,134 @@ index 758c7ac..c04f627 100644
  /**
   * qht_resize - resize a QHT
   * @ht: QHT to be resized
+diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
+index a1abed0..ac4d1cb 100644
+--- a/include/system/cpu-timers.h
++++ b/include/system/cpu-timers.h
+@@ -35,6 +35,8 @@ int64_t cpu_get_ticks(void);
+  * the time between vm_start and vm_stop
+  */
+ int64_t cpu_get_clock(void);
++extern int cpu_clock_slow_pct;     /* guest time runs this many per cent slower than the host's: 100 and up */
++void cpu_clock_set_slow(int pct);   /* change that, for all emulators sharing the factor; 0: back to the start's */
+ 
+ void qemu_timer_notify_cb(void *opaque, QEMUClockType type);
+ 
+diff --git a/stubs/cpu-get-clock.c b/stubs/cpu-get-clock.c
+index 53b9c83..ba45f52 100644
+--- a/stubs/cpu-get-clock.c
++++ b/stubs/cpu-get-clock.c
+@@ -6,3 +6,8 @@ int64_t cpu_get_clock(void)
+ {
+     return get_clock_realtime();
+ }
++int cpu_clock_slow_pct = 100;
++
++void cpu_clock_set_slow(int pct)
++{
++}
+diff --git a/system/cpu-timers.c b/system/cpu-timers.c
+index 9919b46..e745206 100644
+--- a/system/cpu-timers.c
++++ b/system/cpu-timers.c
+@@ -23,6 +23,7 @@
+  */
+ 
+ #include "qemu/osdep.h"
++#include <sys/mman.h>
+ #include "qemu/cutils.h"
+ #include "migration/vmstate.h"
+ #include "qapi/error.h"
+@@ -71,13 +72,51 @@ int64_t cpu_get_ticks(void)
+     return ticks;
+ }
+ 
++/*
++ * Slowed time.  The guest's time can pass slower than the host's by a factor (2: half
++ * speed) - for guests whose emulated processor is slower than the real one and that have
++ * deadlines to keep against other emulators.  The factor may change while the guest runs,
++ * and several emulators may share it:
++ *   NOCRY_SLOW=<factor>      the factor to start with (1)
++ *   NOCRY_CLOCK_FILE=<path>  a file holding the factor, in per cent, shared by all emulators
++ *                            given the same file; cpu_clock_set_slow() of any of them
++ *                            changes it for all
++ */
++int cpu_clock_slow_pct = 100;
++static int32_t slow_local = 100, slow_base = 100;
++static int32_t *slow_wanted = &slow_local;
++static QemuSpin slow_lock;
++static int64_t slow_from_host, slow_from_guest;
++
++void cpu_clock_set_slow(int pct)
++{
++    qatomic_set(slow_wanted, pct >= 100 ? pct : slow_base);
++}
++
++/* the host's clock, slowed: continuous where the factor changes */
++static int64_t host_clock_slowed(void)
++{
++    int64_t now = get_clock(), time;
++    int pct = qatomic_read(slow_wanted);
++
++    qemu_spin_lock(&slow_lock);
++    time = slow_from_guest + MAX(now - slow_from_host, 0) * 100 / cpu_clock_slow_pct;
++    if (pct != cpu_clock_slow_pct && pct >= 100) {
++        slow_from_host = MAX(now, slow_from_host);
++        slow_from_guest = time;
++        cpu_clock_slow_pct = pct;
++    }
++    qemu_spin_unlock(&slow_lock);
++    return time;
++}
++
+ int64_t cpu_get_clock_locked(void)
+ {
+     int64_t time;
+ 
+     time = timers_state.cpu_clock_offset;
+     if (timers_state.cpu_ticks_enabled) {
+-        time += get_clock();
++        time += host_clock_slowed();
+     }
+ 
+     return time;
+@@ -110,7 +149,7 @@ void cpu_enable_ticks(void)
+                        &timers_state.vm_clock_lock);
+     if (!timers_state.cpu_ticks_enabled) {
+         timers_state.cpu_ticks_offset -= cpu_get_host_ticks();
+-        timers_state.cpu_clock_offset -= get_clock();
++        timers_state.cpu_clock_offset -= host_clock_slowed();
+         timers_state.cpu_ticks_enabled = 1;
+     }
+     seqlock_write_unlock(&timers_state.vm_clock_seqlock,
+@@ -269,6 +308,27 @@ TimersState timers_state;
+ /* initialize timers state and the cpu throttle for convenience */
+ void cpu_timers_init(void)
+ {
++    const char *slow = getenv("NOCRY_SLOW"), *file = getenv("NOCRY_CLOCK_FILE");
++
++    if (slow && atof(slow) >= 1) {
++        slow_base = slow_local = atof(slow) * 100 + 0.5;
++    }
++    if (file) {
++        int fd = open(file, O_RDWR | O_CREAT, 0600);
++        void *p = fd < 0 || ftruncate(fd, sizeof(int32_t)) < 0 ? MAP_FAILED :
++                  mmap(NULL, sizeof(int32_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++
++        if (p == MAP_FAILED) {
++            error_report("NOCRY_CLOCK_FILE: cannot share %s", file);
++            exit(1);
++        }
++        close(fd);
++        slow_wanted = p;
++        if (*slow_wanted < 100) {
++            *slow_wanted = slow_base;
++        }
++    }
++
+     seqlock_init(&timers_state.vm_clock_seqlock);
+     qemu_spin_init(&timers_state.vm_clock_lock);
+     vmstate_register(NULL, 0, &vmstate_timers, &timers_state);
 diff --git a/target/mips/cpu-defs.c.inc b/target/mips/cpu-defs.c.inc
 index cc19162..26e40ca 100644
 --- a/target/mips/cpu-defs.c.inc
@@ -848,6 +1004,22 @@ index 1145f35..6868062 100644
  }
  
  static void tcg_region_bounds(size_t curr_region, void **pstart, void **pend)
+diff --git a/util/qemu-timer.c b/util/qemu-timer.c
+index d93a020..ff73cad 100644
+--- a/util/qemu-timer.c
++++ b/util/qemu-timer.c
+@@ -240,6 +240,11 @@ int64_t timerlist_deadline_ns(QEMUTimerList *timer_list)
+     if (delta <= 0) {
+         return 0;
+     }
++    /* a deadline on a slowed clock is that much further off for whoever waits for it */
++    if (timer_list->clock->type == QEMU_CLOCK_VIRTUAL_RT ||
++        (timer_list->clock->type == QEMU_CLOCK_VIRTUAL && !icount_enabled())) {
++        delta = delta / 100 * cpu_clock_slow_pct + delta % 100 * cpu_clock_slow_pct / 100;
++    }
+ 
+     return delta;
+ }
 diff --git a/util/qht.c b/util/qht.c
 index 208c2f4..6533db0 100644
 --- a/util/qht.c

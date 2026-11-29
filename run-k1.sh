@@ -4,6 +4,9 @@
 #
 # usage: run-k1.sh <eMMC image> <directory with the K1's MCU firmware> [extra options for the SoC's emulator]
 #   The firmware directory is /usr/share/klipper/fw/K1 of the printer's image (mcu0_*, noz0_*, bed0_*).
+#   ACCEL_SLOW=2 how much slower time passes while the accelerometer measures (input shaping):
+#                there Klipper on the emulated pad cannot keep up otherwise.  1: not at all.
+#   SLOW=2       everything at half speed, always (any factor from 1).
 #   RUN, SCALE, SERIAL, VIEW as for run-printer.sh.  In RUN: console.log, tap-mcu.log,
 #   tap-nozzle.log, tap-bed.log (tools/klipper-proto.py decode), pad-mon.sock / pad-qmp.sock,
 #   mcu-qmp.sock (qom-get /machine state: the simulated printer), motion.sock.
@@ -18,6 +21,8 @@ newest() { ls "$FW"/$1 | sort | tail -1; }      # the firmware for the newest bo
 rm -f mcu.sock nozzle.sock bed.sock pad-mcu.sock pad-nozzle.sock pad-bed.sock tap-*.log
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 
+rm -f clock
+export NOCRY_SLOW="${SLOW:-1}" NOCRY_ACCEL_SLOW="${ACCEL_SLOW:-2}" NOCRY_CLOCK_FILE="$PWD/clock"
 # One emulator for each chip, all on the same simulated printer (the file "world").  The first
 # also reports the motion (motion.sock, for tools/printer-view.py).
 rm -f world motion.sock

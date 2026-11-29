@@ -317,16 +317,50 @@ the description; what it leaves out:
   instruction rate made it rarer, not right. Separately each chip is as exact as the KE's;
   between chips the clocks agree to a few ms, which the trace (polled every 20 us) and the
   shared positions can live with.
-  State (K1 firmware 1.3.3.5): "Printer is ready"; the self-check passes nozzle heating,
-  bed heating, heat break fan, mainboard fan (fan speed signals: nozzle PB4 and mcu PC6, a
-  4800 rpm square wave while the fans' common switch pins are driven), then stops at input
-  shaping - no ADXL345 yet (software SPI on the tool head: cs PA4, clk PA5, mosi PA7, miso
-  PA6). From the control page "home XY" works: sensorless, the carriage runs against the
-  frame at X 229.2 / Y -0.7, the drivers' DIAG pins (PB12, PB13) go high for 50 ms on a
-  step that is refused, Klipper backs off 10 mm. Not tried: Z homing and levelling (four
-  HX711 on the bed's chip; the force is shared among them by distance from the nozzle, a
-  guess), printing. The first-start pages: language, two "remove the screws" pages, privacy
-  (tick at 165,359), network (Skip, twice), time zone, cloud (Next), self-check.
+  State (K1 firmware 1.3.3.5): "Printer is ready"; the first-start self-check passes nozzle
+  heating, bed heating, heat break fan, mainboard fan (fan speed signals: nozzle PB4 and mcu
+  PC6, a 4800 rpm square wave while the fans' common switch pins are driven). After the
+  first-start pages are done once the K1 boots to its home page; Settings > Self-check
+  (40,335 then 430,381) runs "Input Shaping" (tick 145,125) and "Auto Leveling" one by one.
+  Homing: X and Y sensorless (the carriage runs against the frame at X 229.2 / Y -0.7, the
+  drivers' DIAG pins PB12, PB13 go high for 50 ms on a refused step); Z with the four HX711
+  on the bed's chip. Creality's probe code (prtouch_v2_wrapper, compiled; prtouch.py next to
+  it is the readable older one) runs five self-tests first, all pass; the fifth shakes the
+  bed and wants each gauge's readings to spread by 250 - gauges under the bed weigh the bed,
+  GAUGE_BED_INERTIA counts per mm/s^2 of its acceleration.
+  Input shaping passes: ADXL345 on the tool head's software SPI (cs PA4, clk PA5, mosi PA7,
+  miso PA6; "axes_map: x,-z,y"), a 32-entry queue filled at the set rate; what it measures
+  is a mass on a damped spring pulled by the belts (52 Hz in X, 43 Hz in Y) plus gravity.
+  The firmware shakes one axis from 5 to 133 Hz and copies the result to the other; Klipper
+  found "ei, 52.8 Hz".
+  **Time slows down while the accelerometer measures.** At full speed the sweep ended in
+  "MCU 'mcu' shutdown: Move queue overflow" at 51 to 72 Hz. What was measured: Klipper's
+  process at 1.05-1.14 CPU seconds a second (its Stats lines 3 s apart slip to 4 s), its lead
+  over the chip's clock shrinking from 2 s to 0.2 s, then 3.8 s of moves sent at once. The
+  time goes into the Python interpreter itself (60 % of the user samples; Klipper's C helper
+  3 %, libm 1 %), not into floating point and not into one costly device: 12-18 thousand
+  clock reads, 20 thousand system calls, 1600 interrupts a second, 33 serial bytes per
+  interrupt. Two things that do cost: the emulator's address translation cache is emptied
+  1000-2000 times a second (every change of the address space number in EntryHi) and
+  refilled 300-600 thousand times a second - maybe a quarter of Klipper's core, not tried;
+  and the host: with the pad's two processor threads each alone on a physical core
+  (taskset) the sweep got to 133 Hz, once. The fix taken: `cpu_clock_set_slow()` in
+  system/cpu-timers.c, a factor by which all of QEMU's guest time is slowed, kept in a file
+  the printer's four emulators share (NOCRY_CLOCK_FILE; run-k1.sh: RUN/clock, an int32,
+  per cent); the accelerometer model sets 200 when measurement starts and back when it
+  stops (ACCEL_SLOW=1 to leave time alone, SLOW=2 for everything always). QEMU's float
+  fast path (the host's FPU) is never taken for MIPS - update_fcr31() clears the inexact
+  flag it needs - but with 4 % of the time in float code that is not where to look.
+  How this was measured without a shell in the guest: sampling `info registers` of both
+  processors through the monitor (biased towards register reads of devices: a processor
+  waiting for the monitor to let go of the lock is found there), the kernel's own symbol
+  table read out of a `pmemsave` dump (kallsyms: sorted addresses, count, names as token
+  numbers, token table), the sampled instructions searched in the image's libraries to
+  name them, and Klipper's "Stats" lines in klippy.log (cputime, buffer_time).
+  Not tried: "Auto Leveling" (the force is shared among the four gauges by distance from
+  the nozzle, a guess), printing. The first-start pages: language, two "remove the screws"
+  pages, privacy (tick at 165,359), network (Skip, twice), time zone, cloud (Next),
+  self-check.
   The bed's chip is a GD32E230x8 (Cortex-M23, run here on QEMU's Cortex-M4; "G21" in the
   file name is Creality's code for it), modelled from Creality's Klipper source
   (src/gd32/gd32e23x*.c): ports at 0x48000000 with STM32F0-style registers, USART0 at

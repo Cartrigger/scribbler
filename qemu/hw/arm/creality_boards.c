@@ -27,6 +27,7 @@
 #include "qemu/units.h"
 #include "qemu/log.h"
 #include "qapi/error.h"
+#include "system/cpu-timers.h"
 #include "qapi/visitor.h"
 #include <sys/mman.h>
 #include "qemu/error-report.h"
@@ -102,6 +103,10 @@ typedef struct BoardDesc {
         int tach;                   /* its speed signal: two pulses a turn */
     } fan[2];
     int wire[2];                    /* two pins joined by a trace (the probe's step/pressure line), or NOPIN */
+    struct {                        /* ADXL345 on the tool head, or cs NOPIN */
+        int cs, clk, mosi, miso;
+        int map[3];                 /* which of the printer's axes the chip's x, y, z measure: 1..3, minus: reversed */
+    } accel;
 } BoardDesc;
 
 /*
@@ -138,6 +143,7 @@ static const BoardDesc ke_desc = {
     .held_low = { P(0, 'C', 15), NOPIN, NOPIN, NOPIN },
     .fan = { { { NOPIN, NOPIN }, NOPIN }, { { NOPIN, NOPIN }, NOPIN } },
     .wire = { NOPIN, NOPIN },
+    .accel = { NOPIN },
 };
 
 /*
@@ -152,6 +158,7 @@ static const BoardDesc ke_desc = {
  *   1: PB7 / PA0                          hotend heater / its thermistor (channel 0)
  *   1: PB5 > PB4, 0: PB2 > PC6            fans with a speed signal: heat break, mainboard
  *                                         (switched on together: "multi_pin heater_fans")
+ *   1: PA4  PA5  PA7  PA6                 ADXL345 accelerometer: select, clock, data in, data out
  *   2: PA5/PA1 PA2/PA0 PA6/PA3 PA7/PA4    clock/data of the four HX711 under the bed's corners
  */
 static const BoardDesc k1_desc = {
@@ -183,12 +190,20 @@ static const BoardDesc k1_desc = {
     .held_low = { P(0, 'C', 15), P(1, 'A', 10), NOPIN, NOPIN },
     .fan = { { { P(1, 'B', 5), NOPIN }, P(1, 'B', 4) }, { { P(0, 'B', 2), NOPIN }, P(0, 'C', 6) } },
     .wire = { P(0, 'C', 10), P(2, 'B', 1) },
+    /* printer.cfg: "axes_map: x,-z,y" */
+    .accel = { P(1, 'A', 4), P(1, 'A', 5), P(1, 'A', 7), P(1, 'A', 6), { 1, 3, -2 } },
 };
 
 #define TOUCH_Z         1.8         /* mm: the CR-Touch's pin reaches the bed with the nozzle this high */
 #define GAUGE_REST      83000       /* a gauge's reading with nothing pressing */
 #define GAUGE_PER_MM    150000      /* how much the readings rise, together, per mm the nozzle is pushed into the bed */
 #define GAUGE_HZ        80
+/*
+ * Gauges under the bed also weigh the bed: when the Z motors push it up they read more, by
+ * this much for 1 mm/s^2.  (The K1 shakes its bed to see that the gauges are alive, and wants
+ * a spread of 250 from 500 mm/s^2.)
+ */
+#define GAUGE_BED_INERTIA   1.5
 #define FAN_RPM         4800        /* a fan that is switched on */
 
 /*
@@ -218,6 +233,8 @@ typedef struct Gauge {
     uint32_t value;                 /* the conversion being clocked out */
     int bit;                        /* clock pulses of this read so far */
     QEMUTimer *timer;
+    double z[2];                    /* the bed's height at the last two conversions */
+    int64_t z_at;
 } Gauge;
 
 /*
@@ -228,6 +245,28 @@ typedef struct Gauge {
  * emulators share this through a file (world=PATH); every field has one writer, the
  * emulator of the chip whose pins move it.
  */
+/*
+ * ADXL345.  What it measures is made here: the tool head hangs on the belts like a mass on
+ * a spring, a little damped, and what the chip feels is how the spring pulls.  So a
+ * resonance test finds a resonance - at ACCEL_HZ, a different one for X and for Y.
+ */
+#define ACCEL_FIFO  32
+typedef struct Accel {
+    BoardState *board;
+    QEMUTimer *timer;
+    bool selected, clk, mosi, read, multi;
+    int nbit, nbyte;
+    uint8_t in, out, addr;
+    uint8_t reg[0x40];
+    int16_t fifo[ACCEL_FIFO][3], cur[3];
+    int head, count;
+    double x[2], v[2];              /* where the head is and how fast, mm and mm/s */
+    unsigned noise;
+} Accel;
+static const double accel_hz[2] = { 52, 43 };
+#define ACCEL_DAMPING   0.07
+#define ACCEL_LSB       (9806.65 * 0.0039)  /* mm/s^2 for one count */
+
 typedef struct World {
     int64_t pos[4];                 /* each axis: microsteps from coordinate 0 */
     double temp[2];                 /* hotend, bed */
@@ -275,6 +314,8 @@ struct BoardState {
     int64_t fan_on_at[2];           /* when its drive was last seen high */
     bool fan_high[2], fan_tach[2];
     QEMUTimer *fan_timer;
+
+    Accel accel;
 
     /* the report of the motion */
     CharFrontend motion;
@@ -654,6 +695,19 @@ static void gauge_ready(void *opaque)
     if (height < 0) {
         v += -height * GAUGE_PER_MM * share;
     }
+    if (d->ngauge > 1) {
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        double dt = (now - g->z_at) / 1e9;
+
+        if (g->z_at && dt < 0.1) {
+            v += -(height - 2 * g->z[0] + g->z[1]) / (dt * dt) * GAUGE_BED_INERTIA;
+        } else {
+            g->z[0] = height;
+        }
+        g->z[1] = g->z[0];
+        g->z[0] = height;
+        g->z_at = now;
+    }
     g->value = v & 0xffffff;
     g->bit = 0;
     pin_set(s, d->gauge[g->index].data_pin, 0);
@@ -702,6 +756,151 @@ static void fan_tick(void *opaque)
         }
     }
     timer_mod(s->fan_timer, now + NANOSECONDS_PER_SECOND * 60 / (FAN_RPM * 4));
+}
+
+/* ---- accelerometer ---- */
+
+static int accel_period(Accel *a)
+{
+    int rate = a->reg[0x2c] & 15;
+
+    return NANOSECONDS_PER_SECOND / 3200 << (15 - MAX(rate, 6));
+}
+
+static void accel_sample(void *opaque)
+{
+    Accel *a = opaque;
+    BoardState *s = a->board;
+    double dt = accel_period(a) / 1e9, acc[3] = { 0, 0, 9806.65 };
+    int16_t *e;
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        double w = 2 * M_PI * accel_hz[i];
+
+        acc[i] = w * w * (coordinate(s, i) - a->x[i]) - 2 * ACCEL_DAMPING * w * a->v[i];
+        a->v[i] += acc[i] * dt;
+        a->x[i] += a->v[i] * dt;
+    }
+    if (a->count == ACCEL_FIFO) {               /* full: the oldest is lost */
+        a->head = (a->head + 1) % ACCEL_FIFO;
+        a->count--;
+    }
+    e = a->fifo[(a->head + a->count++) % ACCEL_FIFO];
+    for (i = 0; i < 3; i++) {
+        int m = s->d->accel.map[i];
+        double v = acc[abs(m) - 1] / ACCEL_LSB * (m < 0 ? -1 : 1);
+
+        a->noise = a->noise * 1103515245 + 12345;
+        e[i] = lrint(MAX(-4095, MIN(4095, v))) + (int)(a->noise >> 16 & 3) - 1;
+    }
+    timer_mod(a->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + accel_period(a));
+}
+
+/*
+ * While the accelerometer measures, Klipper on the pad has more to compute than the emulated
+ * pad manages in time: shaking the head at up to 133 Hz, every step computed in Python, and
+ * 3200 measurements a second coming in (it ends in "Move queue overflow").  So for as long
+ * as it measures, time passes slower for all the printer's emulators: NOCRY_ACCEL_SLOW,
+ * a factor, 2 unless given; 1 leaves time alone.
+ */
+static int accel_slow_pct(void)
+{
+    const char *slow = getenv("NOCRY_ACCEL_SLOW");
+
+    return slow && atof(slow) >= 1 ? atof(slow) * 100 + 0.5 : 200;
+}
+
+static uint8_t accel_reg_read(Accel *a, int addr)
+{
+    switch (addr) {
+    case 0x00:
+        return 0xe5;
+    case 0x32:                                  /* reading a measurement takes it from the queue */
+        if (a->count) {
+            memcpy(a->cur, a->fifo[a->head], sizeof(a->cur));
+            a->head = (a->head + 1) % ACCEL_FIFO;
+            a->count--;
+        }
+        /* fall through */
+    case 0x33 ... 0x37:
+        return a->cur[(addr - 0x32) / 2] >> (addr & 1 ? 8 : 0);
+    case 0x39:
+        return a->count;
+    default:
+        return a->reg[addr];
+    }
+}
+
+static void accel_reg_write(Accel *a, int addr, uint8_t value)
+{
+    BoardState *s = a->board;
+    bool was = a->reg[0x2d] & 8;
+
+    a->reg[addr] = value;
+    if (addr == 0x2d && (value & 8) && !was) {  /* measure: from rest, where the belts hold the head */
+        cpu_clock_set_slow(accel_slow_pct());
+        a->x[0] = coordinate(s, AXIS_X);
+        a->x[1] = coordinate(s, AXIS_Y);
+        a->v[0] = a->v[1] = 0;
+        a->head = a->count = 0;
+        timer_mod(a->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + accel_period(a));
+    } else if (addr == 0x2d && !(value & 8)) {
+        timer_del(a->timer);
+        cpu_clock_set_slow(0);
+    }
+}
+
+/* SPI, clock high at rest: the chip puts its bit out on the falling edge, takes one in on the rising */
+static bool accel_pin(Accel *a, int pin, int level)
+{
+    BoardState *s = a->board;
+    const BoardDesc *d = s->d;
+
+    if (!a->timer) {
+        return false;
+    }
+    if (pin == d->accel.mosi) {
+        a->mosi = level > 0;
+    } else if (pin == d->accel.cs) {
+        a->selected = level == 0;
+        a->nbit = a->nbyte = 0;
+        a->out = 0;
+    } else if (pin == d->accel.clk) {
+        bool clk = level != 0;
+
+        if (clk == a->clk || !a->selected) {
+            a->clk = clk;
+            return true;
+        }
+        a->clk = clk;
+        if (!clk) {
+            pin_set(s, d->accel.miso, a->out >> 7);
+            a->out <<= 1;
+            return true;
+        }
+        a->in = a->in << 1 | a->mosi;
+        if (++a->nbit < 8) {
+            return true;
+        }
+        a->nbit = 0;
+        if (a->nbyte++ == 0) {
+            a->addr = a->in & 0x3f;
+            a->read = a->in & 0x80;
+            a->multi = a->in & 0x40;
+        } else {
+            if (!a->read) {
+                accel_reg_write(a, a->addr, a->in);
+            }
+            if (a->multi) {
+                a->addr = (a->addr + 1) & 0x3f;
+            }
+        }
+        a->out = a->read ? accel_reg_read(a, a->addr) : 0;
+    } else {
+        return false;
+    }
+    return true;
 }
 
 /* ---- the trace between two boards ---- */
@@ -786,6 +985,9 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
             gauge_clock(&s->gauge[i], level);
             return;
         }
+    }
+    if (accel_pin(&s->accel, pin, level)) {
+        return;
     }
     if (pin == s->hotend.pin || pin == s->bed.pin) {
         Heater *h = pin == s->hotend.pin ? &s->hotend : &s->bed;
@@ -877,6 +1079,12 @@ static void board_init(BoardState *s)
     timer_mod(s->fan_timer, now + SCALE_MS);
     s->touch_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, touch_pulse_end, s);
     touch_update(s);
+    if (pin_here(s, d->accel.cs)) {
+        s->accel.board = s;
+        s->accel.clk = true;
+        s->accel.reg[0x2c] = 0x0a;
+        s->accel.timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, accel_sample, &s->accel);
+    }
     for (i = 0; i < d->ngauge; i++) {
         Gauge *g = &s->gauge[i];
 

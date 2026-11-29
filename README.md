@@ -60,12 +60,16 @@ image's /usr/share/klipper/fw/K1>` adds them: Creality's firmware for the mainbo
 head's and the bed's chip, each in an emulator of its own (`-M k1-boards,chip=N`), on one
 simulated printer. Klipper reports "Printer is ready"; the self-check heats nozzle and bed
 and passes both fan tests; X and Y home against the frame (CoreXY, the drivers' stall
-signal). Not yet: the accelerometer (input shaping), probing with the four load cells under
-the bed, Wi-Fi (the K1's chip is not the Nebula Pad's), and the 3D view for a CoreXY machine.
+signal), Z homes on the four load cells under the bed, and input shaping runs to its end
+against a simulated accelerometer (it finds the simulated tool head's resonance). While the
+accelerometer measures, time passes at half speed for the whole printer, by itself - Klipper
+on the emulated pad cannot keep up with that test otherwise (`ACCEL_SLOW`, `SLOW` in
+`run-k1.sh`). Not yet: bed levelling, printing, Wi-Fi (the K1's chip is not the Nebula
+Pad's), and the 3D view for a CoreXY machine.
 
 Not there yet, in the order planned:
 
-1. The rest of the K1: accelerometer, the load cells' probing, Wi-Fi, CoreXY in the 3D view.
+1. The rest of the K1: bed levelling, a print, Wi-Fi, CoreXY in the 3D view.
 2. Wi-Fi with a password (WPA), more than one network, losing the connection.
 3. nocryboot, nocry-rtos and the rescue kernel (not run yet).
 4. Backlight, sound; the video unit's H.264 encoder and the H.264 decoder next to it (camera, time-lapse).

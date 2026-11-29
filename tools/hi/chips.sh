@@ -1,0 +1,19 @@
+#!/bin/bash
+# chips.sh: the Hi's two controller chips, each in an emulator of its own, on one simulated machine.
+# Their serial lines are chips/mcu.sock and chips/nozzle.sock (the Hi's UART2 and UART3 connect there).
+cd /tmp/nocry-hi/chips || exit 1
+FW=/tmp/nocry-hi/chips/fw     # the firmware's, and for the bed board (none is shipped) the tool head's as a stand-in
+pkill -f "printer-boards,desc=printer.json,chip=[0-9],world=hi-world" 2>/dev/null; sleep 1
+rm -f hi-world hi-world.* clock *.sock
+export NOCRY_SLOW=${SLOW:-1} NOCRY_BUSY_SLOW=1 NOCRY_PROBE_SLOW=1 NOCRY_LAG_SLOW=20 NOCRY_CLOCK_FILE=$PWD/clock
+n=0
+for c in "mcu mcu0_110_G32-mcu0_020_000.bin" "nozzle noz0_110_G30-noz0_019_000.bin" "bed bed0_110_G30-standin_noz0_019.bin"; do
+  set -- $c
+  ~/nocry-work/vm/build/qemu-system-arm -display none -icount shift=3,sleep=on,align=on \
+    -M "printer-boards,desc=printer.json,chip=$n,world=hi-world" -kernel "$FW/$2" \
+    -serial "unix:$1.sock,server=on,wait=off" $([ $n = 0 ] && echo "-serial unix:motion.sock,server=on,wait=off") \
+    -monitor "unix:$1-mon.sock,server,nowait" -qmp "unix:$1-qmp.sock,server,nowait" 2> "$1.err" < /dev/null > /dev/null &
+  [ $n = 0 ] && while [ ! -s hi-world ]; do sleep 0.1; done
+  n=$((n+1))
+done
+sleep 1; ls *.sock | tr '\n' ' '; echo

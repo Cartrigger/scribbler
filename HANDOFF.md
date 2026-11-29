@@ -779,3 +779,54 @@ how the factory formats it); something writes 0x01c0e1e4 (video engine) in a loo
 takes about 70 s of the guest's time. No screen, no Klipper chips attached yet. Everything
 guessed in hi-image.py is to be checked against a real Hi when the owner has one
 (`fw_printenv`, `ls -l /dev/by-name`, `cat /proc/partitions`, the first 16 MiB for boot0).
+
+**The Hi, end of 2026-11-29: interface, touch, both cores, Klipper on its chips; next the motor
+drives.** Working scripts are in `tools/hi/` (they live in and expect /tmp/nocry-hi with the
+image `hi.img` made by `tools/hi-image.py --shell UPDATE.img hi.img`):
+`win.sh [--resume NAME]` the Hi in a window (console con.sock, monitor mon.sock, QMP qmp.sock,
+our shell shell.sock; never start two on one image - it corrupts it, and the script refuses);
+`save.sh NAME` / `win.sh --resume NAME` keep and take up a whole state (migration to a file
+plus a copy of the disk; a resume takes 10 s instead of a boot of minutes, and works into a
+rebuilt emulator as long as no device's saved fields changed); `sh.py 'command'` runs a
+command in the shell that `--shell` installs as a start-up service on the unused second UART
+(`-M creality-hi,debug-uart=on` switches that UART on in the device tree; the owner allowed
+this way in - no login is touched); `tap.py X Y [NAME]` touches the screen and saves a
+picture; `chips.sh` starts the three controller chips; `bus485.py` is the far end of the
+RS-485 line.
+- Screen: the display engine's two layers (video under the drawn one, by its pixels'
+  transparency), read through the **IOMMU** (the layers' addresses are the IOMMU's, from 0
+  up; first-level entry valid by bits 01, page entry by bit 1 - from the vendor driver in
+  github.com/rvboards/linux_kernel_for_d1, the same hardware family, kept in
+  ~/nocry-work/src/d1-kernel). rotate=270 is upright. The start-up animation stays green/black:
+  it needs the video decoder.
+- Identity: Allwinner secure storage at 6 MiB (items of 4 KiB kept twice; item 0 a map of
+  "name:length", the others magic 0x17253948, id, name[64], two words, 16 reserved, length,
+  data[0xc00], CRC-32). `keybox -r model` must give F018 (master-server's table: GS-01, F008,
+  F009, F010, F018, F011), board CR4NU200360C2x, sn 14 hex digits. Creality's programs need
+  about a minute to read it; until then display-server exits and is restarted.
+- Touch: GT9xx on TWI3 (0x02502c00), interrupt PE15; the chip must report in the panel's
+  240 x 320 dots (the screen program does not scale). Needed in QEMU's allwinner-i2c: the
+  soft-reset bit clears itself and leaves the bus enabled.
+- Second processor: OP-TEE writes the start address to 0x070005c4 + 4n and lets go of bit n at
+  0x09010000. The kernel is built for two processors (NR_CPUS=2): more cannot be used.
+- The Hi has **no Ethernet driver** in its kernel (Wi-Fi only, aic8800): no network yet.
+- Klipper: `[mcu]` ttyS2, `[mcu nozzle_mcu]` ttyS3, `[mcu bed_mcu]` ttyS4, all three needed
+  or it never gets past the first. **No firmware for bed_mcu is shipped; the tool head's runs
+  in its place as a stand-in** (chips/fw/bed0_...standin...): replace when a real one can be
+  read. With them: all configured, "Printer is ready", then
+  `key798 Motor connection failed ... {'y','x'}` and a shutdown, on screen "[XS2001] System
+  error". After a Klipper restart display-server must be restarted too (killall; procd
+  brings it back) or it shows the old state.
+- **Motor drives and RS-485** (ttyS5, 230400; `serial_485`, `motor_control` are compiled
+  Cython modules): frames `f7, address, length of the rest, flag, command, data, CRC-8 (poly 7,
+  from the length byte on)`. Seen: to 0x41 command 0x0a (the filament box's addressing, no
+  answer needed), to 0xff and then 0x81, 0x82 command 0x0e (are you there). **Echoing a frame
+  back with flag 0 is accepted as the answer to 0x0e**; Klipper then sends 0x0c (data 0x0b,
+  0x05) and a long series of 0x06: `06 02 NN` three times each (reads of parameter NN, not
+  satisfied by an echo) and `06 01 NN value` (writes). Next: answer reads with the stored
+  value, find the reply's layout (strings: verify_sys_param.parsing_response), then what the
+  drives must report so that motion and homing work (their pins on the mainboard chip:
+  motor_x/y step, dir, stall in motor_control.cfg). 0x81 is called "motor_e" in the strings.
+- Speed: at the home screen the Hi idles a third of the time; the starvation is at boot
+  (load 10 with a dozen services starting). Not profiled yet. `SLOW=3` for win.sh and chips.sh
+  slows everything together if needed.

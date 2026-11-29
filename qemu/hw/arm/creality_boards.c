@@ -262,6 +262,8 @@ typedef struct Accel {
     int head, count;
     double x[2], v[2];              /* where the head is and how fast, mm and mm/s */
     unsigned noise;
+    bool slow;                      /* time is slowed for it */
+    int unread;                     /* measurements lost in a row because nobody takes them */
 } Accel;
 static const double accel_hz[2] = { 52, 43 };
 #define ACCEL_DAMPING   0.07
@@ -760,6 +762,8 @@ static void fan_tick(void *opaque)
 
 /* ---- accelerometer ---- */
 
+static void accel_slow(Accel *a, bool slow, const char *why);
+
 static int accel_period(Accel *a)
 {
     int rate = a->reg[0x2c] & 15;
@@ -785,6 +789,9 @@ static void accel_sample(void *opaque)
     if (a->count == ACCEL_FIFO) {               /* full: the oldest is lost */
         a->head = (a->head + 1) % ACCEL_FIFO;
         a->count--;
+        if (++a->unread * dt > 1) {
+            accel_slow(a, false, "nobody reads");
+        }
     }
     e = a->fifo[(a->head + a->count++) % ACCEL_FIFO];
     for (i = 0; i < 3; i++) {
@@ -811,6 +818,21 @@ static int accel_slow_pct(void)
     return slow && atof(slow) >= 1 ? atof(slow) * 100 + 0.5 : 200;
 }
 
+/*
+ * Slow only while somebody measures: from the first measurement taken to the chip being
+ * told to stop - or reset, or left alone for a second with its queue running over (Klipper
+ * shut down in the middle of it).  Every change is reported (the chip's emulator's stderr).
+ */
+static void accel_slow(Accel *a, bool slow, const char *why)
+{
+    if (slow != a->slow) {
+        a->slow = slow;
+        cpu_clock_set_slow(slow ? accel_slow_pct() : 0);
+        fprintf(stderr, "accelerometer: time %s at %.3f s (%s)\n", slow ? "slowed" : "at full speed again",
+                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, why);
+    }
+}
+
 static uint8_t accel_reg_read(Accel *a, int addr)
 {
     switch (addr) {
@@ -818,6 +840,8 @@ static uint8_t accel_reg_read(Accel *a, int addr)
         return 0xe5;
     case 0x32:                                  /* reading a measurement takes it from the queue */
         if (a->count) {
+            a->unread = 0;
+            accel_slow(a, true, "measuring");
             memcpy(a->cur, a->fifo[a->head], sizeof(a->cur));
             a->head = (a->head + 1) % ACCEL_FIFO;
             a->count--;
@@ -839,7 +863,7 @@ static void accel_reg_write(Accel *a, int addr, uint8_t value)
 
     a->reg[addr] = value;
     if (addr == 0x2d && (value & 8) && !was) {  /* measure: from rest, where the belts hold the head */
-        cpu_clock_set_slow(accel_slow_pct());
+        a->unread = 0;
         a->x[0] = coordinate(s, AXIS_X);
         a->x[1] = coordinate(s, AXIS_Y);
         a->v[0] = a->v[1] = 0;
@@ -847,7 +871,7 @@ static void accel_reg_write(Accel *a, int addr, uint8_t value)
         timer_mod(a->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + accel_period(a));
     } else if (addr == 0x2d && !(value & 8)) {
         timer_del(a->timer);
-        cpu_clock_set_slow(0);
+        accel_slow(a, false, "stopped");
     }
 }
 
@@ -1153,6 +1177,11 @@ static void board_reset(void *opaque)
         if (s->chip < 0 || i == s->chip) {
             gd32_reset(&s->mcu[i]);
         }
+    }
+    if (s->accel.timer) {
+        timer_del(s->accel.timer);
+        s->accel.reg[0x2d] = 0;
+        accel_slow(&s->accel, false, "reset");
     }
 }
 

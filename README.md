@@ -64,12 +64,12 @@ signal), Z homes on the four load cells under the bed, and input shaping runs to
 against a simulated accelerometer (it finds the simulated tool head's resonance). While the
 accelerometer measures, time passes at half speed for the whole printer, by itself - Klipper
 on the emulated pad cannot keep up with that test otherwise (`ACCEL_SLOW`, `SLOW` in
-`run-k1.sh`). Not yet: bed levelling, printing, Wi-Fi (the K1's chip is not the Nebula
+`run-k1.sh`). Bed levelling probes its 5 x 5 points and saves the mesh. Not yet: printing, Wi-Fi (the K1's chip is not the Nebula
 Pad's), and the 3D view for a CoreXY machine.
 
 Not there yet, in the order planned:
 
-1. The rest of the K1: bed levelling, a print, Wi-Fi, CoreXY in the 3D view.
+1. The rest of the K1: a print, Wi-Fi, CoreXY in the 3D view.
 2. Wi-Fi with a password (WPA), more than one network, losing the connection.
 3. nocryboot, nocry-rtos and the rescue kernel (not run yet).
 4. Backlight, sound; the video unit's H.264 encoder and the H.264 decoder next to it (camera, time-lapse).

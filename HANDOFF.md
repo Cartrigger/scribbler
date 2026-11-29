@@ -357,8 +357,14 @@ the description; what it leaves out:
   table read out of a `pmemsave` dump (kallsyms: sorted addresses, count, names as token
   numbers, token table), the sampled instructions searched in the image's libraries to
   name them, and Klipper's "Stats" lines in klippy.log (cputime, buffer_time).
-  Not tried: "Auto Leveling" (the force is shared among the four gauges by distance from
-  the nozzle, a guess), printing. The first-start pages: language, two "remove the screws"
+  "Auto Leveling" alone passes: heats, probes 5 x 5 points with the four gauges, saves the
+  mesh. The simulated bed is flat and the mesh is not quite: 0.01 to 0.10 mm, falling from
+  the first row probed to the last - 0.07 mm of tilt that the simulation makes itself (the
+  force is shared among the four gauges by distance from the nozzle, a guess; or timing
+  between the chips' emulators). Not looked into. No slowing of time in that run (the
+  tool head's emulator reports every change: "accelerometer: time slowed ..." in
+  nozzle.err), which now also ends when the chip is reset or nobody has read the
+  accelerometer for a second - that last part is built, not tried. Not tried: printing. The first-start pages: language, two "remove the screws"
   pages, privacy (tick at 165,359), network (Skip, twice), time zone, cloud (Next),
   self-check.
   The bed's chip is a GD32E230x8 (Cortex-M23, run here on QEMU's Cortex-M4; "G21" in the

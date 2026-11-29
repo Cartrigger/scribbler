@@ -125,6 +125,10 @@ fn parse_into(text: &str, dir: &Path, seen: &mut HashSet<PathBuf>) -> Config {
     sections
 }
 
+fn chips_len_before(all: &[String], absent: &[String]) -> usize {
+    all.len() - absent.len()
+}
+
 struct Printer<'a> {
     cfg: &'a Config,
     /// the microcontrollers in the order of the file; "rpi" is a program on the SoC itself
@@ -215,16 +219,17 @@ pub fn describe(path: &Path, fw: Option<&Path>) -> Result<(Value, Vec<String>)> 
     d.insert("corexy".into(), json!(kin == "corexy"));
 
     let mut chips = Vec::new();
+    let mut absent: Vec<String> = Vec::new();
     for name in &p.mcus {
         let short = match name.as_str() {
             "nozzle_mcu" => "nozzle",
-            "leveling_mcu" => "bed",
+            "leveling_mcu" | "bed_mcu" => "bed",
             n => n,
         };
         let prefix = match name.as_str() {
             "mcu" => "mcu0_",
             "nozzle_mcu" => "noz0_",
-            "leveling_mcu" => "bed0_",
+            "leveling_mcu" | "bed_mcu" => "bed0_",
             n => n,
         };
         let section = if name == "mcu" { "mcu".to_string() } else { format!("mcu {name}") };
@@ -233,7 +238,12 @@ pub fn describe(path: &Path, fw: Option<&Path>) -> Result<(Value, Vec<String>)> 
         m.insert("family".into(), json!("gd32f303"));
         m.insert("serial".into(), json!(cfg.get(&section).and_then(|s| s.get("serial"))));
         if let Some(fw) = fw {
-            let Some(f) = newest_firmware(fw, prefix) else { bail!("no firmware for [mcu {name}] in {}", fw.display()) };
+            let Some(f) = newest_firmware(fw, prefix) else {
+                // a chip the firmware has nothing for is one the printer can do without (the
+                // Hi's accelerometer board on the bed): not there, as when it is unplugged
+                absent.push(name.clone());
+                continue;
+            };
             let file = f.file_name().unwrap().to_string_lossy().to_string();
             let chip = crate::firmware::dictionary(&f)
                 .and_then(|d| d["config"]["MCU"].as_str().map(str::to_string))
@@ -247,6 +257,15 @@ pub fn describe(path: &Path, fw: Option<&Path>) -> Result<(Value, Vec<String>)> 
         chips.push(Value::Object(m));
     }
     d.insert("mcus".into(), Value::Array(chips));
+    if chips_len_before(&p.mcus, &absent) == 0 {
+        bail!("no firmware for any of the printer's chips in {}", fw.map(|f| f.display().to_string()).unwrap_or_default());
+    }
+    for name in &absent {
+        guesses.push(format!("chip \"{name}\" has no firmware in the package: left out, what is on its pins with it"));
+    }
+    d.insert("absent".into(), json!(absent));
+    // pins are numbered by the chips that are there
+    let p = Printer { cfg: &cfg, mcus: p.mcus.iter().filter(|m| !absent.contains(m)).cloned().collect() };
 
     // the axes: X, Y, Z, extruder
     let mut axes = Vec::new();

@@ -121,6 +121,7 @@ public:
         view->addSeparator();
 
         hands = menuBar()->addMenu(tr("At the &printer"));
+        buildJobMenu();
         network = menuBar()->addMenu(tr("&Network"));
 
         auto *bar = addToolBar(tr("Machine"));
@@ -185,6 +186,8 @@ public:
 
         timeLabel = new QLabel;
         tempLabel = new QLabel;
+        jobLabel = new QLabel;
+        statusBar()->addWidget(jobLabel);
         statusBar()->addPermanentWidget(tempLabel);
         statusBar()->addPermanentWidget(timeLabel);
 
@@ -192,6 +195,12 @@ public:
         connect(t, &QTimer::timeout, this, [this] { poll(); });
         t->start(500);
         poll();
+        auto *jt = new QTimer(this);
+        connect(jt, &QTimer::timeout, this, [this] {
+            if (running && hasNetwork && !jobBusy && isVisible())
+                lan("status", QString(), false);
+        });
+        jt->start(3000);
         QSettings s;
         restoreState(s.value("printer-window/state").toByteArray());
     }
@@ -264,6 +273,91 @@ private:
             busy = false;
             if (s["ok"].toBool())
                 display(s);
+        });
+    }
+
+    // The job: asked of the printer over its network, as Creality Print would.
+    void buildJobMenu()
+    {
+        job = menuBar()->addMenu(tr("&Job"));
+        connect(job->addAction(themed("document-open", QStyle::SP_DialogOpenButton), tr("&Print a G-code file…")), &QAction::triggered, this, [this] {
+            QSettings s;
+            QString f = QFileDialog::getOpenFileName(this, tr("Print a G-code file"), s.value("gcode-dir").toString(), tr("G-code (*.gcode *.g);;All files (*)"));
+            if (f.isEmpty())
+                return;
+            s.setValue("gcode-dir", QFileInfo(f).absolutePath());
+            statusBar()->showMessage(tr("Sending %1 to the printer…").arg(QFileInfo(f).fileName()));
+            lan("send", f, true);
+        });
+        job->addSeparator();
+        connect(job->addAction(tr("P&ause the print")), &QAction::triggered, this, [this] { lan("pause", QString(), true); });
+        connect(job->addAction(tr("&Resume the print")), &QAction::triggered, this, [this] { lan("resume", QString(), true); });
+        connect(job->addAction(tr("&Stop the print")), &QAction::triggered, this, [this] {
+            if (QMessageBox::question(this, windowTitle(), tr("Stop the print? It cannot be taken up again."), QMessageBox::Ok | QMessageBox::Cancel) == QMessageBox::Ok)
+                lan("stop", QString(), true);
+        });
+        job->addSeparator();
+        connect(job->addAction(tr("Heat the &nozzle…")), &QAction::triggered, this, [this] {
+            bool ok = false;
+            int v = QInputDialog::getInt(this, windowTitle(), tr("Nozzle temperature in °C (0: off)"), 200, 0, 300, 5, &ok);
+            if (ok)
+                lan("nozzle", QString::number(v), true);
+        });
+        connect(job->addAction(tr("Heat the &bed…")), &QAction::triggered, this, [this] {
+            bool ok = false;
+            int v = QInputDialog::getInt(this, windowTitle(), tr("Bed temperature in °C (0: off)"), 60, 0, 120, 5, &ok);
+            if (ok)
+                lan("bed", QString::number(v), true);
+        });
+        connect(job->addAction(tr("Run a &G-code command…")), &QAction::triggered, this, [this] {
+            bool ok = false;
+            QString c = QInputDialog::getText(this, windowTitle(), tr("G-code command, as typed into a console (G28, M106 S255, BED_MESH_CALIBRATE …)"), QLineEdit::Normal, lastGcode, &ok).trimmed();
+            if (ok && !c.isEmpty()) {
+                lastGcode = c;
+                lan("gcode", c, true);
+            }
+        });
+        job->addSeparator();
+        jobNote = job->addAction(QString());
+        jobNote->setEnabled(false);
+    }
+
+    void lan(const QString &action, const QString &arg, bool loud)
+    {
+        jobBusy = true;
+        QByteArray i = id.toUtf8(), a = action.toUtf8(), g = arg.toUtf8();
+        async(this, [i, a, g] { return take(nvm_lan_json(i.constData(), a.constData(), g.constData())); }, [this, loud](const QJsonObject &r) {
+            jobBusy = false;
+            if (loud)
+                statusBar()->clearMessage();
+            if (!r["ok"].toBool()) {
+                if (loud)
+                    complain(this, r);
+                else
+                    jobLabel->setText(tr("its network service does not answer yet"));
+                return;
+            }
+            const QJsonObject j = r["job"].toObject();
+            QString st = j["state"].toString();
+            static const QHash<QString, QString> names = {{"idle", tr("No job")}, {"printing", tr("Printing")}, {"finished", tr("Finished")},
+                                                          {"failed", tr("Failed")}, {"stopped", tr("Stopped")}, {"paused", tr("Paused")}};
+            QString text = names.value(st, tr("Job unknown"));
+            if (st != "idle" && !j["file"].toString().isEmpty()) {
+                text += tr(" %1, %2 %").arg(j["file"].toString()).arg(j["progress"].toDouble(), 0, 'f', 0);
+                if (j["layers"].toDouble() > 0)
+                    text += tr(", layer %1 of %2").arg(j["layer"].toDouble(), 0, 'f', 0).arg(j["layers"].toDouble(), 0, 'f', 0);
+                if (st == "printing" && j["seconds_left"].toDouble() > 0)
+                    text += tr(", %1 min left").arg(j["seconds_left"].toDouble() / 60, 0, 'f', 0);
+            }
+            if (j["error"].toInt())
+                text += tr("  (error %1)").arg(j["error"].toInt());
+            jobLabel->setText(text);
+            if (loud && r.contains("answers")) {
+                QStringList lines;
+                for (const auto &v : r["answers"].toArray())
+                    lines << (v.isString() ? v.toString() : QString::fromUtf8(QJsonDocument(v.toObject()).toJson(QJsonDocument::Compact)));
+                statusBar()->showMessage(lines.isEmpty() ? tr("Sent.") : lines.join("  "), 8000);
+            }
         });
     }
 
@@ -402,6 +496,13 @@ private:
             }
         }
 
+        hasNetwork = net != "none" && port;
+        for (QAction *a : job->actions())
+            if (a != jobNote)
+                a->setEnabled(running && hasNetwork);
+        jobNote->setText(hasNetwork ? tr("Sent over the printer's network, as Creality Print does") : tr("Needs a network: choose one in the manager's Settings"));
+        if (!running || !hasNetwork)
+            jobLabel->clear();
         handsPanel->setEnabled(running && !p.isEmpty());
         hands->setEnabled(running && !p.isEmpty());
         if (!running || p.isEmpty()) {
@@ -479,7 +580,11 @@ private:
     ScreenView *screen;
     MachineView *plan;
     TempGraph *graph;
-    QMenu *hands, *network;
+    QMenu *hands, *network, *job;
+    QAction *jobNote;
+    QLabel *jobLabel;
+    QString lastGcode;
+    bool jobBusy = false, hasNetwork = false;
     QWidget *handsPanel, *ledBox;
     QVBoxLayout *handsLayout, *ledLayout;
     QFormLayout *probeRow;

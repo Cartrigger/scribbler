@@ -7,6 +7,7 @@
 pub mod cfg;
 pub mod disk;
 pub mod firmware;
+pub mod lan;
 pub mod machine;
 pub mod mods;
 pub mod motion;

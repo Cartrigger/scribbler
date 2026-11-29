@@ -93,7 +93,7 @@ jobs:
           msystem: UCRT64
           update: true
           install: >-
-            git patch diffutils make flex bison e2fsprogs
+            git patch diffutils make flex bison
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-python-pip mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-glib2 mingw-w64-ucrt-x86_64-pixman
             mingw-w64-ucrt-x86_64-libslirp mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-libpng mingw-w64-ucrt-x86_64-ntldd
@@ -108,16 +108,15 @@ jobs:
         run: |
           export NOCRY_VM_WORK=/c/nvw MSYS=winsymlinks:native
           ./build.sh
-          mkdir -p qemu-stage/qemu qemu-stage/tools
+          mkdir -p qemu-stage/qemu
           cp /c/nvw/build/qemu-system-mipsel.exe /c/nvw/build/qemu-system-arm.exe qemu-stage/qemu/
           # the libraries they need, beside them
           for exe in qemu-stage/qemu/*.exe; do
             ntldd -R "$exe" | awk '$3 ~ /ucrt64/ { print $3 }' | tr '\\' '/' | while read -r dll; do cp -n "$(cygpath -u "$dll")" qemu-stage/qemu/; done
           done
-          # debugfs (reads and changes a printer's storage), with the MSYS runtime it needs
-          cp /usr/bin/debugfs.exe qemu-stage/tools/
-          ldd /usr/bin/debugfs.exe | awk '$3 ~ /^\/usr\/bin\// { print $3 }' | while read -r dll; do cp -n "$dll" qemu-stage/tools/; done
-          ls -l qemu-stage/qemu qemu-stage/tools
+          # no debugfs for Windows (MSYS2 has no e2fsprogs): there the manager cannot look into or
+          # change a printer's storage yet (mods, files, Klipper's log)
+          ls -l qemu-stage/qemu
           qemu-stage/qemu/qemu-system-arm.exe -M help | grep printer-boards
           qemu-stage/qemu/qemu-system-mipsel.exe -M help | grep -E "nebula|k1"
       - uses: jurplel/install-qt-action@v4
@@ -137,7 +136,6 @@ jobs:
           New-Item -ItemType Directory $d | Out-Null
           Copy-Item gui/build/nocry-vm-gui.exe, host/target/release/nocry-vm.exe, LICENSE $d/
           Copy-Item -Recurse qemu-stage/qemu $d/qemu
-          Copy-Item -Recurse qemu-stage/tools $d/tools
           windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw $d/nocry-vm-gui.exe
           # app-local C++ runtime: no separate (administrator) redistributable install
           Get-ChildItem "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT\*.dll" | Copy-Item -Destination $d/

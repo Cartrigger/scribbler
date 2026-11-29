@@ -69,6 +69,14 @@ char *nvm_log_json(const char *id, const char *which, int lines);
 char *nvm_files_json(const char *id);
 char *nvm_upload_json(const char *id, const char *path);
 
+/* Something asked of the running printer over its network, as Creality Print would (it needs
+ * the network setting): action "status"; "send" (arg: a G-code file of this computer, put on
+ * the printer and printed); "upload"; "print" (arg: a file on the printer); "pause"; "resume";
+ * "stop"; "gcode" (arg: a command); "nozzle" / "bed" (arg: degrees, 0 off).
+ * {"ok":true,"job":{"state":"idle|printing|finished|failed|stopped|paused|unknown","file",
+ * "progress","layer","layers","nozzle_target","bed_target","seconds","seconds_left","error"}} */
+char *nvm_lan_json(const char *id, const char *action, const char *arg);
+
 /* The printer's screen, live. A screen keeps trying to reach its printer until closed. */
 typedef struct nvm_screen nvm_screen;
 nvm_screen *nvm_screen_open(const char *id);

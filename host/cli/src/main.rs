@@ -17,7 +17,9 @@ const USAGE: &str = "usage: nocry-vm <command>
   mod ID MOD [key=value ...]         fit a part;  unmod ID MOD  takes it off
   set ID key=value ...               settings: name, network (none|wifi|ethernet), slow, busy_slow, probe_slow, lag_slow
   log ID [WHICH [LINES]]             klippy, console, launch, pad, a chip's name, wire-<chip>
-  files ID | upload ID FILE          G-code files on the printer
+  files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
+  lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N
+                                     ask the running printer over its network, as Creality Print would
   describe PRINTER.CFG [FW-DIR]      the simulator's description of a Klipper configuration
   delete ID
   run ID                             be the printer: start its emulators and stay until it is switched off
@@ -103,6 +105,10 @@ fn go(args: &[String]) -> Result<()> {
         "upload" => {
             let Some(f) = args.get(2) else { bail!("upload ID FILE") };
             println!("stored as {}", id()?.upload(Path::new(f))?);
+        }
+        "lan" => {
+            let Some(action) = args.get(2) else { bail!("lan ID status|send FILE|upload FILE|print NAME|pause|resume|stop|gcode CMD|nozzle N|bed N") };
+            show(&id()?.lan(action, &args[3.min(args.len())..].join(" "))?);
         }
         "describe" => {
             let Some(cfg) = args.get(1) else { bail!("describe PRINTER.CFG [FW-DIR]") };

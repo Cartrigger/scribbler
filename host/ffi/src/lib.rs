@@ -183,6 +183,12 @@ pub unsafe extern "C" fn nvm_upload_json(id: *const c_char, path: *const c_char)
     guarded(move || Ok(json!({ "name": Machine::open(&id)?.upload(Path::new(&path))? })))
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn nvm_lan_json(id: *const c_char, action: *const c_char, arg: *const c_char) -> *mut c_char {
+    let (id, action, arg) = (text(id), text(action), text(arg));
+    guarded(move || Machine::open(&id)?.lan(&action, &arg))
+}
+
 // ---- the screen
 
 #[allow(non_camel_case_types)]

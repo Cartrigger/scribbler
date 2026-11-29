@@ -553,6 +553,40 @@ impl Machine {
         out[out.len().saturating_sub(lines)..].join("\n")
     }
 
+    /// Something asked of the running printer over its network, as Creality Print would:
+    /// "status"; "send" (arg: a G-code file of this computer; it is put on the printer and
+    /// printed); "upload" (the same without printing); "print" (arg: a file on the printer);
+    /// "pause", "resume", "stop"; "gcode" (arg: a command); "nozzle", "bed" (arg: degrees, 0: off).
+    /// Always answers with the job's state after it.
+    pub fn lan(&self, action: &str, arg: &str) -> Result<Value> {
+        let network = self.meta["settings"]["network"].as_str().unwrap_or("none");
+        let Some(port) = self.meta["net_port"].as_u64().filter(|_| network != "none") else {
+            bail!("This printer has no network (Settings), so nothing can be sent to it while it runs.");
+        };
+        let mut p = crate::lan::Printer::connect(port as u16 + 1, port as u16)?;
+        let mut out = json!({});
+        match action {
+            "status" => {}
+            "send" | "upload" => {
+                let name = p.upload(Path::new(arg))?;
+                if action == "send" {
+                    p.print(&name)?;
+                }
+                out["name"] = json!(name);
+            }
+            "print" => p.print(arg)?,
+            "pause" => drop(p.set(json!({"pause": 1}))?),
+            "resume" => drop(p.set(json!({"pause": 0}))?),
+            "stop" => drop(p.set(json!({"stop": 1}))?),
+            "gcode" => out["answers"] = json!(p.set(json!({"gcodeCmd": arg}))?),
+            "nozzle" => drop(p.set(json!({"nozzleTempControl": arg.trim().parse::<i64>().unwrap_or(0)}))?),
+            "bed" => drop(p.set(json!({"bedTempControl": {"num": 0, "val": arg.trim().parse::<i64>().unwrap_or(0)}}))?),
+            _ => bail!("unknown request: {action}"),
+        }
+        out["job"] = p.summary();
+        Ok(out)
+    }
+
     /// The G-code files on the printer.
     pub fn files(&self) -> Value {
         let image = self.image();

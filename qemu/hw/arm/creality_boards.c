@@ -93,6 +93,7 @@ typedef struct BoardDesc {
     int chamber_mcu, chamber_channel;   /* a third thermistor, or -1 */
     int touch_control, touch_signal;    /* CR-Touch, or NOPIN */
     int ngauge;
+    double gauge_per_mm;            /* how much the readings rise, together, per mm the nozzle is pushed into the bed */
     struct {
         int clock_pin, data_pin;
         double x, y;                /* where under the bed it sits; with one gauge it is the nozzle's own */
@@ -139,7 +140,7 @@ static const BoardDesc ke_desc = {
     .bed = { P(0, 'B', 2), 0, 14, 300, 0.45, 550 },
     .chamber_mcu = -1,
     .touch_control = P(0, 'C', 13), .touch_signal = P(0, 'C', 14),
-    .ngauge = 1, .gauge = { { P(0, 'A', 4), P(0, 'C', 6) } },
+    .ngauge = 1, .gauge_per_mm = 150000, .gauge = { { P(0, 'A', 4), P(0, 'C', 6) } },
     .held_low = { P(0, 'C', 15), NOPIN, NOPIN, NOPIN },
     .fan = { { { NOPIN, NOPIN }, NOPIN }, { { NOPIN, NOPIN }, NOPIN } },
     .wire = { NOPIN, NOPIN },
@@ -182,7 +183,13 @@ static const BoardDesc k1_desc = {
     .bed = { P(0, 'B', 10), 0, 14, 300, 0.45, 550 },
     .chamber_mcu = 0, .chamber_channel = 15,
     .touch_control = NOPIN, .touch_signal = NOPIN,
-    .ngauge = 4,
+    /*
+     * How stiff is a guess.  It does not show in the mesh: the probe takes the last reading
+     * before the rise for the touch, to one reading (6.3 ms, at 2.5 mm/s 0.016 mm - the
+     * scatter of a flat bed's mesh here), and then adds a correction of its own that falls
+     * from 0.08 mm at the front row to nothing at the back.
+     */
+    .ngauge = 4, .gauge_per_mm = 1500000,
     .gauge = {
         { P(2, 'A', 5), P(2, 'A', 1), 15, 15 }, { P(2, 'A', 2), P(2, 'A', 0), 205, 15 },
         { P(2, 'A', 6), P(2, 'A', 3), 15, 205 }, { P(2, 'A', 7), P(2, 'A', 4), 205, 205 },
@@ -196,7 +203,6 @@ static const BoardDesc k1_desc = {
 
 #define TOUCH_Z         1.8         /* mm: the CR-Touch's pin reaches the bed with the nozzle this high */
 #define GAUGE_REST      83000       /* a gauge's reading with nothing pressing */
-#define GAUGE_PER_MM    150000      /* how much the readings rise, together, per mm the nozzle is pushed into the bed */
 #define GAUGE_HZ        80
 /*
  * Gauges under the bed also weigh the bed: when the Z motors push it up they read more, by
@@ -685,17 +691,24 @@ static void gauge_ready(void *opaque)
     s->gauge_noise = s->gauge_noise * 1103515245 + 12345;
     v += (int)(s->gauge_noise >> 16 & 63) - 32;
     if (d->ngauge > 1) {
-        double x = coordinate(s, AXIS_X), y = coordinate(s, AXIS_Y), sum = 0, w[NGAUGE];
+        /* a stiff plate on supports at the corners of a rectangle: each carries by the lever rule */
+        const typeof(d->gauge[0]) *me = &d->gauge[g->index];
+        double x = coordinate(s, AXIS_X), y = coordinate(s, AXIS_Y), far_x = me->x, far_y = me->y;
         int i;
 
         for (i = 0; i < d->ngauge; i++) {
-            w[i] = 1 / (1 + hypot(x - d->gauge[i].x, y - d->gauge[i].y));
-            sum += w[i];
+            if (d->gauge[i].x != me->x) {
+                far_x = d->gauge[i].x;
+            }
+            if (d->gauge[i].y != me->y) {
+                far_y = d->gauge[i].y;
+            }
         }
-        share = w[g->index] / sum;
+        share = (far_x == me->x ? 1 : MAX(0, MIN(1, (far_x - x) / (far_x - me->x)))) *
+                (far_y == me->y ? 1 : MAX(0, MIN(1, (far_y - y) / (far_y - me->y))));
     }
     if (height < 0) {
-        v += -height * GAUGE_PER_MM * share;
+        v += -height * d->gauge_per_mm * share;
     }
     if (d->ngauge > 1) {
         int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);

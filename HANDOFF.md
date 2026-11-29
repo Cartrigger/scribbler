@@ -358,10 +358,12 @@ the description; what it leaves out:
   numbers, token table), the sampled instructions searched in the image's libraries to
   name them, and Klipper's "Stats" lines in klippy.log (cputime, buffer_time).
   "Auto Leveling" alone passes: heats, probes 5 x 5 points with the four gauges, saves the
-  mesh. The simulated bed is flat and the mesh is not quite: 0.01 to 0.10 mm, falling from
-  the first row probed to the last - 0.07 mm of tilt that the simulation makes itself (the
-  force is shared among the four gauges by distance from the nozzle, a guess; or timing
-  between the chips' emulators). Not looked into. No slowing of time in that run (the
+  mesh. A flat simulated bed gives raw probes ("probe at X,Y is z=") within +-0.015 mm and
+  a saved mesh that falls from 0.08 mm at the front row to 0 at the back. Neither is the
+  simulation's: the probe code takes the touch to be at a whole pressure reading (one every
+  6.3 ms, 0.016 mm at 2.5 mm/s; a ten times stiffer bed and emulators kept within 0.2 ms
+  of the host's time instead of 3 changed nothing), and the slope is a correction the
+  firmware adds itself. Z is exact: jogging 10 mm up and down returns to the same step. No slowing of time in that run (the
   tool head's emulator reports every change: "accelerometer: time slowed ..." in
   nozzle.err), which now also ends when the chip is reset or nobody has read the
   accelerometer for a second - that last part is built, not tried. Not tried: printing. The first-start pages: language, two "remove the screws"

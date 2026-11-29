@@ -640,7 +640,7 @@ static bool t113_screen_update(void *opaque)
     g_autofree uint8_t *line = NULL, *ly = NULL, *lu = NULL, *lv = NULL;
     g_autofree uint32_t *pic = NULL;
     unsigned turn = s->rotate / 90 % 4;
-    int sw, sh;
+    int sw, sh, first = -1, last = -1;
 
     if ((!vi_on && !ui_on) || w > 2048 || h > 2048) {
         return true;    /* nothing shown yet: the picture stays as it was */
@@ -650,6 +650,8 @@ static bool t113_screen_update(void *opaque)
     if (surface_width(surface) != sw || surface_height(surface) != sh) {
         qemu_console_resize(s->con, sw, sh);
         surface = qemu_console_surface(s->con);
+        first = 0;
+        last = sh - 1;
     }
     pic = g_new(uint32_t, w * h);
     line = g_malloc(w * 4);
@@ -720,10 +722,22 @@ static bool t113_screen_update(void *opaque)
             int px = turn == 0 ? x : turn == 1 ? y : turn == 2 ? w - 1 - x : w - 1 - y;
             int py = turn == 0 ? y : turn == 1 ? h - 1 - x : turn == 2 ? h - 1 - y : x;
 
-            to[x] = pic[py * w + px];
+            if (to[x] != pic[py * w + px]) {
+                to[x] = pic[py * w + px];
+                first = first < 0 ? y : first;
+                last = MAX(last, y);
+            }
         }
     }
-    qemu_console_update_full(s->con);
+    /*
+     * Only the rows that changed, and nothing when nothing did: the window's side draws
+     * (and scales) what it is told of under the lock that the processors need for every
+     * interrupt and clock read - a whole picture thirty times a second took half of the
+     * emulator's time and slowed the printer's kernel to a half.
+     */
+    if (first >= 0) {
+        qemu_console_update(s->con, 0, first, sw, last - first + 1);
+    }
     return true;
 }
 

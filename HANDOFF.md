@@ -876,3 +876,32 @@ being emptied at every change of process (QEMU's ARM address caches are not kept
 space - the same as the "ASID parking" done for the MIPS boards): the next thing to measure.
 The state "ui" (save.sh) is now of this boot: home screen, both processors, USB socket there,
 network adapter unplugged.
+
+**Hi, later on 2026-11-29: a hang, the window, adb.**
+- *A boot hung for good, both processors in the kernel's spinlock code.* The lock word showed
+  processor 0 owning it and asleep in WFE: a lost wake-up in QEMU 11.1's new WFE/SEV. Its
+  `HELPER(sev)` sets the event and kicks the other processors without the lock a processor
+  going to sleep waits under, so the kick can fall between "nothing to do" and the wait; with
+  interrupts off nothing else wakes it. Fixed in the patch (target/arm/tcg/op_helper.c): the
+  event for all, then under the lock a kick for those halted in WFE. Speed: no difference
+  measured either way. How it was found: monitor `info registers -a`, both at the same pc
+  after `wfe`; `x/2wx` of the lock (r1): owner field = the sleeper's own ticket (r2).
+- *Half of the emulator's time was the window.* `perf record -e cpu-clock:u` (call graphs are
+  not allowed on this host) on a quiet Hi: 48 % in libpixman on the main thread.
+  t113_screen_update reported the whole picture at every refresh; GTK scaled and drew it under
+  the big lock, which the processors need for every interrupt and every read of the timer's
+  counter. Now only changed rows are reported. Quiet image: adb answers at uptime 18 s instead
+  of 44 s; 200,000 clock reads 2.3 to 4.3 s instead of 6.1; system calls 1.7 to 3.1 s instead
+  of 4.2. (This also explains why the morning's numbers could not be repeated: what was on the
+  screen decided.) Full firmware to the drawn interface: 72 s (was 76 and 83).
+- *adb.* The firmware's adbd will not do: its `adb shell` runs /bin/login, and with no USB
+  device port it spins in 34 threads. `tools/hi/build-adbd.sh SRC OUT` builds nocry's rescue
+  adbd (android-tools 4.2.2 with its patches; SRC = that tree's `core`, here
+  ~/nocry-work/buildroot/output/build/android-tools-4.2.2+git20130218/core) for ARM with
+  `zig cc`, static with musl, listening on TCP 5555 on every interface, shell /bin/sh.
+  `hi-image.py --adb=ADBD` puts it at /usr/bin/nocry-adbd with a service in the place of the
+  firmware's /etc/init.d/adbd, which also gives usb0 its address. On this computer:
+  `adb connect 127.0.0.1:5555` (win.sh forwards the port); `tools/hi/await-adb.sh` waits for
+  it, `tools/hi/ameasure.sh` measures through it. `HI_WRAP="perf record ... --" win.sh` runs
+  the emulator under a wrapper. The quiet image is built with `--without` and the list in
+  the section above, minus S80adbd.

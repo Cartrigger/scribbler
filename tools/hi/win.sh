@@ -18,7 +18,7 @@ for p in $(pgrep -f 'serial-hu[b].py con.sock'); do kill $p; done
   exec python3 ~/my-projects/nocry-vm/tools/serial-hub.py con.sock watch.sock input.sock console-transcript.log ) >/dev/null 2>&1 &
 pgrep -f 'console-vie[w].sh' >/dev/null || (konsole --title "Creality Hi console" -e /tmp/nocry-hi/console-view.sh >/dev/null 2>&1 &)
 [ ${#IN[@]} -gt 0 ] && (sleep 4; echo cont | socat -t2 - unix-connect:mon.sock >/dev/null 2>&1) &
-exec ~/nocry-work/vm/build/qemu-system-arm -M creality-hi,debug-uart=on -bios ~/nocry-work/firmware/hi/swu/uboot \
+exec $HI_WRAP ~/nocry-work/vm/build/qemu-system-arm -M creality-hi,debug-uart=on -bios ~/nocry-work/firmware/hi/swu/uboot \
   -name "nocry-vm: Creality Hi" -display gtk,zoom-to-fit=off,scale=2 \
   -chardev socket,id=con,path=con.sock,server=on,wait=off,logfile=uart0.log,logappend=off -serial chardev:con \
   -serial unix:shell.sock,server=on,wait=off \

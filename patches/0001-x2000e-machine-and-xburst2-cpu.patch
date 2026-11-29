@@ -679,6 +679,55 @@ index ce256fc..3135f38 100644
      if (domain_prot == 0 || domain_prot == 2) {
          /* Section or Page domain fault */
          fi->type = ARMFault_Domain;
+diff --git a/target/arm/tcg/op_helper.c b/target/arm/tcg/op_helper.c
+index 56d7983..2a435e4 100644
+--- a/target/arm/tcg/op_helper.c
++++ b/target/arm/tcg/op_helper.c
+@@ -475,14 +475,40 @@ void HELPER(wfit)(CPUARMState *env, uint32_t rd)
+ 
+ void HELPER(sev)(CPUARMState *env)
+ {
+-    CPUState *cs = env_cpu(env);
++    CPUState *self = env_cpu(env), *cs;
++
++    /*
++     * Linux executes SEV in every spin_unlock.  Upstream kicked every other processor each
++     * time, whether it slept or not (no gain measured from not doing so, though), and
++     * without the lock a processor going to sleep waits under,
++     * so the wake-up could fall between its "nothing to do" and its wait and be lost - the
++     * owner of a spinlock then slept for ever in WFE with interrupts off.  Now: set the
++     * event for all, and wake only one that is halted, under that lock.  (WFE stores
++     * "halted" and then looks at the event under the lock; here the event is stored and
++     * then "halted" is looked at: one of the two sees the other.)
++     */
++    CPU_FOREACH(cs) {
++        qatomic_set(&ARM_CPU(cs)->env.event_register, true);
++    }
++    smp_mb();
++#ifndef CONFIG_USER_ONLY
+     CPU_FOREACH(cs) {
+-        ARMCPU *target_cpu = ARM_CPU(cs);
+-        target_cpu->env.event_register = true;
+-        if (!qemu_cpu_is_self(cs)) {
++        /* asleep in WFE, that is: one idle in WFI has nothing to do with events, and
++           waking its thread at every spin_unlock of the other costs a great deal */
++        if (cs != self && qatomic_read(&cs->halted) &&
++            qatomic_read(&ARM_CPU(cs)->env.halt_reason) == HALT_WFE) {
++            bool locked = bql_locked();
++
++            if (!locked) {
++                bql_lock();
++            }
+             qemu_cpu_kick(cs);
++            if (!locked) {
++                bql_unlock();
++            }
+         }
+     }
++#endif
+ }
+ 
+ #ifndef CONFIG_USER_ONLY
 diff --git a/target/mips/cpu-defs.c.inc b/target/mips/cpu-defs.c.inc
 index cc19162..26e40ca 100644
 --- a/target/mips/cpu-defs.c.inc

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Makes an eMMC image for the emulated Creality Hi from Creality's firmware update.
 
-  hi-image.py UPDATE.img IMAGE [--size BYTES] [--shell] [--adb] [--without S99app,S55klipper,...]
+  hi-image.py UPDATE.img IMAGE [--size BYTES] [--shell] [--adb=ADBD] [--without S99app,S55klipper,...]
 
 UPDATE.img is the update as Creality offers it (a swupdate archive with kernel, rootfs,
 uboot).  What an update does not carry is made up here, and will be wrong in details until
@@ -53,15 +53,22 @@ start_service() {
 """
 
 ADB_SERVICE = """#!/bin/sh /etc/rc.common
-# nocry-vm: adb over the network for development (tools/hi-image.py --adb).  The network is a
-# USB adapter in the printer's USB socket (-device usb-net), which its kernel has a driver for;
-# 10.0.2.15 is the address QEMU's own network expects.  The firmware's adb daemon serves USB
-# only unless told a port.
-START=21
+# nocry-vm: adb over the network for development (tools/hi-image.py --adb).  This stands in
+# the place of the firmware's own /etc/init.d/adbd, which starts the same daemon for USB only;
+# two of them fight over a port, and the firmware's will not do anyway: its "adb shell" is a
+# login prompt.  The daemon is our own build (tools/hi/build-adbd.sh): its shell is /bin/sh.  The network is a USB adapter in the printer's USB socket
+# (-device usb-net), which its kernel has a driver for; 10.0.2.15 is the address QEMU's own
+# network expects.
+START=80
+STOP=99
 USE_PROCD=1
 start_service() {
+	(while ! ifconfig usb0 >/dev/null 2>&1; do sleep 1; done
+	 ifconfig usb0 10.0.2.15 netmask 255.255.255.0 up; route add default gw 10.0.2.2) &
 	procd_open_instance
-	procd_set_param command /bin/sh -c "while ! ifconfig usb0 >/dev/null 2>&1; do sleep 2; done; ifconfig usb0 10.0.2.15 netmask 255.255.255.0 up; route add default gw 10.0.2.2; ADB_TRANSPORT_PORT=5555 exec /bin/adbd"
+	procd_set_param command /usr/bin/nocry-adbd
+	procd_set_param stdout 1
+	procd_set_param stderr 1
 	procd_set_param respawn
 	procd_close_instance
 }
@@ -77,6 +84,16 @@ def install_service(image, offset, name, order, text):
                   'sif /upper/etc/init.d/%s mode 0100755' % name,
                   'symlink /upper/etc/rc.d/S%d%s ../init.d/%s' % (order, name, name)):
             subprocess.run([debugfs, '-w', '-R', c, '%s?offset=%d' % (image, offset)], capture_output=True)
+
+def install_file(image, offset, source, path, mode=0o755):
+    """a file into the settings partition, which lies over the system: PATH from the root"""
+    debugfs = shutil.which('debugfs') or shutil.which('debugfs', path='/usr/sbin:/sbin')
+    parts, at, script = path.strip('/').split('/'), '/upper', ['mkdir /upper']
+    for d in parts[:-1]:
+        at += '/' + d; script.append('mkdir ' + at)
+    script += ['write %s %s/%s' % (source, at, parts[-1]), 'sif %s/%s mode 0%o' % (at, parts[-1], 0o100000 | mode)]
+    subprocess.run([debugfs, '-w', '-f', '-', '%s?offset=%d' % (image, offset)], input='\n'.join(script) + '\n',
+                   capture_output=True, text=True)
 
 def remove_services(image, offset, names):
     """start-up services of the firmware switched off, the way deleting their links on the
@@ -145,8 +162,11 @@ def main():
     size = 7818182656
     if '--size' in a:
         i = a.index('--size'); size = int(a[i + 1], 0); del a[i:i + 2]
-    shell, adb = '--shell' in a, '--adb' in a
-    a = [x for x in a if x not in ('--shell', '--adb')]
+    shell = '--shell' in a
+    adb = next((x[6:] for x in a if x.startswith('--adb=')), None)
+    if '--adb' in a:
+        sys.exit('--adb=ADBD: the adb daemon to put on the printer (tools/hi/build-adbd.sh builds it)')
+    a = [x for x in a if x != '--shell' and not x.startswith('--adb=')]
     without = []
     if '--without' in a:
         i = a.index('--without'); without = a[i + 1].split(','); del a[i:i + 2]
@@ -198,7 +218,8 @@ def main():
         install_service(a[1], data_at, 'nocry-shell', 11, SHELL_SERVICE)
         print('shell: a service on the printer runs a shell on its second UART (start the emulator with debug-uart=on)')
     if adb:
-        install_service(a[1], data_at, 'nocry-adb', 21, ADB_SERVICE)
+        install_file(a[1], data_at, adb, '/usr/bin/nocry-adbd')
+        install_service(a[1], data_at, 'adbd', 80, ADB_SERVICE)
         print('adb: a service on the printer runs adb on port 5555 of its USB network adapter (-device usb-net)')
     print('identity: model %s, board %s, a made-up serial number and MAC address' % (MODEL, BOARD))
     for n, (name, first, count) in enumerate(parts, 1):

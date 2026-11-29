@@ -960,3 +960,9 @@ network adapter unplugged.
 - A boot's log now has no "cut here" at all. Still there: the touch chip's "Firmware error,
   no config sent"; the Wi-Fi module's six seconds; U-Boot's eMMC and display messages.
 - The saved-state format of the machine is version 2 (RTC added): states saved before do not load.
+- *The touch chip's "Firmware error, no config sent!" stays.* Tried: with register 0x41e4
+  reading 0xbe the driver sends its own configuration (480 x 800); the chip then reports in
+  those numbers, Creality's screen program takes them as places on its 240 x 320 picture, and
+  a touch on "Português" selected "Français". So the printer's chip very likely answers as
+  ours did before. The model now scales its reports to whatever resolution it is set to
+  (0x8048). On a real printer: `dmesg | grep -i -e gt9 -e firmware`.

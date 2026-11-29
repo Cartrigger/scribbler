@@ -432,16 +432,18 @@ static void gt9xx_report(void *opaque)
     double wx = s->ax / (INPUT_EVENT_ABS_MAX + 1.0), wy = s->ay / (INPUT_EVENT_ABS_MAX + 1.0);
     unsigned turn = s->m->rotate / 90;
     /* from the place in the window, turned as it is, to the place on the panel */
-    int px = GT9XX_W * (turn == 0 ? wx : turn == 1 ? wy : turn == 2 ? 1 - wx : 1 - wy);
-    int py = GT9XX_H * (turn == 0 ? wy : turn == 1 ? 1 - wx : turn == 2 ? 1 - wy : wx);
+    /* in the numbers the chip was set to (0x8048: the largest x, then y), as the chip does */
+    int w = lduw_le_p(gt9xx_at(s, 0x8048)) ?: GT9XX_W, h = lduw_le_p(gt9xx_at(s, 0x804a)) ?: GT9XX_H;
+    int px = w * (turn == 0 ? wx : turn == 1 ? wy : turn == 2 ? 1 - wx : 1 - wy);
+    int py = h * (turn == 0 ? wy : turn == 1 ? 1 - wx : turn == 2 ? 1 - wy : wx);
     uint8_t *p = gt9xx_at(s, 0x814f);
 
     if (!s->down && !s->was_down) {
         return;
     }
     p[0] = 0;
-    stw_le_p(p + 1, CLAMP(px, 0, GT9XX_W - 1));
-    stw_le_p(p + 3, CLAMP(py, 0, GT9XX_H - 1));
+    stw_le_p(p + 1, CLAMP(px, 0, w - 1));
+    stw_le_p(p + 3, CLAMP(py, 0, h - 1));
     stw_le_p(p + 5, 0x20);
     *gt9xx_at(s, 0x814e) = 0x80 | (s->down ? 1 : 0);
     s->posted++;
@@ -486,6 +488,13 @@ static uint8_t gt9xx_recv(I2CSlave *i2c)
     if (s->reg == 0x814e) {
         s->taken = s->posted;
     }
+    /*
+     * 0x41e4 reads 0 here, not the 0xbe the driver takes for "the chip's own program runs":
+     * it says "Firmware error, no config sent!" and leaves the chip as it is.  With 0xbe it
+     * sends its own configuration, 480 x 800, and every touch lands in the wrong place of
+     * Creality's 240 x 320 picture (tried) - so the printer's chip very likely answers as
+     * this one does.  To be looked at on a real printer: dmesg | grep -i -e gt9 -e firmware
+     */
     return *gt9xx_at(s, s->reg++);
 }
 

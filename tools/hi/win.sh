@@ -9,9 +9,14 @@ rm -f mon.sock qmp.sock con.sock shell.sock
 export NOCRY_SLOW=${SLOW:-1} NOCRY_CLOCK_FILE=/tmp/nocry-hi/chips/clock
 IN=()
 if [ "${1:-}" = --resume ]; then
-  cp --reflink=auto --sparse=always "$2.img" hi.img || exit 1
+  cp --reflink=auto --sparse=always "$2.img" ${IMG:-hi.img} || exit 1
   IN=(-incoming "exec:cat /tmp/nocry-hi/$2.state"); shift 2
 fi
+# the serial console shared: a window that shows it (console-view.sh on watch.sock), and input.sock to type into it
+for p in $(pgrep -f 'serial-hu[b].py con.sock'); do kill $p; done
+( for i in $(seq 100); do [ -S con.sock ] && break; sleep 0.1; done
+  exec python3 ~/my-projects/nocry-vm/tools/serial-hub.py con.sock watch.sock input.sock console-transcript.log ) >/dev/null 2>&1 &
+pgrep -f 'console-vie[w].sh' >/dev/null || (konsole --title "Creality Hi console" -e /tmp/nocry-hi/console-view.sh >/dev/null 2>&1 &)
 [ ${#IN[@]} -gt 0 ] && (sleep 4; echo cont | socat -t2 - unix-connect:mon.sock >/dev/null 2>&1) &
 exec ~/nocry-work/vm/build/qemu-system-arm -M creality-hi,debug-uart=on -bios ~/nocry-work/firmware/hi/swu/uboot \
   -name "nocry-vm: Creality Hi" -display gtk,zoom-to-fit=off,scale=2 \
@@ -19,5 +24,6 @@ exec ~/nocry-work/vm/build/qemu-system-arm -M creality-hi,debug-uart=on -bios ~/
   -serial unix:shell.sock,server=on,wait=off \
   $([ -S chips/mcu.sock ] && echo "-serial unix:chips/mcu.sock -serial unix:chips/nozzle.sock -serial unix:chips/bed.sock -serial unix:rs485.sock") \
   -monitor unix:mon.sock,server,nowait -qmp unix:qmp.sock,server,nowait \
-  -nic none \
-  -drive file=/tmp/nocry-hi/hi.img,format=raw,if=sd $HI_DEBUG "${IN[@]}" "$@"
+  -nic none -netdev user,id=n0,hostfwd=tcp:127.0.0.1:8425-:7125,hostfwd=tcp:127.0.0.1:8480-:80,hostfwd=tcp:127.0.0.1:8499-:9999,hostfwd=tcp:127.0.0.1:5555-:5555 \
+  $([ ${#IN[@]} -eq 0 ] && echo "-device usb-net,netdev=n0,id=net0") \
+  -drive file=/tmp/nocry-hi/${IMG:-hi.img},format=raw,if=sd $HI_DEBUG "${IN[@]}" "$@"

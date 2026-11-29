@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Makes an eMMC image for the emulated Creality Hi from Creality's firmware update.
 
-  hi-image.py UPDATE.img IMAGE [--size BYTES] [--shell]
+  hi-image.py UPDATE.img IMAGE [--size BYTES] [--shell] [--adb] [--without S99app,S55klipper,...]
 
 UPDATE.img is the update as Creality offers it (a swupdate archive with kernel, rootfs,
 uboot).  What an update does not carry is made up here, and will be wrong in details until
@@ -10,9 +10,12 @@ address, model F018), the partition table (the names are those the
 firmware's scripts use; the order and sizes are guesses) and U-Boot's environment (the usual
 one of Allwinner's Tina SDK for a system in two slots on an eMMC).
 
---shell adds a start-up service to the printer, as if installed on it, that runs a shell on
-its unused second UART (-M creality-hi,debug-uart=on switches that on): a way in for
-development, which a printer from the factory does not offer.
+--shell and --adb add start-up services to the printer, as if installed on it, for development
+(a printer from the factory offers neither): a shell on its unused second UART (-M
+creality-hi,debug-uart=on switches that on), and the firmware's adb daemon on port 5555 of a
+USB network adapter (-device usb-net: the kernel has the driver; the printer itself has only Wi-Fi).
+--without switches start-up services of the firmware off (the names of their links in
+/etc/rc.d), to look at the system with less running.
 """
 import io, os, shutil, struct, subprocess, sys, tempfile, uuid, zlib
 
@@ -48,6 +51,41 @@ start_service() {
 	procd_close_instance
 }
 """
+
+ADB_SERVICE = """#!/bin/sh /etc/rc.common
+# nocry-vm: adb over the network for development (tools/hi-image.py --adb).  The network is a
+# USB adapter in the printer's USB socket (-device usb-net), which its kernel has a driver for;
+# 10.0.2.15 is the address QEMU's own network expects.  The firmware's adb daemon serves USB
+# only unless told a port.
+START=21
+USE_PROCD=1
+start_service() {
+	procd_open_instance
+	procd_set_param command /bin/sh -c "while ! ifconfig usb0 >/dev/null 2>&1; do sleep 2; done; ifconfig usb0 10.0.2.15 netmask 255.255.255.0 up; route add default gw 10.0.2.2; ADB_TRANSPORT_PORT=5555 exec /bin/adbd"
+	procd_set_param respawn
+	procd_close_instance
+}
+"""
+
+def install_service(image, offset, name, order, text):
+    """a start-up service into the settings partition, as if installed on the printer"""
+    debugfs = shutil.which('debugfs') or shutil.which('debugfs', path='/usr/sbin:/sbin')
+    with tempfile.NamedTemporaryFile('w', suffix='.sh') as t:
+        t.write(text); t.flush()
+        for c in ('mkdir /upper', 'mkdir /upper/etc', 'mkdir /upper/etc/init.d', 'mkdir /upper/etc/rc.d',
+                  'rm /upper/etc/init.d/%s' % name, 'write %s /upper/etc/init.d/%s' % (t.name, name),
+                  'sif /upper/etc/init.d/%s mode 0100755' % name,
+                  'symlink /upper/etc/rc.d/S%d%s ../init.d/%s' % (order, name, name)):
+            subprocess.run([debugfs, '-w', '-R', c, '%s?offset=%d' % (image, offset)], capture_output=True)
+
+def remove_services(image, offset, names):
+    """start-up services of the firmware switched off, the way deleting their links on the
+    printer would: a mark in the settings partition that hides each link of the system below"""
+    debugfs = shutil.which('debugfs') or shutil.which('debugfs', path='/usr/sbin:/sbin')
+    # debugfs makes a node in the directory it is in, whatever path the name has
+    script = ['mkdir /upper', 'mkdir /upper/etc', 'mkdir /upper/etc/rc.d', 'cd /upper/etc/rc.d'] + ['mknod %s c 0 0' % n for n in names]
+    subprocess.run([debugfs, '-w', '-f', '-', '%s?offset=%d' % (image, offset)], input='\n'.join(script) + '\n',
+                   capture_output=True, text=True)
 
 def cpio(data):
     """the files of a "new ASCII" cpio archive: {name: bytes}"""
@@ -107,8 +145,11 @@ def main():
     size = 7818182656
     if '--size' in a:
         i = a.index('--size'); size = int(a[i + 1], 0); del a[i:i + 2]
-    shell = '--shell' in a
-    a = [x for x in a if x != '--shell']
+    shell, adb = '--shell' in a, '--adb' in a
+    a = [x for x in a if x not in ('--shell', '--adb')]
+    without = []
+    if '--without' in a:
+        i = a.index('--without'); without = a[i + 1].split(','); del a[i:i + 2]
     if len(a) != 2:
         sys.exit(__doc__)
     files = cpio(open(a[0], 'rb').read())
@@ -149,18 +190,16 @@ def main():
                 print('could not format %s here (the printer will at its first start): %s' % (name, r.stderr.strip()[:200]))
     if not mke2fs:
         print('no mke2fs here: the printer formats its data partitions at its first start (some minutes)')
+    data_at = next(f for n, f, c in parts if n == 'rootfs_data') * SECTOR
+    if without:
+        remove_services(a[1], data_at, without)
+        print('without the start-up links: %s' % ' '.join(without))
     if shell:
-        # A way in for development: a start-up service, put into the settings partition as if
-        # installed on the printer, that runs a shell on the second UART.
-        debugfs = shutil.which('debugfs') or shutil.which('debugfs', path='/usr/sbin:/sbin')
-        first = next(f for n, f, c in parts if n == 'rootfs_data')
-        with tempfile.NamedTemporaryFile('w', suffix='.sh') as t:
-            t.write(SHELL_SERVICE); t.flush()
-            for c in ('mkdir /upper', 'mkdir /upper/etc', 'mkdir /upper/etc/init.d', 'mkdir /upper/etc/rc.d',
-                      'write %s /upper/etc/init.d/nocry-shell' % t.name, 'sif /upper/etc/init.d/nocry-shell mode 0100755',
-                      'symlink /upper/etc/rc.d/S11nocry-shell ../init.d/nocry-shell'):
-                subprocess.run([debugfs, '-w', '-R', c, '%s?offset=%d' % (a[1], first * SECTOR)], capture_output=True)
+        install_service(a[1], data_at, 'nocry-shell', 11, SHELL_SERVICE)
         print('shell: a service on the printer runs a shell on its second UART (start the emulator with debug-uart=on)')
+    if adb:
+        install_service(a[1], data_at, 'nocry-adb', 21, ADB_SERVICE)
+        print('adb: a service on the printer runs adb on port 5555 of its USB network adapter (-device usb-net)')
     print('identity: model %s, board %s, a made-up serial number and MAC address' % (MODEL, BOARD))
     for n, (name, first, count) in enumerate(parts, 1):
         print('%2d %-12s %8.1f MiB at sector %d' % (n, name, count * SECTOR / MiB, first))

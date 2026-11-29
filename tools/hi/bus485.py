@@ -17,11 +17,33 @@ def frame(addr, flag, cmd, data=b''):
 
 MOTORS = (0x81, 0x82, 0x83)
 
+STORE = '/tmp/nocry-hi/drives.json'          # what each drive keeps: {address: {parameter: hex}}
+try:
+    import json
+    kept = json.load(open(STORE))
+except Exception:
+    kept = {}
+
 def answer(addr, flag, cmd, data):
     """what a drive at this address says to a command; None: nothing"""
     if addr not in MOTORS:
         return None
-    return frame(addr, 0, cmd, data)            # a first guess: the command back, flag 0
+    if cmd == 0x06 and len(data) >= 2:      # a parameter: 01 number value = keep it, 02 number = what is it
+        mine = kept.setdefault('%02x' % addr, {})
+        if data[0] == 1:
+            mine['%02x' % data[1]] = data[2:].hex()
+            json.dump(kept, open(STORE, 'w'), indent=1, sort_keys=True)
+        elif data[0] == 2:
+            value = mine.get('%02x' % data[1])
+            if value is None:
+                # not known yet: answered as the file "unknown" says, to find out what Klipper takes
+                # ("" nothing, "0000" two bytes, "00000000" four ...)
+                try:
+                    value = open('/tmp/nocry-hi/unknown').read().strip()
+                except OSError:
+                    value = ''
+            return frame(addr, 0, cmd, data[:2] + bytes.fromhex(value))
+    return frame(addr, 0, cmd, data)        # everything else: the command back, flag 0
 
 p = '/tmp/nocry-hi/rs485.sock'
 if os.path.exists(p):

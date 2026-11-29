@@ -24,6 +24,7 @@
 #include "hw/char/serial-mm.h"
 #include "hw/i2c/i2c.h"
 #include "hw/i2c/allwinner-i2c.h"
+#include "hw/nvram/eeprom_at24c.h"
 #include "qapi/visitor.h"
 #include "ui/input.h"
 #include "hw/intc/arm_gic.h"
@@ -33,6 +34,8 @@
 #include "system/block-backend.h"
 #include "system/blockdev.h"
 #include "hw/timer/allwinner-a10-pit.h"
+#include "hw/usb/hcd-ehci.h"
+#include "hw/usb/hcd-ohci.h"
 #include "system/address-spaces.h"
 #include "system/reset.h"
 #include "system/device_tree.h"
@@ -56,6 +59,7 @@
 #define T113_CCU        0x02001000u
 #define T113_IOMMU      0x02010000u
 #define T113_TIMER      0x02050000u
+#define T113_TWI1       0x02502400u     /* the I2C bus with the mainboard's small memory chip */
 #define T113_TWI3       0x02502c00u     /* the I2C bus the touch chip is on */
 #define T113_UART0      0x02500000u     /* six of them, 0x400 apart */
 #define T113_MMC2       0x04022000u     /* the eMMC's controller */
@@ -63,6 +67,7 @@
 #define T113_TCON       0x05460000u     /* its timing controllers */
 #define T113_R_CPUCFG   0x07000400u     /* where each processor is to start (0x1c4, 0x1c8) */
 #define T113_CPUCFG     0x09010000u     /* the processors' reset lines */
+#define T113_EHCI1      0x04200000u     /* the USB socket: high speed, and at 0x400 the slower kind */
 #define T113_GIC_DIST   0x03021000u
 #define T113_GIC_CPU    0x03022000u
 #define T113_GIC_HYP    0x03024000u
@@ -70,7 +75,10 @@
 
 /* shared interrupts, as the device tree counts them (without the GIC's first 32) */
 #define T113_IRQ_UART0  2
+#define T113_IRQ_TWI1   10
 #define T113_IRQ_TWI3   12
+#define T113_IRQ_EHCI1  33
+#define T113_IRQ_OHCI1  34
 #define T113_IRQ_MMC2   42
 #define T113_IRQ_PB     69              /* the pins of port B; each further port two on */
 #define T113_IRQ_TIMER0 59
@@ -980,6 +988,23 @@ static void t113_init(MachineState *machine)
         sysbus_connect_irq(SYS_BUS_DEVICE(twi), 0, qdev_get_gpio_in(s->gic, T113_IRQ_TWI3));
         t113_touch_init(s, I2C_BUS(qdev_get_child_bus(twi, "i2c")));
     }
+    {
+        /*
+         * The mainboard's memory chip, a BL24C16F: 2048 bytes, which such a chip offers as
+         * eight chips of 256 at the addresses 0x50 to 0x57.  Klipper keeps notes in it
+         * (its [bl24c16f]) and shuts down when it cannot write them.
+         */
+        DeviceState *twi = qdev_new(TYPE_AW_I2C_SUN6I);
+        I2CBus *bus;
+
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(twi), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(twi), 0, T113_TWI1);
+        sysbus_connect_irq(SYS_BUS_DEVICE(twi), 0, qdev_get_gpio_in(s->gic, T113_IRQ_TWI1));
+        bus = I2C_BUS(qdev_get_child_bus(twi, "i2c"));
+        for (i = 0; i < 8; i++) {
+            at24c_eeprom_init(bus, 0x50 + i, 256);
+        }
+    }
     memory_region_init_io(&s->iommu, OBJECT(machine), &t113_iommu_ops, s, "t113.iommu", sizeof(s->iommu_regs));
     memory_region_add_subregion(sysmem, T113_IOMMU, &s->iommu);
     memory_region_init_io(&s->de, OBJECT(machine), &t113_de_ops, s, "t113.de", T113_DE_SIZE);
@@ -991,6 +1016,15 @@ static void t113_init(MachineState *machine)
     qemu_console_resize(s->con, s->rotate / 90 % 2 ? 320 : 240, s->rotate / 90 % 2 ? 240 : 320);
     s->frame = timer_new_ns(QEMU_CLOCK_VIRTUAL, t113_frame, s);
     timer_mod(s->frame, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / 60);
+
+    /*
+     * The printer's USB socket (for a flash drive, a camera): two standard host controllers
+     * side by side, as on Allwinner's other chips.  The kernel also has drivers for USB
+     * network adapters, so a "-device usb-net" plugged in here is a network for the printer,
+     * which has none otherwise but its Wi-Fi.
+     */
+    sysbus_create_simple(TYPE_AW_H3_EHCI, T113_EHCI1, qdev_get_gpio_in(s->gic, T113_IRQ_EHCI1));
+    sysbus_create_simple(TYPE_SYSBUS_OHCI, T113_EHCI1 + 0x400, qdev_get_gpio_in(s->gic, T113_IRQ_OHCI1));
 
     /* everything not made yet: reads as 0, and "-d unimp" tells who asked for what */
     create_unimplemented_device("t113.io", 0x01000000, 0x0f000000);

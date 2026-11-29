@@ -830,3 +830,38 @@ RS-485 line.
 - Speed: at the home screen the Hi idles a third of the time; the starvation is at boot
   (load 10 with a dozen services starting). Not profiled yet. `SLOW=3` for win.sh and chips.sh
   slows everything together if needed.
+
+**Why the Hi was so slow, and the fix (2026-11-29).** Measured on an image with most of
+Creality's services switched off (`hi-image.py --without ...`, which hides their /etc/rc.d
+links by overlay marks), at rest 99 % idle, with `tools/hi/measure.sh` (200,000 each of a
+clock read, a Python addition, a getppid()):
+
+| emulator | clock read | addition | system call |
+|---|---|---|---|
+| before | 11.7 s | 2.2 s | 9.0 s |
+| DACR writes empty a cache only when a domain loses access and has pages in it | 5.5 s | 1.4 s | 3.6 s |
+| ... and then only those pages, when they are few | 3.1 s | 1.5 s | 2.1 s |
+
+Cause: the Hi's kernel is ARMv7 without LPAE with CONFIG_CPU_SW_DOMAIN_PAN: it writes the
+domain access register (DACR 0x55 <-> 0x51: the user domain's access) on every entry to and
+return from the kernel, and with CONFIG_OABI_COMPAT reads the calling instruction from user
+memory on every system call. QEMU's `dacr_write` emptied every address cache on each write:
+some 30 microseconds a system call, and with no vDSO every clock read is one. Now
+(target/arm/helper.c, ptw.c, cpu.h, in the patch): the caches hold only what was allowed when
+it went in, so a domain gaining access needs nothing; one losing it takes its pages out of the
+kernel-mode cache (the remembered few, else the whole cache); the user-mode cache is checked
+when user mode is entered. Not exact for an unprivileged access from kernel mode (LDRT/STRT)
+to a page cached for user mode while its domain is off; Linux in this configuration does not
+do that. `NOCRY_DACR_STATS=1` counts the writes and what they cost.
+**A whole boot to the drawn interface: 83 s, from about 4 to 5 minutes** (one run; both
+processors, network adapter plugged in). Still to look at: a clock read costs about 8 us (the
+slowed-clock code takes a spinlock on every read, shared by both processors); the clock
+controller's registers start as zeros (a divider warning at 0.23 s). The adb service of
+`--adb` starts but its daemon spins at 100 % and does not answer: not understood yet. A
+service must never be added to an image that has been run (debugfs on a file system with an
+unreplayed journal damaged it): build the image anew.
+The network: the kernel has EHCI/OHCI and USB network drivers (cdc_ether, rndis_host, asix,
+cdc_ncm) built in; the machine has the USB socket's controllers (0x04200000, 0x04200400), and
+`-device usb-net` appears as usb0 (10.0.2.15 by hand or DHCP). usb-net cannot be in a saved
+state: unplug before save.sh (`plug-net.sh out`). The serial console is shared through
+tools/serial-hub.py; win.sh opens a Konsole on it.

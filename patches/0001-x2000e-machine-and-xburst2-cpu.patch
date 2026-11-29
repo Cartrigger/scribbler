@@ -40,7 +40,7 @@ index 4313864..31bb20d 100644
  
      tcg_region_reset_all();
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
-index 6f5b2ad..447cfb8 100644
+index 6f5b2ad..4bac13b 100644
 --- a/hw/arm/Kconfig
 +++ b/hw/arm/Kconfig
 @@ -321,7 +321,6 @@ config ALLWINNER_H3
@@ -59,7 +59,7 @@ index 6f5b2ad..447cfb8 100644
      select A9MPCORE
      select ADM1266
      select ADM1272
-@@ -727,3 +727,23 @@ config ARMSSE
+@@ -727,3 +727,26 @@ config ARMSSE
      select UNIMP
      select SSE_COUNTER
      select SSE_TIMER
@@ -76,6 +76,9 @@ index 6f5b2ad..447cfb8 100644
 +    default y
 +    depends on TCG && ARM
 +    select ALLWINNER_A10_PIT
++    select AT24C
++    select USB_EHCI_SYSBUS
++    select USB_OHCI_SYSBUS
 +    select ALLWINNER_I2C
 +    select ALLWINNER_WDT
 +    select SERIAL_MM
@@ -473,6 +476,209 @@ index 9919b46..3c45762 100644
      seqlock_init(&timers_state.vm_clock_seqlock);
      qemu_spin_init(&timers_state.vm_clock_lock);
      vmstate_register(NULL, 0, &vmstate_timers, &timers_state);
+diff --git a/target/arm/cpu.h b/target/arm/cpu.h
+index c0492c8..fa60da5 100644
+--- a/target/arm/cpu.h
++++ b/target/arm/cpu.h
+@@ -578,6 +578,25 @@ typedef struct CPUArchState {
+         uint64_t vmecid_a_el2;
+     } cp15;
+ 
++    /*
++     * What the address caches hold that depends on the domain access register (DACR), so
++     * that a write to it need not empty them all: the domains of pages cached for kernel
++     * mode; and for user mode the domains cached and the access each had when cached
++     * (looked at again only when user mode is entered).
++     */
++    uint32_t dacr_pl1_cached, dacr_el0_cached, dacr_el0_fill;
++    bool dacr_el0_mixed;
++    /*
++     * Domains that have lost access before ("come and go": the user domain), and the pages
++     * of such domains in the kernel-mode cache, as long as they are few - then those pages
++     * alone are taken out.  Linux built to run old programs too (OABI_COMPAT) reads the
++     * calling instruction from user memory on every system call: one such page each time.
++     */
++    uint32_t dacr_volatile;
++    uint32_t dacr_pl1_page[8];
++    uint8_t dacr_pl1_page_domain[8];
++    uint8_t dacr_pl1_pages;             /* how many; more than 8: too many to know */
++
+     struct {
+         /* GICv5 CPU interface data */
+         uint64_t icc_icsr_el1;
+diff --git a/target/arm/helper.c b/target/arm/helper.c
+index 4ed91ac..d556bac 100644
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -365,12 +365,98 @@ static CPAccessResult access_tacr(CPUARMState *env, const ARMCPRegInfo *ri,
+     return CP_ACCESS_OK;
+ }
+ 
++static int dacr_stats = -1;             /* NOCRY_DACR_STATS: count what the writes cost */
++static unsigned long dacr_n[5];
++
+ static void dacr_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value)
+ {
+     ARMCPU *cpu = env_archcpu(env);
++    uint32_t old_ns = env->cp15.dacr_ns, old = raw_read(env, ri), removed = 0;
++    int d;
+ 
+     raw_write(env, ri, value);
+-    tlb_flush(CPU(cpu)); /* Flush TLB as domain not tracked in TLB */
++    if (dacr_stats < 0) {
++        dacr_stats = getenv("NOCRY_DACR_STATS") != NULL;
++    }
++    if (dacr_stats && !(++dacr_n[0] & 0x3ffff)) {
++        fprintf(stderr, "DACR: %lu writes, %lu unchanged, %lu emptied the kernel-mode cache, %lu took single pages out, %lu emptied the user-mode cache\n",
++                dacr_n[0], dacr_n[1], dacr_n[2], dacr_n[3], dacr_n[4]);
++    }
++    if (old == (uint32_t)value) {
++        dacr_n[1]++;
++        return;
++    }
++    if (old_ns == (uint32_t)env->cp15.dacr_ns) {
++        tlb_flush(CPU(cpu));    /* the secure world's, or a hypervisor's guest's: as it was */
++        return;
++    }
++    /*
++     * The normal world's.  Linux for ARMv7 without LPAE keeps user memory out of the
++     * kernel's reach by taking the user domain's access away here on every entry to the
++     * kernel and giving it back around each access to user memory: two writes for every
++     * system call.  Emptying every cache on each made a system call cost tens of
++     * microseconds.  The caches hold only what was allowed when it went in, so a domain
++     * gaining access asks for nothing; one losing or changing it asks for the kernel-mode
++     * cache to go, and only if a page of that domain is in it.  The user-mode cache is not
++     * used while the kernel runs: it is looked at when user mode is entered
++     * (arm_dacr_enter_user).  Not kept exact: an unprivileged access from kernel mode
++     * (LDRT, STRT) to a page cached for user mode while its domain is switched off.
++     */
++    for (d = 0; d < 16; d++) {
++        uint32_t was = (old >> (d * 2)) & 3, now = (value >> (d * 2)) & 3;
++
++        if (was != now && (was & 1)) {      /* 1 client, 3 manager: had access */
++            removed |= 1u << d;
++        }
++    }
++    if (removed & env->dacr_pl1_cached) {
++        bool all = env->dacr_pl1_pages > 8 || (removed & env->dacr_pl1_cached & ~env->dacr_volatile);
++        int i, kept = 0;
++
++        env->dacr_volatile |= removed;
++        if (all) {
++            tlb_flush_by_mmuidx(CPU(cpu), ARMMMUIdxBit_E10_1 | ARMMMUIdxBit_E10_1_PAN);
++            env->dacr_pl1_cached = 0;
++            env->dacr_pl1_pages = 0;
++            dacr_n[2]++;
++        } else {
++            /* the few pages of the domains that went, and nothing else */
++            for (i = 0; i < env->dacr_pl1_pages; i++) {
++                if (removed & (1u << env->dacr_pl1_page_domain[i])) {
++                    tlb_flush_page_by_mmuidx(CPU(cpu), env->dacr_pl1_page[i],
++                                             ARMMMUIdxBit_E10_1 | ARMMMUIdxBit_E10_1_PAN);
++                } else {
++                    env->dacr_pl1_page[kept] = env->dacr_pl1_page[i];
++                    env->dacr_pl1_page_domain[kept++] = env->dacr_pl1_page_domain[i];
++                }
++            }
++            env->dacr_pl1_pages = kept;
++            env->dacr_pl1_cached &= ~removed;
++            dacr_n[3]++;
++        }
++    }
++}
++
++/* user mode is entered: is what its cache holds still as the domain access register says? */
++static void arm_dacr_enter_user(CPUARMState *env)
++{
++    uint32_t fields = 0;
++    int d;
++
++    if (!env->dacr_el0_cached) {
++        return;
++    }
++    for (d = 0; d < 16; d++) {
++        if (env->dacr_el0_cached & (1u << d)) {
++            fields |= 3u << (d * 2);
++        }
++    }
++    if (env->dacr_el0_mixed || ((env->cp15.dacr_ns ^ env->dacr_el0_fill) & fields)) {
++        tlb_flush_by_mmuidx(env_cpu(env), ARMMMUIdxBit_E10_0);
++        env->dacr_el0_cached = 0;
++        dacr_n[4]++;
++        env->dacr_el0_mixed = false;
++    }
+ }
+ 
+ static void fcse_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value)
+@@ -8396,6 +8482,9 @@ void cpsr_write(CPUARMState *env, uint32_t val, uint32_t mask,
+                           aarch32_mode_name(env->uncached_cpsr),
+                           aarch32_mode_name(val), env->regs[15]);
+             switch_mode(env, val & CPSR_M);
++            if ((val & CPSR_M) == ARM_CPU_MODE_USR) {
++                arm_dacr_enter_user(env);
++            }
+         }
+     }
+     mask &= ~CACHED_CPSR_BITS;
+diff --git a/target/arm/ptw.c b/target/arm/ptw.c
+index ce256fc..3135f38 100644
+--- a/target/arm/ptw.c
++++ b/target/arm/ptw.c
+@@ -1131,6 +1131,38 @@ static int simple_ap_to_rw_prot(CPUARMState *env, ARMMMUIdx mmu_idx, int ap)
+     return simple_ap_to_rw_prot_is_user(ap, regime_is_user(mmu_idx));
+ }
+ 
++/* a page of this domain goes into the cache for user mode or for kernel mode (see cpu.h) */
++static void dacr_note(CPUARMState *env, ARMMMUIdx mmu_idx, int domain, uint32_t address)
++{
++    uint32_t field = 3u << (domain * 2);
++    int i;
++
++    if (regime_el(mmu_idx) != 1) {
++        return;
++    }
++    if (!regime_is_user(mmu_idx)) {
++        env->dacr_pl1_cached |= 1u << domain;
++        if ((env->dacr_volatile & (1u << domain)) && env->dacr_pl1_pages <= 8) {
++            address &= ~0xfffu;
++            for (i = 0; i < env->dacr_pl1_pages; i++) {
++                if (env->dacr_pl1_page[i] == address) {
++                    return;
++                }
++            }
++            if (env->dacr_pl1_pages < 8) {
++                env->dacr_pl1_page[env->dacr_pl1_pages] = address;
++                env->dacr_pl1_page_domain[env->dacr_pl1_pages] = domain;
++            }
++            env->dacr_pl1_pages++;
++        }
++    } else if (!(env->dacr_el0_cached & (1u << domain))) {
++        env->dacr_el0_fill = (env->dacr_el0_fill & ~field) | (env->cp15.dacr_ns & field);
++        env->dacr_el0_cached |= 1u << domain;
++    } else if ((env->cp15.dacr_ns ^ env->dacr_el0_fill) & field) {
++        env->dacr_el0_mixed = true;
++    }
++}
++
+ static bool get_phys_addr_v5(CPUARMState *env, S1Translate *ptw,
+                              uint32_t address, MMUAccessType access_type,
+                              GetPhysAddrResult *result, ARMMMUFaultInfo *fi)
+@@ -1167,6 +1199,7 @@ static bool get_phys_addr_v5(CPUARMState *env, S1Translate *ptw,
+         dacr = env->cp15.dacr_s;
+     }
+     domain_prot = (dacr >> (domain * 2)) & 3;
++    dacr_note(env, ptw->in_mmu_idx, domain, address);
+     if (type == 0) {
+         /* Section translation fault.  */
+         fi->type = ARMFault_Translation;
+@@ -1309,6 +1342,7 @@ static bool get_phys_addr_v6(CPUARMState *env, S1Translate *ptw,
+         level = 2;
+     }
+     domain_prot = (dacr >> (domain * 2)) & 3;
++    dacr_note(env, mmu_idx, domain, address);
+     if (domain_prot == 0 || domain_prot == 2) {
+         /* Section or Page domain fault */
+         fi->type = ARMFault_Domain;
 diff --git a/target/mips/cpu-defs.c.inc b/target/mips/cpu-defs.c.inc
 index cc19162..26e40ca 100644
 --- a/target/mips/cpu-defs.c.inc

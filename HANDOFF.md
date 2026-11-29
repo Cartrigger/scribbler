@@ -420,11 +420,21 @@ sensorless axis (0.2 mm beyond the position it homes to, 0.5 mm beyond the other
    lvk1.sh, k1watch.sh, klog.py (klippy.log out of the image), lvrun.sh (the KE levelling
    regression), prof/sample.py + ksyms.py + report.py (profiling through the monitor),
    desc/dump.sh (compare descriptions). One command that says "everything still works".
-3. One launcher for any described printer: the description has each chip's serial device
-   (/dev/ttyS7 -> the SoC's UART7) and firmware file; run-k1.sh has them written out. Then
-   run the other models (the pad side: `nocry restore --model ... --board ...` makes the
-   image; screen and touch per model). Kinematics beyond cartesian and corexy (Ender-3 V3:
-   corexz). The view takes the bed's size and the machine's kind from the description.
+3. More models. The launcher is there: `run-machine.sh IMAGE PRINTER.CFG FWDIR` (PAD=nebula|k1
+   for the SoC's board, default by kinematics; RUN gets printer.json and per chip
+   <name>.sock, tap-<name>.log, <name>-qmp.sock). Run with it: K1 (homes), KE (Klipper
+   configured, home page), and new: **CR-10 SE** - image made with
+   `nocry fetch F003 latest`, then `nocry restore --target cr10se.img --os <that .img>
+   --boot Ender-3_V3_KE_1.1.0.12.ingenic --yes` (an update .img has no boot area; the KE
+   package for a CR-10 SE nocry rightly refuses), config and firmware with
+   `unsquashfs -d DIR rootfs.squashfs usr/share/klipper/config/F003 usr/share/klipper/fw`
+   after `nocry unpack` (~/nocry-work/f003rootfs). It shows its language page; klippy.log
+   (data partition as the KE's, offset 0x052f00000): both chips "Configured MCU", no error.
+   Not driven further: its first-start pages, sensorless homing, CR-Touch on the tool
+   head's chip, accelerometer. Next: K1C / K1 Max (`nocry restore --model ... --board ...`
+   from the K1 package; the Max's bed is 300 mm), Ender-5 Max (F004), Ender-3 V3 (F001,
+   corexz: simulator and view do cartesian and corexy only). The view takes the machine's
+   kind from the launcher but not yet the bed's size.
 4. A faster emulated pad, so that time need not slow down for the accelerometer: see the
    measurements under "Time slows down"; wants a host-side profile of QEMU first (perf on
    the emulator process - ask the owner; it has not been run).

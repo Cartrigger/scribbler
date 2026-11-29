@@ -69,17 +69,19 @@ sample Benchy from the K1's image prints to its end at full speed (27 minutes wi
 and calibration; `VIEW=1` shows it in the K1's box, the bed going down). Not yet: Wi-Fi
 (the K1's chip is not the Nebula Pad's).
 
-Other printers: `tools/printer-desc.py <the image's printer.cfg> --fw <its firmware folder>`
-writes a description of the printer's chips, pins, motors, drivers, probes, fans from the
-printer's own Klipper configuration, and `-M printer-boards,desc=<that file>` simulates it.
-For the KE and the K1 it gives what was written by hand before (the KE's levelling passes on
-it). It also describes the K1C, K1 Max, K1 Max SE and CR-10 SE from the configurations in
-the two images at hand; those have not been run.
+Other printers: `./run-machine.sh <image> <the image's printer.cfg> <its firmware folder>`
+starts any printer from its own Klipper configuration: `tools/printer-desc.py` reads from
+it the chips, pins, motors, drivers, probes and fans, `-M printer-boards,desc=<file>`
+simulates that, one emulator for each chip on the SoC's UART the configuration names. For
+the KE and the K1 the description equals what was written by hand before; both run this way
+(the KE's levelling passes, the K1 homes). The CR-10 SE (two chips) boots to its first page
+this way with Klipper connected to both chips and no complaint - not driven further. The
+tool also describes the K1C, K1 Max and K1 Max SE; those have not been run.
 
 Not there yet, in the order planned:
 
-1. More printers from their descriptions: one launcher for any of them (which chip on which
-   of the SoC's UARTs, which firmware), then the K1C, K1 Max, CR-10 SE, Ender-5 Max; CoreXZ
+1. More printers from their descriptions: the CR-10 SE beyond its first page, the K1C, K1 Max,
+   Ender-5 Max; CoreXZ
    (Ender-3 V3) in simulator and view; the bed's size in the view.
 2. Network for the K1 (its Wi-Fi chip), and Creality Print itself against an emulated printer.
 3. Wi-Fi with a password (WPA), more than one network, losing the connection.

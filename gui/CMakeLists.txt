@@ -3,7 +3,7 @@ project(nocry-vm-gui VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTORCC ON)
-find_package(Qt6 REQUIRED COMPONENTS Widgets Concurrent)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Concurrent OpenGLWidgets)
 
 # Qt (up to at least 6.8) links Apple's AGL framework, which current macOS SDKs no longer ship
 if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
@@ -24,7 +24,7 @@ add_custom_target(nvm_ffi_build
   BYPRODUCTS ${NVM_FFI_LIB}
   COMMENT "cargo build nocry-vm-ffi" VERBATIM)
 
-set(SOURCES main.cpp widgets.h resources.qrc)
+set(SOURCES main.cpp widgets.h view3d.h resources.qrc)
 if(WIN32)
   list(APPEND SOURCES packaging/nocry-vm.rc)
 endif()
@@ -41,7 +41,7 @@ qt_add_executable(nocry-vm-gui WIN32 MACOSX_BUNDLE ${SOURCES})
 add_dependencies(nocry-vm-gui nvm_ffi_build)
 target_compile_definitions(nocry-vm-gui PRIVATE NOCRY_VM_VERSION="${PROJECT_VERSION}")
 target_include_directories(nocry-vm-gui PRIVATE ${NVM_HOST}/ffi/include)
-target_link_libraries(nocry-vm-gui PRIVATE Qt6::Widgets Qt6::Concurrent ${NVM_FFI_LIB})
+target_link_libraries(nocry-vm-gui PRIVATE Qt6::Widgets Qt6::Concurrent Qt6::OpenGLWidgets ${NVM_FFI_LIB})
 if(APPLE)
   set_target_properties(nocry-vm-gui PROPERTIES
     OUTPUT_NAME nocry-vm

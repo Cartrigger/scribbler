@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update
-          sudo apt-get install -y qt6-base-dev qt6-wayland qt6-gtk-platformtheme libgl1-mesa-dev libusb-1.0-0-dev libudev-dev cmake ninja-build libfuse2 file \
+          sudo apt-get install -y qt6-base-dev libqt6opengl6-dev qt6-wayland qt6-gtk-platformtheme libgl1-mesa-dev libusb-1.0-0-dev libudev-dev cmake ninja-build libfuse2 file \
             libglib2.0-dev libpixman-1-dev libslirp-dev python3-venv flex bison e2fsprogs
       - uses: actions/cache@v4
         id: qemu
@@ -192,6 +192,11 @@ jobs:
           dylibbundler -of -b -cd -d $APP/Contents/libs -p @executable_path/../../libs/ \
             -x $APP/Contents/Resources/qemu/qemu-system-mipsel -x $APP/Contents/Resources/qemu/qemu-system-arm -x $APP/Contents/Resources/tools/debugfs
           macdeployqt $APP
+          # the tools above may each add the same search path: the loader refuses a program that has one twice
+          for f in $APP/Contents/Resources/qemu/* $APP/Contents/Resources/tools/*; do
+            n=$(otool -l "$f" | grep -c "path @executable_path/../../libs/" || true)
+            while [ "$n" -gt 1 ]; do install_name_tool -delete_rpath @executable_path/../../libs/ "$f"; n=$((n-1)); done
+          done
           codesign --force --deep -s - $APP     # ad-hoc: no Apple developer certificate
           for f in $APP/Contents/Resources/qemu/* $APP/Contents/Resources/tools/*; do codesign --force -s - "$f"; done
           codesign --verify --deep $APP

@@ -2,6 +2,7 @@
 // running printer a window of its own with its screen and what one can do to the machine.
 // Everything that knows about printers is in the Rust library (host/core) behind host/ffi.
 #include "widgets.h"
+#include "view3d.h"
 
 static QString human(double bytes)
 {
@@ -152,8 +153,41 @@ public:
         machineDock->setObjectName("machineview");
         auto *mw = new QWidget;
         auto *ml = new QVBoxLayout(mw);
+        // the machine in 3D, or the bed from above (which needs no graphics card to speak of)
+        auto *pictures = new QStackedWidget;
+        solid = new Machine3D(id);
         plan = new MachineView(id);
-        ml->addWidget(plan, 1);
+        pictures->addWidget(solid);
+        pictures->addWidget(plan);
+        pictures->setMinimumSize(320, 300);
+        ml->addWidget(pictures, 1);
+        auto *vrow = new QHBoxLayout;
+        auto *views = new QComboBox;
+        views->addItems(Machine3D::viewNames());
+        views->addItem(tr("Flat, from above"));
+        vrow->addWidget(views);
+        auto *frame = new QCheckBox(tr("Machine"));
+        frame->setToolTip(tr("Show the machine around the part"));
+        frame->setChecked(true);
+        vrow->addWidget(frame);
+        auto *byHeight = new QCheckBox(tr("Colour by height"));
+        vrow->addWidget(byHeight);
+        vrow->addStretch(1);
+        ml->addLayout(vrow);
+        const int flat = views->count() - 1;
+        views->setCurrentIndex(QSettings().value("printer-window/view", 0).toInt());
+        auto pick = [this, pictures, frame, byHeight, flat](int i) {
+            pictures->setCurrentIndex(i == flat ? 1 : 0);
+            frame->setEnabled(i != flat);
+            byHeight->setEnabled(i != flat);
+            if (i != flat)
+                solid->setView(i);
+            QSettings().setValue("printer-window/view", i);
+        };
+        connect(views, &QComboBox::activated, this, pick);
+        pick(views->currentIndex());
+        connect(frame, &QCheckBox::toggled, this, [this](bool on) { solid->setShowMachine(on); });
+        connect(byHeight, &QCheckBox::toggled, this, [this](bool on) { solid->setColourByHeight(on); });
         graph = new TempGraph;
         ml->addWidget(graph);
         auto *form = new QFormLayout;
@@ -176,7 +210,10 @@ public:
         ml->addWidget(ledBox);
         auto *clear = new QPushButton(tr("Clear the bed"));
         clear->setToolTip(tr("Takes the printed part off the picture"));
-        connect(clear, &QPushButton::clicked, this, [this] { plan->clearPlastic(); });
+        connect(clear, &QPushButton::clicked, this, [this] {
+            plan->clearPlastic();
+            solid->clearPlastic();
+        });
         ml->addWidget(clear, 0, Qt::AlignLeft);
         machineDock->setWidget(mw);
         addDockWidget(Qt::RightDockWidgetArea, machineDock);
@@ -469,6 +506,8 @@ private:
         const QJsonArray b = s["bed"].toArray();
         if (!sized && b.size() == 3) {
             plan->setBed(b[0].toDouble(), b[1].toDouble(), b[2].toDouble());
+            solid->setBed(b[0].toDouble(), b[1].toDouble(), b[2].toDouble());
+            solid->setKind(s["kinematics"].toString() == "corexy");
             sized = true;
         }
 
@@ -579,6 +618,7 @@ private:
     std::function<void()> changed;
     ScreenView *screen;
     MachineView *plan;
+    Machine3D *solid;
     TempGraph *graph;
     QMenu *hands, *network, *job;
     QAction *jobNote;
@@ -1661,6 +1701,7 @@ private:
 
 int main(int argc, char **argv)
 {
+    Machine3D::setDefaultFormat();
     QApplication app(argc, argv);
     QApplication::setApplicationName("nocry-vm");
     QApplication::setOrganizationName("nocry");

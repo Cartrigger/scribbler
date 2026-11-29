@@ -5,7 +5,8 @@
 
 UPDATE.img is the update as Creality offers it (a swupdate archive with kernel, rootfs,
 uboot).  What an update does not carry is made up here, and will be wrong in details until
-it has been compared with a real printer: the partition table (the names are those the
+it has been compared with a real printer: the identity (a made-up serial number and MAC
+address, model F018), the partition table (the names are those the
 firmware's scripts use; the order and sizes are guesses) and U-Boot's environment (the usual
 one of Allwinner's Tina SDK for a system in two slots on an eMMC).
 """
@@ -14,18 +15,19 @@ import io, os, struct, sys, uuid, zlib
 SECTOR = 512
 MiB = 1 << 20
 # name, MiB (0: the rest)
-PARTS = [('env', 1), ('env-redund', 1), ('bootA', 32), ('rootfsA', 384), ('bootB', 32), ('rootfsB', 384),
+PARTS = [('boot-res', 16), ('env', 1), ('env-redund', 1), ('bootA', 32), ('rootfsA', 384), ('bootB', 32), ('rootfsB', 384),
          ('rootfs_data', 512), ('sec_storage', 4), ('app', 256), ('app_sub', 256), ('UDISK', 0)]
 FIRST = 0x12000                 # sectors: behind the loaders, where Allwinner's tools start
 UBOOT_AT = 32800                # sector of the boot package, as U-Boot's header says
 ENV_SIZE = 0x20000
+MODEL, BOARD = 'F018', 'CR4NU200360C20'      # the Creality Hi and its mainboard, as the firmware names them
 
 ENV = {
     'earlycon': 'uart8250,mmio32,0x02500000', 'initcall_debug': '0', 'console': 'ttyS0,115200',
     'init': '/init', 'loglevel': '8', 'cma': '16M', 'bootdelay': '0',
-    'boot_partition': 'bootA', 'root_partition': 'rootfsA', 'mmc_root': '/dev/mmcblk0p4',
+    'boot_partition': 'bootA', 'root_partition': 'rootfsA', 'mmc_root': '/dev/mmcblk0p5',
     'setargs_mmc': 'setenv bootargs earlycon=${earlycon} initcall_debug=${initcall_debug} console=${console} '
-                   'loglevel=${loglevel} root=${mmc_root} init=${init} cma=${cma} gpt=1',
+                   'loglevel=${loglevel} root=${mmc_root} init=${init} partitions=${partitions} cma=${cma} gpt=1',
     'boot_normal': 'sunxi_flash read 45000000 ${boot_partition};bootm 45000000',
     'bootcmd': 'run setargs_mmc boot_normal',
 }
@@ -67,6 +69,22 @@ def environment(redundant):
     data = data.ljust(ENV_SIZE - head, b'\0')
     return struct.pack('<I', zlib.crc32(data)) + (b'\x01' if redundant else b'') + data
 
+# The printer's identity: Allwinner's "secure storage" at 6 MiB of the eMMC (not secret here,
+# only so called): 32 items of 4 KiB, each kept twice.  Item 0 is the map, "name:length" for
+# item 1, 2, ...; the others are a header, the value, a checksum.  /usr/bin/keybox reads them.
+SST_AT = 6 * MiB // SECTOR
+SST_MAGIC = 0x17253948
+
+def secure_storage(values):
+    names = b''.join(b'%s:%d\0' % (k.encode(), 3176) for k in values)
+    body = names.ljust(4096 - 8, b'\0') + struct.pack('<I', SST_MAGIC)
+    items = [body + struct.pack('<I', zlib.crc32(body))]
+    for n, (key, value) in enumerate(values.items(), 1):
+        data = value.encode()
+        obj = (struct.pack('<Ii64sII16xI', SST_MAGIC, n, key.encode(), 0, 0, len(data)) + data.ljust(0xc00, b'\0'))
+        items.append((obj + struct.pack('<I', zlib.crc32(obj))).ljust(4096, b'\0'))
+    return b''.join(i + i for i in items)
+
 def main():
     a = sys.argv[1:]
     size = 7818182656
@@ -85,9 +103,12 @@ def main():
         parts.append((name, at, count)); at += count
     head, tail = gpt(total, parts)
     where = {n: f for n, f, c in parts}
+    serial = '%014X' % (uuid.uuid4().int >> 72)
+    identity = {'sn': serial, 'wifi_mac': 'd03110%06x' % (uuid.uuid4().int >> 104), 'model': MODEL, 'board': BOARD}
     with open(a[1], 'wb') as f:
         f.truncate(size)
         f.write(head)
+        f.seek(SST_AT * SECTOR); f.write(secure_storage(identity))
         f.seek((total - 33) * SECTOR); f.write(tail)
         f.seek(UBOOT_AT * SECTOR); f.write(files['uboot'])
         for name, redundant in (('env', True), ('env-redund', True)):
@@ -95,6 +116,7 @@ def main():
         for slot in 'AB':
             f.seek(where['boot' + slot] * SECTOR); f.write(files['kernel'])
             f.seek(where['rootfs' + slot] * SECTOR); f.write(files['rootfs'])
+    print('identity:', ', '.join('%s %s' % kv for kv in identity.items()))
     for n, (name, first, count) in enumerate(parts, 1):
         print('%2d %-12s %8.1f MiB at sector %d' % (n, name, count * SECTOR / MiB, first))
 

@@ -140,6 +140,10 @@ PAGE = r"""<!doctype html>
   label { display: block; margin-top: 10px; color: #8b93a1; } input[type=range] { width: 100%; margin: 2px 0 0; }
   #link { margin-top: 10px; color: #8b93a1; } #link.off { color: #e0a060; }
   #hint { position: fixed; left: 14px; bottom: 10px; color: #6b7380; font-size: 12px; }
+  /* inside another page (?embed): only the picture and the buttons for it */
+  .embed aside { top: auto; bottom: 8px; right: 8px; width: auto; padding: 6px 8px; display: flex; gap: 6px; }
+  .embed aside h1, .embed aside table, .embed aside label, .embed #link, .embed #hint, .embed #clear { display: none; }
+  .embed .row { margin-top: 0; flex-wrap: nowrap; } .embed button { font-size: 12px; padding: 3px 7px; }
   #nogl { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; padding: 24px; text-align: center; }
 </style></head><body>
 <canvas id="gl"></canvas>
@@ -164,6 +168,7 @@ PAGE = r"""<!doctype html>
 <div id="hint">drag: turn &nbsp; shift-drag or right button: move &nbsp; wheel: nearer, farther</div>
 <script>
 'use strict';
+if (location.search.includes('embed')) document.body.classList.add('embed');
 const KIND = 'ke';                               // how the machine is built (set by the server)
 const BOX = KIND === 'k1', TOP = 250;           // a box: the nozzle stays at this height, the bed comes up to it
 const BED = 220, YF = 110;                      // bed size; where the nozzle's line is on the machine
@@ -412,7 +417,7 @@ def handler(pr, kind):
             pass
 
         def do_GET(self):
-            if self.path in ('/', '/index.html'):
+            if self.path.split('?')[0] in ('/', '/index.html'):
                 body = PAGE.replace("const KIND = 'ke';", "const KIND = '%s';" % kind).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')

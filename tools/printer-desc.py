@@ -173,9 +173,14 @@ def describe(path, fw=None):
         if p.pin(s.get('heater_pin')) and adc:
             d[key] = {'pin': p.pin(s['heater_pin']), 'adc_mcu': adc[0], 'adc_channel': adc[1]}
     p.guesses.append('heaters: 60 W hotend, 300 W bed')
+    d['thermistors'] = []
     for name, s in cfg.items():
-        if name.startswith('temperature_sensor') and 'chamber' in name and p.adc(s.get('sensor_pin')):
+        if not name.startswith('temperature_sensor') or not p.adc(s.get('sensor_pin')):
+            continue
+        if 'chamber' in name and 'chamber' not in d:
             d['chamber'] = dict(zip(('mcu', 'channel'), p.adc(s['sensor_pin'])))
+        else:                   # any other thermistor: it feels the room
+            d['thermistors'].append(dict(zip(('mcu', 'channel'), p.adc(s['sensor_pin'])), name=name.split(None, 1)[-1]))
 
     # probes
     t = cfg.get('bltouch')
@@ -210,6 +215,19 @@ def describe(path, fw=None):
         if a and b and a != b:
             d['wire'] = {'0': a, '1': b}
         break
+
+    # a probe that is a switch (an inductive sensor, a microswitch on a dock): [probe] pin
+    t = cfg.get('probe')
+    if t and p.pin(t.get('pin')):
+        d['probe'] = {'pin': p.pin(t['pin']), 'invert': p.inverted(t['pin']), 'z': 2.0}
+        p.guesses.append('the switch probe closes with the nozzle 2 mm over the bed')
+
+    # strips of lights
+    d['leds'] = []
+    for name, sec in cfg.items():
+        if name.split()[0] == 'neopixel' and p.pin(sec.get('pin')):
+            d['leds'].append({'name': name.split(None, 1)[1] if ' ' in name else 'neopixel', 'pin': p.pin(sec['pin']),
+                              'count': int(sec.get('chain_count', 1)), 'order': sec.get('color_order', 'GRB').split(',')[0].strip()})
 
     # switches that say "filament is there" by pulling their pin low
     low = [p.pin(s.get('switch_pin')) for name, s in cfg.items()

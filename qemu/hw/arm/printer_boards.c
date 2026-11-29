@@ -55,6 +55,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(BoardState, BOARDS_MACHINE)
 #define NMCU            3
 #define NDRIVER         4
 #define NGAUGE          4
+#define NLED            2
+#define LED_MAX         64          /* lights in a strip, at most */
 #define P(mcu, port, n) ((mcu) << 8 | GD32_PIN(port, n))    /* a pin of one of the printer's chips */
 #define NOPIN           (-1)
 
@@ -114,6 +116,18 @@ typedef struct BoardDesc {
         int tach;                   /* its speed signal: two pulses a turn */
     } fan[2];
     int wire[2];                    /* two pins joined by a trace (the probe's step/pressure line), or NOPIN */
+    double bed_size[2];             /* the bed's size, mm */
+    struct {                        /* thermistors that only feel the room, or mcu -1 */
+        int mcu, channel;
+    } extra_adc[4];
+    struct {                        /* a probe that is a switch: closed with the nozzle at z and lower; or pin NOPIN */
+        int pin;
+        bool invert;                /* low when closed */
+        double z;
+    } probe;
+    struct {                        /* strips of WS2812 lights ("NeoPixel"), or pin NOPIN */
+        int pin, count;
+    } led[NLED];
     struct {                        /* ADXL345 on the tool head, or cs NOPIN */
         int cs, clk, mosi, miso;
         int map[3];                 /* which of the printer's axes the chip's x, y, z measure: 1..3, minus: reversed */
@@ -205,6 +219,18 @@ typedef struct World {
     int32_t wire[2];                /* what each end of the trace is driven to; -1: not driven */
     int32_t touch_down, touch_mode, touch_hit;      /* the CR-Touch: its pin is out, it is in touch mode, pushed in */
     int32_t slow;                   /* why time is slowed for the whole printer: SLOW_... */
+    int32_t heat_on;                /* bit 0 the hotend, bit 1 the bed: being heated right now */
+    int32_t fan_run;                /* a bit for each fan with a speed signal: turning */
+    int32_t probe_hit;              /* the switch probe is closed */
+    /* what the person at the printer does to it: the machine's "control" property */
+    int32_t filament_out;           /* a bit for each filament switch: nothing in it */
+    int32_t fan_blocked;            /* a bit for each fan: held, does not turn */
+    int32_t therm_open;             /* bit 0 the hotend's thermistor, bit 1 the bed's: unplugged */
+    int32_t heater_dead;            /* likewise: the heater does not heat */
+    float bed_tilt[2], bed_bow;     /* the bed is not flat: mm higher at the right, at the back, in the middle */
+    /* what the light strips were last told: three or four bytes a light, as sent */
+    int32_t led_bytes[NLED];
+    uint8_t led[NLED][LED_MAX * 4];
     int32_t lag_us[NMCU];           /* how far each chip's emulator is behind the time it should keep */
     uint32_t lag_seq[NMCU];         /* counts its reports of that: a chip that stops counting is gone */
     int32_t lag_pct;                /* the factor by which time is slowed for the one furthest behind */
@@ -248,6 +274,13 @@ struct BoardState {
     bool fan_high[2], fan_tach[2];
     QEMUTimer *fan_timer;
 
+    /* light strips: the bits as they come */
+    struct {
+        uint64_t rise, fall;
+        int nbits;
+        uint8_t byte;
+    } led[NLED];
+
     /* keeping the chips' emulators together: see lag_tick() */
     QEMUTimer *lag_timer;
     uint32_t lag_seen[NMCU];
@@ -270,6 +303,7 @@ struct BoardState {
 /* ---- pins of the printer's chips ---- */
 
 static void board_notify(BoardState *s, int pin);
+static void probe_update(BoardState *s);
 
 static void board_slow(BoardState *s, int reason, bool on, const char *why);
 
@@ -313,11 +347,30 @@ static double coordinate(BoardState *s, int axis)
 
 /* ---- heaters and thermistors ---- */
 
+/*
+ * How high the nozzle is over the bed under it.  The bed is flat unless the person at the
+ * printer says otherwise ("control": bed_tilt_x, bed_tilt_y, bed_bow - mm at the edge and in
+ * the middle); then probes find it where it is, and a mesh shows its shape.
+ */
+static double nozzle_height(BoardState *s)
+{
+    World *w = s->w;
+    double z = coordinate(s, AXIS_Z);
+
+    if (w->bed_tilt[0] || w->bed_tilt[1] || w->bed_bow) {
+        double u = coordinate(s, AXIS_X) / (s->d->bed_size[0] / 2) - 1, v = coordinate(s, AXIS_Y) / (s->d->bed_size[1] / 2) - 1;
+
+        z -= w->bed_tilt[0] * u + w->bed_tilt[1] * v + w->bed_bow * (1 - (u * u + v * v) / 2);
+    }
+    return z;
+}
+
 static void heater_advance(BoardState *s, Heater *h)
 {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     double dt = (now - h->since) / 1e9;
-    double settle = s->room + (h->on ? h->watts * h->k_per_watt : 0);
+    bool heats = h->on && !(s->w->heater_dead >> (h == &s->bed) & 1);
+    double settle = s->room + (heats ? h->watts * h->k_per_watt : 0);
 
     if (!pin_here(s, h->pin)) {
         h->temp = s->w->temp[h == &s->bed];     /* another emulator's: as it last said */
@@ -363,8 +416,17 @@ static unsigned board_adc_read(void *opaque, int channel)
 
     for (i = 0; i < 2; i++) {
         if (h[i]->adc_mcu == l->index && h[i]->adc_channel == channel) {
+            if (s->w->therm_open >> i & 1) {
+                return 4095;                    /* unplugged: only the pull-up is left */
+            }
             heater_advance(s, h[i]);
             return thermistor_adc(h[i]->temp);
+        }
+    }
+    for (i = 0; i < 4; i++) {
+        if (s->d->extra_adc[i].mcu == l->index && s->d->extra_adc[i].channel == channel) {
+            heater_advance(s, &s->bed);
+            return thermistor_adc(s->room + (s->bed.temp - s->room) * 0.1);
         }
     }
     if (s->d->chamber_mcu == l->index && s->d->chamber_channel == channel) {
@@ -380,7 +442,7 @@ static unsigned board_adc_read(void *opaque, int channel)
          */
         if (s->d->gauge[i].clock_pin == NOPIN && s->d->gauge[i].adc_mcu == l->index &&
             s->d->gauge[i].adc_channel == channel) {
-            double height = coordinate(s, AXIS_Z);
+            double height = nozzle_height(s);
 
             return height < 0 ? MIN(-height * s->d->gauge_per_mm, 4095) : 0;
         }
@@ -579,7 +641,7 @@ static void touch_pulse_end(void *opaque)
 
 static void touch_check(BoardState *s)
 {
-    bool pushed = coordinate(s, AXIS_Z) <= TOUCH_Z;
+    bool pushed = nozzle_height(s) <= TOUCH_Z;
 
     if (!s->w->touch_down || s->d->touch_signal == NOPIN) {
         return;
@@ -639,7 +701,7 @@ static void gauge_ready(void *opaque)
     Gauge *g = opaque;
     BoardState *s = g->board;
     const BoardDesc *d = s->d;
-    double height = coordinate(s, AXIS_Z), share = 1;
+    double height = nozzle_height(s), share = 1;
     int32_t v = GAUGE_REST;
 
     s->gauge_noise = s->gauge_noise * 1103515245 + 12345;
@@ -719,9 +781,15 @@ static void fan_tick(void *opaque)
         if (s->d->fan[i].tach == NOPIN) {
             continue;
         }
-        if (s->fan_high[i] || now - s->fan_on_at[i] < 100 * SCALE_MS) {
+        if (!pin_here(s, s->d->fan[i].tach)) {
+            continue;
+        }
+        if ((s->fan_high[i] || now - s->fan_on_at[i] < 100 * SCALE_MS) && !(s->w->fan_blocked >> i & 1)) {
             s->fan_tach[i] = !s->fan_tach[i];
             pin_set(s, s->d->fan[i].tach, s->fan_tach[i]);
+            qatomic_or(&s->w->fan_run, 1 << i);
+        } else {
+            qatomic_and(&s->w->fan_run, ~(1 << i));
         }
     }
     timer_mod(s->fan_timer, now + NANOSECONDS_PER_SECOND * 60 / (FAN_RPM * 4));
@@ -1024,6 +1092,14 @@ static void board_look(void *opaque)
     if (pin_here(s, d->touch_signal)) {
         pin_set(s, d->touch_signal, w->touch_mode ? !w->touch_down || w->touch_hit : w->touch_hit);
     }
+    probe_update(s);
+    {
+        int i;
+
+        for (i = 0; i < 4; i++) {               /* a switch is held low by the filament in it */
+            pin_set(s, d->held_low[i], w->filament_out >> i & 1);
+        }
+    }
 }
 
 /* tell the emulator that has this pin, if it is not this one */
@@ -1042,6 +1118,59 @@ static void board_notify(BoardState *s, int pin)
     if (s->peer_fd[chip] >= 0 && write(s->peer_fd[chip], "", 1) < 0 && errno != EAGAIN) {
         close(s->peer_fd[chip]);                /* gone; a new one will look by itself when it starts */
         s->peer_fd[chip] = -1;
+    }
+}
+
+/* ---- a probe that is a switch ---- */
+
+static void probe_update(BoardState *s)
+{
+    if (s->d->probe.pin != NOPIN) {
+        pin_set(s, s->d->probe.pin, !!s->w->probe_hit ^ s->d->probe.invert);
+    }
+}
+
+static void probe_check(BoardState *s)
+{
+    int hit = nozzle_height(s) <= s->d->probe.z;
+
+    if (s->d->probe.pin != NOPIN && hit != s->w->probe_hit) {
+        s->w->probe_hit = hit;
+        probe_update(s);
+        board_notify(s, s->d->probe.pin);
+    }
+}
+
+/* ---- light strips ---- */
+
+/*
+ * WS2812: each bit is a pulse, long for 1 (0.8 us) and short for 0 (0.35 us); the first 24
+ * (or 32) bits are for the first light, and a pause of 50 us and more starts over.  What
+ * arrives is kept as it comes; which byte is which colour the strip's owner knows.
+ */
+static void led_pin(BoardState *s, int n, int level)
+{
+    GD32State *mcu = pin_mcu(s, s->d->led[n].pin);
+    uint64_t now = gd32_cycles(mcu);
+    typeof(s->led[0]) *l = &s->led[n];
+
+    if (level > 0) {
+        if ((now - l->fall) * 1000000000ull / mcu->hz > 50000) {
+            l->nbits = 0;
+        }
+        l->rise = now;
+    } else if (level == 0 && l->rise) {
+        int at = l->nbits / 8;
+
+        l->byte = l->byte << 1 | ((now - l->rise) * 1000000000ull / mcu->hz > 550);
+        l->rise = 0;
+        l->fall = now;
+        if (++l->nbits % 8 == 0 && at < LED_MAX * 4) {
+            s->w->led[n][at] = l->byte;
+            if (at + 1 > s->w->led_bytes[n] || at == 0) {
+                s->w->led_bytes[n] = MAX(at + 1, at == 0 ? 1 : s->w->led_bytes[n]);
+            }
+        }
     }
 }
 
@@ -1077,6 +1206,7 @@ static void axis_step(BoardState *s, int axis, int level)
     axis_stop_update(s, axis);
     if (axis == AXIS_Z) {
         touch_check(s);
+        probe_check(s);
     }
 }
 
@@ -1112,11 +1242,22 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
     if (accel_pin(&s->accel, pin, level)) {
         return;
     }
+    for (i = 0; i < NLED; i++) {
+        if (pin == d->led[i].pin) {
+            led_pin(s, i, level);
+            return;
+        }
+    }
     if (pin == s->hotend.pin || pin == s->bed.pin) {
         Heater *h = pin == s->hotend.pin ? &s->hotend : &s->bed;
 
         heater_advance(s, h);
         h->on = level > 0;
+        if (h->on) {
+            qatomic_or(&s->w->heat_on, 1 << (h == &s->bed));
+        } else {
+            qatomic_and(&s->w->heat_on, ~(1 << (h == &s->bed)));
+        }
         return;
     }
     for (i = 0; i < 4; i++) {
@@ -1168,7 +1309,12 @@ static void board_init(BoardState *s)
         s->w->slow = 0;
         s->w->lag_pct = 0;
         memset(s->w->lag_us, 0, sizeof(s->w->lag_us));
+        s->w->heat_on = s->w->fan_run = s->w->probe_hit = 0;
+        s->w->filament_out = s->w->fan_blocked = s->w->therm_open = s->w->heater_dead = 0;
+        s->w->bed_tilt[0] = s->w->bed_tilt[1] = s->w->bed_bow = 0;
+        memset(s->w->led_bytes, 0, sizeof(s->w->led_bytes));
     }
+    probe_update(s);
     for (i = 0; i < NAXIS; i++) {
         axis_stop_update(s, i);
     }
@@ -1372,7 +1518,16 @@ static char *boards_get_description(Object *obj, Error **errp)
     desc_put_pin(o, "clk", d->accel.clk);
     desc_put_pin(o, "mosi", d->accel.mosi);
     desc_put_pin(o, "miso", d->accel.miso);
-    g_string_append_printf(o, "\"map\": [%d, %d, %d]}}", d->accel.map[0], d->accel.map[1], d->accel.map[2]);
+    g_string_append_printf(o, "\"map\": [%d, %d, %d]}, \"bed_size\": [%g, %g], \"probe\": {",
+                           d->accel.map[0], d->accel.map[1], d->accel.map[2], d->bed_size[0], d->bed_size[1]);
+    desc_put_pin(o, "pin", d->probe.pin);
+    g_string_append_printf(o, "\"invert\": %s, \"z\": %g}, \"leds\": [", d->probe.invert ? "true" : "false", d->probe.z);
+    for (i = 0; i < NLED; i++) {
+        g_string_append_printf(o, "%s{", i ? ", " : "");
+        desc_put_pin(o, "pin", d->led[i].pin);
+        g_string_append_printf(o, "\"count\": %d}", d->led[i].count);
+    }
+    g_string_append(o, "]}");
     return g_string_free(o, false);
 }
 
@@ -1558,6 +1713,42 @@ static const BoardDesc *desc_load(const char *path)
     for (i = 0; i < 3; i++) {
         d->accel.map[i] = desc_item(sub ? qdict_get_qlist(sub, "map") : NULL, i, i + 1);
     }
+    for (i = 0; i < 2; i++) {
+        d->bed_size[i] = desc_item(qdict_get_qlist(o, "bed_size"), i, 220);
+        d->bed_size[i] = d->bed_size[i] > 0 ? d->bed_size[i] : 220;
+    }
+    for (i = 0; i < 4; i++) {
+        d->extra_adc[i].mcu = -1;
+    }
+    l = qdict_get_qlist(o, "thermistors");
+    i = 0;
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && i < 4) {
+                d->extra_adc[i].mcu = desc_num(sub, "mcu", -1);
+                d->extra_adc[i++].channel = desc_num(sub, "channel", 0);
+            }
+        }
+    }
+    sub = qdict_get_qdict(o, "probe");
+    d->probe.pin = desc_pin(sub, "pin");
+    d->probe.invert = sub && qdict_get_try_bool(sub, "invert", false);
+    d->probe.z = desc_num(sub, "z", 2);
+    for (i = 0; i < NLED; i++) {
+        d->led[i].pin = NOPIN;
+    }
+    l = qdict_get_qlist(o, "leds");
+    i = 0;
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && i < NLED) {
+                d->led[i].pin = desc_pin(sub, "pin");
+                d->led[i++].count = desc_num(sub, "count", 1);
+            }
+        }
+    }
     return d;
 }
 
@@ -1665,6 +1856,131 @@ static char *boards_get_state(Object *obj, Error **errp)
 }
 
 
+/*
+ * What the person at the printer does to it, while it runs: words "name=value" with spaces
+ * between.  filament0=out|in (the first filament switch, 1 the second ...), fan0=blocked|ok,
+ * hotend_sensor=open|ok and bed_sensor (the thermistor unplugged), hotend_heater=dead|ok and
+ * bed_heater, bed_tilt_x= bed_tilt_y= bed_bow= (mm: the bed higher at the right, at the back,
+ * in the middle).  Given to any of the printer's emulators; all of them hear of it.
+ */
+static void boards_set_control(Object *obj, const char *value, Error **errp)
+{
+    BoardState *s = BOARDS_MACHINE(obj);
+    g_auto(GStrv) words = g_strsplit(value, " ", -1);
+    World *w = s->w;
+    int i, n;
+
+    if (!s->d) {
+        return;
+    }
+    for (i = 0; words[i]; i++) {
+        char *eq = strchr(words[i], '=');
+        const char *v = eq ? eq + 1 : "";
+        bool yes = !strcmp(v, "out") || !strcmp(v, "blocked") || !strcmp(v, "open") || !strcmp(v, "dead") || !strcmp(v, "1");
+        int32_t *bits = NULL;
+
+        if (!eq) {
+            continue;
+        }
+        *eq = 0;
+        n = 0;
+        if (sscanf(words[i], "filament%d", &n) == 1) {
+            bits = &w->filament_out;
+        } else if (sscanf(words[i], "fan%d", &n) == 1) {
+            bits = &w->fan_blocked;
+        } else if (!strcmp(words[i], "hotend_sensor") || !strcmp(words[i], "bed_sensor")) {
+            bits = &w->therm_open;
+            n = words[i][0] == 'b';
+        } else if (!strcmp(words[i], "hotend_heater") || !strcmp(words[i], "bed_heater")) {
+            bits = &w->heater_dead;
+            n = words[i][0] == 'b';
+        } else if (!strcmp(words[i], "bed_tilt_x")) {
+            w->bed_tilt[0] = g_ascii_strtod(v, NULL);
+        } else if (!strcmp(words[i], "bed_tilt_y")) {
+            w->bed_tilt[1] = g_ascii_strtod(v, NULL);
+        } else if (!strcmp(words[i], "bed_bow")) {
+            w->bed_bow = g_ascii_strtod(v, NULL);
+        } else {
+            error_setg(errp, "control: \"%s\" is not something that can be done to the printer", words[i]);
+            return;
+        }
+        if (bits && n >= 0 && n < 8) {
+            if (yes) {
+                qatomic_or(bits, 1 << n);
+            } else {
+                qatomic_and(bits, ~(1 << n));
+            }
+        }
+    }
+    board_look(s);
+    for (i = 0; i < s->d->nmcu; i++) {
+        board_notify(s, P(i, 'A', 0));
+    }
+}
+
+/* everything about the simulated printer at this moment, for a program that shows it: JSON */
+static char *boards_get_status(Object *obj, Error **errp)
+{
+    BoardState *s = BOARDS_MACHINE(obj);
+    const BoardDesc *d = s->d;
+    GString *o = g_string_new("{");
+    World *w;
+    int i, k, n;
+
+    if (!d) {
+        return g_string_free(o, false);
+    }
+    w = s->w;
+    heater_advance(s, &s->hotend);
+    heater_advance(s, &s->bed);
+    g_string_append_printf(o, "\"x\": %.3f, \"y\": %.3f, \"z\": %.3f, \"e\": %.3f, \"hotend\": %.1f, \"bed\": %.1f, "
+                           "\"heating\": [%d, %d], \"slow\": %.2f, \"slow_for\": \"%s%s%s\", \"behind_ms\": [",
+                           coordinate(s, AXIS_X), coordinate(s, AXIS_Y), coordinate(s, AXIS_Z), coordinate(s, AXIS_E),
+                           s->hotend.temp, s->bed.temp, w->heat_on & 1, w->heat_on >> 1 & 1,
+                           MAX(cpu_clock_slow_pct, 100) / 100.0, w->slow & SLOW_ACCEL ? "accelerometer " : "",
+                           w->slow & SLOW_PROBE ? "probe " : "", w->lag_pct > 100 ? "busy host" : "");
+    for (i = 0; i < d->nmcu; i++) {
+        g_string_append_printf(o, "%s%.1f", i ? ", " : "", w->lag_us[i] / 1e3);
+    }
+    g_string_append(o, "], \"fans\": [");
+    for (i = n = 0; i < 2; i++) {
+        if (d->fan[i].tach != NOPIN) {
+            g_string_append_printf(o, "%s{\"turning\": %s, \"blocked\": %s}", n++ ? ", " : "",
+                                   w->fan_run >> i & 1 ? "true" : "false", w->fan_blocked >> i & 1 ? "true" : "false");
+        }
+    }
+    g_string_append(o, "], \"filament\": [");
+    for (i = n = 0; i < 4; i++) {
+        if (d->held_low[i] != NOPIN) {
+            g_string_append_printf(o, "%s%s", n++ ? ", " : "", w->filament_out >> i & 1 ? "false" : "true");
+        }
+    }
+    g_string_append_printf(o, "], \"sensors_open\": [%s, %s], \"heaters_dead\": [%s, %s], "
+                           "\"bed_shape\": {\"tilt_x\": %g, \"tilt_y\": %g, \"bow\": %g}",
+                           w->therm_open & 1 ? "true" : "false", w->therm_open & 2 ? "true" : "false",
+                           w->heater_dead & 1 ? "true" : "false", w->heater_dead & 2 ? "true" : "false",
+                           w->bed_tilt[0], w->bed_tilt[1], w->bed_bow);
+    if (d->touch_signal != NOPIN) {
+        g_string_append_printf(o, ", \"touch\": {\"out\": %s, \"pushed\": %s}", w->touch_down ? "true" : "false",
+                               w->touch_hit ? "true" : "false");
+    }
+    if (d->probe.pin != NOPIN) {
+        g_string_append_printf(o, ", \"probe\": %s", w->probe_hit ? "true" : "false");
+    }
+    g_string_append(o, ", \"leds\": [");
+    for (i = n = 0; i < NLED; i++) {
+        if (d->led[i].pin != NOPIN) {
+            g_string_append_printf(o, "%s[", n++ ? ", " : "");
+            for (k = 0; k < MIN(w->led_bytes[i], LED_MAX * 4); k++) {
+                g_string_append_printf(o, "%s%d", k ? ", " : "", w->led[i][k]);
+            }
+            g_string_append(o, "]");
+        }
+    }
+    g_string_append(o, "]}");
+    return g_string_free(o, false);
+}
+
 static char *boards_get_desc(Object *obj, Error **errp)
 {
     return g_strdup(BOARDS_MACHINE(obj)->desc_path);
@@ -1724,6 +2040,11 @@ static void boards_class_init(ObjectClass *oc, const void *data)
                                           "where its axes are, how warm it is and what one chip's pin does to another's");
     object_class_property_add_str(oc, "state", boards_get_state, NULL);
     object_class_property_set_description(oc, "state", "Positions, temperatures and switches of the simulated printer");
+    object_class_property_add_str(oc, "status", boards_get_status, NULL);
+    object_class_property_set_description(oc, "status", "The simulated printer at this moment, as JSON");
+    object_class_property_add_str(oc, "control", NULL, boards_set_control);
+    object_class_property_set_description(oc, "control", "What the person at the printer does to it: filament0=out, fan0=blocked, "
+                                          "hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=0.2 ...");
     object_class_property_add_str(oc, "description", boards_get_description, NULL);
     object_class_property_set_description(oc, "description", "The printer's description in use, in the form desc=FILE takes");
 }

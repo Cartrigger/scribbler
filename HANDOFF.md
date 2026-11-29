@@ -865,3 +865,14 @@ cdc_ncm) built in; the machine has the USB socket's controllers (0x04200000, 0x0
 `-device usb-net` appears as usb0 (10.0.2.15 by hand or DHCP). usb-net cannot be in a saved
 state: unplug before save.sh (`plug-net.sh out`). The serial console is shared through
 tools/serial-hub.py; win.sh opens a Konsole on it.
+Tried after that and taken out again for want of a measured gain (the rule): reading the
+slowed clock without its spinlock, and reading the generic timers' counters outside QEMU's
+big lock - two processes reading the clock at once (`tools/hi/clock2.sh`) took 4 to 8 s each
+either way, against 3.1 s for one alone, and the single-process numbers moved within their
+run-to-run noise (which is large: 3.1 to 5.1 s for the same build). A second boot of the
+whole image: interface drawn after 76 s; at that point the two processors had spent 43 % of
+their time in the kernel, 31 % in programs, 23 % idle. What is left is probably the caches
+being emptied at every change of process (QEMU's ARM address caches are not kept by address
+space - the same as the "ASID parking" done for the MIPS boards): the next thing to measure.
+The state "ui" (save.sh) is now of this boot: home screen, both processors, USB socket there,
+network adapter unplugged.

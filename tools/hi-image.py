@@ -116,7 +116,7 @@ def main():
         for slot in 'AB':
             f.seek(where['boot' + slot] * SECTOR); f.write(files['kernel'])
             f.seek(where['rootfs' + slot] * SECTOR); f.write(files['rootfs'])
-    print('identity:', ', '.join('%s %s' % kv for kv in identity.items()))
+    print('identity: model %s, board %s, a made-up serial number and MAC address' % (MODEL, BOARD))
     for n, (name, first, count) in enumerate(parts, 1):
         print('%2d %-12s %8.1f MiB at sector %d' % (n, name, count * SECTOR / MiB, first))
 

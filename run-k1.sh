@@ -38,7 +38,7 @@ while [ ! -s world ]; do sleep 0.1; done
 chip 1 nozzle "$(newest 'noz0_*_G30-*.bin')"
 chip 2 bed "$(newest 'bed0_*_G21-*.bin')"
 if [ -n "${VIEW:-}" ]; then
-    python3 "$HERE/tools/printer-view.py" motion.sock "$([ "$VIEW" = 1 ] && echo 8125 || echo "$VIEW")" &
+    python3 "$HERE/tools/printer-view.py" motion.sock "$([ "$VIEW" = 1 ] && echo 8125 || echo "$VIEW")" k1 &
 fi
 for m in mcu nozzle bed; do
     python3 "$HERE/tools/serial-tap.py" pad-$m.sock $m.sock tap-$m.log &

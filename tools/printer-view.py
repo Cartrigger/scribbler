@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Shows what the simulated printer does, in 3D: the machine moving, the plastic it lays down.
 
-  printer-view.py MOTION_SOCKET [PORT]        then open http://127.0.0.1:PORT/  (default 8125)
+  printer-view.py MOTION_SOCKET [PORT [MACHINE]]    then open http://127.0.0.1:PORT/  (default 8125)
+
+MACHINE is how the printer is built: "ke" (the default; Ender-3 V3 KE: the bed moves in Y, the
+head in X and Z on a gantry) or "k1" (K1: a box, the head moves in X and Y under its top, the
+bed goes down as the part grows).
 
 MOTION_SOCKET is the mainboard emulator's second serial port (run-printer.sh: motion.sock in
 the run directory).  It reports where the axes are as counted from the firmware's step pulses,
@@ -160,6 +164,8 @@ PAGE = r"""<!doctype html>
 <div id="hint">drag: turn &nbsp; shift-drag or right button: move &nbsp; wheel: nearer, farther</div>
 <script>
 'use strict';
+const KIND = 'ke';                               // how the machine is built (set by the server)
+const BOX = KIND === 'k1', TOP = 250;           // a box: the nozzle stays at this height, the bed comes up to it
 const BED = 220, YF = 110;                      // bed size; where the nozzle's line is on the machine
 const canvas = document.getElementById('gl');
 const gl = canvas.getContext('webgl2', { antialias: true });
@@ -281,17 +287,34 @@ function reset() { plastic.clear(); tailBuf.clear(); layers = []; curLift = null
 function buildMachine() {                       // rebuilt for every picture: it is few boxes
   const m = machine; m.clear();
   const P = pos || [0, 110, 110, 20, 0, 0, 0], x = P[1], y = P[2], z = P[3];
-  const bedY = showMachine ? YF - y : 0, ny = showMachine ? YF : y;          // the KE's bed moves in Y, its head in X and Z
+  // where the bed is and where the nozzle: the KE's bed moves in Y under a head that moves in X and Z,
+  // the K1's bed moves in Z under a head that moves in X and Y
+  const off = !showMachine ? [0, 0, 0] : BOX ? [0, 0, TOP - z] : [0, YF - y, 0];
+  const nx = x, ny = showMachine && !BOX ? YF : y, nz = showMachine && BOX ? TOP : z;
+  const bedY = off[1], bz = off[2];
   const box = (a, b, w, h, c) => m.add(a, b, w, h, c, -1);
   const steel = [0.26, 0.28, 0.32], dark = [0.13, 0.14, 0.16], alu = [0.55, 0.57, 0.61];
   // the bed: plate, and lines every 20 mm
-  box([0, bedY + BED / 2, -0.06], [BED, bedY + BED / 2, -0.06], BED, 3, [0.17, 0.19, 0.22]);
+  box([0, bedY + BED / 2, bz - 0.06], [BED, bedY + BED / 2, bz - 0.06], BED, 3, [0.17, 0.19, 0.22]);
   for (let v = 0; v <= BED; v += 20) {
-    box([v, bedY, 0], [v, bedY + BED, 0], 0.5, 0.05, [0.27, 0.30, 0.35]);
-    box([0, bedY + v, 0], [BED, bedY + v, 0], 0.5, 0.05, [0.27, 0.30, 0.35]); }
-  box([0, bedY - 3, 0.2], [14, bedY - 3, 0.2], 2, 0.3, [0.85, 0.3, 0.3]);     // X, at the origin
-  box([-3, bedY, 0.2], [-3, bedY + 14, 0.2], 2, 0.3, [0.3, 0.75, 0.4]);       // Y
-  if (showMachine) {
+    box([v, bedY, bz], [v, bedY + BED, bz], 0.5, 0.05, [0.27, 0.30, 0.35]);
+    box([0, bedY + v, bz], [BED, bedY + v, bz], 0.5, 0.05, [0.27, 0.30, 0.35]); }
+  box([0, bedY - 3, bz + 0.2], [14, bedY - 3, bz + 0.2], 2, 0.3, [0.85, 0.3, 0.3]);     // X, at the origin
+  box([-3, bedY, bz + 0.2], [-3, bedY + 14, bz + 0.2], 2, 0.3, [0.3, 0.75, 0.4]);       // Y
+  if (showMachine && BOX) {
+    const lo = -45, hi = BED + 45, floor = -70, roof = TOP + 120, rail = TOP + 62;
+    box([lo - 10, BED / 2, floor], [hi + 10, BED / 2, floor], hi - lo + 20, 12, dark);          // the floor
+    for (const px of [lo, hi]) for (const py of [lo, hi]) box([px, py, roof], [px, py, floor], 20, 20, steel);   // the four posts
+    for (const p of [lo, hi]) {                                                                 // the frame on top
+      box([lo, p, roof], [hi, p, roof], 20, 20, steel); box([p, lo, roof], [p, hi, roof], 20, 20, steel); }
+    for (const px of [lo + 18, hi - 18]) {
+      box([px, lo + 10, rail], [px, hi - 10, rail], 14, 14, alu);                               // the two rails the bridge runs on
+      box([px, BED / 2, TOP], [px, BED / 2, floor], 8, 8, alu); }                               // the screws that carry the bed
+    box([BED / 2, hi - 14, TOP], [BED / 2, hi - 14, floor], 8, 8, alu);
+    box([lo + 12, BED / 2, bz - 14], [hi - 12, BED / 2, bz - 14], 40, 14, dark);                // the arms under the bed
+    box([BED / 2, BED / 2, bz - 14], [BED / 2, hi - 10, bz - 14], 40, 14, dark);
+    box([lo + 18, ny + 22, rail], [hi - 18, ny + 22, rail], 16, 22, alu);                       // the bridge, moving in Y
+  } else if (showMachine) {
     box([BED / 2, YF - 190, -12], [BED / 2, YF + 190, -12], 60, 20, dark);    // the base the bed runs on
     box([-45, YF + 30, -12], [BED + 45, YF + 30, -12], 40, 20, dark);
     for (const ux of [-32, BED + 32]) box([ux, YF + 30, 300], [ux, YF + 30, -12], 20, 40, steel);   // the two uprights
@@ -299,16 +322,17 @@ function buildMachine() {                       // rebuilt for every picture: it
     box([-42, YF + 22, z + 62], [BED + 42, YF + 22, z + 62], 16, 22, alu);    // the X gantry, riding up and down
   }
   // the head: block, heater, nozzle
-  box([x - 21, ny + 4, z + 70], [x + 21, ny + 4, z + 70], 40, 52, [0.20, 0.22, 0.26]);
-  box([x - 7, ny, z + 18], [x + 7, ny, z + 18], 12, 12, [0.62, 0.45, 0.25]);
-  box([x, ny, z + 6], [x, ny, z], 1.2, 1.2, [0.85, 0.68, 0.3]);
-  box([x, ny, z + 6.5], [x, ny, z + 6], 5, 5, [0.85, 0.68, 0.3]);
-  return bedY;
+  box([nx - 21, ny + 4, nz + 70], [nx + 21, ny + 4, nz + 70], 40, 52, [0.20, 0.22, 0.26]);
+  box([nx - 7, ny, nz + 18], [nx + 7, ny, nz + 18], 12, 12, [0.62, 0.45, 0.25]);
+  box([nx, ny, nz + 6], [nx, ny, nz], 1.2, 1.2, [0.85, 0.68, 0.3]);
+  box([nx, ny, nz + 6.5], [nx, ny, nz + 6], 5, 5, [0.85, 0.68, 0.3]);
+  return off;
 }
 
 // ---- the camera: turns about a point ----
-const cam = { at: [110, 110, 70], dist: 760, az: -0.62, el: 0.42 };
-const views = { iso: [-0.62, 0.42, 760, [110, 110, 70]], front: [0, 0.12, 560, [110, 110, 90]], top: [0, 1.5607, 470, [110, 110, 0]] };
+const views = BOX ? { iso: [-0.62, 0.36, 980, [110, 110, 130]], front: [0, 0.10, 800, [110, 110, 140]], top: [0, 1.5607, 620, [110, 110, TOP]] }
+                  : { iso: [-0.62, 0.42, 760, [110, 110, 70]], front: [0, 0.12, 560, [110, 110, 90]], top: [0, 1.5607, 470, [110, 110, 0]] };
+const cam = { at: views.iso[3].slice(), dist: views.iso[2], az: views.iso[0], el: views.iso[1] };
 function setView(v) { [cam.az, cam.el, cam.dist] = v; cam.at = v[3].slice(); }
 function eyePos() { const c = Math.cos(cam.el); return [cam.at[0] + cam.dist * c * Math.sin(cam.az), cam.at[1] - cam.dist * c * Math.cos(cam.az), cam.at[2] + cam.dist * Math.sin(cam.el)]; }
 let drag = null;
@@ -332,9 +356,9 @@ function frame() {
   gl.uniform1f(uni.byheight, byHeight ? 1 : 0); gl.uniform1f(uni.zmax, zmax);
   tailBuf.clear(); if (tail) addStrand(tailBuf, tail, true);
   gl.uniform1f(uni.now, tail && tailBuf.data[11] >= layers.length ? tailBuf.data[11] : layers.length - 1); gl.uniform1f(uni.cut, cutAt);
-  const bedY = buildMachine();
+  const off = buildMachine();
   gl.uniform3f(uni.shift, 0, 0, 0); machine.draw();
-  gl.uniform3f(uni.shift, 0, bedY, 0); plastic.draw(); tailBuf.draw();
+  gl.uniform3f(uni.shift, off[0], off[1], off[2]); plastic.draw(); tailBuf.draw();
   requestAnimationFrame(frame);
 }
 
@@ -362,8 +386,8 @@ document.getElementById('v-part').onclick = () => {             // look at what 
   xs.sort((a, b) => a - b); ys.sort((a, b) => a - b);
   const q = (v, f) => v[Math.min(v.length - 1, Math.floor(v.length * f))], trim = plastic.n > 80 ? 0.025 : 0;
   const lo = [q(xs, trim), q(ys, trim)], hi = [q(xs, 1 - trim), q(ys, 1 - trim)];
-  const bedY = showMachine && pos ? YF - pos[2] : 0, size = Math.max(hi[0] - lo[0], hi[1] - lo[1], zmax, 10);
-  cam.at = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2 + bedY, zmax / 2]; cam.dist = size * 3.4; cam.az = -0.7; cam.el = 0.42; };
+  const off = !showMachine || !pos ? [0, 0, 0] : BOX ? [0, 0, TOP - pos[3]] : [0, YF - pos[2], 0], size = Math.max(hi[0] - lo[0], hi[1] - lo[1], zmax, 10);
+  cam.at = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2 + off[1], zmax / 2 + off[2]]; cam.dist = size * 3.4; cam.az = -0.7; cam.el = 0.42; };
 document.getElementById('machine').onclick = e => { showMachine = !showMachine; e.target.classList.toggle('on', showMachine); };
 document.getElementById('byheight').onclick = e => { byHeight = !byHeight; e.target.classList.toggle('on', byHeight); };
 document.getElementById('clear').onclick = () => fetch('clear', { method: 'POST' });
@@ -380,7 +404,7 @@ if (gl) {
 </script></body></html>
 """
 
-def handler(pr):
+def handler(pr, kind):
     class H(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
 
@@ -389,7 +413,7 @@ def handler(pr):
 
         def do_GET(self):
             if self.path in ('/', '/index.html'):
-                body = PAGE.encode()
+                body = PAGE.replace("const KIND = 'ke';", "const KIND = '%s';" % kind).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
                 self.send_header('Content-Length', str(len(body)))
@@ -438,7 +462,10 @@ def main():
     port = int(sys.argv[2]) if len(sys.argv) > 2 else 8125
     pr = Printer()
     threading.Thread(target=read_motion, args=(sys.argv[1], pr), daemon=True).start()
-    srv = ThreadingHTTPServer(('127.0.0.1', port), handler(pr))
+    kind = sys.argv[3] if len(sys.argv) > 3 else 'ke'
+    if kind not in ('ke', 'k1'):
+        sys.exit('MACHINE is "ke" or "k1"')
+    srv = ThreadingHTTPServer(('127.0.0.1', port), handler(pr, kind))
     srv.daemon_threads = True
     print('printer view: http://127.0.0.1:%d/' % port, flush=True)
     srv.serve_forever()

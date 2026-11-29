@@ -32,12 +32,24 @@ made from a firmware file with nocry (7457 MiB is the size of the boards' eMMC; 
 
 ## The manager
 
-    manager/server.py            # then http://127.0.0.1:8200/
+    (cd host && cargo build --release)
+    cmake -S gui -B gui/build -DCMAKE_BUILD_TYPE=Release && cmake --build gui/build -j
+    gui/build/nocry-vm-gui
 
-A page for the printers, as VirtualBox has for its machines: make one from its firmware
-(Ender-3 V3 KE, CR-10 SE, K1; K1 Max and K1C are listed and not yet tried), start it, click
-on its screen, watch the simulated machine, read its logs. Python's own library and the
-project's tools, nothing else; it listens on this computer only.
+A program for the printers, as VirtualBox has for its machines: make one from its firmware
+(Ender-3 V3 KE, CR-10 SE, K1; K1 Max and K1C are listed and not yet tried), start it, and it
+gets a window of its own with its screen (the mouse is the finger), a picture of the machine
+from above with the plastic it lays, and what one can do to it while it runs. Qt Widgets on
+a Rust library, as [nocry](https://github.com/destinal/nocry)'s window is built: `host/core`
+knows the printers, `host/ffi` is its C interface, `gui/` the window. Needs Qt 6, CMake,
+cargo, the emulators (`build.sh`), and e2fsprogs' `debugfs` for reading and changing a
+printer's storage. `gui/build/nocry-vm-gui --selftest out.png [printer [tab]]` and
+`--selftest-window printer out.png` save pictures of the windows and exit (they work with
+`QT_QPA_PLATFORM=offscreen`).
+
+`host/target/release/nocry-vm` is the same from the command line (`nocry-vm help`); its
+`run` is what a started printer is, in a process of its own, so printers go on running when
+the window is closed.
 
 - **A printer is the firmware's printer until parts are fitted.** A mod is what it is on a
   real machine: a part on a free pin, and lines in the printer's `printer.cfg` (between two
@@ -45,13 +57,17 @@ project's tools, nothing else; it listens on this computer only.
   pin's signal and shown), a second runout switch, an extra thermistor. Listed with the
   reason they are not there yet: CR-Touch on a printer not built for one, switch probes,
   Cartographer/Beacon, a USB camera.
-- **Things one can do to a running printer:** take the filament out, hold a fan, unplug a
-  thermistor, break a heater, tilt or bow the bed. The firmware answers as it would: with the
-  nozzle's thermistor unplugged the KE shows Creality's "key:2509 Sensor temperature
-  exception".
+- **Things one can do to a running printer** (the window's "At the printer" menu and panel):
+  take the filament out, hold a fan, unplug a thermistor, break a heater, tilt or bow the
+  bed. The firmware answers as it would: with the nozzle's thermistor unplugged the KE shows
+  Creality's "key:2509 Sensor temperature exception". Also: pause and resume, restart, power
+  off, screenshots, the printer's own web page.
 - **Network:** Ethernet on the boards that have the socket (K1 Max, the default there), and
   as a choice on the K1, whose firmware loads the same driver; Wi-Fi on the Nebula Pad. The
   printer's own web page is put on a port of this computer.
+- **Windows and macOS:** the window and the library are written for them (sockets as local
+  ports on Windows), but nothing has been built or run there yet, and the emulators' shared
+  files (`world`, the clock) still use Unix calls.
 
 ## What works (2026-11-28)
 

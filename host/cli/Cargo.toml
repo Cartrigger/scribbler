@@ -1,0 +1,16 @@
+[package]
+name = "nocry-vm"
+description = "nocry-vm from the command line; also what keeps a started printer's emulators together"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "nocry-vm"
+path = "src/main.rs"
+
+[dependencies]
+nocry-vm-core = { path = "../core" }
+anyhow = "1"
+serde_json = "1"

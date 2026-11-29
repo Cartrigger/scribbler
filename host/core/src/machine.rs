@@ -1,0 +1,692 @@
+//! The printers: each a directory under the work directory's "machines" with machine.json (name,
+//! model, mods, settings), disk.img (its eMMC), cfg/ and fw/ (the Klipper configuration and the
+//! chips' firmware as its firmware ships them), printer.json (the simulator's description, made
+//! at each start from the configuration then in force) and, while started, its run directory.
+
+use crate::qmp::{ask, Endpoints, Qmp};
+use crate::{cfg, disk, firmware, mods, paths, proto};
+use anyhow::{anyhow, bail, Context, Result};
+use indexmap::IndexMap;
+use serde_json::{json, Value};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Of a started printer with a network, reachable on this computer at net_port, +1, ...: its web
+/// page, Creality's LAN protocol, and Fluidd and Moonraker where installed.
+pub const GUEST_PORTS: [u16; 4] = [80, 9999, 4408, 7125];
+
+pub fn models() -> Value {
+    serde_json::from_str(include_str!("models.json")).expect("models.json")
+}
+
+pub fn model(id: &str) -> Option<Value> {
+    models().as_array()?.iter().find(|m| m["id"] == id).cloned()
+}
+
+/// The models, each with whether its firmware is at hand or can be fetched.
+pub fn models_listed() -> Value {
+    let mut all = models();
+    for m in all.as_array_mut().unwrap() {
+        let files: Vec<String> = m["firmware"]["files"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect();
+        m["firmware_at_hand"] = json!(firmware::find(&files).is_some());
+        m["can_fetch"] = json!(m["firmware"]["fetch"].is_string());
+    }
+    all
+}
+
+fn now() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn slug(name: &str) -> String {
+    let mut s = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            s.push(c);
+        } else if !s.ends_with('-') && !s.is_empty() {
+            s.push('-');
+        }
+    }
+    let s = s.trim_matches('-').chars().take(40).collect::<String>();
+    let s = if s.is_empty() { "printer".to_string() } else { s };
+    let mut out = s.clone();
+    let mut n = 1;
+    while paths::machines().join(&out).exists() {
+        n += 1;
+        out = format!("{s}-{n}");
+    }
+    out
+}
+
+fn tail(path: &Path, bytes: u64) -> Vec<u8> {
+    let Ok(mut f) = std::fs::File::open(path) else { return Vec::new() };
+    let len = f.seek(SeekFrom::End(0)).unwrap_or(0);
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(bytes)));
+    let mut out = Vec::new();
+    let _ = f.read_to_end(&mut out);
+    out
+}
+
+fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+pub struct Machine {
+    pub id: String,
+    pub dir: PathBuf,
+    pub meta: Value,
+}
+
+pub fn list() -> Vec<Machine> {
+    let mut ids: Vec<String> = std::fs::read_dir(paths::machines()).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    ids.sort();
+    ids.iter().filter_map(|id| Machine::open(id).ok()).collect()
+}
+
+impl Machine {
+    pub fn open(id: &str) -> Result<Machine> {
+        let dir = paths::machines().join(id);
+        if !valid_id(id) {
+            bail!("no such printer");
+        }
+        let meta = serde_json::from_slice(&std::fs::read(dir.join("machine.json")).map_err(|_| anyhow!("no such printer: {id}"))?)?;
+        Ok(Machine { id: id.to_string(), dir, meta })
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let tmp = self.dir.join("machine.json.new");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&self.meta)?)?;
+        std::fs::rename(tmp, self.dir.join("machine.json"))?;
+        Ok(())
+    }
+
+    pub fn name(&self) -> String {
+        self.meta["name"].as_str().unwrap_or(&self.id).to_string()
+    }
+
+    pub fn model(&self) -> Value {
+        model(self.meta["model"].as_str().unwrap_or("")).unwrap_or_else(|| json!({"name": self.meta["model"], "pad": "nebula"}))
+    }
+
+    /// The SoC's board: "nebula" (the Nebula Pad) or "k1".
+    pub fn pad(&self) -> String {
+        self.model()["pad"].as_str().unwrap_or("nebula").to_string()
+    }
+
+    pub fn image(&self) -> PathBuf {
+        self.dir.join("disk.img")
+    }
+
+    /// Where the emulators' sockets and logs go. Socket paths must stay short (about 100
+    /// characters), so a printer deep in the file system runs in the temporary directory.
+    pub fn run_dir(&self) -> PathBuf {
+        let own = self.dir.join("run");
+        if cfg!(windows) || own.as_os_str().len() + 26 < 100 {
+            return own;
+        }
+        let user = std::env::var("USER").unwrap_or_default();
+        std::env::temp_dir().join(format!("nocry-vm-{user}")).join(&self.id)
+    }
+
+    pub fn endpoints(&self) -> Endpoints {
+        Endpoints::load(&self.run_dir())
+    }
+
+    pub fn running(&self) -> bool {
+        self.endpoints().find("pad-qmp").map(|e| Qmp::connect(&e, Duration::from_secs(1)).is_ok()).unwrap_or(false)
+    }
+
+    pub fn desc(&self) -> Value {
+        std::fs::read(self.dir.join("printer.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
+    }
+
+    fn chip_names(&self) -> Vec<String> {
+        self.desc()["mcus"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str().map(str::to_string)).collect()
+    }
+
+    fn first_chip_qmp(&self) -> Result<crate::qmp::Endpoint> {
+        let name = self.chip_names().into_iter().next().unwrap_or_else(|| "mcu".into());
+        self.endpoints().find(&format!("{name}-qmp")).ok_or_else(|| anyhow!("the printer is not running"))
+    }
+
+    // ---- its configuration: the firmware's, or what the printer has made of it since
+
+    /// printer.cfg and the files beside it, as the printer will read them; and whether they
+    /// are the printer's own (true) or still the firmware's (it has never been started).
+    pub fn read_config(&self) -> (IndexMap<String, String>, bool) {
+        let mut files = IndexMap::new();
+        let mut own = false;
+        let image = self.image();
+        if let Some(fs) = disk::Fs::open(&image, "userdata") {
+            let names: Vec<String> = fs.list("/printer_data/config").into_iter().filter(|e| !e.dir).map(|e| e.name).collect();
+            if names.iter().any(|n| n == "printer.cfg") {
+                own = true;
+                for n in names {
+                    // printer-20260101_120000.cfg: Klipper's copies from before each SAVE_CONFIG
+                    let backup = n.strip_prefix("printer-").map(|r| r.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(false);
+                    if n.ends_with(".cfg") && !backup {
+                        files.insert(n.clone(), String::from_utf8_lossy(&fs.read(&format!("/printer_data/config/{n}"))).to_string());
+                    }
+                }
+            }
+        }
+        for f in cfg::matching(&self.dir.join("cfg"), "*.cfg") {
+            let n = f.file_name().unwrap().to_string_lossy().to_string();
+            if !files.contains_key(&n) {
+                files.insert(n, String::from_utf8_lossy(&std::fs::read(&f).unwrap_or_default()).to_string());
+            }
+        }
+        (files, own)
+    }
+
+    fn write_config(&self, name: &str, text: &str) -> Result<()> {
+        let image = self.image();
+        let fs = disk::Fs::open(&image, "userdata").ok_or_else(|| anyhow!("the printer's storage has no data partition"))?;
+        let tmp = self.dir.join("cfg-write.tmp");
+        std::fs::write(&tmp, text)?;
+        let r = fs.write(&format!("/printer_data/config/{name}"), &tmp);
+        let _ = std::fs::remove_file(tmp);
+        r
+    }
+
+    /// Klipper modules a mod needs and the firmware lacks, into the printer's overlay over its system.
+    fn add_klippy_files(&self, files: &[(&str, &str)]) -> Result<()> {
+        let image = self.image();
+        let Some(fs) = disk::Fs::open(&image, "rootfs_data") else { return Ok(()) };
+        let dir = "/upper/usr/share/klipper/klippy/extras";
+        let there: Vec<String> = fs.list(dir).into_iter().map(|e| e.name).collect();
+        for (name, url) in files {
+            if there.iter().any(|n| n == name) {
+                continue;
+            }
+            let src = firmware::fetched(name, url).with_context(|| format!("Klipper's {name} is needed for this mod"))?;
+            fs.mkdirs(dir)?;
+            fs.write(&format!("{dir}/{name}"), &src)?;
+        }
+        Ok(())
+    }
+
+    /// For mods: each chip with the pins its firmware keeps for itself and what its firmware can do.
+    pub fn chip_table(&self) -> Vec<Value> {
+        let fw = self.dir.join("fw");
+        let mut out = Vec::new();
+        for c in self.desc()["mcus"].as_array().into_iter().flatten() {
+            let name = c["name"].as_str().unwrap_or("mcu");
+            let d = c["firmware"].as_str().and_then(|f| firmware::dictionary(&fw.join(f)));
+            let config = d.as_ref().map(|d| d["config"].clone()).unwrap_or(Value::Null);
+            let mut reserved = Vec::new();
+            for (k, v) in config.as_object().into_iter().flatten() {
+                if k.starts_with("RESERVE_PINS") || k == "INITIAL_PINS" {
+                    reserved.extend(v.as_str().unwrap_or("").split(',').map(|p| p.trim().trim_start_matches('!').to_string()));
+                }
+            }
+            let mut commands: Vec<String> = d.as_ref().and_then(|d| d["commands"].as_object()).map(|c| c.keys().cloned().collect()).unwrap_or_default();
+            commands.sort();
+            let cfg_name = match name {
+                "nozzle" => "nozzle_mcu",
+                "bed" => "leveling_mcu",
+                n => n,
+            };
+            out.push(json!({"name": name, "cfg_name": cfg_name, "reserved": reserved,
+                            "chip": config["MCU"].as_str().or(c["family"].as_str()).unwrap_or(""),
+                            "clock": config["CLOCK_FREQ"], "commands": commands, "firmware": c["firmware"],
+                            "serial": c["serial"]}));
+        }
+        out
+    }
+
+    /// Before a start: the configuration with its mods, into the printer if it changed; the
+    /// description. Returns something the user should know, if anything.
+    pub fn prepare(&self) -> Result<Option<String>> {
+        let (mut files, own) = self.read_config();
+        let text = files.get("printer.cfg").cloned().unwrap_or_default();
+        if text.is_empty() {
+            bail!("this printer has no printer.cfg");
+        }
+        let want = self.meta["mods"].as_object().cloned().unwrap_or_default();
+        let mut new = text.clone();
+        for id in mods::installed(&text) {
+            if !want.contains_key(&id) {
+                new = mods::strip(&new, &id);
+            }
+        }
+        for (id, values) in &want {
+            if let Some(m) = mods::by_id(id).filter(|m| m.available()) {
+                new = m.apply(&new, values);
+                if own {
+                    self.add_klippy_files(m.klippy_files)?;
+                }
+            }
+        }
+        let mut note = None;
+        if new != text {
+            if own {
+                self.write_config("printer.cfg", &new)?;
+            } else {
+                note = Some("This printer has not been started yet, so it has no configuration of its own to put the mods into: start it once, power it off, and start it again.".to_string());
+                new = text;
+            }
+        }
+        files.insert("printer.cfg".into(), new);
+        let now = self.dir.join("cfg-now");
+        let _ = std::fs::remove_dir_all(&now);
+        std::fs::create_dir_all(&now)?;
+        for (n, t) in &files {
+            std::fs::write(now.join(n), t)?;
+        }
+        let (d, guesses) = cfg::describe(&now.join("printer.cfg"), Some(&self.dir.join("fw")))?;
+        let mut d = d;
+        d["guesses"] = json!(guesses);
+        std::fs::write(self.dir.join("printer.json"), serde_json::to_vec_pretty(&d)?)?;
+        Ok(note)
+    }
+
+    // ---- running it
+
+    /// Starts the printer (a `nocry-vm run` of its own that outlives this program) and waits
+    /// until its board's emulator answers.
+    pub fn start(&mut self) -> Result<Option<String>> {
+        if self.running() {
+            return Ok(None);
+        }
+        self.quit_emulators();
+        let note = self.prepare()?;
+        let network = self.meta["settings"]["network"].as_str().unwrap_or("none").to_string();
+        if network != "none" && !self.meta["net_port"].is_u64() {
+            let used: Vec<u64> = list().iter().filter_map(|m| m.meta["net_port"].as_u64()).collect();
+            let mut port = 8401;
+            while used.contains(&port) {
+                port += GUEST_PORTS.len() as u64;
+            }
+            self.meta["net_port"] = json!(port);
+        }
+        self.meta["started"] = json!(now());
+        self.save()?;
+        let run = self.run_dir();
+        let _ = std::fs::remove_dir_all(&run);
+        std::fs::create_dir_all(&run)?;
+        let log_path = self.dir.join("launch.log");
+        let log = std::fs::File::create(&log_path)?;
+        let mut cmd = Command::new(paths::cli());
+        cmd.arg("run").arg(&self.id).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).current_dir(&self.dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000 | 0x0000_0200); // no console window; a process group of its own
+        }
+        let mut child = cmd.spawn().with_context(|| format!("starting {}", paths::cli().display()))?;
+        let until = Instant::now() + Duration::from_secs(60);
+        while !self.running() {
+            if child.try_wait()?.is_some() || Instant::now() > until {
+                let _ = child.kill();
+                let text = String::from_utf8_lossy(&tail(&log_path, 2000)).trim().to_string();
+                bail!("the printer did not start: {}", text.lines().last().unwrap_or("no reason given"));
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        Ok(note)
+    }
+
+    fn quit_emulators(&self) {
+        for e in self.endpoints().all_qmp() {
+            let _ = ask(&e, "quit", Value::Null);
+        }
+    }
+
+    /// Pulls the plug.
+    pub fn stop(&self) -> Result<()> {
+        self.quit_emulators();
+        for _ in 0..50 {
+            if !self.running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
+    /// Holds every emulator of the printer still, or lets them go on.
+    pub fn pause(&self, on: bool) -> Result<()> {
+        for e in self.endpoints().all_qmp() {
+            ask(&e, if on { "stop" } else { "cont" }, Value::Null)?;
+        }
+        Ok(())
+    }
+
+    pub fn paused(&self) -> bool {
+        self.endpoints().find("pad-qmp").and_then(|e| ask(&e, "query-status", Value::Null).ok()).map(|v| v["status"] == "paused").unwrap_or(false)
+    }
+
+    pub fn summary(&self) -> Value {
+        let model = self.model();
+        json!({"id": self.id, "name": self.name(), "model": self.meta["model"], "model_name": model["name"],
+               "running": self.running(), "mods": self.meta["mods"].as_object().map(|m| m.keys().cloned().collect::<Vec<_>>()).unwrap_or_default()})
+    }
+
+    /// What it is and, when it runs, what the simulated machine is doing.
+    pub fn status(&self) -> Value {
+        let model = self.model();
+        let running = self.running();
+        let mut s = json!({"id": self.id, "name": self.name(), "model": self.meta["model"], "model_name": model["name"],
+                           "about": model["about"], "state": model["state"], "proven": model["proven"],
+                           "running": running, "mods": self.meta["mods"], "settings": self.meta["settings"],
+                           "created": self.meta["created"], "started": self.meta["started"], "firmware": self.meta["firmware"],
+                           "screen": model["screen"], "kinematics": model["kinematics"], "bed": model["bed"],
+                           "networks": model.get("networks").cloned().unwrap_or_else(|| json!(["none", "wifi"])),
+                           "net_port": self.meta["net_port"], "dir": self.dir.display().to_string(),
+                           "disk_bytes": disk_usage(&self.image())});
+        if running {
+            s["paused"] = json!(self.paused());
+            s["printer"] = self
+                .first_chip_qmp()
+                .and_then(|e| ask(&e, "qom-get", json!({"path": "/machine", "property": "status"})))
+                .ok()
+                .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
+                .unwrap_or(Value::Null);
+        }
+        s
+    }
+
+    /// Something done to the simulated machine by hand: "filament0=out", "fan0=blocked", "bed_tilt_x=0.3" ...
+    pub fn control(&self, words: &str) -> Result<()> {
+        ask(&self.first_chip_qmp()?, "qom-set", json!({"path": "/machine", "property": "control", "value": words})).map(|_| ())
+    }
+
+    pub fn hardware(&self) -> Value {
+        json!({"description": self.desc(), "chips": self.chip_table()})
+    }
+
+    // ---- mods
+
+    pub fn mods(&self) -> Value {
+        let (files, own) = self.read_config();
+        let text = files.get("printer.cfg").cloned().unwrap_or_default();
+        let chips = self.chip_table();
+        let free = mods::free_pins(&text, &chips);
+        let has = |need: &str| chips.iter().any(|c| c["commands"].as_array().into_iter().flatten().any(|k| k.as_str().unwrap_or("").starts_with(need)));
+        let list: Vec<Value> = mods::MODS
+            .iter()
+            .map(|m| {
+                let missing: Vec<&str> = m.needs.iter().copied().filter(|n| !has(n)).collect();
+                let why = if !m.why_not.is_empty() {
+                    m.why_not.to_string()
+                } else if !missing.is_empty() {
+                    format!("The chips' firmware lacks: {}", missing.join(", "))
+                } else {
+                    String::new()
+                };
+                json!({"id": m.id, "name": m.name, "group": m.group, "summary": m.summary, "simulated": m.simulated,
+                       "available": m.available() && missing.is_empty(), "why_not": why, "params": (m.params)(),
+                       "installed": self.meta["mods"].get(m.id).is_some(), "values": self.meta["mods"].get(m.id).cloned().unwrap_or(json!({}))})
+            })
+            .collect();
+        let analogue: Vec<&String> = free.iter().filter(|p| mods::analogue(p)).collect();
+        json!({"mods": list, "free_pins": free, "free_analogue_pins": analogue, "config_own": own, "in_config": mods::installed(&text)})
+    }
+
+    /// Fits a part (`values`: its parameters) or takes it off. It is in the configuration from the next start.
+    pub fn set_mod(&mut self, id: &str, install: bool, values: Value) -> Result<()> {
+        let m = mods::by_id(id).filter(|m| m.available()).ok_or_else(|| anyhow!("no such mod"))?;
+        if !self.meta["mods"].is_object() {
+            self.meta["mods"] = json!({});
+        }
+        if install {
+            for p in (m.params)().as_array().into_iter().flatten() {
+                if p["kind"] == "pin" && values[p["key"].as_str().unwrap_or("")].as_str().unwrap_or("").is_empty() {
+                    bail!("{}: choose a pin", p["label"].as_str().unwrap_or("pin"));
+                }
+            }
+            self.meta["mods"][id] = values;
+        } else {
+            self.meta["mods"].as_object_mut().unwrap().remove(id);
+        }
+        self.save()
+    }
+
+    /// Changes settings ("name", "network", "slow", "busy_slow", "probe_slow", "lag_slow", "rotate"); null removes one.
+    pub fn set_settings(&mut self, update: &Value) -> Result<()> {
+        if !self.meta["settings"].is_object() {
+            self.meta["settings"] = json!({});
+        }
+        for (k, v) in update.as_object().into_iter().flatten() {
+            if k == "name" {
+                if let Some(n) = v.as_str().map(str::trim).filter(|n| !n.is_empty()) {
+                    self.meta["name"] = json!(n.chars().take(60).collect::<String>());
+                }
+            } else if v.is_null() {
+                self.meta["settings"].as_object_mut().unwrap().remove(k);
+            } else {
+                self.meta["settings"][k] = v.clone();
+            }
+        }
+        self.save()
+    }
+
+    pub fn delete(self) -> Result<()> {
+        if self.running() {
+            bail!("power it off first");
+        }
+        let run = self.run_dir();
+        if !run.starts_with(&self.dir) {
+            let _ = std::fs::remove_dir_all(run);
+        }
+        std::fs::remove_dir_all(&self.dir)?;
+        Ok(())
+    }
+
+    // ---- looking in
+
+    /// The logs there are: [{"id", "name"}].
+    pub fn logs(&self) -> Value {
+        let mut out = vec![json!({"id": "klippy", "name": "Klipper (klippy.log)"}), json!({"id": "console", "name": "Board's serial console"})];
+        for c in self.chip_names() {
+            out.push(json!({"id": format!("wire-{c}"), "name": format!("Klipper and the chip \"{c}\", decoded")}));
+        }
+        for c in self.chip_names() {
+            out.push(json!({"id": c, "name": format!("Emulator of the chip \"{c}\"")}));
+        }
+        out.push(json!({"id": "pad", "name": "Emulator of the board"}));
+        out.push(json!({"id": "launch", "name": "Start"}));
+        Value::Array(out)
+    }
+
+    pub fn log(&self, which: &str, lines: usize) -> String {
+        let run = self.run_dir();
+        let chips = self.chip_names();
+        let path = match which {
+            "console" => run.join("console.log"),
+            "launch" => self.dir.join("launch.log"),
+            "pad" => run.join("pad.err"),
+            "klippy" => {
+                // read from the image: while the printer runs, what it has not yet written out is missing
+                let image = self.image();
+                let Some(fs) = disk::Fs::open(&image, "userdata") else { return String::new() };
+                let data = fs.read("/printer_data/logs/klippy.log");
+                let text = String::from_utf8_lossy(&data[data.len().saturating_sub(400_000)..]).to_string();
+                let keep: Vec<&str> = text.lines().filter(|l| !l.starts_with("Stats ") && !l.starts_with("Receive: ") && !l.starts_with("Sent ") && !l.get(..90).unwrap_or(l).contains("Stats ") && !l.contains("Resetting prediction variance")).collect();
+                return keep[keep.len().saturating_sub(lines)..].join("\n");
+            }
+            w if w.starts_with("wire-") && chips.iter().any(|c| c == &w[5..]) => return self.wire(&w[5..], lines),
+            w if chips.iter().any(|c| c == w) => run.join(format!("{w}.err")),
+            _ => return String::new(),
+        };
+        last_lines(&String::from_utf8_lossy(&tail(&path, 200_000)).replace('\r', ""), lines)
+    }
+
+    /// The last messages between Klipper and a chip, decoded.
+    fn wire(&self, chip: &str, lines: usize) -> String {
+        let desc = self.desc();
+        let fw = desc["mcus"].as_array().into_iter().flatten().find(|c| c["name"] == chip).and_then(|c| c["firmware"].as_str().map(str::to_string));
+        let Some(d) = fw.and_then(|f| firmware::dictionary(&self.dir.join("fw").join(f))) else {
+            return "no dictionary for this chip's firmware".into();
+        };
+        let dic = proto::Dictionary::new(&d);
+        let raw = String::from_utf8_lossy(&tail(&self.run_dir().join(format!("tap-{chip}.log")), 60_000)).to_string();
+        let (mut to, mut from) = (Vec::new(), Vec::new());
+        let mut out = Vec::new();
+        for line in raw.lines().skip(1) {
+            let p: Vec<&str> = line.split_whitespace().collect();
+            if p.len() != 3 {
+                continue;
+            }
+            let Some(bytes) = proto::unhex(p[2]) else { continue };
+            let buf = if p[1] == ">" { &mut to } else { &mut from };
+            buf.extend(bytes);
+            for payload in proto::split_blocks(buf) {
+                for m in dic.decode(&payload) {
+                    out.push(format!("{:>10.3}  {}  {m}", p[0].parse::<f64>().unwrap_or(0.0), if p[1] == ">" { "Klipper ->" } else { "<- chip   " }));
+                }
+            }
+        }
+        out[out.len().saturating_sub(lines)..].join("\n")
+    }
+
+    /// The G-code files on the printer.
+    pub fn files(&self) -> Value {
+        let image = self.image();
+        let Some(fs) = disk::Fs::open(&image, "userdata") else { return json!([]) };
+        fs.list("/printer_data/gcodes")
+            .into_iter()
+            .filter(|e| !e.dir && (e.name.to_lowercase().ends_with(".gcode") || e.name.to_lowercase().ends_with(".g")))
+            .map(|e| json!({"name": e.name, "bytes": e.bytes}))
+            .collect()
+    }
+
+    /// Puts a G-code file on the printer, as from a USB stick. Only while it is off.
+    pub fn upload(&self, file: &Path) -> Result<String> {
+        if self.running() {
+            bail!("Files can be put on the printer only while it is off.");
+        }
+        let name: String = file.file_name().unwrap_or_default().to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+        let image = self.image();
+        let fs = disk::Fs::open(&image, "userdata").ok_or_else(|| anyhow!("the printer's storage has no data partition"))?;
+        if fs.list("/printer_data").is_empty() {
+            bail!("This printer has not been started yet: its storage is still empty. Start it once first.");
+        }
+        fs.mkdirs("/printer_data/gcodes")?;
+        fs.write(&format!("/printer_data/gcodes/{name}"), file)?;
+        Ok(name)
+    }
+}
+
+/// Bytes a file takes on the disk (an image is mostly holes).
+fn disk_usage(path: &Path) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).map(|m| m.blocks() * 512).unwrap_or(0)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+    }
+}
+
+/// Copies an image, leaving holes where it is all zeroes.
+fn copy_sparse(from: &Path, to: &Path, say: &dyn Fn(&str)) -> Result<()> {
+    let mut src = std::fs::File::open(from)?;
+    let len = src.metadata()?.len();
+    let mut dst = std::fs::File::create(to)?;
+    dst.set_len(len)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let (mut at, mut said) = (0u64, 0u64);
+    while at < len {
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if buf[..n].iter().any(|&b| b != 0) {
+            dst.seek(SeekFrom::Start(at))?;
+            dst.write_all(&buf[..n])?;
+        }
+        at += n as u64;
+        if at - said >= 1 << 30 {
+            said = at;
+            say(&format!("copied {} of {} GiB", at >> 30, len >> 30));
+        }
+    }
+    Ok(())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()))?;
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Makes a printer: an image (new from the firmware, or a copy of an existing image), its
+/// configuration and chip firmware. Returns its id. `say` gets lines about the progress.
+pub fn create(name: &str, model_id: &str, source: Option<&Path>, say: &dyn Fn(&str)) -> Result<String> {
+    let name = name.trim();
+    let m = model(model_id).ok_or_else(|| anyhow!("unknown model"))?;
+    if name.is_empty() {
+        bail!("the printer needs a name");
+    }
+    std::fs::create_dir_all(paths::machines())?;
+    let id = slug(name);
+    let dir = paths::machines().join(&id);
+    std::fs::create_dir_all(&dir)?;
+    let made = (|| -> Result<()> {
+        let (os, boot) = firmware::for_model(&m, say)?;
+        say(&format!("firmware: {}", os.file_name().unwrap_or_default().to_string_lossy()));
+        let image = dir.join("disk.img");
+        match source {
+            Some(src) => {
+                say(&format!("copying {}", src.file_name().unwrap_or_default().to_string_lossy()));
+                copy_sparse(src, &image, say)?;
+            }
+            None => {
+                let opt = |flag: &str| -> Option<String> {
+                    let args = m["restore"].as_array()?;
+                    let at = args.iter().position(|a| a == flag)?;
+                    args.get(at + 1)?.as_str().map(str::to_string)
+                };
+                firmware::new_image(&image, &os, boot.as_deref(), opt("--model").as_deref(), opt("--board").as_deref(), say)?;
+            }
+        }
+        let root = firmware::unpacked(&os, say)?;
+        let cfg = root.join("usr/share/klipper/config").join(m["config"].as_str().unwrap_or(""));
+        let fw = root.join("usr/share/klipper/fw").join(m["fwdir"].as_str().unwrap_or(""));
+        if !cfg.is_dir() || !fw.is_dir() {
+            bail!("this firmware has no configuration \"{}\" or chip firmware \"{}\"", m["config"].as_str().unwrap_or(""), m["fwdir"].as_str().unwrap_or(""));
+        }
+        copy_dir(&cfg, &dir.join("cfg"))?;
+        copy_dir(&fw, &dir.join("fw"))?;
+        let meta = json!({"name": name, "model": model_id, "created": now(), "firmware": os.file_name().unwrap_or_default().to_string_lossy(),
+                          "mods": {}, "settings": {"network": m["network"].as_str().unwrap_or("none")}});
+        let mach = Machine { id: id.clone(), dir: dir.clone(), meta };
+        mach.save()?;
+        mach.prepare()?;
+        say("ready");
+        Ok(())
+    })();
+    if let Err(e) = made {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+    Ok(id)
+}
+
+/// Whole eMMC images in the work directory's "images", to make printers from.
+pub fn images() -> Vec<PathBuf> {
+    cfg::matching(&paths::images(), "*.img")
+}

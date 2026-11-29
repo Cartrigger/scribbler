@@ -1,0 +1,124 @@
+//! nocry-vm from the command line. `run` is what a started printer is: it keeps the printer's
+//! emulators together until the board is switched off (the window starts printers this way).
+
+use anyhow::{bail, Result};
+use nocry_vm_core::machine::{self, Machine};
+use std::path::Path;
+
+const USAGE: &str = "usage: nocry-vm <command>
+  list                               the printers
+  models                             the printers that can be made
+  create NAME MODEL [IMAGE]          make a printer (from MODEL's firmware, or a copy of the eMMC image IMAGE)
+  start ID | stop ID                 switch a printer on (it goes on running by itself) or off
+  status ID                          what it is and what the simulated machine is doing
+  control ID WORDS                   do something to the machine by hand: filament0=out, fan0=blocked,
+                                     hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=-0.2 ...
+  mods ID                            the parts that can be fitted, and the free pins
+  mod ID MOD [key=value ...]         fit a part;  unmod ID MOD  takes it off
+  set ID key=value ...               settings: name, network (none|wifi|ethernet), slow, busy_slow, probe_slow, lag_slow
+  log ID [WHICH [LINES]]             klippy, console, launch, pad, a chip's name, wire-<chip>
+  files ID | upload ID FILE          G-code files on the printer
+  describe PRINTER.CFG [FW-DIR]      the simulator's description of a Klipper configuration
+  delete ID
+  run ID                             be the printer: start its emulators and stay until it is switched off
+Printers are kept in $NOCRY_VM_WORK (see `nocry-vm where`).";
+
+fn pairs(args: &[String]) -> serde_json::Value {
+    let mut v = serde_json::json!({});
+    for a in args {
+        if let Some((k, val)) = a.split_once('=') {
+            v[k] = match val.parse::<f64>() {
+                Ok(n) if val.parse::<i64>().is_ok() => serde_json::json!(n as i64),
+                Ok(n) => serde_json::json!(n),
+                Err(_) if val == "null" => serde_json::Value::Null,
+                Err(_) => serde_json::json!(val),
+            };
+        }
+    }
+    v
+}
+
+fn show(v: &serde_json::Value) {
+    println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(e) = go(&args) {
+        eprintln!("nocry-vm: {e:#}");
+        std::process::exit(1);
+    }
+}
+
+fn go(args: &[String]) -> Result<()> {
+    let cmd = args.first().map(String::as_str).unwrap_or("");
+    let id = || -> Result<Machine> {
+        match args.get(1) {
+            Some(id) => Machine::open(id),
+            None => bail!("which printer? (nocry-vm list)"),
+        }
+    };
+    match cmd {
+        "list" => {
+            for m in machine::list() {
+                println!("{:<24} {:<16} {}  {}", m.id, m.model()["name"].as_str().unwrap_or("?"), if m.running() { "running" } else { "off    " }, m.name());
+            }
+        }
+        "models" => {
+            for m in machine::models_listed().as_array().into_iter().flatten() {
+                println!("{:<16} {:<16} {:<9} firmware {}", m["id"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""), m["state"].as_str().unwrap_or(""),
+                    if m["firmware_at_hand"] == true { "at hand" } else if m["can_fetch"] == true { "can be fetched" } else { "missing" });
+            }
+        }
+        "where" => println!("{}", nocry_vm_core::paths::work().display()),
+        "create" => {
+            let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE]") };
+            let id = machine::create(name, model, args.get(3).map(Path::new), &|l| println!("{l}"))?;
+            println!("made: {id}");
+        }
+        "start" => {
+            if let Some(note) = id()?.start()? {
+                println!("{note}");
+            }
+        }
+        "stop" => id()?.stop()?,
+        "pause" => id()?.pause(true)?,
+        "resume" => id()?.pause(false)?,
+        "status" => show(&id()?.status()),
+        "hardware" => show(&id()?.hardware()),
+        "control" => id()?.control(&args[2..].join(" "))?,
+        "mods" => show(&id()?.mods()),
+        "mod" => {
+            let Some(m) = args.get(2) else { bail!("mod ID MOD [key=value ...]") };
+            id()?.set_mod(m, true, pairs(&args[3..]))?;
+        }
+        "unmod" => {
+            let Some(m) = args.get(2) else { bail!("unmod ID MOD") };
+            id()?.set_mod(m, false, serde_json::Value::Null)?;
+        }
+        "set" => id()?.set_settings(&pairs(&args[2..]))?,
+        "log" => println!("{}", id()?.log(args.get(2).map(String::as_str).unwrap_or("klippy"), args.get(3).and_then(|n| n.parse().ok()).unwrap_or(60))),
+        "files" => show(&id()?.files()),
+        "upload" => {
+            let Some(f) = args.get(2) else { bail!("upload ID FILE") };
+            println!("stored as {}", id()?.upload(Path::new(f))?);
+        }
+        "describe" => {
+            let Some(cfg) = args.get(1) else { bail!("describe PRINTER.CFG [FW-DIR]") };
+            let (d, guesses) = nocry_vm_core::cfg::describe(Path::new(cfg), args.get(2).map(Path::new))?;
+            for g in guesses {
+                eprintln!("guess: {g}");
+            }
+            show(&d);
+        }
+        "delete" => id()?.delete()?,
+        "run" => nocry_vm_core::runner::run(&id()?)?,
+        _ => {
+            println!("{USAGE}");
+            if !matches!(cmd, "" | "help" | "--help" | "-h") {
+                std::process::exit(2);
+            }
+        }
+    }
+    Ok(())
+}

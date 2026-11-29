@@ -1,0 +1,17 @@
+//! nocry-vm: emulated Creality printers. A printer is a directory: its eMMC image, the Klipper
+//! configuration and microcontroller firmware taken from its firmware, and what was fitted to
+//! it since (mods). Started, it is one emulator for the SoC's board and one for each
+//! microcontroller, kept together by `runner`; everything else talks to those through the
+//! sockets in the printer's run directory.
+
+pub mod cfg;
+pub mod disk;
+pub mod firmware;
+pub mod machine;
+pub mod mods;
+pub mod motion;
+pub mod paths;
+pub mod proto;
+pub mod qmp;
+pub mod rfb;
+pub mod runner;

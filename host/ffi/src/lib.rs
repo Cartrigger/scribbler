@@ -1,0 +1,289 @@
+//! C interface to nocry-vm-core for the Qt front end: see include/nocry_vm.h.
+
+use nocry_vm_core::machine::{self, Machine};
+use nocry_vm_core::{motion, paths, rfb};
+use serde_json::{json, Value};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
+use std::path::Path;
+
+fn out(v: Value) -> *mut c_char {
+    CString::new(v.to_string().replace('\0', "")).unwrap_or_default().into_raw()
+}
+
+fn answer(r: anyhow::Result<Value>) -> *mut c_char {
+    out(match r {
+        Ok(mut v) => {
+            if !v.is_object() {
+                v = json!({ "value": v });
+            }
+            v["ok"] = json!(true);
+            v
+        }
+        Err(e) => json!({"ok": false, "error": format!("{e:#}")}),
+    })
+}
+
+/// Runs the work; a panic in it becomes an error instead of taking the window down.
+fn guarded(f: impl FnOnce() -> anyhow::Result<Value> + std::panic::UnwindSafe) -> *mut c_char {
+    answer(std::panic::catch_unwind(f).unwrap_or_else(|_| Err(anyhow::anyhow!("internal error (a bug in nocry-vm)"))))
+}
+
+unsafe fn text(p: *const c_char) -> String {
+    if p.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(p).to_string_lossy().to_string()
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        drop(CString::from_raw(s));
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn nvm_about_json() -> *mut c_char {
+    guarded(|| Ok(json!({"work": paths::work().display().to_string(), "version": env!("CARGO_PKG_VERSION")})))
+}
+
+#[no_mangle]
+pub extern "C" fn nvm_models_json() -> *mut c_char {
+    guarded(|| {
+        let images: Vec<String> = machine::images().iter().map(|p| p.display().to_string()).collect();
+        Ok(json!({"models": machine::models_listed(), "images": images, "firmware_dir": paths::firmware_dirs()[0].display().to_string()}))
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn nvm_machines_json() -> *mut c_char {
+    guarded(|| Ok(json!({"machines": machine::list().iter().map(Machine::summary).collect::<Vec<_>>()})))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_status_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || Ok(Machine::open(&id)?.status()))
+}
+
+pub type LineCb = Option<unsafe extern "C" fn(*const c_char, *mut c_void)>;
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_create_json(name: *const c_char, model: *const c_char, source: *const c_char, cb: LineCb, user: *mut c_void) -> *mut c_char {
+    let (name, model, source) = (text(name), text(model), text(source));
+    let user = user as usize;
+    guarded(move || {
+        let say = move |line: &str| {
+            if let (Some(cb), Ok(c)) = (cb, CString::new(line.replace('\0', ""))) {
+                unsafe { cb(c.as_ptr(), user as *mut c_void) };
+            }
+        };
+        // nocry's own progress (writing the image) goes the same way
+        let say2 = say.clone();
+        nocry_core_events(move |l| say2(l));
+        let id = machine::create(&name, &model, (!source.is_empty()).then(|| Path::new(&source)), &say)?;
+        Ok(json!({ "id": id }))
+    })
+}
+
+fn nocry_core_events(say: impl Fn(&str) + Send + Sync + 'static) {
+    nocry_vm_core::firmware::on_progress(say);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_start_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || {
+        let note = Machine::open(&id)?.start()?;
+        Ok(match note {
+            Some(n) => json!({ "note": n }),
+            None => json!({}),
+        })
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_stop_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || Machine::open(&id)?.stop().map(|_| json!({})))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_pause_json(id: *const c_char, on: c_int) -> *mut c_char {
+    let id = text(id);
+    guarded(move || Machine::open(&id)?.pause(on != 0).map(|_| json!({})))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_delete_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || Machine::open(&id)?.delete().map(|_| json!({})))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_control_json(id: *const c_char, words: *const c_char) -> *mut c_char {
+    let (id, words) = (text(id), text(words));
+    guarded(move || Machine::open(&id)?.control(&words).map(|_| json!({})))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_hardware_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || Ok(Machine::open(&id)?.hardware()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_mods_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || Ok(Machine::open(&id)?.mods()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_set_mod_json(id: *const c_char, m: *const c_char, install: c_int, values: *const c_char) -> *mut c_char {
+    let (id, m, values) = (text(id), text(m), text(values));
+    guarded(move || {
+        let values = serde_json::from_str(&values).unwrap_or(json!({}));
+        let mut mach = Machine::open(&id)?;
+        mach.set_mod(&m, install != 0, values)?;
+        Ok(json!({ "running": mach.running() }))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_set_settings_json(id: *const c_char, settings: *const c_char) -> *mut c_char {
+    let (id, settings) = (text(id), text(settings));
+    guarded(move || {
+        let v: Value = serde_json::from_str(&settings)?;
+        Machine::open(&id)?.set_settings(&v).map(|_| json!({}))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_logs_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || Ok(json!({ "logs": Machine::open(&id)?.logs() })))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_log_json(id: *const c_char, which: *const c_char, lines: c_int) -> *mut c_char {
+    let (id, which) = (text(id), text(which));
+    guarded(move || Ok(json!({ "text": Machine::open(&id)?.log(&which, lines.max(1) as usize) })))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_files_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || Ok(json!({ "files": Machine::open(&id)?.files() })))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_upload_json(id: *const c_char, path: *const c_char) -> *mut c_char {
+    let (id, path) = (text(id), text(path));
+    guarded(move || Ok(json!({ "name": Machine::open(&id)?.upload(Path::new(&path))? })))
+}
+
+// ---- the screen
+
+#[allow(non_camel_case_types)]
+pub struct nvm_screen(rfb::Screen);
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_screen_open(id: *const c_char) -> *mut nvm_screen {
+    let id = text(id);
+    Box::into_raw(Box::new(nvm_screen(rfb::Screen::open(move || Machine::open(&id).ok()?.endpoints().find("vnc")))))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_screen_close(s: *mut nvm_screen) {
+    if !s.is_null() {
+        let s = Box::from_raw(s);
+        s.0.close();
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_screen_generation(s: *const nvm_screen) -> u64 {
+    (*s).0.generation()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_screen_connected(s: *const nvm_screen) -> c_int {
+    (*s).0.connected() as c_int
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_screen_size(s: *const nvm_screen, width: *mut c_int, height: *mut c_int) {
+    let (w, h) = (*s).0.size();
+    *width = w as c_int;
+    *height = h as c_int;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_screen_copy(s: *const nvm_screen, to: *mut u8, cap: u64) -> c_int {
+    (*s).0.copy(std::slice::from_raw_parts_mut(to, cap as usize)) as c_int
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_screen_pointer(s: *const nvm_screen, x: c_int, y: c_int, down: c_int) {
+    (*s).0.pointer(x, y, down != 0);
+}
+
+// ---- the motion
+
+#[allow(non_camel_case_types)]
+pub struct nvm_motion(motion::Model);
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_motion_open(id: *const c_char) -> *mut nvm_motion {
+    let path = Machine::open(&text(id)).map(|m| m.run_dir().join("motion.log")).unwrap_or_default();
+    Box::into_raw(Box::new(nvm_motion(motion::Model::new(path))))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_motion_close(m: *mut nvm_motion) {
+    if !m.is_null() {
+        drop(Box::from_raw(m));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_motion_poll(m: *mut nvm_motion, epoch: *mut u32, strands: *mut u64, pos: *mut f64, used: *mut f64, tail: *mut f32) -> c_int {
+    let m = &mut (*m).0;
+    m.poll();
+    if !epoch.is_null() {
+        *epoch = m.epoch;
+    }
+    if !strands.is_null() {
+        *strands = m.strands.len() as u64;
+    }
+    if !pos.is_null() {
+        let p = m.pos.unwrap_or([-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        std::ptr::copy_nonoverlapping(p.as_ptr(), pos, 7);
+    }
+    if !used.is_null() {
+        *used = m.used;
+    }
+    match (m.run, tail.is_null()) {
+        (Some(r), false) => {
+            std::ptr::copy_nonoverlapping(r.as_ptr(), tail, 7);
+            1
+        }
+        (Some(_), true) => 1,
+        _ => 0,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_motion_strands(m: *const nvm_motion, from: u64, count: u64, to: *mut f32) -> u64 {
+    let s = &(*m).0.strands;
+    let from = (from as usize).min(s.len());
+    let n = (count as usize).min(s.len() - from);
+    std::ptr::copy_nonoverlapping(s[from..].as_ptr() as *const f32, to, n * 7);
+    n as u64
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_motion_clear(m: *mut nvm_motion) {
+    (*m).0.clear();
+}

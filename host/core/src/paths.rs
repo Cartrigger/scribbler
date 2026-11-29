@@ -1,0 +1,121 @@
+//! Where things are: the work directory with the printers, the emulators, firmware files.
+
+use std::path::{Path, PathBuf};
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// $NOCRY_VM_WORK; else ~/nocry-work/vm where that exists (a build from source); else the
+/// platform's place for an application's data.
+pub fn work() -> PathBuf {
+    if let Some(w) = std::env::var_os("NOCRY_VM_WORK") {
+        return PathBuf::from(w);
+    }
+    let dev = home().join("nocry-work").join("vm");
+    if dev.is_dir() {
+        return dev;
+    }
+    if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(home).join("nocry-vm")
+    } else if cfg!(target_os = "macos") {
+        home().join("Library/Application Support/nocry-vm")
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share")).join("nocry-vm")
+    }
+}
+
+pub fn machines() -> PathBuf {
+    work().join("machines")
+}
+
+pub fn cache() -> PathBuf {
+    work().join("cache")
+}
+
+/// Whole eMMC images a printer can be made from (a backup of a real one, say).
+pub fn images() -> PathBuf {
+    work().join("images")
+}
+
+/// Where firmware files are looked for, in this order; the first is where to put one by hand.
+pub fn firmware_dirs() -> Vec<PathBuf> {
+    vec![
+        work().join("firmware"),
+        home().join("nocry-work").join("firmware"),
+        nocry_core::catalog::default_data_dir().join("firmware"),
+    ]
+}
+
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
+}
+
+/// One of the emulators ("qemu-system-mipsel", "qemu-system-arm"): $NOCRY_VM_QEMU, beside this
+/// program (a package), or the build in the work directory.
+pub fn emulator(name: &str) -> anyhow::Result<PathBuf> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let mut places = Vec::new();
+    if let Some(d) = std::env::var_os("NOCRY_VM_QEMU") {
+        places.push(PathBuf::from(d));
+    }
+    if let Some(d) = exe_dir() {
+        places.push(d.join("qemu"));
+        places.push(d.join("../Resources/qemu"));
+        places.push(d.join("../lib/nocry-vm/qemu"));
+        places.push(d.clone());
+    }
+    places.push(work().join("build"));
+    places.push(home().join("nocry-work/vm/build"));
+    for p in &places {
+        if p.join(&file).is_file() {
+            return Ok(p.join(&file));
+        }
+    }
+    anyhow::bail!("the emulator {file} was not found (looked in {})", places.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "))
+}
+
+/// A helper program shipped beside this one, or on the PATH (debugfs).
+pub fn tool(name: &str) -> PathBuf {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    if let Some(d) = exe_dir() {
+        for p in [d.join("tools").join(&file), d.join("../Resources/tools").join(&file), d.join(&file)] {
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+    for p in ["/usr/sbin", "/sbin", "/opt/homebrew/opt/e2fsprogs/sbin", "/usr/local/opt/e2fsprogs/sbin"] {
+        if Path::new(p).join(&file).is_file() {
+            return Path::new(p).join(&file);
+        }
+    }
+    PathBuf::from(file)
+}
+
+/// This program's command line tool ("nocry-vm"), which also keeps a running printer together.
+pub fn cli() -> PathBuf {
+    let file = format!("nocry-vm{}", std::env::consts::EXE_SUFFIX);
+    if let Ok(me) = std::env::current_exe() {
+        if me.file_name().map(|n| n == file.as_str()).unwrap_or(false) {
+            return me;
+        }
+        if let Some(d) = me.parent() {
+            for p in [d.join(&file), d.join("nocry-vm-cli")] {
+                if p.is_file() {
+                    return p;
+                }
+            }
+        }
+    }
+    // a build from source: the window in gui/build, this in host/target/release
+    if let Some(p) = option_env!("CARGO_MANIFEST_DIR") {
+        for kind in ["release", "debug"] {
+            let c = Path::new(p).join("../target").join(kind).join(&file);
+            if c.is_file() {
+                return c;
+            }
+        }
+    }
+    PathBuf::from(file)
+}

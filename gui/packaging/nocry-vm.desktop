@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=nocry-vm
+Comment=Emulated Creality printers
+Exec=nocry-vm-gui
+Icon=nocry-vm
+Categories=Development;Emulator;
+Terminal=false

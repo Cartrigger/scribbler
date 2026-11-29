@@ -1,0 +1,1587 @@
+// nocry-vm: emulated Creality printers. A manager window with the printers, and for each
+// running printer a window of its own with its screen and what one can do to the machine.
+// Everything that knows about printers is in the Rust library (host/core) behind host/ffi.
+#include "widgets.h"
+
+static QString human(double bytes)
+{
+    return bytes >= 1e9 ? QStringLiteral("%1 GB").arg(bytes / 1e9, 0, 'f', 1) : QStringLiteral("%1 MB").arg(bytes / 1e6, 0, 'f', 0);
+}
+
+static QString when(double unixSeconds)
+{
+    return unixSeconds > 0 ? QLocale().toString(QDateTime::fromSecsSinceEpoch(qint64(unixSeconds)), QLocale::ShortFormat) : QString();
+}
+
+static void complain(QWidget *parent, const QJsonObject &r)
+{
+    if (!r["ok"].toBool())
+        QMessageBox::warning(parent, QObject::tr("nocry-vm"), r["error"].toString(QObject::tr("That did not work.")));
+}
+
+static QString networkName(const QString &key)
+{
+    if (key == "ethernet")
+        return QObject::tr("Ethernet");
+    if (key == "wifi")
+        return QObject::tr("Wi-Fi");
+    return QObject::tr("None");
+}
+
+// "1:PB7" with the chips' names -> "nozzle PB7"; the mainboard's own pins without a name
+static QString pinName(const QJsonValue &v, const QJsonArray &chips)
+{
+    QString s = v.toString();
+    if (s.isEmpty())
+        return {};
+    int chip = s.section(':', 0, 0).toInt();
+    QString pin = s.section(':', 1);
+    return chip == 0 ? pin : QStringLiteral("%1 %2").arg(chips.at(chip).toObject()["name"].toString(), pin);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A running printer's window
+
+class PrinterWindow : public QMainWindow
+{
+public:
+    PrinterWindow(const QString &id, std::function<void()> changed) : id(id), changed(std::move(changed))
+    {
+        setAttribute(Qt::WA_DeleteOnClose, false);
+        screen = new ScreenView(id);
+        auto *holder = new QWidget;
+        auto *hl = new QGridLayout(holder);
+        hl->setContentsMargins(0, 0, 0, 0);
+        hl->addWidget(screen);
+        setCentralWidget(holder);
+        screen->onResize = [this] { fitToScreen(); };
+
+        // -- actions
+        auto *machine = menuBar()->addMenu(tr("&Machine"));
+        pauseAct = machine->addAction(themed("media-playback-pause", QStyle::SP_MediaPause), tr("&Pause"));
+        pauseAct->setCheckable(true);
+        pauseAct->setShortcut(QKeySequence(tr("Ctrl+P")));
+        connect(pauseAct, &QAction::triggered, this, [this](bool on) {
+            QByteArray i = this->id.toUtf8();
+            async(this, [i, on] { return take(nvm_pause_json(i.constData(), on)); }, [this](const QJsonObject &r) { complain(this, r); poll(); });
+        });
+        auto *restart = machine->addAction(themed("view-refresh", QStyle::SP_BrowserReload), tr("&Restart"));
+        connect(restart, &QAction::triggered, this, [this] {
+            if (QMessageBox::question(this, windowTitle(), tr("Switch the printer off and on again? A print in progress is lost."), QMessageBox::Ok | QMessageBox::Cancel) != QMessageBox::Ok)
+                return;
+            QByteArray i = this->id.toUtf8();
+            statusBar()->showMessage(tr("Restarting…"));
+            async(this, [i] { take(nvm_stop_json(i.constData())); return take(nvm_start_json(i.constData())); },
+                  [this](const QJsonObject &r) { statusBar()->clearMessage(); complain(this, r); poll(); });
+        });
+        auto *off = machine->addAction(themed("system-shutdown", QStyle::SP_MediaStop), tr("Power &off"));
+        connect(off, &QAction::triggered, this, [this] { powerOff(true); });
+        machine->addSeparator();
+        auto *shot = machine->addAction(themed("camera-photo", QStyle::SP_DialogSaveButton), tr("Save a &screenshot…"));
+        shot->setShortcut(QKeySequence(tr("Ctrl+S")));
+        connect(shot, &QAction::triggered, this, [this] {
+            QImage img = screen->image();
+            if (img.isNull())
+                return;
+            QString dir = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
+            QString name = QStringLiteral("%1/%2 %3.png").arg(dir, title, QDateTime::currentDateTime().toString("yyyy-MM-dd HH.mm.ss"));
+            QString f = QFileDialog::getSaveFileName(this, tr("Save a screenshot"), name, tr("PNG pictures (*.png)"));
+            if (!f.isEmpty() && !img.save(f))
+                QMessageBox::warning(this, windowTitle(), tr("Could not write %1").arg(f));
+        });
+        auto *copy = machine->addAction(themed("edit-copy", QStyle::SP_FileIcon), tr("&Copy the screen"));
+        copy->setShortcut(QKeySequence::Copy);
+        connect(copy, &QAction::triggered, this, [this] {
+            if (!screen->image().isNull())
+                QApplication::clipboard()->setImage(screen->image());
+        });
+        machine->addSeparator();
+        connect(machine->addAction(tr("Close the &window")), &QAction::triggered, this, &QWidget::close);
+
+        auto *view = menuBar()->addMenu(tr("&View"));
+        auto *zooms = new QActionGroup(this);
+        for (double z : {1.0, 1.5, 2.0, 3.0}) {
+            auto *a = view->addAction(tr("Screen at %1 %").arg(int(z * 100)));
+            a->setCheckable(true);
+            a->setChecked(z == 1.0);
+            zooms->addAction(a);
+            connect(a, &QAction::triggered, this, [this, z] { zoom = z; screen->setZoom(z); fitToScreen(); });
+        }
+        auto *fit = view->addAction(tr("Screen fills the window"));
+        fit->setCheckable(true);
+        zooms->addAction(fit);
+        connect(fit, &QAction::triggered, this, [this] { zoom = 0; screen->setZoom(0); });
+        view->addSeparator();
+        auto *onTop = view->addAction(tr("Keep above other windows"));
+        onTop->setCheckable(true);
+        connect(onTop, &QAction::triggered, this, [this](bool on) {
+            setWindowFlag(Qt::WindowStaysOnTopHint, on);
+            show();
+        });
+        view->addSeparator();
+
+        hands = menuBar()->addMenu(tr("At the &printer"));
+        network = menuBar()->addMenu(tr("&Network"));
+
+        auto *bar = addToolBar(tr("Machine"));
+        bar->setObjectName("machine");
+        bar->setMovable(false);
+        bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        bar->addAction(pauseAct);
+        bar->addAction(restart);
+        bar->addAction(off);
+        bar->addSeparator();
+        bar->addAction(shot);
+
+        // -- at the printer
+        auto *handsDock = new QDockWidget(tr("At the printer"), this);
+        handsDock->setObjectName("hands");
+        auto *scroll = new QScrollArea;
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        handsPanel = new QWidget;
+        handsLayout = new QVBoxLayout(handsPanel);
+        scroll->setWidget(handsPanel);
+        handsDock->setWidget(scroll);
+        addDockWidget(Qt::RightDockWidgetArea, handsDock);
+        view->addAction(handsDock->toggleViewAction());
+
+        // -- the machine
+        auto *machineDock = new QDockWidget(tr("Machine"), this);
+        machineDock->setObjectName("machineview");
+        auto *mw = new QWidget;
+        auto *ml = new QVBoxLayout(mw);
+        plan = new MachineView(id);
+        ml->addWidget(plan, 1);
+        graph = new TempGraph;
+        ml->addWidget(graph);
+        auto *form = new QFormLayout;
+        form->setVerticalSpacing(2);
+        nozzle = new QLabel;
+        bed = new QLabel;
+        head = new QLabel;
+        fed = new QLabel;
+        probe = new QLabel;
+        form->addRow(tr("Nozzle"), nozzle);
+        form->addRow(tr("Bed"), bed);
+        form->addRow(tr("Head"), head);
+        form->addRow(tr("Filament laid"), fed);
+        form->addRow(tr("Probe"), probe);
+        probeRow = form;
+        ml->addLayout(form);
+        ledBox = new QWidget;
+        ledLayout = new QVBoxLayout(ledBox);
+        ledLayout->setContentsMargins(0, 0, 0, 0);
+        ml->addWidget(ledBox);
+        auto *clear = new QPushButton(tr("Clear the bed"));
+        clear->setToolTip(tr("Takes the printed part off the picture"));
+        connect(clear, &QPushButton::clicked, this, [this] { plan->clearPlastic(); });
+        ml->addWidget(clear, 0, Qt::AlignLeft);
+        machineDock->setWidget(mw);
+        addDockWidget(Qt::RightDockWidgetArea, machineDock);
+        tabifyDockWidget(machineDock, handsDock);
+        machineDock->raise();
+        view->addAction(machineDock->toggleViewAction());
+
+        timeLabel = new QLabel;
+        tempLabel = new QLabel;
+        statusBar()->addPermanentWidget(tempLabel);
+        statusBar()->addPermanentWidget(timeLabel);
+
+        auto *t = new QTimer(this);
+        connect(t, &QTimer::timeout, this, [this] { poll(); });
+        t->start(500);
+        poll();
+        QSettings s;
+        restoreState(s.value("printer-window/state").toByteArray());
+    }
+
+    void fitToScreen()
+    {
+        if (zoom <= 0 || isMaximized() || isFullScreen())
+            return;
+        // the window as much larger or smaller as the screen is than the room it has now
+        resize(size() + screen->sizeHint() - centralWidget()->size());
+    }
+
+    // a finger on the screen for a moment, at x, y from 0 to 1 across it (the selftest)
+    void tap(double x, double y)
+    {
+        QPointF at(screen->width() * x, screen->height() * y);
+        QMouseEvent down(QEvent::MouseButtonPress, at, screen->mapToGlobal(at), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(screen, &down);
+        QTimer::singleShot(150, screen, [this, at] {
+            QMouseEvent up(QEvent::MouseButtonRelease, at, screen->mapToGlobal(at), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(screen, &up);
+        });
+    }
+
+    QString id;
+
+protected:
+    void closeEvent(QCloseEvent *e) override
+    {
+        QSettings().setValue("printer-window/state", saveState());
+        if (!running || quiet) {
+            e->accept();
+            return;
+        }
+        QMessageBox box(QMessageBox::Question, windowTitle(), tr("The printer is running."), QMessageBox::NoButton, this);
+        box.setInformativeText(tr("It can go on in the background; open its window again from the list."));
+        auto *keep = box.addButton(tr("Keep it running"), QMessageBox::AcceptRole);
+        auto *off = box.addButton(tr("Power off"), QMessageBox::DestructiveRole);
+        box.addButton(QMessageBox::Cancel);
+        box.setDefaultButton(keep);
+        box.exec();
+        if (box.clickedButton() == off)
+            powerOff(false);
+        else if (box.clickedButton() != keep)
+            return e->ignore();
+        e->accept();
+    }
+
+public:
+    bool quiet = false;      // close without asking (the selftest)
+
+    void powerOff(bool ask)
+    {
+        if (ask && QMessageBox::question(this, windowTitle(), tr("Pull the plug? A print in progress is lost, as on a real printer."), QMessageBox::Ok | QMessageBox::Cancel) != QMessageBox::Ok)
+            return;
+        QByteArray i = id.toUtf8();
+        auto done = changed;
+        // not tied to this window: it may be closing
+        async(qApp, [i] { return take(nvm_stop_json(i.constData())); }, [done](const QJsonObject &) { if (done) done(); });
+    }
+
+private:
+    void poll()
+    {
+        if (busy)
+            return;
+        busy = true;
+        QByteArray i = id.toUtf8();
+        async(this, [i] { return take(nvm_status_json(i.constData())); }, [this](const QJsonObject &s) {
+            busy = false;
+            if (s["ok"].toBool())
+                display(s);
+        });
+    }
+
+    // one thing that can be done by hand, in the menu and in the panel
+    QAction *hand(const QString &label, const QString &wordsOn, const QString &wordsOff)
+    {
+        auto *a = hands->addAction(label);
+        a->setCheckable(true);
+        auto *box = new QCheckBox(label);
+        handsLayout->addWidget(box);
+        connect(box, &QCheckBox::clicked, a, &QAction::trigger);
+        connect(a, &QAction::toggled, box, &QCheckBox::setChecked);
+        connect(a, &QAction::triggered, this, [this, wordsOn, wordsOff](bool on) { control(on ? wordsOn : wordsOff); });
+        return a;
+    }
+
+    void control(const QString &words)
+    {
+        QByteArray i = id.toUtf8(), w = words.toUtf8();
+        async(this, [i, w] { return take(nvm_control_json(i.constData(), w.constData())); }, [this](const QJsonObject &r) {
+            if (!r["ok"].toBool())
+                statusBar()->showMessage(r["error"].toString(), 5000);
+            poll();
+        });
+    }
+
+    void heading(const QString &text)
+    {
+        hands->addSection(text);
+        auto *l = new QLabel(text);
+        QFont f = l->font();
+        f.setBold(true);
+        l->setFont(f);
+        l->setContentsMargins(0, handsLayout->count() ? 8 : 0, 0, 0);
+        handsLayout->addWidget(l);
+    }
+
+    QSlider *bedSlider(QGridLayout *g, int row, const QString &label, const QString &word)
+    {
+        auto *s = new QSlider(Qt::Horizontal);
+        s->setRange(-20, 20);
+        s->setPageStep(2);
+        auto *value = new QLabel(tr("0 mm"));
+        value->setMinimumWidth(value->fontMetrics().horizontalAdvance("-0.00 mm"));
+        g->addWidget(new QLabel(label), row, 0);
+        g->addWidget(s, row, 1);
+        g->addWidget(value, row, 2);
+        connect(s, &QSlider::valueChanged, this, [this, value, word](int v) {
+            value->setText(tr("%1 mm").arg(v / 20.0, 0, 'f', 2));
+            if (!settingBed)
+                control(QStringLiteral("%1=%2").arg(word).arg(v / 20.0));
+        });
+        return s;
+    }
+
+    // builds the panel for this printer's parts (once, when the machine is first seen)
+    void buildHands(const QJsonObject &p)
+    {
+        const QJsonArray filament = p["filament"].toArray(), fans = p["fans"].toArray();
+        for (qsizetype i = 0; i < filament.size(); i++) {
+            if (i == 0)
+                heading(tr("Filament"));
+            QString n = filament.size() > 1 ? tr("Filament at switch %1 taken out").arg(i + 1) : tr("Filament taken out");
+            filamentActs << hand(n, QStringLiteral("filament%1=out").arg(i), QStringLiteral("filament%1=in").arg(i));
+        }
+        for (qsizetype i = 0; i < fans.size(); i++) {
+            if (i == 0)
+                heading(tr("Fans"));
+            QString n = i == 0 ? tr("Heat break fan held still") : i == 1 ? tr("Mainboard fan held still") : tr("Fan %1 held still").arg(i + 1);
+            fanActs << hand(n, QStringLiteral("fan%1=blocked").arg(i), QStringLiteral("fan%1=ok").arg(i));
+        }
+        heading(tr("Thermistors"));
+        sensorActs << hand(tr("Nozzle thermistor unplugged"), "hotend_sensor=open", "hotend_sensor=ok");
+        sensorActs << hand(tr("Bed thermistor unplugged"), "bed_sensor=open", "bed_sensor=ok");
+        heading(tr("Heaters"));
+        heaterActs << hand(tr("Nozzle heater broken"), "hotend_heater=dead", "hotend_heater=ok");
+        heaterActs << hand(tr("Bed heater broken"), "bed_heater=dead", "bed_heater=ok");
+
+        heading(tr("Bed"));
+        auto *g = new QGridLayout;
+        tiltX = bedSlider(g, 0, tr("Higher at the right"), "bed_tilt_x");
+        tiltY = bedSlider(g, 1, tr("Higher at the back"), "bed_tilt_y");
+        bow = bedSlider(g, 2, tr("Higher in the middle"), "bed_bow");
+        handsLayout->addLayout(g);
+        auto *flat = new QPushButton(tr("Flat again"));
+        handsLayout->addWidget(flat, 0, Qt::AlignLeft);
+        auto flatten = [this] { control("bed_tilt_x=0 bed_tilt_y=0 bed_bow=0"); };
+        connect(flat, &QPushButton::clicked, this, flatten);
+        connect(hands->addAction(tr("Bed flat again")), &QAction::triggered, this, flatten);
+        auto *note = new QLabel(tr("What one could do to a real printer. The firmware finds out the way it would: by its sensors."));
+        note->setWordWrap(true);
+        note->setEnabled(false);
+        note->setContentsMargins(0, 10, 0, 0);
+        handsLayout->addWidget(note);
+        handsLayout->addStretch(1);
+        built = true;
+    }
+
+    void display(const QJsonObject &s)
+    {
+        title = s["name"].toString();
+        running = s["running"].toBool();
+        const QJsonObject p = s["printer"].toObject();
+        const bool paused = s["paused"].toBool();
+        setWindowTitle(tr("%1 (%2)%3").arg(title, s["model_name"].toString(), !running ? tr(" - off") : paused ? tr(" - paused") : QString()));
+        pauseAct->setEnabled(running);
+        pauseAct->setChecked(paused);
+        screen->setInteractive(running && !paused);
+        const QJsonArray b = s["bed"].toArray();
+        if (!sized && b.size() == 3) {
+            plan->setBed(b[0].toDouble(), b[1].toDouble(), b[2].toDouble());
+            sized = true;
+        }
+
+        // the network: where the printer's own servers are on this computer
+        QString net = s["settings"].toObject()["network"].toString("none");
+        int port = s["net_port"].toInt();
+        QString sig = net + QString::number(port) + (running ? "1" : "0");
+        if (sig != networkSig) {
+            networkSig = sig;
+            network->clear();
+            if (net == "none" || !port) {
+                network->addAction(tr("This printer has no network (Settings in the manager)"))->setEnabled(false);
+            } else {
+                network->addAction(tr("Connected by %1").arg(networkName(net)))->setEnabled(false);
+                network->addSeparator();
+                const QPair<QString, int> pages[] = {{tr("Open the printer's web page"), 0}, {tr("Open Fluidd (if installed on it)"), 2}, {tr("Open Moonraker (if installed on it)"), 3}};
+                for (const auto &pg : pages) {
+                    QUrl url(QStringLiteral("http://127.0.0.1:%1/").arg(port + pg.second));
+                    auto *a = network->addAction(pg.first);
+                    a->setEnabled(running);
+                    connect(a, &QAction::triggered, this, [url] { QDesktopServices::openUrl(url); });
+                }
+                network->addSeparator();
+                network->addAction(tr("Creality Print reaches it at 127.0.0.1, port %1").arg(port + 1))->setEnabled(false);
+            }
+        }
+
+        handsPanel->setEnabled(running && !p.isEmpty());
+        hands->setEnabled(running && !p.isEmpty());
+        if (!running || p.isEmpty()) {
+            nozzle->setText("-");
+            bed->setText("-");
+            head->setText("-");
+            fed->setText("-");
+            tempLabel->clear();
+            timeLabel->setText(running ? tr("starting") : tr("off"));
+            return;
+        }
+        if (!built)
+            buildHands(p);
+        {
+            // the checkboxes follow the actions' toggled(); block only the triggering
+            auto sync = [](const QList<QAction *> &acts, const QJsonArray &v, bool invert) {
+                for (qsizetype i = 0; i < acts.size() && i < v.size(); i++) {
+                    bool on = v[i].isObject() ? v[i].toObject()["blocked"].toBool() : v[i].toBool() != invert;
+                    if (acts[i]->isChecked() != on)
+                        acts[i]->setChecked(on);      // setChecked() emits toggled, not triggered
+                }
+            };
+            sync(filamentActs, p["filament"].toArray(), true);
+            sync(fanActs, p["fans"].toArray(), false);
+            sync(sensorActs, p["sensors_open"].toArray(), false);
+            sync(heaterActs, p["heaters_dead"].toArray(), false);
+        }
+        const QJsonObject shape = p["bed_shape"].toObject();
+        settingBed = true;
+        const QPair<QSlider *, const char *> sliders[] = {{tiltX, "tilt_x"}, {tiltY, "tilt_y"}, {bow, "bow"}};
+        for (const auto &sl : sliders)
+            if (sl.first && !sl.first->isSliderDown())
+                sl.first->setValue(qRound(shape[sl.second].toDouble() * 20));
+        settingBed = false;
+
+        const QJsonArray heating = p["heating"].toArray();
+        auto temp = [&](double v, int i) { return tr("%1 °C%2").arg(v, 0, 'f', 1).arg(heating[i].toInt() ? tr("  (heating)") : QString()); };
+        nozzle->setText(temp(p["hotend"].toDouble(), 0));
+        bed->setText(temp(p["bed"].toDouble(), 1));
+        head->setText(tr("X %1   Y %2   Z %3").arg(p["x"].toDouble(), 0, 'f', 1).arg(p["y"].toDouble(), 0, 'f', 1).arg(p["z"].toDouble(), 0, 'f', 2));
+        fed->setText(tr("%1 mm").arg(plan->filamentUsed(), 0, 'f', 0));
+        QString pr;
+        if (p.contains("touch")) {
+            const QJsonObject t = p["touch"].toObject();
+            pr = (t["out"].toBool() ? tr("pin out") : tr("pin in")) + (t["pushed"].toBool() ? tr(", touching") : QString());
+        } else if (p.contains("probe")) {
+            pr = p["probe"].toBool() ? tr("closed") : tr("open");
+        }
+        probe->setText(pr.isEmpty() ? tr("in the bed or nozzle") : pr);
+        if (!paused)
+            graph->add(p["hotend"].toDouble(), p["bed"].toDouble());
+        tempLabel->setText(tr("Nozzle %1 °C   Bed %2 °C").arg(p["hotend"].toDouble(), 0, 'f', 0).arg(p["bed"].toDouble(), 0, 'f', 0));
+        double slow = p["slow"].toDouble(1);
+        QString why = p["slow_for"].toString();
+        timeLabel->setText(paused ? tr("paused") : slow > 1.01 ? tr("time %1x slower%2").arg(slow, 0, 'f', 1).arg(why.isEmpty() ? QString() : tr(" (%1)").arg(why)) : tr("real time"));
+
+        // strips of lights: red, green, blue for each
+        const QJsonArray leds = p["leds"].toArray();
+        while (strips.size() < leds.size()) {
+            auto *st = new LedStrip;
+            ledLayout->addWidget(st);
+            strips << st;
+        }
+        for (qsizetype i = 0; i < leds.size(); i++) {
+            const QJsonArray v = leds[i].toArray();
+            QVector<QColor> c;
+            for (qsizetype k = 0; k + 2 < v.size(); k += 3)
+                c << QColor(v[k + 1].toInt(), v[k].toInt(), v[k + 2].toInt());      // as sent to the strip: green, red, blue
+            strips[i]->set(c);
+            strips[i]->setVisible(!c.isEmpty());
+        }
+    }
+
+    std::function<void()> changed;
+    ScreenView *screen;
+    MachineView *plan;
+    TempGraph *graph;
+    QMenu *hands, *network;
+    QWidget *handsPanel, *ledBox;
+    QVBoxLayout *handsLayout, *ledLayout;
+    QFormLayout *probeRow;
+    QAction *pauseAct;
+    QList<QAction *> filamentActs, fanActs, sensorActs, heaterActs;
+    QList<LedStrip *> strips;
+    QSlider *tiltX = nullptr, *tiltY = nullptr, *bow = nullptr;
+    QLabel *nozzle, *bed, *head, *fed, *probe, *timeLabel, *tempLabel;
+    QString title, networkSig;
+    double zoom = 1;
+    bool busy = false, built = false, running = false, sized = false, settingBed = false;
+};
+
+// ---------------------------------------------------------------------------------------------
+// Making a printer
+
+class NewPrinterDialog : public QDialog
+{
+public:
+    explicit NewPrinterDialog(QWidget *parent) : QDialog(parent)
+    {
+        setWindowTitle(tr("New printer"));
+        auto *l = new QVBoxLayout(this);
+        auto *top = new QHBoxLayout;
+        models = new QListWidget;
+        models->setMinimumWidth(190);
+        models->setMaximumWidth(230);
+        top->addWidget(models);
+        about = new QLabel;
+        about->setWordWrap(true);
+        about->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+        about->setMinimumWidth(360);
+        about->setTextFormat(Qt::RichText);
+        top->addWidget(about, 1);
+        l->addLayout(top);
+        auto *form = new QFormLayout;
+        name = new QLineEdit;
+        name->setMaxLength(60);
+        form->addRow(tr("Name"), name);
+        source = new QComboBox;
+        source->addItem(tr("New, from the firmware (as it leaves the factory)"), QString());
+        form->addRow(tr("Storage"), source);
+        l->addLayout(form);
+        log = new QPlainTextEdit;
+        log->setReadOnly(true);
+        log->setMaximumBlockCount(500);
+        log->setFixedHeight(120);
+        log->hide();
+        l->addWidget(log);
+        bar = new QProgressBar;
+        bar->setRange(0, 0);
+        bar->hide();
+        l->addWidget(bar);
+        buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
+        make = buttons->addButton(tr("Make it"), QDialogButtonBox::AcceptRole);
+        l->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(make, &QPushButton::clicked, this, [this] { go(); });
+        connect(models, &QListWidget::currentRowChanged, this, [this](int row) { pick(row); });
+        connect(name, &QLineEdit::textEdited, this, [this] { named = true; });
+
+        const QJsonObject r = take(nvm_models_json());
+        list = r["models"].toArray();
+        firmwareDir = r["firmware_dir"].toString();
+        for (const auto &v : list) {
+            const QJsonObject m = v.toObject();
+            auto *it = new QListWidgetItem(m["name"].toString());
+            if (m["state"].toString() != "works")
+                it->setText(tr("%1 (untested)").arg(m["name"].toString()));
+            models->addItem(it);
+        }
+        for (const auto &v : r["images"].toArray())
+            source->addItem(tr("A copy of %1").arg(QFileInfo(v.toString()).fileName()), v.toString());
+        models->setCurrentRow(0);
+    }
+
+    QString made;       // the new printer's id
+
+private:
+    void pick(int row)
+    {
+        const QJsonObject m = list.at(row).toObject();
+        const QJsonArray b = m["bed"].toArray();
+        QString fw = m["firmware_at_hand"].toBool() ? tr("Its firmware is at hand.")
+                     : m["can_fetch"].toBool() ? tr("Its firmware will be fetched from Creality (about 150 MB).")
+                     : tr("<b>Its firmware is missing.</b> Put the file into %1").arg(firmwareDir.toHtmlEscaped());
+        about->setText(tr("<h3>%1 %2</h3><p>%3</p><p>Bed %4 x %5 mm, %6 mm high.</p><p><b>Tried so far:</b> %7</p><p>%8</p>")
+                           .arg(m["maker"].toString(), m["name"].toString(), m["about"].toString().toHtmlEscaped())
+                           .arg(b[0].toInt()).arg(b[1].toInt()).arg(b[2].toInt())
+                           .arg(m["proven"].toString().toHtmlEscaped(), fw));
+        if (!named)
+            name->setText(tr("My %1").arg(m["name"].toString()));
+        make->setEnabled(m["firmware_at_hand"].toBool() || m["can_fetch"].toBool());
+    }
+
+    static void line(const char *text, void *user)
+    {
+        auto *self = static_cast<NewPrinterDialog *>(user);
+        QString t = QString::fromUtf8(text);
+        QMetaObject::invokeMethod(self->log, [self, t] { self->log->appendPlainText(t); }, Qt::QueuedConnection);
+    }
+
+    void go()
+    {
+        if (name->text().trimmed().isEmpty())
+            return name->setFocus();
+        QByteArray n = name->text().toUtf8(), m = list.at(models->currentRow()).toObject()["id"].toString().toUtf8(), s = source->currentData().toString().toUtf8();
+        make->setEnabled(false);
+        models->setEnabled(false);
+        name->setEnabled(false);
+        source->setEnabled(false);
+        buttons->button(QDialogButtonBox::Cancel)->setEnabled(false);
+        log->show();
+        bar->show();
+        working = true;
+        async(this, [this, n, m, s] { return take(nvm_create_json(n.constData(), m.constData(), s.constData(), &NewPrinterDialog::line, this)); },
+              [this](const QJsonObject &r) {
+                  working = false;
+                  bar->hide();
+                  buttons->button(QDialogButtonBox::Cancel)->setEnabled(true);
+                  if (r["ok"].toBool()) {
+                      made = r["id"].toString();
+                      accept();
+                  } else {
+                      log->appendPlainText(tr("Failed: %1").arg(r["error"].toString()));
+                      make->setEnabled(true);
+                      models->setEnabled(true);
+                      name->setEnabled(true);
+                      source->setEnabled(true);
+                  }
+              });
+    }
+
+    void reject() override
+    {
+        if (!working)       // the work cannot be stopped half-way; it ends by itself
+            QDialog::reject();
+    }
+
+    QListWidget *models;
+    QLabel *about;
+    QLineEdit *name;
+    QComboBox *source;
+    QPlainTextEdit *log;
+    QProgressBar *bar;
+    QDialogButtonBox *buttons;
+    QPushButton *make;
+    QJsonArray list;
+    QString firmwareDir;
+    bool named = false, working = false;
+};
+
+// Asks for a mod's parameters; the values, or an empty object when cancelled.
+static bool askModValues(QWidget *parent, const QJsonObject &mod, const QJsonObject &all, QJsonObject *values)
+{
+    QDialog d(parent);
+    d.setWindowTitle(mod["name"].toString());
+    auto *l = new QVBoxLayout(&d);
+    auto *text = new QLabel(mod["summary"].toString());
+    text->setWordWrap(true);
+    text->setMinimumWidth(420);
+    l->addWidget(text);
+    auto *form = new QFormLayout;
+    QList<std::function<void()>> collect;
+    for (const auto &v : mod["params"].toArray()) {
+        const QJsonObject p = v.toObject();
+        const QString key = p["key"].toString(), kind = p["kind"].toString();
+        const QJsonValue had = mod["values"].toObject()[key];
+        if (kind == "pin") {
+            auto *c = new QComboBox;
+            const QJsonArray pins = all[p["analogue"].toBool() ? "free_analogue_pins" : "free_pins"].toArray();
+            if (had.isString())
+                c->addItem(had.toString());
+            for (const auto &pin : pins)
+                if (pin.toString() != had.toString())
+                    c->addItem(pin.toString());
+            form->addRow(p["label"].toString(), c);
+            collect << [=] { (*values)[key] = c->currentText(); };
+        } else if (kind == "int") {
+            auto *s = new QSpinBox;
+            s->setRange(p["min"].toInt(0), p["max"].toInt(1000));
+            s->setValue(had.isUndefined() ? p["default"].toInt() : had.toInt());
+            form->addRow(p["label"].toString(), s);
+            collect << [=] { (*values)[key] = s->value(); };
+        } else {
+            auto *c = new QComboBox;
+            for (const auto &ch : p["choices"].toArray())
+                c->addItem(ch.toString());
+            c->setCurrentText(had.isString() ? had.toString() : p["default"].toString());
+            form->addRow(p["label"].toString(), c);
+            collect << [=] { (*values)[key] = c->currentText(); };
+        }
+    }
+    l->addLayout(form);
+    if (!mod["simulated"].toString().isEmpty()) {
+        auto *sim = new QLabel(QObject::tr("On the simulated printer: %1").arg(mod["simulated"].toString()));
+        sim->setWordWrap(true);
+        sim->setEnabled(false);
+        l->addWidget(sim);
+    }
+    auto *bb = new QDialogButtonBox(QDialogButtonBox::Cancel);
+    bb->addButton(mod["installed"].toBool() ? QObject::tr("Change") : QObject::tr("Fit it"), QDialogButtonBox::AcceptRole);
+    QObject::connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    QObject::connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    l->addWidget(bb);
+    if (d.exec() != QDialog::Accepted)
+        return false;
+    for (const auto &f : collect)
+        f();
+    return true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The manager
+
+class Manager : public QMainWindow
+{
+public:
+    Manager()
+    {
+        setWindowTitle(tr("nocry-vm"));
+        resize(1040, 680);
+
+        newAct = new QAction(themed("list-add", QStyle::SP_FileDialogNewFolder), tr("&New…"), this);
+        newAct->setShortcut(QKeySequence::New);
+        newAct->setToolTip(tr("Make a printer"));
+        startAct = new QAction(themed("media-playback-start", QStyle::SP_MediaPlay), tr("&Start"), this);
+        showAct = new QAction(themed("video-display", QStyle::SP_ComputerIcon), tr("S&how"), this);
+        showAct->setToolTip(tr("Open the running printer's window"));
+        offAct = new QAction(themed("system-shutdown", QStyle::SP_MediaStop), tr("Power &off"), this);
+        removeAct = new QAction(themed("edit-delete", QStyle::SP_TrashIcon), tr("&Remove…"), this);
+        connect(newAct, &QAction::triggered, this, [this] { newPrinter(); });
+        connect(startAct, &QAction::triggered, this, [this] { start(); });
+        connect(showAct, &QAction::triggered, this, [this] { openWindow(current); });
+        connect(offAct, &QAction::triggered, this, [this] {
+            if (current.isEmpty() || QMessageBox::question(this, windowTitle(), tr("Pull the plug of \"%1\"? A print in progress is lost, as on a real printer.").arg(currentName), QMessageBox::Ok | QMessageBox::Cancel) != QMessageBox::Ok)
+                return;
+            QByteArray i = current.toUtf8();
+            async(this, [i] { return take(nvm_stop_json(i.constData())); }, [this](const QJsonObject &r) { complain(this, r); refreshList(); });
+        });
+        connect(removeAct, &QAction::triggered, this, [this] { removePrinter(); });
+
+        auto *file = menuBar()->addMenu(tr("&File"));
+        file->addAction(newAct);
+        connect(file->addAction(tr("Open the folder with the printers")), &QAction::triggered, this, [this] { QDesktopServices::openUrl(QUrl::fromLocalFile(work + "/machines")); });
+        file->addSeparator();
+        auto *quit = file->addAction(tr("&Quit"));
+        quit->setShortcut(QKeySequence::Quit);
+        quit->setMenuRole(QAction::QuitRole);
+        connect(quit, &QAction::triggered, this, &QWidget::close);
+        auto *pm = menuBar()->addMenu(tr("&Printer"));
+        pm->addActions({startAct, showAct, offAct});
+        pm->addSeparator();
+        pm->addAction(removeAct);
+        auto *help = menuBar()->addMenu(tr("&Help"));
+        auto *aboutAct = help->addAction(tr("&About nocry-vm"));
+        aboutAct->setMenuRole(QAction::AboutRole);
+        connect(aboutAct, &QAction::triggered, this, [this] {
+            QMessageBox::about(this, tr("About nocry-vm"),
+                               tr("<h3>nocry-vm %1</h3><p>Emulated Creality printers: the board with its screen and Klipper, the printer's microcontrollers running Creality's own firmware, and a simulated machine for them to move.</p>"
+                                  "<p>The emulators are QEMU with this project's machines. Printers are kept in<br>%2</p><p>GPL-2.0-or-later. Not affiliated with Creality.</p>")
+                                   .arg(QApplication::applicationVersion(), work.toHtmlEscaped()));
+        });
+
+        auto *bar = addToolBar(tr("Printers"));
+        bar->setObjectName("main");
+        bar->setMovable(false);
+        bar->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        bar->setIconSize(QSize(28, 28));
+        bar->addActions({newAct, startAct, showAct, offAct});
+        bar->addSeparator();
+        bar->addAction(removeAct);
+
+        auto *split = new QSplitter;
+        list = new QListWidget;
+        list->setIconSize(QSize(14, 14));
+        list->setMinimumWidth(200);
+        list->setUniformItemSizes(true);
+        split->addWidget(list);
+        stack = new QStackedWidget;
+        auto *empty = new QLabel(tr("<h2>No printers yet</h2><p>Make one from a firmware: it starts as the printer left the factory,<br>and can then be changed the way people change real ones.</p>"));
+        empty->setAlignment(Qt::AlignCenter);
+        auto *emptyPage = new QWidget;
+        auto *el = new QVBoxLayout(emptyPage);
+        el->addStretch(2);
+        el->addWidget(empty);
+        auto *nb = new QPushButton(tr("New printer…"));
+        connect(nb, &QPushButton::clicked, newAct, &QAction::trigger);
+        el->addWidget(nb, 0, Qt::AlignHCenter);
+        el->addStretch(3);
+        stack->addWidget(emptyPage);
+        tabs = new QTabWidget;
+        tabs->setDocumentMode(true);
+        stack->addWidget(tabs);
+        split->addWidget(stack);
+        split->setStretchFactor(1, 1);
+        split->setSizes({240, 800});
+        setCentralWidget(split);
+
+        buildOverview();
+        buildHardware();
+        buildMods();
+        buildFiles();
+        buildLogs();
+        buildSettings();
+
+        connect(list, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *it) { select(it ? it->data(Qt::UserRole).toString() : QString()); });
+        connect(list, &QListWidget::itemDoubleClicked, this, [this] {
+            if (runningNow)
+                openWindow(current);
+            else
+                start();
+        });
+        connect(tabs, &QTabWidget::currentChanged, this, [this] { loadTab(); });
+
+        work = take(nvm_about_json())["work"].toString();
+        auto *t = new QTimer(this);
+        connect(t, &QTimer::timeout, this, [this] { refreshList(); refreshStatus(); });
+        t->start(1500);
+        refreshList();
+        select(QString());
+        restoreGeometry(QSettings().value("manager/geometry").toByteArray());
+    }
+
+    void selectId(const QString &id) { wanted = id; refreshList(); }
+    void showTab(int i) { tabs->setCurrentIndex(i); }
+    PrinterWindow *windowOf(const QString &id) { return windows.value(id); }
+
+    PrinterWindow *openWindow(const QString &id)
+    {
+        if (id.isEmpty())
+            return nullptr;
+        PrinterWindow *w = windows.value(id);
+        if (!w) {
+            w = new PrinterWindow(id, [this] { refreshList(); });
+            windows.insert(id, w);
+        }
+        w->show();
+        w->raise();
+        w->activateWindow();
+        return w;
+    }
+
+protected:
+    void closeEvent(QCloseEvent *e) override
+    {
+        QSettings().setValue("manager/geometry", saveGeometry());
+        if (runningCount > 0 && !quiet) {
+            QMessageBox box(QMessageBox::Question, windowTitle(), runningCount == 1 ? tr("A printer is running.") : tr("%1 printers are running.").arg(runningCount), QMessageBox::NoButton, this);
+            box.setInformativeText(tr("Printers can go on running without this window; they are here again the next time."));
+            auto *keep = box.addButton(tr("Keep running"), QMessageBox::AcceptRole);
+            auto *off = box.addButton(tr("Power all off"), QMessageBox::DestructiveRole);
+            box.addButton(QMessageBox::Cancel);
+            box.setDefaultButton(keep);
+            box.exec();
+            if (box.clickedButton() == off) {
+                for (int i = 0; i < list->count(); i++)
+                    take(nvm_stop_json(list->item(i)->data(Qt::UserRole).toString().toUtf8().constData()));
+            } else if (box.clickedButton() != keep) {
+                return e->ignore();
+            }
+        }
+        for (PrinterWindow *w : std::as_const(windows)) {
+            w->quiet = true;
+            w->close();
+        }
+        e->accept();
+        QApplication::quit();
+    }
+
+public:
+    bool quiet = false;
+
+private:
+    static QIcon dot(bool on)
+    {
+        QPixmap pm(28, 28);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(on ? QPen(QColor(40, 140, 80), 2) : QPen(QColor(140, 140, 145), 2));
+        p.setBrush(on ? QColor(70, 190, 110) : Qt::transparent);
+        p.drawEllipse(QRectF(5, 5, 18, 18));
+        return QIcon(pm);
+    }
+
+    void refreshList()
+    {
+        if (listBusy)
+            return;
+        listBusy = true;
+        async(this, [] { return take(nvm_machines_json()); }, [this](const QJsonObject &r) {
+            listBusy = false;
+            const QJsonArray ms = r["machines"].toArray();
+            QString keep = wanted.isEmpty() ? current : wanted;
+            wanted.clear();
+            QSignalBlocker block(list);
+            // the same printers in the same order: only their state may have changed
+            bool same = list->count() == ms.size();
+            for (int i = 0; same && i < ms.size(); i++)
+                same = list->item(i)->data(Qt::UserRole).toString() == ms[i].toObject()["id"].toString();
+            if (!same)
+                list->clear();
+            runningCount = 0;
+            int row = -1;
+            for (int i = 0; i < ms.size(); i++) {
+                const QJsonObject m = ms[i].toObject();
+                bool on = m["running"].toBool();
+                runningCount += on;
+                QString text = tr("%1\n%2, %3").arg(m["name"].toString(), m["model_name"].toString(), on ? tr("running") : tr("off"));
+                QListWidgetItem *it = same ? list->item(i) : new QListWidgetItem(list);
+                if (it->text() != text)
+                    it->setText(text);
+                if (it->data(Qt::UserRole + 1).toBool() != on || !same)
+                    it->setIcon(dot(on));
+                it->setData(Qt::UserRole, m["id"].toString());
+                it->setData(Qt::UserRole + 1, on);
+                if (m["id"].toString() == keep)
+                    row = i;
+            }
+            if (row < 0 && ms.size())
+                row = 0;
+            list->setCurrentRow(row);
+            block.unblock();
+            QString id = row >= 0 ? list->item(row)->data(Qt::UserRole).toString() : QString();
+            if (id != current)
+                select(id);
+            else if (row >= 0)
+                setRunning(list->item(row)->data(Qt::UserRole + 1).toBool());
+        });
+    }
+
+    void setRunning(bool on)
+    {
+        bool had = runningNow;
+        runningNow = on;
+        bool some = !current.isEmpty();
+        startAct->setEnabled(some && !on && !starting);
+        showAct->setEnabled(some && on);
+        offAct->setEnabled(some && on);
+        removeAct->setEnabled(some && !on);
+        if (had != on) {
+            refreshStatus();
+            loadTab();
+        }
+    }
+
+    void select(const QString &id)
+    {
+        current = id;
+        stack->setCurrentIndex(id.isEmpty() ? 0 : 1);
+        delete preview;
+        preview = nullptr;
+        if (!id.isEmpty()) {
+            preview = new ScreenView(id);
+            preview->setZoom(0);
+            preview->setInteractive(false);
+            preview->setCursor(Qt::ArrowCursor);
+            previewHolder->addWidget(preview);
+        }
+        status = QJsonObject();
+        loaded.clear();
+        QListWidgetItem *it = list->currentItem();
+        runningNow = !it || !it->data(Qt::UserRole + 1).toBool();     // force setRunning to see a change
+        setRunning(it && it->data(Qt::UserRole + 1).toBool());
+    }
+
+    void refreshStatus()
+    {
+        if (current.isEmpty() || statusBusy)
+            return;
+        statusBusy = true;
+        QByteArray i = current.toUtf8();
+        QString asked = current;
+        async(this, [i] { return take(nvm_status_json(i.constData())); }, [this, asked](const QJsonObject &s) {
+            statusBusy = false;
+            if (asked == current && s["ok"].toBool()) {
+                status = s;
+                showOverview();
+            }
+        });
+    }
+
+    // ---- Overview
+
+    void buildOverview()
+    {
+        auto *page = new QWidget;
+        auto *l = new QHBoxLayout(page);
+        auto *left = new QVBoxLayout;
+        ovTitle = new QLabel;
+        ovTitle->setTextFormat(Qt::RichText);
+        ovTitle->setWordWrap(true);
+        left->addWidget(ovTitle);
+        auto *g1 = new QGroupBox(tr("General"));
+        ovGeneral = new QFormLayout(g1);
+        left->addWidget(g1);
+        auto *g2 = new QGroupBox(tr("Now"));
+        ovNow = new QFormLayout(g2);
+        left->addWidget(g2);
+        auto *g3 = new QGroupBox(tr("Fitted since the factory"));
+        auto *g3l = new QVBoxLayout(g3);
+        ovMods = new QLabel;
+        ovMods->setWordWrap(true);
+        g3l->addWidget(ovMods);
+        left->addWidget(g3);
+        left->addStretch(1);
+        l->addLayout(left, 3);
+        auto *right = new QGroupBox(tr("Screen"));
+        previewHolder = new QVBoxLayout(right);
+        right->setMinimumWidth(260);
+        l->addWidget(right, 2);
+        for (const QString &k : {tr("Model"), tr("Firmware"), tr("Made"), tr("Storage"), tr("Network")}) {
+            auto *v = new QLabel;
+            v->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            v->setWordWrap(true);
+            ovGeneral->addRow(k, v);
+            ovValues << v;
+        }
+        for (const QString &k : {tr("State"), tr("Nozzle"), tr("Bed"), tr("Head")}) {
+            auto *v = new QLabel;
+            ovNow->addRow(k, v);
+            ovValues << v;
+        }
+        tabs->addTab(page, tr("Overview"));
+    }
+
+    void showOverview()
+    {
+        const QJsonObject s = status;
+        currentName = s["name"].toString();
+        const QJsonObject set = s["settings"].toObject(), p = s["printer"].toObject();
+        ovTitle->setText(tr("<h2>%1</h2><p>%2</p>").arg(s["name"].toString().toHtmlEscaped(), s["about"].toString().toHtmlEscaped()));
+        QString model = s["model_name"].toString();
+        if (s["state"].toString() != "works")
+            model += tr(" (untested in emulation)");
+        ovValues[0]->setText(model);
+        ovValues[1]->setText(s["firmware"].toString());
+        ovValues[2]->setText(when(s["created"].toDouble()));
+        ovValues[3]->setText(tr("8 GB eMMC, %1 in use on this computer").arg(human(s["disk_bytes"].toDouble())));
+        QString net = set["network"].toString("none");
+        ovValues[4]->setText(net == "none" ? tr("None") : s["net_port"].toInt() ? tr("%1; its web page is at http://127.0.0.1:%2/ while it runs").arg(networkName(net)).arg(s["net_port"].toInt()) : networkName(net));
+        bool on = s["running"].toBool();
+        ovValues[5]->setText(!on ? tr("Off") : s["paused"].toBool() ? tr("Paused") : tr("Running since %1").arg(when(s["started"].toDouble())));
+        ovValues[6]->setText(on && !p.isEmpty() ? tr("%1 °C").arg(p["hotend"].toDouble(), 0, 'f', 1) : "-");
+        ovValues[7]->setText(on && !p.isEmpty() ? tr("%1 °C").arg(p["bed"].toDouble(), 0, 'f', 1) : "-");
+        ovValues[8]->setText(on && !p.isEmpty() ? tr("X %1   Y %2   Z %3").arg(p["x"].toDouble(), 0, 'f', 1).arg(p["y"].toDouble(), 0, 'f', 1).arg(p["z"].toDouble(), 0, 'f', 2) : "-");
+        const QStringList mods = s["mods"].toObject().keys();
+        ovMods->setText(mods.isEmpty() ? tr("Nothing: this is the printer as it left the factory.") : mods.join(", "));
+        if (preview) {
+            const QJsonArray sc = s["screen"].toArray();
+            preview->setFallbackSize(QSize(sc[0].toInt(480), sc[1].toInt(272)));
+        }
+    }
+
+    // ---- Hardware
+
+    void buildHardware()
+    {
+        hw = new QTreeWidget;
+        hw->setHeaderLabels({tr("Part"), tr("Where"), tr("What")});
+        hw->setRootIsDecorated(true);
+        hw->setAlternatingRowColors(true);
+        hw->setSelectionMode(QAbstractItemView::NoSelection);
+        hw->header()->setStretchLastSection(true);
+        tabs->addTab(hw, tr("Hardware"));
+    }
+
+    void showHardware(const QJsonObject &r)
+    {
+        hw->clear();
+        const QJsonObject d = r["description"].toObject();
+        const QJsonArray chips = r["chips"].toArray();
+        auto group = [this](const QString &name) {
+            auto *g = new QTreeWidgetItem(hw, {name});
+            QFont f = g->font(0);
+            f.setBold(true);
+            g->setFont(0, f);
+            g->setFirstColumnSpanned(true);
+            return g;
+        };
+        auto pin = [&](const QJsonValue &v) { return pinName(v, chips); };
+        auto *g = group(tr("Chips"));
+        new QTreeWidgetItem(g, {tr("Board"), status["model"].toString().startsWith("k1") ? tr("K1 mainboard") : tr("Nebula Pad"), tr("Ingenic X2000E, runs the firmware's Linux with Klipper")});
+        for (const auto &v : chips) {
+            const QJsonObject c = v.toObject();
+            new QTreeWidgetItem(g, {tr("Microcontroller \"%1\"").arg(c["name"].toString()), c["serial"].toString(), tr("%1, firmware %2").arg(c["chip"].toString().toUpper(), c["firmware"].toString())});
+        }
+        g = group(tr("Motors"));
+        const QJsonArray axes = d["axes"].toArray();
+        const QStringList names = {tr("X"), tr("Y"), tr("Z"), tr("Extruder")};
+        for (qsizetype i = 0; i < axes.size(); i++) {
+            const QJsonObject a = axes[i].toObject();
+            QString stop = !a["stop"].isNull() ? tr("end switch on %1").arg(pin(a["stop"])) : i < 2 && d["sensorless"].toBool() ? tr("homes against the frame") : i == 2 ? tr("homes with the probe") : QString();
+            new QTreeWidgetItem(g, {names.value(i), tr("step %1, direction %2").arg(pin(a["step"]), pin(a["dir"])),
+                                    tr("%1 steps per mm%2").arg(a["steps_per_mm"].toDouble(), 0, 'f', 2).arg(stop.isEmpty() ? QString() : ", " + stop)});
+        }
+        new QTreeWidgetItem(g, {tr("Kinematics"), QString(), d["corexy"].toBool() ? tr("CoreXY: two motors move the head together") : tr("Cartesian: one motor for each axis")});
+        g = group(tr("Heat"));
+        const QPair<QString, const char *> heaters[] = {{tr("Nozzle heater"), "hotend"}, {tr("Bed heater"), "bed"}};
+        for (const auto &h : heaters) {
+            const QJsonObject o = d[h.second].toObject();
+            if (!o.isEmpty())
+                new QTreeWidgetItem(g, {h.first, pin(o["pin"]), tr("with a thermistor on analogue input %1").arg(o["adc_channel"].toInt())});
+        }
+        if (d.contains("chamber"))
+            new QTreeWidgetItem(g, {tr("Chamber thermistor"), tr("analogue input %1").arg(d["chamber"].toObject()["channel"].toInt())});
+        for (const auto &v : d["thermistors"].toArray())
+            new QTreeWidgetItem(g, {tr("Thermistor \"%1\"").arg(v.toObject()["name"].toString()), tr("analogue input %1").arg(v.toObject()["channel"].toInt()), tr("feels the room")});
+        g = group(tr("Probes and sensors"));
+        if (d.contains("touch"))
+            new QTreeWidgetItem(g, {tr("CR-Touch"), pin(d["touch"].toObject()["signal"]), tr("servo probe, controlled on %1").arg(pin(d["touch"].toObject()["control"]))});
+        if (d.contains("probe"))
+            new QTreeWidgetItem(g, {tr("Switch probe"), pin(d["probe"].toObject()["pin"]), tr("closes %1 mm over the bed").arg(d["probe"].toObject()["z"].toDouble())});
+        const QJsonArray gauges = d["gauges"].toArray();
+        for (qsizetype i = 0; i < gauges.size(); i++) {
+            const QJsonObject o = gauges[i].toObject();
+            if (o.contains("clock"))
+                new QTreeWidgetItem(g, {gauges.size() > 1 ? tr("Load cell %1").arg(i + 1) : tr("Load cell"), pin(o["data"]), tr("HX711 amplifier; feels the nozzle press on the bed")});
+            else
+                new QTreeWidgetItem(g, {tr("Pressure sensor"), tr("analogue input %1").arg(o["adc_channel"].toInt()), tr("feels the nozzle press on the bed")});
+        }
+        if (d.contains("accel"))
+            new QTreeWidgetItem(g, {tr("Accelerometer"), pin(d["accel"].toObject()["cs"]), tr("ADXL345 on the tool head, for input shaping")});
+        const QJsonObject low = d["held_low"].toObject();
+        for (const QString &k : low.keys())
+            new QTreeWidgetItem(g, {tr("Filament switch"), pin(low[k]), tr("closed while filament is in it")});
+        g = group(tr("Fans and lights"));
+        const QJsonArray fans = d["fans"].toArray();
+        for (qsizetype i = 0; i < fans.size(); i++)
+            new QTreeWidgetItem(g, {i == 0 ? tr("Heat break fan") : tr("Mainboard fan"), pin(fans[i].toObject()["tach"]), tr("speed signal; switched by %1").arg(pin(fans[i].toObject()["drive0"]))});
+        for (const auto &v : d["leds"].toArray())
+            new QTreeWidgetItem(g, {tr("Lights \"%1\"").arg(v.toObject()["name"].toString()), pin(v.toObject()["pin"]), tr("%1 WS2812").arg(v.toObject()["count"].toInt())});
+        if (!g->childCount())
+            new QTreeWidgetItem(g, {tr("None the firmware watches")});
+        g = group(tr("Guessed, because no file says"));
+        for (const auto &v : d["guesses"].toArray()) {
+            auto *it = new QTreeWidgetItem(g, {v.toString()});
+            it->setFirstColumnSpanned(true);
+        }
+        hw->expandAll();
+        hw->resizeColumnToContents(0);
+        hw->resizeColumnToContents(1);
+    }
+
+    // ---- Mods
+
+    void buildMods()
+    {
+        auto *page = new QWidget;
+        auto *l = new QVBoxLayout(page);
+        auto *lead = new QLabel(tr("A mod is a part on a free pin and the lines in printer.cfg that tell Klipper about it, as on a real printer. Without mods this is the printer as it left the factory."));
+        lead->setWordWrap(true);
+        l->addWidget(lead);
+        auto *split = new QSplitter;
+        modTree = new QTreeWidget;
+        modTree->setHeaderLabels({tr("Part"), tr("State")});
+        modTree->setRootIsDecorated(false);
+        modTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+        split->addWidget(modTree);
+        auto *side = new QWidget;
+        auto *sl = new QVBoxLayout(side);
+        modText = new QLabel;
+        modText->setWordWrap(true);
+        modText->setAlignment(Qt::AlignTop);
+        modText->setTextFormat(Qt::RichText);
+        sl->addWidget(modText, 1);
+        auto *row = new QHBoxLayout;
+        modFit = new QPushButton(tr("Fit it…"));
+        modRemove = new QPushButton(tr("Take it off"));
+        row->addWidget(modFit);
+        row->addWidget(modRemove);
+        row->addStretch(1);
+        sl->addLayout(row);
+        split->addWidget(side);
+        split->setSizes({380, 420});
+        l->addWidget(split, 1);
+        modNote = new QLabel;
+        modNote->setWordWrap(true);
+        l->addWidget(modNote);
+        connect(modTree, &QTreeWidget::currentItemChanged, this, [this] { showMod(); });
+        connect(modFit, &QPushButton::clicked, this, [this] { setMod(true); });
+        connect(modRemove, &QPushButton::clicked, this, [this] { setMod(false); });
+        tabs->addTab(page, tr("Mods"));
+    }
+
+    void showMods(const QJsonObject &r)
+    {
+        modsData = r;
+        QString keep = modTree->currentItem() ? modTree->currentItem()->data(0, Qt::UserRole).toString() : QString();
+        modTree->clear();
+        QHash<QString, QTreeWidgetItem *> groups;
+        QTreeWidgetItem *sel = nullptr;
+        for (const auto &v : r["mods"].toArray()) {
+            const QJsonObject m = v.toObject();
+            QTreeWidgetItem *&g = groups[m["group"].toString()];
+            if (!g) {
+                g = new QTreeWidgetItem(modTree, {m["group"].toString()});
+                QFont f = g->font(0);
+                f.setBold(true);
+                g->setFont(0, f);
+                g->setFlags(Qt::ItemIsEnabled);
+                g->setFirstColumnSpanned(true);
+            }
+            auto *it = new QTreeWidgetItem(g, {m["name"].toString(), m["installed"].toBool() ? tr("Fitted") : m["available"].toBool() ? QString() : tr("Not yet")});
+            it->setData(0, Qt::UserRole, m["id"].toString());
+            if (!m["available"].toBool())
+                it->setForeground(0, palette().placeholderText());
+            if (m["id"].toString() == keep || (!sel && keep.isEmpty()))
+                sel = it;
+        }
+        modTree->expandAll();
+        modTree->setCurrentItem(sel);
+        modNote->setText(runningNow ? tr("The printer is running: what is fitted or taken off now is there after the next start.")
+                         : !r["config_own"].toBool() && !status["mods"].toObject().isEmpty() ? tr("This printer has not been started yet, so it has no configuration of its own to put mods into: they take effect from its second start.") : QString());
+        showMod();
+    }
+
+    QJsonObject currentMod() const
+    {
+        QString id = modTree->currentItem() ? modTree->currentItem()->data(0, Qt::UserRole).toString() : QString();
+        for (const auto &v : modsData["mods"].toArray())
+            if (v.toObject()["id"].toString() == id && !id.isEmpty())
+                return v.toObject();
+        return {};
+    }
+
+    void showMod()
+    {
+        const QJsonObject m = currentMod();
+        modFit->setEnabled(m["available"].toBool());
+        modFit->setText(m["installed"].toBool() ? tr("Change…") : tr("Fit it…"));
+        modRemove->setEnabled(m["installed"].toBool());
+        if (m.isEmpty())
+            return modText->clear();
+        QString t = tr("<h3>%1</h3><p>%2</p>").arg(m["name"].toString().toHtmlEscaped(), m["summary"].toString().toHtmlEscaped());
+        if (!m["simulated"].toString().isEmpty())
+            t += tr("<p><b>On the simulated printer:</b> %1</p>").arg(m["simulated"].toString().toHtmlEscaped());
+        if (!m["available"].toBool())
+            t += tr("<p><b>Not yet:</b> %1</p>").arg(m["why_not"].toString().toHtmlEscaped());
+        if (m["installed"].toBool()) {
+            QStringList v;
+            const QJsonObject vals = m["values"].toObject();
+            for (const QString &k : vals.keys())
+                v << QStringLiteral("%1: %2").arg(k, vals[k].toVariant().toString());
+            t += tr("<p><b>Fitted</b> (%1)</p>").arg(v.join(", ").toHtmlEscaped());
+        }
+        modText->setText(t);
+    }
+
+    void setMod(bool install)
+    {
+        const QJsonObject m = currentMod();
+        if (m.isEmpty())
+            return;
+        QJsonObject values;
+        if (install && !askModValues(this, m, modsData, &values))
+            return;
+        QByteArray i = current.toUtf8(), mod = m["id"].toString().toUtf8(), v = QJsonDocument(values).toJson(QJsonDocument::Compact);
+        async(this, [i, mod, install, v] { return take(nvm_set_mod_json(i.constData(), mod.constData(), install, v.constData())); }, [this](const QJsonObject &r) {
+            complain(this, r);
+            loaded.remove("mods");
+            loaded.remove("hardware");
+            refreshStatus();
+            loadTab();
+        });
+    }
+
+    // ---- Files
+
+    void buildFiles()
+    {
+        auto *page = new QWidget;
+        auto *l = new QVBoxLayout(page);
+        filesLead = new QLabel;
+        filesLead->setWordWrap(true);
+        l->addWidget(filesLead);
+        files = new QTreeWidget;
+        files->setHeaderLabels({tr("G-code file"), tr("Size")});
+        files->setRootIsDecorated(false);
+        files->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+        l->addWidget(files, 1);
+        addFile = new QPushButton(tr("Put a G-code file on it…"));
+        l->addWidget(addFile, 0, Qt::AlignLeft);
+        connect(addFile, &QPushButton::clicked, this, [this] {
+            QString f = QFileDialog::getOpenFileName(this, tr("Put a G-code file on the printer"), QString(), tr("G-code (*.gcode *.g);;All files (*)"));
+            if (f.isEmpty())
+                return;
+            QByteArray i = current.toUtf8(), p = f.toUtf8();
+            addFile->setEnabled(false);
+            async(this, [i, p] { return take(nvm_upload_json(i.constData(), p.constData())); }, [this](const QJsonObject &r) {
+                complain(this, r);
+                loaded.remove("files");
+                loadTab();
+            });
+        });
+        tabs->addTab(page, tr("Files"));
+    }
+
+    // ---- Logs
+
+    void buildLogs()
+    {
+        auto *page = new QWidget;
+        auto *l = new QVBoxLayout(page);
+        auto *row = new QHBoxLayout;
+        logWhich = new QComboBox;
+        logWhich->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+        row->addWidget(logWhich);
+        logFollow = new QCheckBox(tr("Follow"));
+        logFollow->setChecked(true);
+        row->addWidget(logFollow);
+        auto *again = new QPushButton(tr("Read again"));
+        row->addWidget(again);
+        logHint = new QLabel;
+        logHint->setEnabled(false);
+        row->addWidget(logHint, 1);
+        l->addLayout(row);
+        logText = new QPlainTextEdit;
+        logText->setReadOnly(true);
+        logText->setLineWrapMode(QPlainTextEdit::NoWrap);
+        logText->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        l->addWidget(logText, 1);
+        connect(logWhich, &QComboBox::currentIndexChanged, this, [this] { readLog(); });
+        connect(again, &QPushButton::clicked, this, [this] { readLog(); });
+        auto *t = new QTimer(this);
+        connect(t, &QTimer::timeout, this, [this] {
+            if (tabs->currentWidget() == logText->parentWidget() && logFollow->isChecked() && runningNow && isVisible())
+                readLog();
+        });
+        t->start(2500);
+        tabs->addTab(page, tr("Logs"));
+    }
+
+    void readLog()
+    {
+        QString which = logWhich->currentData().toString();
+        if (which.isEmpty() || current.isEmpty() || logBusy)
+            return;
+        logBusy = true;
+        logHint->setText(which == "klippy" ? tr("Read from the printer's storage: while it runs, the last lines may be missing.") : QString());
+        QByteArray i = current.toUtf8(), w = which.toUtf8();
+        QString asked = current + "/" + which;
+        async(this, [i, w] { return take(nvm_log_json(i.constData(), w.constData(), 400)); }, [this, asked](const QJsonObject &r) {
+            logBusy = false;
+            if (asked != current + "/" + logWhich->currentData().toString())
+                return readLog();
+            QString t = r["text"].toString();
+            if (t == logText->toPlainText())
+                return;
+            QScrollBar *sb = logText->verticalScrollBar();
+            bool atEnd = sb->value() >= sb->maximum() - 4;
+            int at = sb->value();
+            logText->setPlainText(t);
+            sb->setValue(atEnd || logFollow->isChecked() ? sb->maximum() : at);
+        });
+    }
+
+    // ---- Settings
+
+    void buildSettings()
+    {
+        auto *page = new QWidget;
+        auto *outer = new QVBoxLayout(page);
+        auto *form = new QFormLayout;
+        setName = new QLineEdit;
+        setName->setMaxLength(60);
+        form->addRow(tr("Name"), setName);
+        setNet = new QComboBox;
+        form->addRow(tr("Network"), setNet);
+        setNetHint = new QLabel;
+        setNetHint->setWordWrap(true);
+        setNetHint->setEnabled(false);
+        form->addRow(QString(), setNetHint);
+        auto spin = [&](const QString &label, double max, const QString &tip) {
+            auto *s = new QDoubleSpinBox;
+            s->setRange(0, max);
+            s->setSingleStep(0.5);
+            s->setDecimals(1);
+            s->setSpecialValueText(tr("as usual"));
+            s->setSuffix(tr(" times"));
+            s->setToolTip(tip);
+            form->addRow(label, s);
+            return s;
+        };
+        setBusy = spin(tr("Slower while the accelerometer measures"), 10, tr("Klipper on the emulated board cannot keep up with an accelerometer at full speed. Usual: 2 times."));
+        setProbe = spin(tr("Slower while a probe on another chip probes"), 10, tr("Usual: 3 times."));
+        setLag = spin(tr("At most this much slower on a busy computer"), 50, tr("When one chip's emulator falls behind, time slows for all so that Klipper sees no clock bend. Usual: at most 20 times."));
+        setSlow = spin(tr("Everything slower, always"), 10, tr("Usual: not at all."));
+        outer->addLayout(form);
+        auto *row = new QHBoxLayout;
+        auto *save = new QPushButton(tr("Save"));
+        row->addWidget(save);
+        setSaved = new QLabel(tr("In force from the printer's next start."));
+        setSaved->setEnabled(false);
+        row->addWidget(setSaved, 1);
+        outer->addLayout(row);
+        outer->addStretch(1);
+        connect(save, &QPushButton::clicked, this, [this] {
+            QJsonObject o{{"name", setName->text()}, {"network", setNet->currentData().toString()}};
+            const QPair<const char *, QDoubleSpinBox *> spins[] = {{"busy_slow", setBusy}, {"probe_slow", setProbe}, {"lag_slow", setLag}, {"slow", setSlow}};
+            for (const auto &s : spins)
+                o[s.first] = s.second->value() > 0 ? QJsonValue(s.second->value()) : QJsonValue();
+            QByteArray i = current.toUtf8(), v = QJsonDocument(o).toJson(QJsonDocument::Compact);
+            async(this, [i, v] { return take(nvm_set_settings_json(i.constData(), v.constData())); }, [this](const QJsonObject &r) {
+                complain(this, r);
+                if (r["ok"].toBool())
+                    setSaved->setText(tr("Saved. In force from the printer's next start."));
+                refreshList();
+                refreshStatus();
+            });
+        });
+        connect(setNet, &QComboBox::currentIndexChanged, this, [this] {
+            QString n = setNet->currentData().toString();
+            setNetHint->setText(n == "ethernet" ? tr("A cable into the emulator's own little network: the printer gets an address by itself, and its web page and Creality's LAN protocol are reachable on this computer.")
+                                : n == "wifi" ? tr("The emulated Wi-Fi chip. The printer finds a network called \"nocry-vm\" to join from its own screen.")
+                                : tr("Nothing plugged in."));
+        });
+        tabs->addTab(page, tr("Settings"));
+    }
+
+    void showSettings()
+    {
+        const QJsonObject set = status["settings"].toObject();
+        setName->setText(status["name"].toString());
+        QSignalBlocker b(setNet);
+        setNet->clear();
+        for (const auto &v : status["networks"].toArray())
+            setNet->addItem(networkName(v.toString()), v.toString());
+        int at = setNet->findData(set["network"].toString("none"));
+        setNet->setCurrentIndex(qMax(0, at));
+        b.unblock();
+        emit setNet->currentIndexChanged(setNet->currentIndex());
+        setBusy->setValue(set["busy_slow"].toDouble());
+        setProbe->setValue(set["probe_slow"].toDouble());
+        setLag->setValue(set["lag_slow"].toDouble());
+        setSlow->setValue(set["slow"].toDouble());
+        setSaved->setText(tr("In force from the printer's next start."));
+    }
+
+    // what the tab in front shows is read when it comes to the front, once for a printer and state
+    void loadTab()
+    {
+        if (current.isEmpty())
+            return;
+        QByteArray i = current.toUtf8();
+        QString asked = current;
+        QWidget *w = tabs->currentWidget();
+        auto fresh = [this, asked](const QString &what) {
+            if (loaded.contains(what))
+                return false;
+            loaded.insert(what);
+            return true;
+        };
+        if (w == hw && fresh("hardware")) {
+            async(this, [i] { return take(nvm_hardware_json(i.constData())); }, [this, asked](const QJsonObject &r) { if (asked == current) showHardware(r); });
+        } else if (w == modTree->parentWidget()->parentWidget() && fresh("mods")) {
+            async(this, [i] { return take(nvm_mods_json(i.constData())); }, [this, asked](const QJsonObject &r) { if (asked == current) showMods(r); });
+        } else if (w == files->parentWidget() && fresh("files")) {
+            filesLead->setText(runningNow ? tr("The printer is running: files can be put on it only while it is off, as with a USB stick one cannot plug in yet.") : tr("Files put here are on the printer's own storage when it starts, as if copied from a USB stick."));
+            addFile->setEnabled(!runningNow);
+            async(this, [i] { return take(nvm_files_json(i.constData())); }, [this, asked](const QJsonObject &r) {
+                if (asked != current)
+                    return;
+                files->clear();
+                for (const auto &v : r["files"].toArray())
+                    new QTreeWidgetItem(files, {v.toObject()["name"].toString(), human(v.toObject()["bytes"].toDouble())});
+                if (!files->topLevelItemCount())
+                    new QTreeWidgetItem(files, {tr("No files on it")});
+            });
+        } else if (w == logText->parentWidget() && fresh("logs")) {
+            async(this, [i] { return take(nvm_logs_json(i.constData())); }, [this, asked](const QJsonObject &r) {
+                if (asked != current)
+                    return;
+                QString keep = logWhich->currentData().toString();
+                QSignalBlocker b(logWhich);
+                logWhich->clear();
+                for (const auto &v : r["logs"].toArray())
+                    logWhich->addItem(v.toObject()["name"].toString(), v.toObject()["id"].toString());
+                logWhich->setCurrentIndex(qMax(0, logWhich->findData(keep)));
+                b.unblock();
+                logText->clear();
+                readLog();
+            });
+        } else if (w == setName->parentWidget() && fresh("settings")) {
+            if (status.isEmpty()) {
+                loaded.remove("settings");
+                QTimer::singleShot(300, this, [this] { loadTab(); });
+            } else {
+                showSettings();
+            }
+        }
+    }
+
+    // ---- actions
+
+    void newPrinter()
+    {
+        NewPrinterDialog d(this);
+        if (d.exec() == QDialog::Accepted) {
+            wanted = d.made;
+            refreshList();
+        }
+    }
+
+    void start()
+    {
+        if (current.isEmpty() || starting)
+            return;
+        starting = true;
+        startAct->setEnabled(false);
+        statusBar()->showMessage(tr("Starting \"%1\"…").arg(currentName));
+        QByteArray i = current.toUtf8();
+        QString id = current;
+        async(this, [i] { return take(nvm_start_json(i.constData())); }, [this, id](const QJsonObject &r) {
+            starting = false;
+            statusBar()->clearMessage();
+            complain(this, r);
+            refreshList();
+            if (!r["ok"].toBool())
+                return;
+            PrinterWindow *w = openWindow(id);
+            if (!r["note"].toString().isEmpty())
+                QMessageBox::information(w, tr("nocry-vm"), r["note"].toString());
+        });
+    }
+
+    void removePrinter()
+    {
+        if (current.isEmpty())
+            return;
+        QMessageBox box(QMessageBox::Warning, windowTitle(), tr("Remove \"%1\"?").arg(currentName), QMessageBox::Cancel, this);
+        box.setInformativeText(tr("The printer is deleted with its storage and everything on it. This cannot be undone."));
+        auto *yes = box.addButton(tr("Remove"), QMessageBox::DestructiveRole);
+        box.exec();
+        if (box.clickedButton() != yes)
+            return;
+        if (PrinterWindow *w = windows.take(current)) {
+            w->quiet = true;
+            w->close();
+            w->deleteLater();
+        }
+        QByteArray i = current.toUtf8();
+        async(this, [i] { return take(nvm_delete_json(i.constData())); }, [this](const QJsonObject &r) { complain(this, r); refreshList(); });
+    }
+
+    QAction *newAct, *startAct, *showAct, *offAct, *removeAct;
+    QListWidget *list;
+    QStackedWidget *stack;
+    QTabWidget *tabs;
+    QHash<QString, PrinterWindow *> windows;
+    QString work, current, currentName, wanted;
+    QJsonObject status, modsData;
+    QSet<QString> loaded;
+    int runningCount = 0;
+    bool runningNow = false, starting = false, listBusy = false, statusBusy = false, logBusy = false;
+
+    QLabel *ovTitle, *ovMods;
+    QFormLayout *ovGeneral, *ovNow;
+    QList<QLabel *> ovValues;
+    QVBoxLayout *previewHolder;
+    ScreenView *preview = nullptr;
+    QTreeWidget *hw, *modTree, *files;
+    QLabel *modText, *modNote, *filesLead, *logHint, *setNetHint, *setSaved;
+    QPushButton *modFit, *modRemove, *addFile;
+    QComboBox *logWhich, *setNet;
+    QCheckBox *logFollow;
+    QPlainTextEdit *logText;
+    QLineEdit *setName;
+    QDoubleSpinBox *setBusy, *setProbe, *setLag, *setSlow;
+};
+
+// ---------------------------------------------------------------------------------------------
+
+int main(int argc, char **argv)
+{
+    QApplication app(argc, argv);
+    QApplication::setApplicationName("nocry-vm");
+    QApplication::setOrganizationName("nocry");
+    QApplication::setApplicationVersion(QStringLiteral(NOCRY_VM_VERSION));
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/nocry-vm.png")));
+    QApplication::setDesktopFileName(QStringLiteral("nocry-vm"));
+    QApplication::setQuitOnLastWindowClosed(false);
+    Manager m;
+    m.show();
+
+    // --selftest OUT.png [PRINTER [TAB]]: the manager's picture
+    // --selftest-window PRINTER OUT.png [SECONDS [X Y]]: a printer's window (the printer is not started)
+    const QStringList args = app.arguments();
+    if (args.value(1) == "--selftest" && args.size() >= 3) {
+        m.quiet = true;
+        if (args.size() >= 4)
+            m.selectId(args[3]);
+        QTimer::singleShot(900, [&] { m.showTab(args.value(4).toInt()); });
+        QTimer::singleShot(3500, [&] { QApplication::exit(m.grab().save(args[2]) ? 0 : 1); });
+    } else if (args.value(1) == "--selftest-window" && args.size() >= 4) {
+        m.quiet = true;
+        PrinterWindow *w = m.openWindow(args[2]);
+        w->quiet = true;
+        if (args.size() >= 7)       // ... X Y: with a touch there, a second and a half after the start
+            QTimer::singleShot(1500, [&, w] { w->tap(args[5].toDouble(), args[6].toDouble()); });
+        QTimer::singleShot(int(args.value(4, "4").toDouble() * 1000), [&, w] { QApplication::exit(w->grab().save(args[3]) ? 0 : 1); });
+    }
+    return app.exec();
+}

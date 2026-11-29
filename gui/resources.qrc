@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/">
+    <file alias="nocry-vm.png">packaging/nocry-vm.png</file>
+  </qresource>
+</RCC>

@@ -1,0 +1,465 @@
+//! A printer's description for the board simulator, from the printer's own Klipper configuration
+//! (the same work as tools/printer-desc.py, which stays for use by hand).
+//!
+//! From printer.cfg come the chips, which pin steps which motor and how far a step goes, the
+//! stepper drivers and their serial lines, end switches or sensorless homing, heaters and
+//! thermistors, the probe, fans with a speed signal, filament switches, lights, the accelerometer.
+//! What kind of chip each microcontroller is comes from its firmware. Not in any file, so guessed
+//! (and returned as "guesses"): how warm the heaters get how fast, how stiff the bed is, where
+//! under the bed the gauges are, which fan a speed signal belongs to, where the frame stops a
+//! sensorless axis.
+
+use anyhow::{bail, Result};
+use indexmap::IndexMap;
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+pub type Section = IndexMap<String, String>;
+pub type Config = IndexMap<String, Section>;
+
+fn re(cell: &'static OnceLock<Regex>, pattern: &str) -> &'static Regex {
+    cell.get_or_init(|| Regex::new(pattern).unwrap())
+}
+
+/// `*` and `?` against a file name
+pub fn wildcard(pattern: &str, name: &str) -> bool {
+    fn m(p: &[char], n: &[char]) -> bool {
+        match (p.first(), n.first()) {
+            (None, None) => true,
+            (Some('*'), _) => m(&p[1..], n) || (!n.is_empty() && m(p, &n[1..])),
+            (Some('?'), Some(_)) => m(&p[1..], &n[1..]),
+            (Some(a), Some(b)) if a == b => m(&p[1..], &n[1..]),
+            _ => false,
+        }
+    }
+    m(&pattern.chars().collect::<Vec<_>>(), &name.chars().collect::<Vec<_>>())
+}
+
+/// The files of a directory whose names match, sorted.
+pub fn matching(dir: &Path, pattern: &str) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| wildcard(pattern, &e.file_name().to_string_lossy()))
+        .map(|e| e.path())
+        .collect();
+    out.sort();
+    out
+}
+
+fn section_name(line: &str) -> Option<String> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    re(&R, r"^\[(.+?)\]").captures(line).map(|c| c[1].split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Klipper's format: [section], key: value or key = value, # and ; comments, indented
+/// continuation, [include other.cfg] from the same directory.
+pub fn read(path: &Path) -> Config {
+    let mut seen = HashSet::new();
+    read_into(path, &mut seen)
+}
+
+/// The same for a text, with `dir` where its includes are.
+pub fn parse(text: &str, dir: &Path) -> Config {
+    let mut seen = HashSet::new();
+    parse_into(text, dir, &mut seen)
+}
+
+fn read_into(path: &Path, seen: &mut HashSet<PathBuf>) -> Config {
+    if !seen.insert(path.to_path_buf()) {
+        return Config::new();
+    }
+    match std::fs::read(path) {
+        Ok(b) => parse_into(&String::from_utf8_lossy(&b), path.parent().unwrap_or(Path::new(".")), seen),
+        Err(_) => Config::new(),
+    }
+}
+
+fn parse_into(text: &str, dir: &Path, seen: &mut HashSet<PathBuf>) -> Config {
+    static COMMENT: OnceLock<Regex> = OnceLock::new();
+    static KV: OnceLock<Regex> = OnceLock::new();
+    let mut sections = Config::new();
+    let mut cur: Option<String> = None;
+    let mut key: Option<String> = None;
+    for raw in text.lines() {
+        let line = re(&COMMENT, r"\s*[#;]").splitn(raw, 2).next().unwrap_or("").trim_end();
+        if line.trim().is_empty() {
+            continue;
+        }
+        let indented = raw.starts_with([' ', '\t']);
+        if let (Some(name), false) = (section_name(line), indented) {
+            if let Some(pattern) = name.strip_prefix("include ") {
+                let pattern = pattern.trim();
+                let (sub, file) = match pattern.rsplit_once('/') {
+                    Some((d, f)) => (dir.join(d), f),
+                    None => (dir.to_path_buf(), pattern),
+                };
+                for f in matching(&sub, file) {
+                    for (k, v) in read_into(&f, seen) {
+                        sections.entry(k).or_default().extend(v);
+                    }
+                }
+                cur = None;
+            } else {
+                sections.entry(name.clone()).or_default();
+                cur = Some(name);
+            }
+            key = None;
+        } else if let Some(c) = &cur {
+            let sec = sections.get_mut(c).unwrap();
+            if indented && key.is_some() {
+                let v = sec.get_mut(key.as_ref().unwrap()).unwrap();
+                v.push('\n');
+                v.push_str(line.trim());
+            } else if let Some(m) = re(&KV, r"^([^:=]+?)\s*[:=]\s*(.*)").captures(line) {
+                let k = m[1].trim().to_string();
+                sec.insert(k.clone(), m[2].trim().to_string());
+                key = Some(k);
+            }
+        }
+    }
+    sections
+}
+
+struct Printer<'a> {
+    cfg: &'a Config,
+    /// the microcontrollers in the order of the file; "rpi" is a program on the SoC itself
+    mcus: Vec<String>,
+}
+
+impl Printer<'_> {
+    /// "!nozzle_mcu: PB7" -> "1:PB7"; None for no pin or one that is not a chip's
+    fn pin(&self, text: Option<&String>) -> Option<String> {
+        static PIN: OnceLock<Regex> = OnceLock::new();
+        let t = text?.trim().trim_start_matches(['!', '^', '~']).trim();
+        let (mcu, t) = match t.split_once(':') {
+            Some((a, b)) => (a.trim(), b.trim()),
+            None => ("mcu", t),
+        };
+        let i = self.mcus.iter().position(|m| m == mcu)?;
+        re(&PIN, r"^P[A-G]\d+$").is_match(t).then(|| format!("{i}:{t}"))
+    }
+
+    fn inverted(&self, text: Option<&String>) -> bool {
+        let Some(text) = text else { return false };
+        let first = text.split(':').next().unwrap_or("");
+        let last: String = text.rsplit(':').next().unwrap_or("").chars().take(2).collect();
+        first.contains('!') || last.contains('!')
+    }
+
+    /// a thermistor's pin -> (chip, channel): PA0-7 are 0-7, PB0-1 8-9, PC0-5 10-15
+    fn adc(&self, text: Option<&String>) -> Option<(i64, i64)> {
+        let p = self.pin(text)?;
+        let (mcu, name) = p.split_once(':')?;
+        let base = match name.as_bytes()[1] {
+            b'A' => 0,
+            b'B' => 8,
+            b'C' => 10,
+            _ => return None,
+        };
+        Some((mcu.parse().ok()?, base + name[2..].parse::<i64>().ok()?))
+    }
+
+    fn sec(&self, name: &str) -> Option<&Section> {
+        self.cfg.get(name)
+    }
+}
+
+fn num(s: Option<&Section>, key: &str, default: f64) -> f64 {
+    s.and_then(|s| s.get(key)).and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+}
+
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+fn pin_json(p: Option<String>) -> Value {
+    p.map(Value::String).unwrap_or(Value::Null)
+}
+
+/// Among several boards' builds (noz0_*_G30, noz0_*_S06) the GigaDevice ones are named G..;
+/// the newest of those, else the newest of all.
+pub fn newest_firmware(dir: &Path, prefix: &str) -> Option<PathBuf> {
+    static GD: OnceLock<Regex> = OnceLock::new();
+    let files = matching(dir, &format!("{prefix}*.bin"));
+    let gd: Vec<&PathBuf> = files.iter().filter(|f| re(&GD, r"_G\d+-").is_match(&f.file_name().unwrap().to_string_lossy())).collect();
+    gd.last().map(|p| (*p).clone()).or_else(|| files.last().cloned())
+}
+
+/// printer.cfg at `path` (its includes beside it) and the directory with the chips' firmware
+/// -> (the description, what was guessed)
+pub fn describe(path: &Path, fw: Option<&Path>) -> Result<(Value, Vec<String>)> {
+    let cfg = read(path);
+    let mcus: Vec<String> = cfg
+        .keys()
+        .filter(|s| (*s == "mcu" || s.starts_with("mcu ")) && *s != "mcu rpi")
+        .map(|s| match s[3..].trim() {
+            "" => "mcu".to_string(),
+            n => n.to_string(),
+        })
+        .collect();
+    let p = Printer { cfg: &cfg, mcus };
+    let mut guesses: Vec<String> = Vec::new();
+    let kin = cfg.get("printer").and_then(|s| s.get("kinematics")).map(String::as_str).unwrap_or("cartesian").to_string();
+    if kin != "cartesian" && kin != "corexy" {
+        bail!("kinematics \"{kin}\": the simulator moves cartesian and corexy machines only");
+    }
+    let from = path.parent().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+    let mut d = Map::new();
+    d.insert("name".into(), json!(format!("Creality printer, from {from}/{}", path.file_name().unwrap_or_default().to_string_lossy())));
+    d.insert("kinematics".into(), json!(kin));
+    d.insert("corexy".into(), json!(kin == "corexy"));
+
+    let mut chips = Vec::new();
+    for name in &p.mcus {
+        let short = match name.as_str() {
+            "nozzle_mcu" => "nozzle",
+            "leveling_mcu" => "bed",
+            n => n,
+        };
+        let prefix = match name.as_str() {
+            "mcu" => "mcu0_",
+            "nozzle_mcu" => "noz0_",
+            "leveling_mcu" => "bed0_",
+            n => n,
+        };
+        let section = if name == "mcu" { "mcu".to_string() } else { format!("mcu {name}") };
+        let mut m = Map::new();
+        m.insert("name".into(), json!(short));
+        m.insert("family".into(), json!("gd32f303"));
+        m.insert("serial".into(), json!(cfg.get(&section).and_then(|s| s.get("serial"))));
+        if let Some(fw) = fw {
+            let Some(f) = newest_firmware(fw, prefix) else { bail!("no firmware for [mcu {name}] in {}", fw.display()) };
+            let file = f.file_name().unwrap().to_string_lossy().to_string();
+            let chip = crate::firmware::dictionary(&f)
+                .and_then(|d| d["config"]["MCU"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            if !chip.starts_with("gd32e23") && !chip.starts_with("gd32f30") {
+                bail!("{file} is for a \"{chip}\": the simulator has GD32F303 and GD32E230 chips only");
+            }
+            m.insert("family".into(), json!(if chip.starts_with("gd32e23") { "gd32e230" } else { "gd32f303" }));
+            m.insert("firmware".into(), json!(file));
+        }
+        chips.push(Value::Object(m));
+    }
+    d.insert("mcus".into(), Value::Array(chips));
+
+    // the axes: X, Y, Z, extruder
+    let mut axes = Vec::new();
+    let mut drivers: Vec<Value> = Vec::new();
+    let mut travel = vec![json!([0, 0]), json!([0, 0])];
+    let mut sensorless = false;
+    for (i, name) in ["stepper_x", "stepper_y", "stepper_z", "extruder"].iter().enumerate() {
+        let s = p.sec(name);
+        let get = |k: &str| s.and_then(|s| s.get(k));
+        let mut gear = 1.0;
+        for g in get("gear_ratio").map(String::as_str).unwrap_or("").split(',') {
+            if let Some((a, b)) = g.split_once(':') {
+                if let (Ok(a), Ok(b)) = (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+                    gear *= a / b;
+                }
+            }
+        }
+        let steps = num(s, "full_steps_per_rotation", 200.0) * num(s, "microsteps", 16.0) * gear / num(s, "rotation_distance", 40.0);
+        let end = get("endstop_pin").cloned().unwrap_or_default();
+        let is_virtual = end.contains("virtual_endstop");
+        let (mut stop, mut stop_at) = (Value::Null, json!(0));
+        if !is_virtual {
+            if let Some(pin) = p.pin(Some(&end)) {
+                stop = json!(pin);
+                stop_at = json!(num(s, "position_endstop", 0.0));
+            }
+        }
+        if i < 2 && is_virtual && end.starts_with("tmc") {
+            // the carriage runs against the frame: a little beyond the position it homes to, and beyond the other end
+            sensorless = true;
+            let (lo, hi, home) = (num(s, "position_min", 0.0), num(s, "position_max", 220.0), num(s, "position_endstop", 0.0));
+            let t = if (home - lo).abs() < (home - hi).abs() { [round3(home - 0.2), round3(hi + 0.5)] } else { [round3(lo - 0.5), round3(home + 0.2)] };
+            travel[i] = json!(t);
+            guesses.push(format!("where the frame stops {name}: [{}, {}]", t[0], t[1]));
+        }
+        let mut driver = -1i64;
+        for (kind, version) in [("tmc2209", 0x21), ("tmc2208", 0x20), ("tmc2225", 0x20), ("tmc2226", 0x21)] {
+            let Some(t) = p.sec(&format!("{kind} {name}")) else { continue };
+            let Some(rx) = p.pin(t.get("uart_pin")) else { continue };
+            driver = drivers.len() as i64;
+            drivers.push(json!({"tx": p.pin(t.get("tx_pin")).unwrap_or_else(|| rx.clone()), "rx": rx,
+                                "diag": pin_json(p.pin(t.get("diag_pin"))), "version": version}));
+        }
+        axes.push(json!({"step": pin_json(p.pin(get("step_pin"))), "dir": pin_json(p.pin(get("dir_pin"))), "stop": stop,
+                         "dir_low_is_up": p.inverted(get("dir_pin")), "steps_per_mm": steps, "driver": driver, "stop_at": stop_at}));
+    }
+    d.insert("axes".into(), Value::Array(axes));
+    d.insert("drivers".into(), Value::Array(drivers));
+    d.insert("travel".into(), Value::Array(travel));
+    d.insert("sensorless".into(), json!(sensorless));
+
+    let pair = |text: Option<&String>| -> Option<[f64; 2]> {
+        let v: Vec<f64> = text?.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+        (v.len() >= 2).then(|| [v[0], v[1]])
+    };
+    let mesh = p.sec("bed_mesh");
+    let bed = match (pair(mesh.and_then(|m| m.get("mesh_min"))), pair(mesh.and_then(|m| m.get("mesh_max")))) {
+        (Some(lo), Some(hi)) => [lo[0] + hi[0], lo[1] + hi[1]],
+        _ => [num(p.sec("stepper_x"), "position_max", 220.0), num(p.sec("stepper_y"), "position_max", 220.0)],
+    };
+    d.insert("bed_size".into(), json!(bed));
+    d.insert("height".into(), json!(num(p.sec("stepper_z"), "position_max", 250.0)));
+    d.insert("start".into(), json!([bed[0] / 2.0, bed[1] / 2.0, 20]));
+
+    // heaters; what they are made of is a guess (the KE's: 60 W in the hotend, 300 W under the bed)
+    for (key, section) in [("hotend", "extruder"), ("bed", "heater_bed")] {
+        let s = p.sec(section);
+        if let (Some(pin), Some(adc)) = (p.pin(s.and_then(|s| s.get("heater_pin"))), p.adc(s.and_then(|s| s.get("sensor_pin")))) {
+            d.insert(key.into(), json!({"pin": pin, "adc_mcu": adc.0, "adc_channel": adc.1}));
+        }
+    }
+    guesses.push("heaters: 60 W hotend, 300 W bed".into());
+    let mut thermistors = Vec::new();
+    for (name, s) in cfg.iter() {
+        if !name.starts_with("temperature_sensor") {
+            continue;
+        }
+        let Some(adc) = p.adc(s.get("sensor_pin")) else { continue };
+        if name.contains("chamber") && !d.contains_key("chamber") {
+            d.insert("chamber".into(), json!({"mcu": adc.0, "channel": adc.1}));
+        } else {
+            // any other thermistor: it feels the room
+            thermistors.push(json!({"mcu": adc.0, "channel": adc.1, "name": name.split_whitespace().last().unwrap_or(name)}));
+        }
+    }
+    d.insert("thermistors".into(), Value::Array(thermistors));
+
+    // probes
+    if let Some(t) = p.sec("bltouch") {
+        if let (Some(c), Some(s)) = (p.pin(t.get("control_pin")), p.pin(t.get("sensor_pin"))) {
+            d.insert("touch".into(), json!({"control": c, "signal": s}));
+        }
+    }
+    let mut gauges = Vec::new();
+    for name in ["prtouch_v2", "prtouch"] {
+        let Some(t) = p.sec(name) else { continue };
+        let n = t.get("pres_cnt").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1);
+        let mut analogue = false;
+        let inset = 15.0;
+        let corners = [(inset, inset), (bed[0] - inset, inset), (inset, bed[1] - inset), (bed[0] - inset, bed[1] - inset)];
+        for i in 0..n {
+            let (ck, da) = (p.pin(t.get(&format!("pres{i}_clk_pins"))), p.pin(t.get(&format!("pres{i}_sdo_pins"))));
+            let adc = p.adc(t.get(&format!("pres{i}_adc_pins")));
+            let (x, y) = if n == 4 { corners[i] } else { (0.0, 0.0) };
+            if let (Some(ck), Some(da)) = (ck, da) {
+                gauges.push(json!({"clock": ck, "data": da, "x": x, "y": y}));
+            } else if let Some(adc) = adc {
+                // the gauge's amplifier on an analogue input instead of an HX711
+                gauges.push(json!({"adc_mcu": adc.0, "adc_channel": adc.1, "x": x, "y": y}));
+                analogue = true;
+            }
+        }
+        let mut per_mm = 150000;
+        if gauges.len() > 1 {
+            guesses.push(format!("{} gauges under the bed, at its corners in the order given; how stiff the bed is", gauges.len()));
+        }
+        if analogue {
+            // 12 bits instead of 24: full scale after a fifth of a millimetre
+            per_mm = 20000;
+            guesses.push("the sensor on an analogue input: 0 at rest, rising 20000 of 4095 per mm pressed".into());
+        }
+        d.insert("gauge_per_mm".into(), json!(per_mm));
+        if let (Some(a), Some(b)) = (p.pin(t.get("step_swap_pin")), p.pin(t.get("pres_swap_pin"))) {
+            if a != b {
+                d.insert("wire".into(), json!({"0": a, "1": b}));
+            }
+        }
+        break;
+    }
+    d.insert("gauges".into(), Value::Array(gauges));
+
+    // a probe that is a switch (an inductive sensor, a microswitch on a dock): [probe] pin
+    if let Some(t) = p.sec("probe") {
+        if let Some(pin) = p.pin(t.get("pin")) {
+            d.insert("probe".into(), json!({"pin": pin, "invert": p.inverted(t.get("pin")), "z": 2.0}));
+            guesses.push("the switch probe closes with the nozzle 2 mm over the bed".into());
+        }
+    }
+
+    // strips of lights
+    let mut leds = Vec::new();
+    for (name, sec) in cfg.iter() {
+        let mut words = name.split_whitespace();
+        if words.next() != Some("neopixel") {
+            continue;
+        }
+        let Some(pin) = p.pin(sec.get("pin")) else { continue };
+        leds.push(json!({"name": words.next().unwrap_or("neopixel"), "pin": pin,
+                         "count": sec.get("chain_count").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(1),
+                         "order": sec.get("color_order").map(|o| o.split(',').next().unwrap_or("GRB").trim().to_string()).unwrap_or_else(|| "GRB".into())}));
+    }
+    d.insert("leds".into(), Value::Array(leds));
+
+    // switches that say "filament is there" by pulling their pin low
+    let mut low = Map::new();
+    for (name, s) in cfg.iter() {
+        if name.starts_with("filament_switch_sensor") && p.inverted(s.get("switch_pin")) && low.len() < 4 {
+            if let Some(pin) = p.pin(s.get("switch_pin")) {
+                low.insert(low.len().to_string(), json!(pin));
+            }
+        }
+    }
+    d.insert("held_low".into(), Value::Object(low));
+
+    // fans whose speed the firmware checks: the speed signals are given, which fan each belongs to is not
+    static COLON: OnceLock<Regex> = OnceLock::new();
+    static FANPIN: OnceLock<Regex> = OnceLock::new();
+    let pins_of = |text: Option<&String>| -> Vec<String> {
+        let mut text = text.map(|t| t.trim().to_string()).unwrap_or_default();
+        if let Some(name) = text.strip_prefix("multi_pin:") {
+            text = cfg.get(&format!("multi_pin {}", name.trim())).and_then(|s| s.get("pins")).cloned().unwrap_or_default();
+        }
+        text.split(',').filter_map(|part| p.pin(Some(&re(&COLON, r":\s+").replace_all(part.trim(), ":").to_string()))).collect()
+    };
+    let drives: Vec<String> = cfg.iter().filter(|(n, _)| n.starts_with("heater_fan")).flat_map(|(_, s)| pins_of(s.get("pin"))).collect();
+    let mut tachs: Vec<(String, String)> = Vec::new();
+    for s in cfg.values() {
+        for (k, v) in s {
+            if re(&FANPIN, r"^fan\d_pin$").is_match(k) {
+                if let Some(pin) = p.pin(Some(v)) {
+                    tachs.push((k.clone(), pin));
+                }
+            }
+        }
+    }
+    tachs.sort();
+    let mut fans = Vec::new();
+    for (i, (_, tach)) in tachs.iter().take(2).enumerate() {
+        let drive = drives.get(i).or(drives.first()).cloned();
+        guesses.push(format!("speed signal {tach} belongs to the fan switched by {}", drive.as_deref().unwrap_or("nothing")));
+        fans.push(json!({"drive0": pin_json(drive), "drive1": Value::Null, "tach": tach}));
+    }
+    d.insert("fans".into(), Value::Array(fans));
+
+    // accelerometer on a chip's pins (one on the SoC's own SPI is not the simulator's)
+    for (name, s) in cfg.iter() {
+        if name.split_whitespace().next() != Some("adxl345") {
+            continue;
+        }
+        let Some(cs) = p.pin(s.get("cs_pin")) else { continue };
+        // axes_map says which of the chip's axes is the printer's x, y, z; the simulator wants it the other way round
+        let mut amap = [0i64; 3];
+        let map = s.get("axes_map").cloned().unwrap_or_else(|| "x,y,z".into());
+        for (printer_axis, m) in map.split(',').map(str::trim).enumerate() {
+            if let Some(chip_axis) = "xyz".find(m.trim_start_matches('-')) {
+                amap[chip_axis] = if m.starts_with('-') { -(printer_axis as i64 + 1) } else { printer_axis as i64 + 1 };
+            }
+        }
+        let (clk, mosi, miso) = (p.pin(s.get("spi_software_sclk_pin")), p.pin(s.get("spi_software_mosi_pin")), p.pin(s.get("spi_software_miso_pin")));
+        if let (Some(clk), Some(mosi), Some(miso)) = (clk, mosi, miso) {
+            d.insert("accel".into(), json!({"cs": cs, "clk": clk, "mosi": mosi, "miso": miso, "map": amap}));
+        }
+        break; // one on a hardware SPI bus: not simulated
+    }
+    Ok((Value::Object(d), guesses))
+}

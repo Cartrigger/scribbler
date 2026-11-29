@@ -1,0 +1,117 @@
+//! Looking into a printer's eMMC image, and putting files into it while the printer is off.
+//!
+//! The file systems are ext4; e2fsprogs' debugfs does the work (on the PATH, or shipped beside
+//! this program).
+
+use anyhow::{bail, Context, Result};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+/// Byte offset of a GPT partition of the image, by name.
+pub fn partition(image: &Path, name: &str) -> Option<u64> {
+    let mut f = File::open(image).ok()?;
+    let mut h = [0u8; 92];
+    f.seek(SeekFrom::Start(512)).ok()?;
+    f.read_exact(&mut h).ok()?;
+    if &h[..8] != b"EFI PART" {
+        return None;
+    }
+    let lba = u64::from_le_bytes(h[72..80].try_into().unwrap());
+    let count = u32::from_le_bytes(h[80..84].try_into().unwrap());
+    let size = u32::from_le_bytes(h[84..88].try_into().unwrap()) as usize;
+    if !(128..=4096).contains(&size) || count > 1024 {
+        return None;
+    }
+    f.seek(SeekFrom::Start(lba * 512)).ok()?;
+    let mut e = vec![0u8; size];
+    for _ in 0..count {
+        f.read_exact(&mut e).ok()?;
+        let first = u64::from_le_bytes(e[32..40].try_into().unwrap());
+        let units: Vec<u16> = e[56..128].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
+        if first != 0 && String::from_utf16_lossy(&units) == name {
+            return Some(first * 512);
+        }
+    }
+    None
+}
+
+/// One file system of an image.
+pub struct Fs<'a> {
+    pub image: &'a Path,
+    pub offset: u64,
+}
+
+pub struct Entry {
+    pub name: String,
+    pub dir: bool,
+    pub bytes: u64,
+}
+
+fn quiet(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // no console window
+    }
+    cmd.stdin(Stdio::null())
+}
+
+impl<'a> Fs<'a> {
+    pub fn open(image: &'a Path, part: &str) -> Option<Fs<'a>> {
+        partition(image, part).map(|offset| Fs { image, offset })
+    }
+
+    fn run(&self, command: &str, write: bool) -> Result<Vec<u8>> {
+        let mut c = Command::new(crate::paths::tool("debugfs"));
+        c.arg(if write { "-w" } else { "-c" }).arg("-R").arg(command).arg(format!("{}?offset={}", self.image.display(), self.offset));
+        let out = quiet(&mut c).output().context("debugfs (from e2fsprogs) is needed to look into a printer's storage and was not found")?;
+        Ok(out.stdout)
+    }
+
+    /// The entries of a directory; empty when it is not there.
+    pub fn list(&self, dir: &str) -> Vec<Entry> {
+        // ls -p: /inode/mode/uid/gid/name/size/
+        let text = String::from_utf8_lossy(&self.run(&format!("ls -p {dir}"), false).unwrap_or_default()).to_string();
+        text.lines()
+            .filter_map(|l| {
+                let p: Vec<&str> = l.split('/').collect();
+                if p.len() < 7 || p[5] == "." || p[5] == ".." || p[5].is_empty() {
+                    return None;
+                }
+                Some(Entry { name: p[5].to_string(), dir: p[2].starts_with("04"), bytes: p[6].parse().unwrap_or(0) })
+            })
+            .collect()
+    }
+
+    pub fn read(&self, path: &str) -> Vec<u8> {
+        self.run(&format!("cat {path}"), false).unwrap_or_default()
+    }
+
+    /// Stores a file, in place of one of that name.
+    pub fn write(&self, path: &str, from: &Path) -> Result<()> {
+        if path.contains(char::is_whitespace) || from.to_string_lossy().contains('"') {
+            bail!("file names with spaces cannot be stored yet: {path}");
+        }
+        self.run(&format!("rm {path}"), true)?;
+        self.run(&format!("write \"{}\" {path}", from.display()), true)?;
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let dir = path.rsplit_once('/').map(|(d, _)| d).filter(|d| !d.is_empty()).unwrap_or("/");
+        if !self.list(dir).iter().any(|e| e.name == name) {
+            bail!("could not store {path} in the printer's storage");
+        }
+        Ok(())
+    }
+
+    /// Makes a directory and those above it.
+    pub fn mkdirs(&self, path: &str) -> Result<()> {
+        let mut at = String::new();
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            at.push('/');
+            at.push_str(part);
+            self.run(&format!("mkdir {at}"), true)?;
+        }
+        Ok(())
+    }
+}

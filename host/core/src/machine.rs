@@ -498,6 +498,18 @@ impl Machine {
                 .ok()
                 .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
                 .unwrap_or(Value::Null);
+            // the board's LED strip and its CAN bus, on a board that has them (the SPARKX i7):
+            // the strip's colours as they were last sent, and what passed on the bus
+            if let (Ok(b), Some(pad)) = (self.board(), self.endpoints().find("pad-qmp")) {
+                let options: Vec<&str> = b.machine_options().split(',').collect();
+                for (key, option, property) in [("leds", "ledc=on", "leds"), ("can", "can=", "can-status")] {
+                    if options.iter().any(|o| if option.ends_with('=') { o.starts_with(option) } else { *o == option }) {
+                        s[key] = ask(&pad, "qom-get", json!({"path": "/machine", "property": property})).ok()
+                            .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
+                            .unwrap_or(Value::Null);
+                    }
+                }
+            }
             // its filament boxes, which are on the board's RS-485 line
             if cfs::count(&model, &self.meta["settings"]) > 0 {
                 s["cfs"] = self.endpoints().find("pad-qmp")

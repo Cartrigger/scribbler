@@ -239,14 +239,14 @@ index 6f5b2ad..b03a1e1 100644
 +    select UNIMP
 +    select SD
 diff --git a/hw/arm/meson.build b/hw/arm/meson.build
-index 4233a80..0021085 100644
+index 4233a80..34d7c57 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
 @@ -15,6 +15,8 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
  arm_common_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa-ref.c'))
  arm_common_ss.add(when: 'CONFIG_STELLARIS', if_true: files('stellaris.c'))
  arm_common_ss.add(when: 'CONFIG_STM32VLDISCOVERY', if_true: files('stm32vldiscovery.c'))
-+arm_common_ss.add(when: 'CONFIG_CREALITY_T113', if_true: files('t113.c', 't113_wifi.c'))
++arm_common_ss.add(when: 'CONFIG_CREALITY_T113', if_true: files('t113.c', 't113_wifi.c', '../misc/nocry_jpeg.c'))
 +arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'printer_boards.c'))
  arm_common_ss.add(when: 'CONFIG_ZYNQ', if_true: files('xilinx_zynq.c'))
  arm_common_ss.add(when: 'CONFIG_SABRELITE', if_true: files('sabrelite.c'))

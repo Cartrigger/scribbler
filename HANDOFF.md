@@ -1134,3 +1134,18 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   head comment: both pictures decode, mean difference from PIL 0.07 of 255 (PIL smooths the
   colour planes, this does not). Study of what the library asks of the engine:
   ~/nocry-work/src/hi-ve-jpeg.md (pending). The engine's model itself: not written yet.
+- **Hi boot picture works.** t113.c models the video engine's JPEG decoding (0x01c0e000,
+  SPI 66; hw/misc/nocry_jpeg.c linked beside it in hw/arm/meson.build). Study:
+  ~/nocry-work/src/hi-ve-jpeg.md. The Creality mark shows from about 16 s until the screen
+  program draws over it; against a reference decode of the file the screen differs by a mean
+  of 0.25 of 255, so the two colour planes are in the right order (the red one first). No
+  "can not get the ve version" any more; boot-play ends when /etc/init.d/app makes
+  /tmp/load_done. The picture is shown by the display engine's video layer, which the screen
+  model already drew. The engine's version (0xe0 = 0x13010, 0xe4 = 0x10210) is from the
+  library's own table, not read from a real T113. The engine's state is not in snapshots.
+- **Hi boot sound: the printer has none.** Study: ~/nocry-work/src/hi-audio.md. The device
+  tree has the codec, its interface and the card all "disabled" (hi.dts 2263, 2294, 2305), so
+  no sound card exists on the real printer either; tinyplayer fails to open one and ends at
+  once. The printer's sounds are a buzzer on PWM6 (PF4, /usr/bin/buzzer.sh). boot.mp3
+  (7.7 s, 44.1 kHz stereo) looks like a leftover of Allwinner's boot-play package. The study
+  has what a codec + DMA controller model would take if it were wanted as an option.

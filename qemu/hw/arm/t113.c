@@ -49,6 +49,7 @@
 #include "target/arm/cpu-qom.h"
 #include "target/arm/gtimer.h"
 #include "target/arm/arm-powerctl.h"
+#include "hw/misc/nocry_jpeg.h"
 
 #define T113_NCPU       2
 #define T113_RAM_BASE   0x40000000u
@@ -64,6 +65,8 @@
 #define T113_TWI3       0x02502c00u     /* the I2C bus the touch chip is on */
 #define T113_UART0      0x02500000u     /* six of them, 0x400 apart */
 #define T113_MMC1       0x04021000u     /* the Wi-Fi chip's (SDIO) */
+#define T113_VE         0x01c0e000u     /* the video engine */
+#define T113_VE_SPI     66
 #define T113_MMC2       0x04022000u     /* the eMMC's controller */
 #define T113_DE         0x05000000u     /* display engine: 4 MiB of registers */
 #define T113_TCON       0x05460000u     /* its timing controllers */
@@ -137,6 +140,13 @@ struct T113State {
     QemuConsole *con;
     QEMUTimer *frame;
     qemu_irq lcd_irq;
+
+    /* the video engine */
+    MemoryRegion ve;
+    uint32_t ve_regs[0x1000 / 4];
+    uint8_t ve_quant[2][64];            /* [1] for brightness, [0] for colour */
+    uint32_t ve_ram[512], ve_ram_at;    /* the Huffman tables, as the program lays them out */
+    qemu_irq ve_irq;
 };
 
 /*
@@ -638,6 +648,181 @@ static bool t113_line(T113State *s, uint32_t addr, uint8_t *to, int bytes)
     return true;
 }
 
+/*
+ * The video engine, as far as Creality's start-up pictures need it: decoding a JPEG.
+ * (/sbin/boot-play, through Allwinner's libraries; what they ask of the hardware, access by
+ * access, is in ~/nocry-work/src/hi-ve-jpeg.md.  Without it the program asked ninety times
+ * for the engine's version and then showed an undecoded - green - picture.)
+ *
+ * The program reads the file's headers itself and gives the engine:
+ *   0x180       the two quantisation tables, an entry a write: bit 14 brightness's, bits 8-13
+ *               which entry (in the file's order), bits 0-7 the value
+ *   0x1e0, 1e4  the Huffman tables: where to write, then 512 words - four tables (DC and AC
+ *               for brightness, DC and AC for colour), for each 16 first codes (0xffff: no
+ *               code of that length) and 16 first places in its list of values; the lists
+ *               from byte 0x400, 0x100 apart
+ *   0x1b8       the picture's size in units, less one: down << 16 | across
+ *   0x11b       (a byte) bits 3-5: how colour is sampled (0: half both ways)
+ *   0x1c0       the restart interval
+ *   0x128..130  where the compressed data is, from which bit, how many bits
+ *   0x1cc, 1d0  where brightness goes and where colour: two planes one after the other
+ *               (0xc4 bytes apart), rows 0xc8's low and high halves apart
+ *   0x118       (a byte) 0x0e: decode
+ * and then waits for the interrupt (0x11c bit 0: done; cleared by writing it; 0x114 bits 2-6
+ * enable it, and the kernel's handler clears those).  All addresses are the IOMMU's.
+ * The engine's version, 0xe0 and 0xe4, is what the library's own list has for this chip.
+ */
+#define VE_ENGINE       0x000
+#define VE_STATUS_TOP   0x004
+#define VE_VERSION      0x0e0
+#define VE_CTRL         0x114
+#define VE_TRIGGER      0x118
+#define VE_STATUS       0x11c
+
+static void t113_ve_irq(T113State *s)
+{
+    qemu_set_irq(s->ve_irq, (s->ve_regs[VE_CTRL / 4] & 0x7c) && (s->ve_regs[VE_STATUS / 4] & 0xf));
+}
+
+static void t113_ve_store(T113State *s, uint32_t addr, const uint8_t *from, int bytes)
+{
+    while (bytes > 0) {
+        int n = MIN(bytes, 0x1000 - (addr & 0xfff));
+        uint32_t at = t113_iommu_translate(s, addr);
+
+        if (at) {
+            address_space_write(&address_space_memory, at, MEMTXATTRS_UNSPECIFIED, from, n);
+        }
+        addr += n; from += n; bytes -= n;
+    }
+}
+
+static void t113_ve_huffman(T113State *s, int slot, NocryJpegHuff *h)
+{
+    const uint8_t *ram = (const uint8_t *)s->ve_ram;    /* little-endian words, as the guest wrote them */
+    const uint8_t *t = ram + slot * 0x40;
+    uint8_t counts[16];
+    int len;
+
+    for (len = 0; len < 16; len++) {
+        int code = t[2 * len] | t[2 * len + 1] << 8, at = t[0x20 + len];
+        int next = len < 15 ? t[0x20 + len + 1] : 256;
+
+        counts[len] = code == 0xffff ? 0 : MIN(MAX(next - at, 0), 255);
+    }
+    nocry_jpeg_huffman(h, counts, ram + 0x400 + slot * 0x100);
+}
+
+static void t113_ve_decode(T113State *s)
+{
+    static const uint8_t factors[6][2] = { { 2, 2 }, { 4, 1 }, { 2, 1 }, { 1, 1 }, { 1, 2 }, { 1, 1 } };
+    const uint32_t *r = s->ve_regs;
+    int format = r[VE_TRIGGER / 4] >> 27 & 7, i, y;
+    uint32_t from = (r[0x128 / 4] & 0x0ffffff0) | (r[0x128 / 4] & 0xf) << 28;
+    uint32_t bytes = (r[0x130 / 4] + 7) / 8, stride = r[0xc8 / 4] & 0xffff, cstride = r[0xc8 / 4] >> 16;
+    NocryJpeg j = { .restart = r[0x1c0 / 4] & 0xffff };
+    g_autofree uint8_t *data = NULL;
+
+    if (format > 5 || format == 1 || bytes > 16 * MiB) {
+        return;                                 /* a sampling this does not decode: no picture, no "done" */
+    }
+    j.ncomp = format == 5 ? 1 : 3;
+    j.width = ((r[0x1b8 / 4] & 0xffff) + 1) * 8 * factors[format][0];
+    j.height = ((r[0x1b8 / 4] >> 16) + 1) * 8 * factors[format][1];
+    for (i = 0; i < j.ncomp; i++) {
+        j.comp[i].h = i ? 1 : factors[format][0];
+        j.comp[i].v = i ? 1 : factors[format][1];
+        j.comp[i].qt = j.comp[i].dc = j.comp[i].ac = i ? 1 : 0;
+    }
+    for (i = 0; i < 64; i++) {
+        j.qt[0][i] = s->ve_quant[1][i];
+        j.qt[1][i] = s->ve_quant[0][i];
+    }
+    t113_ve_huffman(s, 0, &j.dc[0]);
+    t113_ve_huffman(s, 1, &j.ac[0]);
+    t113_ve_huffman(s, 2, &j.dc[1]);
+    t113_ve_huffman(s, 3, &j.ac[1]);
+    data = g_malloc0(bytes + 1);
+    if (!t113_line(s, from + r[0x12c / 4] / 8, data, bytes) || nocry_jpeg_scan(&j, data, bytes) < 0) {
+        nocry_jpeg_free(&j);
+        return;
+    }
+    for (y = 0; y < j.comp[0].rows; y++) {
+        t113_ve_store(s, r[0x1cc / 4] + y * (stride ? stride : j.comp[0].stride),
+                      j.comp[0].plane + y * j.comp[0].stride, j.comp[0].stride);
+    }
+    for (i = 1; i < j.ncomp; i++) {
+        /* the plane at the address is the red-difference one (Cr, "V"), then the blue: what the library asks for as YV12 */
+        const NocryJpegComp *c = &j.comp[3 - i];
+
+        for (y = 0; y < c->rows; y++) {
+            t113_ve_store(s, r[0x1d0 / 4] + (i - 1) * r[0xc4 / 4] + y * (cstride ? cstride : c->stride),
+                          c->plane + y * c->stride, c->stride);
+        }
+    }
+    nocry_jpeg_free(&j);
+    s->ve_regs[VE_STATUS / 4] |= 1;
+}
+
+static uint64_t t113_ve_read(void *opaque, hwaddr addr, unsigned size)
+{
+    T113State *s = opaque;
+    uint32_t v = s->ve_regs[addr / 4];
+
+    switch (addr & ~3) {
+    case VE_STATUS_TOP:
+        v |= 0x200;                             /* idle */
+        break;
+    case VE_VERSION:
+        v = 0x00013010;
+        break;
+    case VE_VERSION + 4:
+        v = 0x00010210;
+        break;
+    case 0x0f0:
+        v = 0;
+        break;
+    }
+    return extract64(v, (addr & 3) * 8, size * 8);
+}
+
+static void t113_ve_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+{
+    T113State *s = opaque;
+    uint32_t *reg = &s->ve_regs[addr / 4], v = deposit64(*reg, (addr & 3) * 8, size * 8, value);
+
+    switch (addr & ~3) {
+    case VE_STATUS:
+        *reg &= ~(v & 0xf);                     /* written to clear */
+        t113_ve_irq(s);
+        return;
+    case 0x180:
+        s->ve_quant[v >> 14 & 1][v >> 8 & 63] = v;
+        break;
+    case 0x1e0:
+        s->ve_ram_at = v;
+        break;
+    case 0x1e4:
+        s->ve_ram[s->ve_ram_at++ % 512] = cpu_to_le32(v);
+        break;
+    }
+    *reg = v;
+    if (addr == VE_TRIGGER && (value & 0xff) == 0x0e && !(s->ve_regs[VE_ENGINE / 4] & 0xf)) {
+        t113_ve_decode(s);
+    }
+    t113_ve_irq(s);
+}
+
+static const MemoryRegionOps t113_ve_ops = {
+    .read = t113_ve_read,
+    .write = t113_ve_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 4,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 4,
+};
+
 static uint8_t clamp8(int v)
 {
     return v < 0 ? 0 : v > 255 ? 255 : v;
@@ -950,6 +1135,7 @@ static void t113_reset(void *opaque)
     }
     memset(s->ccu_regs, 0, sizeof(s->ccu_regs));
     memset(s->de_regs, 0, sizeof(s->de_regs));
+    memset(s->ve_regs, 0, sizeof(s->ve_regs));
     memset(s->iommu_regs, 0, sizeof(s->iommu_regs));
     memset(s->pio_regs, 0, sizeof(s->pio_regs));
     memset(s->cpucfg_regs, 0, sizeof(s->cpucfg_regs));
@@ -1116,6 +1302,9 @@ static void t113_init(MachineState *machine)
     }
     memory_region_init_io(&s->iommu, OBJECT(machine), &t113_iommu_ops, s, "t113.iommu", sizeof(s->iommu_regs));
     memory_region_add_subregion(sysmem, T113_IOMMU, &s->iommu);
+    memory_region_init_io(&s->ve, OBJECT(machine), &t113_ve_ops, s, "t113.ve", sizeof(s->ve_regs));
+    memory_region_add_subregion(sysmem, T113_VE, &s->ve);
+    s->ve_irq = qdev_get_gpio_in(s->gic, T113_VE_SPI);
     memory_region_init_io(&s->de, OBJECT(machine), &t113_de_ops, s, "t113.de", T113_DE_SIZE);
     memory_region_add_subregion(sysmem, T113_DE, &s->de);
     memory_region_init_io(&s->tcon, OBJECT(machine), &t113_tcon_ops, s, "t113.tcon", sizeof(s->tcon_regs));

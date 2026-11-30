@@ -183,7 +183,15 @@ pub fn run(m: &Machine) -> Result<()> {
     }
     let run = m.run_dir();
     std::fs::create_dir_all(&run)?;
-    let desc: Value = serde_json::from_slice(&std::fs::read(m.dir.join("printer.json")).context("the printer has no description")?)?;
+    let mut desc: Value = serde_json::from_slice(&std::fs::read(m.dir.join("printer.json")).context("the printer has no description")?)?;
+    // The fitted parts on the RS-485 line are this start's (the settings as they are now): the
+    // description may be from a launcher that is still open and older than this program.
+    if desc["mcus"].as_array().is_some_and(|c| !c.is_empty()) {
+        match m.box_member() {
+            Some(b) => desc["box"] = b,
+            None => { desc.as_object_mut().map(|o| o.remove("box")); }
+        }
+    }
     std::fs::write(run.join("printer.json"), serde_json::to_vec_pretty(&desc)?)?;
     let chips = chips(&desc)?;
     let fw = m.dir.join("fw");
@@ -451,6 +459,12 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     if let Some(text) = crate::cfs::description(&m.model(), &m.meta["settings"]) {
         std::fs::write(m.dir.join(crate::cfs::FILE), text).context("writing the filament boxes' description")?;
         machine += &crate::cfs::machine_options(&m.model(), &m.meta["settings"], &m.dir, run);
+        args[1] = machine.clone().into();
+    }
+    // ... or a feed unit (CFS nano), on a printer that has one: described in the same file
+    if let Some(text) = crate::nano::description(&m.model(), &m.meta["settings"]) {
+        std::fs::write(m.dir.join(crate::cfs::FILE), text).context("writing the feed unit's description")?;
+        machine += &crate::nano::machine_options(&m.model(), &m.meta["settings"], &m.dir, run);
         args[1] = machine.clone().into();
     }
     let board = machine;

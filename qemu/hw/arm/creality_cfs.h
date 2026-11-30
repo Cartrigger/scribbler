@@ -36,6 +36,16 @@ typedef struct CfsLink {
     int32_t cut_pressed;            /* it is pushed home now (for the chip that has the cutter's switch) */
     int32_t reserved;
     double e_mm;                    /* the extruder: mm of filament it has pushed since the start (less what it pulled back) */
+    /*
+     * For a feed unit with a filament a hot end (creality_nano.c; a printer with a nozzle changer).
+     * From the unit: a bit for each hot end whose filament reaches the place of the head's switch.
+     * From the machine: the hot end in the head (-1: none), and whether the head's gears have its
+     * filament to move (it is mounted, and the head is not in the rack fetching or putting it back).
+     */
+    int32_t loaded;
+    int32_t in_head;
+    int32_t gripped;
+    int32_t reserved2;
 } CfsLink;
 
 Cfs *cfs_new(void);

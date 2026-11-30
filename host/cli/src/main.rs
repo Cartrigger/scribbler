@@ -20,12 +20,16 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=-0.2 ...
                                      and to its filament boxes: cfs1a=out (box 1, slot A: the spool taken out), =in,
                                      =empty (it runs out), =jam, =ok; cfs1=off (the box's cable pulled), =on
+                                     and to a K3's feed unit: nano_a=out (inlet A: the filament pulled out), =in, =empty,
+                                     =jam, =ok; nano=off (its cable pulled), =on
   mods ID                            the parts that can be fitted, and the free pins
   mod ID MOD [key=value ...]         fit a part;  unmod ID MOD  takes it off
   set ID key=value ...               settings: name, network (none|wifi|ethernet), rotate, slow, busy_slow, probe_slow, lag_slow,
                                      wifi (the Wi-Fi chip, on boards with a choice: aic8800dc|rtl8189fs|none)
                                      cfs (filament boxes, on printers that know them: on|off|1..4), cfs_slots (what is
                                      in them: 1A=pla/FF0000/80,1B=unknown,1C=none ...)
+                                     feed_unit (the K3's filament feed unit, CFS nano: on|off), feed_unit_spools (the
+                                     inlets with filament: ABCD, or fewer, or none)
   log ID [WHICH [LINES]]             klippy, console, launch, pad, a chip's name, wire-<chip>
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
   gcode ID COMMAND                   a G-code command to the running printer's Klipper (over its network), and its answer

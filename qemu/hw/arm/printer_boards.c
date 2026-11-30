@@ -246,6 +246,8 @@ typedef struct BoardDesc {
     bool box;
     int box_filament;               /* which of held_low is the switch the boxes' filament arrives in */
     int box_cut_switch;             /* the switch that says the cutter's blade is at rest, or NOPIN */
+    int box_paths;                  /* 0: boxes with one filament path to the tool head; 4: a feed unit with a filament for
+                                       each hot end of a nozzle changer (the K3's CFS nano, creality_nano.c) */
 } BoardDesc;
 
 /* what heaters are made of, where the description does not say: 60 W in the hotend that would
@@ -1917,17 +1919,28 @@ static void board_notify(BoardState *s, int pin)
  *   BOX_LEVER_MM and more.  (That it is this way round: the Hi's firmware complains "cutter
  *   should not trigger at pre_cut_pos" when the switch does not read "there" away from the
  *   lever, and has always read this pin low.  How far the lever travels is chosen.)
+ * With "paths": 4 in the description's "box" it is not boxes but a feed unit with a filament
+ * for each hot end of a nozzle changer (the K3's CFS nano, creality_nano.c): the unit says
+ * which hot ends have filament up to the head's switch, and is also told which hot end is in
+ * the head.
  * The description has "box" only for a printer with boxes: nothing of this runs otherwise.
  */
 #define BOX_TICK_NS     (5 * SCALE_MS)
 #define BOX_LEVER_MM    3.0
 #define BOX_CUT_MM      1.0
+#define BOX_RACK_MM     8.0         /* the head is "in the rack" within this of the places' Y */
 
 static bool box_lever(BoardState *s, double mm)
 {
     const BoardDesc *d = s->d;
     double x = coordinate(s, AXIS_X);
 
+    if (d->xstop_y[1] > d->xstop_y[0]) {
+        /* the K3's cutter: what stops the head at the end of X, between two places in Y */
+        double y = coordinate(s, AXIS_Y);
+
+        return x >= d->xstop - mm && y > d->xstop_y[0] && y < d->xstop_y[1];
+    }
     return d->cutter_at < 1e8 && (d->cutter_below ? x <= d->cutter_at + mm : x >= d->cutter_at - mm);
 }
 
@@ -1942,6 +1955,23 @@ static void box_tick(void *opaque)
         /* this emulator speaks for the machine, and for the boxes to the machine */
         bool cut = box_lever(s, BOX_CUT_MM), out = !qatomic_read(&l->at_toolhead);
 
+        if (d->box_paths) {
+            /*
+             * A feed unit with a filament for each hot end: the head's switch sees the filament of
+             * the hot end that is in the head; the extruder moves that filament - but not while
+             * the head stands in the rack, where the same motor works the clamp.
+             */
+            int held = -1;
+
+            for (i = 0; i < d->changer.nplace; i++) {
+                if (s->w->hotend_at[i] == NPLACE) {
+                    held = i;
+                }
+            }
+            out = !(held >= 0 && (qatomic_read(&l->loaded) >> held & 1));
+            qatomic_set(&l->in_head, held);
+            qatomic_set(&l->gripped, held >= 0 && coordinate(s, AXIS_Y) < d->changer.place_y - BOX_RACK_MM);
+        }
         l->e_mm = coordinate(s, AXIS_E);
         if (cut && !s->box_cut) {
             qatomic_set(&l->cuts, l->cuts + 1);
@@ -3425,6 +3455,7 @@ static const BoardDesc *desc_load(const char *path)
     d->box = sub != NULL;
     d->box_filament = desc_num(sub, "filament", 0);
     d->box_cut_switch = desc_pin(sub, "cut_switch");
+    d->box_paths = desc_num(sub, "paths", 0);
     sub = qdict_get_qdict(o, "wiper");
     d->wiper_x[0] = desc_num(sub, "x0", 0);
     d->wiper_x[1] = desc_num(sub, "x1", 0);

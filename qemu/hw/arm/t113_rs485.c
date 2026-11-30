@@ -42,7 +42,8 @@
  *
  * Filament boxes (CFS) on the line are a model of their own, creality_cfs.c: its description
  * lines (box, slot, climate, tube, speed) are taken here too, or come in a file of their own
- * (the machine's cfs=FILE).  The boxes are asked first about every frame; their answers can
+ * (the machine's cfs=FILE; a feed unit for four filaments - the K3's CFS nano, creality_nano.c -
+ * is described in the same file and shares the rest).  The boxes are asked first about every frame; their answers can
  * be late (a box takes seconds over a feed), so the answers wait in the order they are due.
  * The machine's cfs-link=FILE is the file the boxes share with the simulated machine
  * (creality_cfs.h, CfsLink), its cfs-store=FILE a file that keeps how the boxes were left
@@ -55,12 +56,13 @@
  * frame with its direction and the machine's time.  Not in saved states.
  *
  * The frames' logic is in functions that know nothing of QEMU, with a test of their own:
- *   cc -DT113_RS485_TEST -o rs485test t113_rs485.c creality_cfs.c && ./rs485test
+ *   cc -DT113_RS485_TEST -o rs485test t113_rs485.c creality_cfs.c creality_nano.c -lm && ./rs485test
  */
 #ifdef T113_RS485_TEST
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #else
 #include "qemu/osdep.h"
@@ -75,6 +77,7 @@
 #endif
 #include "t113_motor_params.h"
 #include "creality_cfs.h"
+#include "creality_nano.h"
 
 #define RS485_FRAME_MAX     (3 + 255)
 #define RS485_KEPT_MAX      16          /* bytes of a written parameter that are kept */
@@ -120,6 +123,7 @@ typedef struct Rs485Boards {
     uint8_t boot_addr[256];             /* address given to a boot loader -> its number + 1 */
     bool save;                          /* a drive was told to save its parameters */
     Cfs *cfs;                           /* the filament boxes (creality_cfs.c); NULL: none */
+    Nano *nano;                         /* a feed unit for four filaments (creality_nano.c); NULL: none */
 } Rs485Boards;
 
 typedef struct Rs485Frame {
@@ -189,6 +193,7 @@ static int rs485_hex(const char *hex, uint8_t *out, int max)
  *                                    calibrated in the factory and kept by the module), and
  *                                    what it reads now (decimal)
  *   box, slot, climate, tube, speed, state, left   filament boxes and what is in them: creality_cfs.c
+ *   unit, inlet, path, at            a feed unit for four filaments (CFS nano): creality_nano.c
  * Empty lines and those beginning with # say nothing.  False when the line is not understood.
  */
 static bool rs485_describe(Rs485Boards *b, const char *line)
@@ -205,6 +210,12 @@ static bool rs485_describe(Rs485Boards *b, const char *line)
             b->cfs = cfs_new();
         }
         return cfs_describe(b->cfs, line);
+    }
+    if (nano_word(word)) {
+        if (!b->nano) {
+            b->nano = nano_new();
+        }
+        return nano_describe(b->nano, line);
     }
     if (!strcmp(word, "boot") && sscanf(line, "%*s %x %x %63s %79s", &x, &y, c, d) == 4 && b->nboot < RS485_BOOT_MAX) {
         Rs485Boot *t = &b->boot[b->nboot];
@@ -483,6 +494,14 @@ static int rs485_frame_answer(Rs485Boards *b, int64_t now, const uint8_t *f, int
             return n;
         }
     }
+    if (b->nano) {
+        CfsReply unit[CFS_REPLIES_MAX];
+
+        n = rs485_from_boxes(unit, nano_frame(b->nano, now, f, len, unit), out);
+        if (n) {
+            return n;
+        }
+    }
     if (len < 6 || rs485_crc8(f + 2, len - 3) != f[len - 1]) {
         return 0;
     }
@@ -687,16 +706,43 @@ static void rs485_queue(T113Rs485 *s, const Rs485Frame *replies, int n, int64_t 
 static void rs485_cfs_before(T113Rs485 *s)
 {
     if (s->cfs_link && qatomic_read(&s->cfs_link->machine_seq)) {
-        cfs_machine(s->boards.cfs, s->cfs_link->e_mm, qatomic_read(&s->cfs_link->cuts));
+        if (s->boards.cfs) {
+            cfs_machine(s->boards.cfs, s->cfs_link->e_mm, qatomic_read(&s->cfs_link->cuts));
+        }
+        if (s->boards.nano) {
+            nano_machine(s->boards.nano, s->cfs_link->e_mm, qatomic_read(&s->cfs_link->cuts),
+                         qatomic_read(&s->cfs_link->in_head), qatomic_read(&s->cfs_link->gripped));
+        }
     }
+}
+
+/* how the boxes and the feed unit stand, as lines for the next start; false: something moves */
+static bool rs485_cfs_save(T113Rs485 *s, char *text, int max)
+{
+    int have;
+
+    text[0] = 0;
+    if (s->boards.cfs && !cfs_save(s->boards.cfs, text, max)) {
+        return false;
+    }
+    have = strlen(text);
+    return !s->boards.nano || nano_save(s->boards.nano, text + have, max - have);
 }
 
 static void rs485_cfs_after(T113Rs485 *s, int64_t now)
 {
-    int64_t wake = cfs_wake(s->boards.cfs);
+    int64_t wake = s->boards.cfs ? cfs_wake(s->boards.cfs) : -1, unit = s->boards.nano ? nano_wake(s->boards.nano) : -1;
 
+    if (unit >= 0 && (wake < 0 || unit < wake)) {
+        wake = unit;
+    }
     if (s->cfs_link) {
-        qatomic_set(&s->cfs_link->at_toolhead, cfs_at_toolhead(s->boards.cfs));
+        if (s->boards.cfs) {
+            qatomic_set(&s->cfs_link->at_toolhead, cfs_at_toolhead(s->boards.cfs));
+        }
+        if (s->boards.nano) {
+            qatomic_set(&s->cfs_link->loaded, nano_loaded(s->boards.nano));
+        }
         qatomic_set(&s->cfs_link->box_seq, s->cfs_link->box_seq + 1);
     }
     if (wake >= 0 && s->cfs_timer) {
@@ -706,7 +752,7 @@ static void rs485_cfs_after(T113Rs485 *s, int64_t now)
         /* how the boxes stand, written down when it has changed and nothing moves */
         char text[sizeof(s->cfs_stored)];
 
-        if (cfs_save(s->boards.cfs, text, sizeof(text)) && strcmp(text, s->cfs_stored)) {
+        if (rs485_cfs_save(s, text, sizeof(text)) && strcmp(text, s->cfs_stored)) {
             FILE *f = fopen(s->cfs_store, "w");
 
             if (f) {
@@ -727,8 +773,14 @@ static void rs485_cfs_timer(void *opaque)
     int n;
 
     rs485_cfs_before(s);
-    n = rs485_from_boxes(boxes, cfs_step(s->boards.cfs, now, boxes), replies);
-    rs485_queue(s, replies, n, now);
+    if (s->boards.cfs) {
+        n = rs485_from_boxes(boxes, cfs_step(s->boards.cfs, now, boxes), replies);
+        rs485_queue(s, replies, n, now);
+    }
+    if (s->boards.nano) {
+        n = rs485_from_boxes(boxes, nano_step(s->boards.nano, now, boxes), replies);
+        rs485_queue(s, replies, n, now);
+    }
     rs485_cfs_after(s, now);
 }
 
@@ -752,12 +804,12 @@ static int rs485_write(Chardev *chr, const uint8_t *buf, int len)
                 int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
                 rs485_say(s, '>', f, flen, good ? "" : "  (bad crc)");
-                if (s->boards.cfs) {
+                if (s->boards.cfs || s->boards.nano) {
                     rs485_cfs_before(s);
                 }
                 n = rs485_frame_answer(&s->boards, now, f, flen, replies);
                 rs485_queue(s, replies, n, now);
-                if (s->boards.cfs) {
+                if (s->boards.cfs || s->boards.nano) {
                     rs485_cfs_after(s, now);
                 }
                 if (s->boards.save) {
@@ -820,6 +872,46 @@ static char *rs485_get_cfs_status(Object *obj, Error **errp)
     return out;
 }
 
+/* the person at the feed unit: words as nano_control() takes them */
+static void rs485_set_nano_control(Object *obj, const char *value, Error **errp)
+{
+    T113Rs485 *s = CHARDEV_T113_RS485(obj);
+    g_auto(GStrv) words = g_strsplit(value, " ", -1);
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int i;
+
+    if (!s->boards.nano || !s->cfs_timer) {
+        error_setg(errp, "nano-control: this printer has no feed unit");
+        return;
+    }
+    for (i = 0; words[i]; i++) {
+        if (*words[i] && !nano_control(s->boards.nano, now, words[i])) {
+            error_setg(errp, "nano-control: \"%s\" is not something that can be done to a feed unit", words[i]);
+            return;
+        }
+    }
+    timer_mod(s->cfs_timer, now);
+}
+
+static char *rs485_get_nano_status(Object *obj, Error **errp)
+{
+    T113Rs485 *s = CHARDEV_T113_RS485(obj);
+    char *out;
+
+    if (!s->boards.nano) {
+        return g_strdup("null");
+    }
+    out = g_malloc(2048);
+    nano_status(s->boards.nano, out, 2048);
+    return out;
+}
+
+/* the frames printed (as NOCRY_RS485_DEBUG does from the start): "on" or "off", while the printer runs */
+static void rs485_set_trace(Object *obj, const char *value, Error **errp)
+{
+    CHARDEV_T113_RS485(obj)->debug = !strcmp(value, "on");
+}
+
 static void rs485_class_init(ObjectClass *oc, const void *data)
 {
     ChardevClass *cc = CHARDEV_CLASS(oc);
@@ -829,6 +921,9 @@ static void rs485_class_init(ObjectClass *oc, const void *data)
     cc->chr_accept_input = rs485_accept_input;
     object_class_property_add_str(oc, "cfs-control", NULL, rs485_set_cfs_control);
     object_class_property_add_str(oc, "cfs-status", rs485_get_cfs_status, NULL);
+    object_class_property_add_str(oc, "trace", NULL, rs485_set_trace);
+    object_class_property_add_str(oc, "nano-control", NULL, rs485_set_nano_control);
+    object_class_property_add_str(oc, "nano-status", rs485_get_nano_status, NULL);
 }
 
 static const TypeInfo rs485_type_info = {
@@ -901,19 +996,17 @@ void t113_rs485_cfs(Chardev *chr, const char *boxes_file, const char *link_file,
             error_report("cfs: cannot read %s", boxes_file);
             exit(1);
         }
-        if (!s->boards.cfs) {
-            s->boards.cfs = cfs_new();
-        }
         while (fgets(line, sizeof(line), f)) {
             number++;
-            if (!cfs_describe(s->boards.cfs, line)) {
+            /* a box's line, or the feed unit's: rs485_describe() knows which */
+            if (!rs485_describe(&s->boards, line)) {
                 error_report("cfs: %s, line %d: not understood: %s", boxes_file, number, g_strchomp(line));
                 exit(1);
             }
         }
         fclose(f);
     }
-    if (!s->boards.cfs) {
+    if (!s->boards.cfs && !s->boards.nano) {
         return;
     }
     if (store_file && *store_file) {
@@ -922,15 +1015,17 @@ void t113_rs485_cfs(Chardev *chr, const char *boxes_file, const char *link_file,
 
         /* as they were left: lines that no longer fit the boxes say nothing */
         while (f && fgets(line, sizeof(line), f)) {
-            if (!strncmp(line, "state ", 6) || !strncmp(line, "left ", 5)) {
+            if (s->boards.cfs && (!strncmp(line, "state ", 6) || !strncmp(line, "left ", 5))) {
                 cfs_describe(s->boards.cfs, line);
+            } else if (s->boards.nano && !strncmp(line, "at ", 3)) {
+                nano_describe(s->boards.nano, line);
             }
         }
         if (f) {
             fclose(f);
         }
         s->cfs_store = g_strdup(store_file);
-        cfs_save(s->boards.cfs, s->cfs_stored, sizeof(s->cfs_stored));
+        rs485_cfs_save(s, s->cfs_stored, sizeof(s->cfs_stored));
     }
     s->cfs_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rs485_cfs_timer, s);
     if (link_file && *link_file) {
@@ -1092,6 +1187,263 @@ static void wheel(const char *what, double low, double high)
     } else {
         printf("ok     %s: %g\n", what, v);
     }
+}
+
+/* ---- the feed unit (creality_nano.c) ---- */
+
+static uint8_t unit_reply[CFS_REPLIES_MAX][CFS_FRAME_MAX];
+static int unit_replies;
+
+/* the printer sends this command with this data to the unit's address `to`; how many answers (kept in unit_reply) */
+static int unit_send(uint8_t to, uint8_t cmd, const char *data_hex)
+{
+    uint8_t f[RS485_FRAME_MAX] = { 0xf7, to, 0, 0xff, cmd };
+    Rs485Frame out[RS485_REPLIES_MAX];
+    int len = unhex(data_hex, f + 5), i;
+
+    f[2] = len + 3;
+    f[5 + len] = rs485_crc8(f + 2, len + 3);
+    unit_replies = rs485_frame_answer(&boards, test_now, f, len + 6, out);
+    for (i = 0; i < unit_replies; i++) {
+        memcpy(unit_reply[i], out[i].data, out[i].len);
+    }
+    return unit_replies;
+}
+
+/* ... and it must answer once, from `from`, with this status and this data (NULL: any; "*N": N bytes of any) */
+static void unit(const char *what, uint8_t to, uint8_t cmd, const char *data_hex, uint8_t from, int want, const char *want_hex)
+{
+    char got[2 * CFS_FRAME_MAX + 1] = "";
+    const uint8_t *r = unit_reply[0];
+    int n = unit_send(to, cmd, data_hex), k;
+    bool ok;
+
+    for (k = 5; n == 1 && k < 2 + r[2]; k++) {
+        sprintf(got + strlen(got), "%02x", r[k]);
+    }
+    ok = n == 1 && r[1] == from && r[3] == want && r[4] == cmd && rs485_crc8(r + 2, r[2]) == r[2 + r[2]] &&
+         (!want_hex || (want_hex[0] == '*' ? r[2] - 3 == atoi(want_hex + 1) : !strcmp(got, want_hex)));
+    if (!ok) {
+        printf("FAILED %s: %d answers, from %02x status %02x data %s; expected from %02x status %02x data %s\n", what, n, n ? r[1] : 0,
+               n ? r[3] : 0, got, from, want, want_hex ? want_hex : "(any)");
+        failed++;
+    } else {
+        printf("ok     %s: status %02x %s\n", what, want, got);
+    }
+}
+
+static void unit_silent(const char *what, uint8_t to, uint8_t cmd, const char *data_hex)
+{
+    int n = unit_send(to, cmd, data_hex);
+
+    printf(n ? "FAILED %s: %d answers, expected none\n" : "ok     %s: nothing\n", what, n);
+    failed += n != 0;
+}
+
+/* time passes (ms), the extruder turning `e` mm in it: the answer the unit then sends by itself (cmd 0: none), with this status */
+static double unit_e;
+static uint32_t unit_cuts;
+static int unit_head = -1;
+
+static void unit_later(const char *what, int ms, double e, uint8_t cmd, int want)
+{
+    CfsReply out[CFS_REPLIES_MAX];
+    int n = 0, got = 0, i, last = -1, status = -1;
+
+    for (i = 0; i < ms / 10; i++) {
+        test_now += 10 * 1000000ll;
+        unit_e += e / (ms / 10);
+        nano_machine(boards.nano, unit_e, unit_cuts, unit_head, unit_head >= 0);
+        n = nano_step(boards.nano, test_now, out);
+        if (n) {
+            got += n;
+            last = out[n - 1].data[4];
+            status = out[n - 1].data[3];
+        }
+    }
+    if (cmd ? got != 1 || last != cmd || status != want : got != 0) {
+        printf("FAILED %s: after %d ms %d answers, the last to %02x with status %02x; expected %02x with status %02x\n", what, ms, got, last, status, cmd, want);
+        failed++;
+    } else {
+        printf("ok     %s: after %d ms %s\n", what, ms, cmd ? "answered" : "(nothing)");
+    }
+}
+
+/* a channel's odometer, by the state answer */
+static double unit_wheel(int ch)
+{
+    const uint8_t *p = unit_reply[0] + 5 + 13 + 4 * ch;
+    uint32_t u;
+    float v;
+
+    if (unit_send(0x35, 0x0a, "") != 1 || unit_reply[0][2] != 33) {
+        return -1e9;
+    }
+    u = (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
+    memcpy(&v, &u, 4);
+    return v;
+}
+
+static void unit_expect(const char *what, bool ok)
+{
+    printf(ok ? "ok     %s\n" : "FAILED %s\n", what);
+    failed += !ok;
+}
+
+static void unit_tests(void)
+{
+    static const char *const lines[] = {
+        "unit 4e414e4f0000000000000001 cfs4_300_G31-cfs4_326_000",
+        "inlet A spool", "inlet B spool", "inlet C spool", "inlet D none", "path 500",
+    };
+    char text[512], json[2048];
+    double w;
+    int i;
+
+    memset(&boards, 0, sizeof(boards));
+    unit_expect("unit: a line before the unit is not understood", !rs485_describe(&boards, "nothing") && !nano_there(boards.nano));
+    for (i = 0; i < (int)(sizeof(lines) / sizeof(lines[0])); i++) {
+        if (!rs485_describe(&boards, lines[i])) {
+            printf("FAILED: description line: %s\n", lines[i]);
+            failed++;
+        }
+    }
+    unit_expect("unit: bad lines", !rs485_describe(&boards, "inlet E spool") && !rs485_describe(&boards, "inlet A wood") && !rs485_describe(&boards, "path 5") &&
+                !rs485_describe(&boards, "unit 4e41 cfs4_300_G31-cfs4_326_000"));
+    /* at power-on: the boot loader, found by the printer's tool on the class fa */
+    unit_silent("unit, boot loader: no program's command", 0x35, 0x0a, "");
+    unit_silent("unit, boot loader: the reset frame of the start-up script", 0xeb, 0x56, "");
+    check("unit, boot loader: who is there", "f7fa0500a1fafab0", "f7fa1100a108014e414e4f00000000000000013d");
+    check("unit, boot loader: address 35", "f7fa1000a0354e414e4f00000000000000014a", "f7351100a008014e414e4f000000000000000188");
+    unit("unit, boot loader: version", 0x35, 0xf0, "00", 0x35, 0, "636673345f3330305f4733312d636673345f3332365f303030");
+    unit("unit, boot loader: sector size", 0x35, 0xf0, "03", 0x35, 0, "04");
+    unit("unit, boot loader: start", 0x35, 0xf0, "02", 0x35, 0, "75");
+    unit_silent("unit: the boot loader is gone", 0x35, 0xf0, "00");
+    /* the program: what the printer asks when it first sees the unit */
+    check("unit: state: three filaments found at the inlets", "f73503ff0a5c", "f73507300a0101010003");
+    unit("unit: state: 30 bytes, idle, the cam at home", 0x35, 0x0a, "", 0x35, 0, "000000000000000000000000000000000000000000000000000000000006");
+    check("unit: version (a2 at its address)", "f73503ffa20d", "f7351100a208004e414e4f000000000000000171");
+    unit_silent("unit: a2 to all: not answered", 0xff, 0xa2, "");
+    unit("unit: program and serial number", 0x35, 0x14, "", 0x35, 0, "333236ffffffffffffffffffffffffffffffffffffff");
+    unit("unit: channel order", 0x35, 0x22, "0000", 0x35, 0, "00");
+    check("unit: pre-load lengths 580 / 95", "f73507ff200244005f43", "f7350300205d");
+    check("unit: ... read back", "f73503ff218d", "f7350700210244005f8e");
+    unit("unit: the inlets", 0x35, 0x08, "00", 0x35, 0, "0700000000");
+    unit("unit: the buffers", 0x35, 0x05, "", 0x35, 0, "00000000");
+    unit("unit: tags: it has no reader", 0x35, 0x02, "0f", 0x35, 0, "413a756e6b6e6f776e3b423a756e6b6e6f776e3b433a756e6b6e6f776e3b443a6e6f6e653b");
+    unit("unit: what is left: not known", 0x35, 0x03, "0f", 0x35, 0, "ffffffff");
+    unit("unit: test", 0x35, 0x55, "07", 0x35, 0, "08");
+    unit("unit: too short a command", 0x35, 0x04, "01", 0x35, 1, "");
+    unit_silent("unit: a command it does not know", 0x35, 0x15, "");
+    unit_silent("unit: another address", 0x36, 0x0a, "");
+    check("unit: a wrong CRC at its address", "f73503ff0a5d", "f73503020aa1");
+    unit_send(0xfa, 0xa1, "fafa");
+    unit_expect("unit: \"who is there\" for fa..fa: answered from fa, kind 8, program", unit_replies == 1 && unit_reply[0][1] == 0xfa && unit_reply[0][5] == 8 && unit_reply[0][6] == 0);
+    unit_silent("unit: \"who is there\" for 35..35", 0xff, 0xa1, "3535");
+    /* by itself: the three filaments are fed until they stop and backed off, one after another */
+    unit("unit: mode: pre-loading", 0x35, 0x0c, "", 0x35, 0, NULL);
+    unit_later("unit: pre-loading", 1000, 0, 0, 0);
+    unit("unit: mode idle refused while it pre-loads", 0x35, 0x04, "0001", 0x35, 3, "01");
+    unit_later("unit: pre-loading", 45000, 0, 0, 0);
+    check("unit: state: three pre-loaded", "f73503ff0a5c", "f73507300a03030300d3");
+    unit("unit: mode: idle", 0x35, 0x0c, "", 0x35, 0, "00");
+    unit_expect("unit: no filament at the head's switch", nano_loaded(boards.nano) == 0);
+    /* load A: its hot end (0) is in the head */
+    unit_head = 0;
+    unit_send(0x35, 0x04, "0001");
+    unit_expect("unit: mode idle: answered when the cam has turned", unit_replies == 0);
+    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
+    unit("unit: wheel direction A", 0x35, 0x17, "0100", 0x35, 0, "");
+    unit("unit: wheels to zero", 0x35, 0x0e, "0f00", 0x35, 0, "");
+    unit("unit: feed A, stage 0: at once", 0x35, 0x10, "010000", 0x35, 0, "");
+    unit("unit: feed B while A feeds: refused", 0x35, 0x10, "020000", 0x35, 3, "03");
+    unit_later("unit: A on its way", 2000, 0, 0, 0);
+    unit_expect("unit: not yet at the switch", nano_loaded(boards.nano) == 0);
+    unit_later("unit: A on its way", 900, 0, 0, 0);
+    unit_expect("unit: A at the head's switch", nano_loaded(boards.nano) == 1);
+    unit("unit: feed, stage 1: the wheel, no error", 0x35, 0x10, "010100", 0x35, 0, "*4");
+    unit("unit: feed, stage 2: stop", 0x35, 0x10, "010200", 0x35, 0, "");
+    unit_later("unit: stopped", 300, 0, 0, 0);
+    w = unit_wheel(0);
+    unit_expect("unit: A's wheel shows the way to the switch", w > 83 && w < 96);
+    unit_silent("unit: feed 15 mm slowly: answered at its end", 0x35, 0x10, "01050f");
+    unit_later("unit: ... while the extruder turns 18 mm", 6000, 18, 0x10, 0);
+    unit_expect("unit: A's wheel went on by more than 12", unit_wheel(0) - w > 12);
+    w = unit_wheel(0);
+    unit_silent("unit: let go of A", 0x35, 0x11, "0102");
+    unit_later("unit: ... the cam", 700, 0, 0x11, 0);
+    unit_later("unit: the extruder alone, 10 mm", 1000, 10, 0, 0);
+    unit_expect("unit: A's wheel follows the extruder", unit_wheel(0) - w > 9.9 && unit_wheel(0) - w < 10.1);
+    unit_silent("unit: mode print, A", 0x35, 0x04, "0100");
+    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
+    unit("unit: state: printing, the cam on B's place (A runs free)", 0x35, 0x0a, "", 0x35, 0, NULL);
+    unit_expect("unit: ... mode 2, cam mask 0d", unit_reply[0][5 + 3] == 2 && unit_reply[0][5 + 29] == 0x0d);
+    w = unit_wheel(0);
+    unit_later("unit: printing 200 mm", 5000, 200, 0, 0);
+    unit_expect("unit: A's wheel shows 200 more", unit_wheel(0) - w > 199.9 && unit_wheel(0) - w < 200.1);
+    /* a nozzle change: B's hot end in the head; B is not loaded */
+    unit_head = -1;
+    unit_later("unit: the head is empty", 100, 0, 0, 0);
+    unit_head = 1;
+    unit_silent("unit: mode idle", 0x35, 0x04, "0001");
+    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
+    unit_silent("unit: mode print, B", 0x35, 0x04, "0200");
+    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
+    w = unit_wheel(0) + unit_wheel(1);
+    unit_later("unit: the extruder turns with B's hot end, which has no filament in its gears", 500, 20, 0, 0);
+    unit_expect("unit: no wheel turns; A stays loaded, B is not", unit_wheel(0) + unit_wheel(1) == w && nano_loaded(boards.nano) == 1);
+    /* B runs out while "printing" from it */
+    unit_expect("unit: controls", nano_control(boards.nano, test_now, "nano_b=empty") && !nano_control(boards.nano, test_now, "nano_e=out") &&
+                !nano_control(boards.nano, test_now, "nano_a=up") && !nano_control(boards.nano, test_now, "cfs1a=out"));
+    unit("unit: state: ran out while printing", 0x35, 0x0a, "", 0x35, 0x50, "*30");
+    unit_silent("unit: mode idle", 0x35, 0x04, "0001");
+    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
+    check("unit: state: B was taken out", "f73503ff0a5c", "f73507300a00020000bd");
+    /* unload A: cut, the extruder lets go, the unit pulls back */
+    unit_head = 0;
+    unit_cuts = 1;
+    unit_later("unit: the cutter cuts A", 100, 0, 0, 0);
+    unit_silent("unit: let go of A", 0x35, 0x11, "0102");
+    unit_later("unit: ... the cam", 700, 0, 0x11, 0);
+    unit_later("unit: the extruder back 18 mm", 1200, -18, 0, 0);
+    unit_silent("unit: grip A", 0x35, 0x11, "0100");
+    unit_later("unit: ... the cam", 700, 0, 0x11, 0);
+    w = unit_wheel(0);
+    unit_silent("unit: back 14 mm", 0x35, 0x11, "010e");
+    unit_later("unit: ... while the extruder turns back", 1000, -30, 0x11, 0);
+    unit_expect("unit: A's wheel went back by 14; nothing at the head's switch", w - unit_wheel(0) > 13.5 && w - unit_wheel(0) < 14.5 && nano_loaded(boards.nano) == 0);
+    unit_silent("unit: back 100 mm", 0x35, 0x11, "0164");
+    unit_later("unit: ...", 3500, 0, 0x11, 0);
+    unit_expect("unit: A's wheel went back by 114", w - unit_wheel(0) > 113.5 && w - unit_wheel(0) < 114.5);
+    unit_silent("unit: let go of A", 0x35, 0x11, "0102");
+    unit_later("unit: ... the cam", 700, 0, 0x11, 0);
+    /* a filament stuck in the unit: the feed ends with error 9 */
+    nano_control(boards.nano, test_now, "nano_c=jam");
+    unit("unit: feed C, stage 0", 0x35, 0x10, "040000", 0x35, 0, "");
+    unit_later("unit: C does not move", 2500, 0, 0, 0);
+    unit("unit: feed, stage 1: error 9", 0x35, 0x10, "040100", 0x35, 9, "*4");
+    unit("unit: state: error 9, mode 4", 0x35, 0x0a, "", 0x35, 9, "*30");
+    unit_silent("unit: mode idle clears it", 0x35, 0x04, "0001");
+    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
+    unit("unit: state: no error", 0x35, 0x0a, "", 0x35, 0, "*30");
+    /* how it stands, for the next start */
+    nano_status(boards.nano, json, sizeof(json));
+    unit_expect("unit: how it stands", nano_save(boards.nano, text, sizeof(text)) && strstr(text, "at A 3") && strstr(text, "at D 0\n") &&
+                strstr(json, "\"mode\": \"idle\"") && rs485_describe(&boards, "at A 512"));
+    unit_expect("unit: ... taken again: A at the switch", nano_loaded(boards.nano) == 1);
+    /* its cable pulled and put back */
+    nano_control(boards.nano, test_now, "nano=off");
+    unit_silent("unit: cable out", 0x35, 0x0a, "");
+    nano_control(boards.nano, test_now, "nano=on");
+    unit_later("unit: cable in: the boot loader", 1000, 0, 0, 0);
+    unit_silent("unit: ... no program yet", 0x35, 0x0a, "");
+    unit_later("unit: ... which starts the program by itself", 30000, 0, 0, 0);
+    unit("unit: ... state", 0x35, 0x0a, "", 0x35, 0x30, "*4");
+    /* back to the boot loader, as at every start of the printer */
+    check("unit: back to the boot loader: acknowledged", "f7eb03ff56cf", "f73503005618");
+    unit_later("unit: 100 ms", 150, 0, 0, 0);
+    unit_silent("unit: its program is gone", 0x35, 0x0a, "");
+    check("unit: the boot loader answers", "f7fa0500a1fafab0", "f7fa1100a108014e414e4f00000000000000013d");
 }
 
 int main(void)
@@ -1327,6 +1679,7 @@ int main(void)
         check("box: Klipper's loader-to-application", "f7ff04000b01c8", "");
         check("box: its program again, without an address", "f7fe0500a1fefef8", "f7fe1100a1010043465341000000000000000a11");
     }
+    unit_tests();
     printf(failed ? "%d FAILED\n" : "all passed\n", failed);
     return failed != 0;
 }

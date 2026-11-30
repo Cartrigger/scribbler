@@ -5,7 +5,7 @@
 
 use crate::board::Board;
 use crate::qmp::{ask, Endpoints, Qmp};
-use crate::{allwinner, cfg, cfs, disk, ext4, firmware, mods, paths, proto};
+use crate::{allwinner, cfg, cfs, disk, ext4, firmware, mods, nano, paths, proto};
 use anyhow::{anyhow, bail, Context, Result};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
@@ -294,6 +294,22 @@ impl Machine {
         out
     }
 
+    /// The description's "box" - what the simulated machine shares with filament boxes, or with
+    /// a feed unit that has a filament for each hot end ("paths": 4) - for a printer whose
+    /// settings fit it with one; from the configuration `prepare` left in cfg-now.
+    pub fn box_member(&self) -> Option<Value> {
+        let cfg = self.dir.join("cfg-now").join("printer.cfg");
+        if cfs::count(&self.model(), &self.meta["settings"]) > 0 {
+            Some(cfg::box_coupling(&cfg))
+        } else if nano::fitted(&self.model(), &self.meta["settings"]) {
+            let mut b = cfg::box_coupling(&cfg);
+            b["paths"] = json!(4);
+            Some(b)
+        } else {
+            None
+        }
+    }
+
     /// Before a start: the configuration with its mods, into the printer if it changed; the
     /// description. Returns something the user should know, if anything.
     pub fn prepare(&self) -> Result<Option<String>> {
@@ -350,9 +366,8 @@ impl Machine {
                 }
             }
         }
-        // a printer fitted with filament boxes: what its simulated machine shares with them
-        if cfs::count(&self.model(), &self.meta["settings"]) > 0 {
-            d["box"] = cfg::box_coupling(&now.join("printer.cfg"));
+        if let Some(b) = self.box_member() {
+            d["box"] = b;
         }
         d["guesses"] = json!(guesses);
         std::fs::write(self.dir.join("printer.json"), serde_json::to_vec_pretty(&d)?)?;
@@ -490,6 +505,12 @@ impl Machine {
                     .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
                     .unwrap_or(Value::Null);
             }
+            if nano::fitted(&model, &self.meta["settings"]) {
+                s["feed_unit"] = self.endpoints().find("pad-qmp")
+                    .and_then(|e| ask(&e, "qom-get", json!({"path": "/chardevs/rs485", "property": "nano-status"})).ok())
+                    .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
+                    .unwrap_or(Value::Null);
+            }
         }
         s
     }
@@ -498,6 +519,15 @@ impl Machine {
     /// ... and to its filament boxes: "cfs1a=out" (a spool taken out), "=in", "=empty", "=jam", "=ok", "cfs1=off" (`cfs`).
     pub fn control(&self, words: &str) -> Result<()> {
         let (boxes, words) = cfs::control_words(words);
+        let (unit, words) = nano::control_words(&words);
+        if !unit.is_empty() {
+            // the feed unit (CFS nano): "nano_a=out", "=in", "=empty", "=jam", "=ok", "nano=off"
+            let pad = self.endpoints().find("pad-qmp").ok_or_else(|| anyhow!("the printer is not running"))?;
+            ask(&pad, "qom-set", json!({"path": "/chardevs/rs485", "property": "nano-control", "value": unit}))?;
+            if words.is_empty() && boxes.is_empty() {
+                return Ok(());
+            }
+        }
         if !boxes.is_empty() {
             let pad = self.endpoints().find("pad-qmp").ok_or_else(|| anyhow!("the printer is not running"))?;
             ask(&pad, "qom-set", json!({"path": "/chardevs/rs485", "property": "cfs-control", "value": boxes}))?;
@@ -580,6 +610,11 @@ impl Machine {
                 cfs::check_setting(&self.model(), k, v).map_err(|e| anyhow!(e))?;
                 self.meta["settings"][k] = v.clone();
                 let _ = std::fs::remove_file(self.dir.join(cfs::STORE)); // other boxes, other spools: not as they were left
+            } else if k == "feed_unit" || k == "feed_unit_spools" {
+                // the filament feed unit (CFS nano): only on a printer that has one
+                nano::check_setting(&self.model(), k, v).map_err(|e| anyhow!(e))?;
+                self.meta["settings"][k] = v.clone();
+                let _ = std::fs::remove_file(self.dir.join(cfs::STORE));
             } else if k == "wifi" {
                 let chips = self.board().map(|b| b.wifi_chips()).unwrap_or_default();
                 if !chips.iter().any(|c| Some(c.as_str()) == v.as_str()) {

@@ -99,6 +99,7 @@ typedef struct BoardDesc {
     const char *desc;
     int nmcu;
     const char *mcu_name[NMCU];
+    const char *behind[NMCU];           /* RS-485 boards on the chip's second serial port, as t113_rs485.c describes them; or NULL */
     GD32Family family[NMCU];
     /*
      * CoreXY: the X and Y entries are the two belt motors, A = x + y and B = x - y.
@@ -143,6 +144,11 @@ typedef struct BoardDesc {
     bool zlimit_high;               /* pressed, the line is high */
     int cutter_pin;                 /* the X motor's "stalled" line, or NOPIN */
     double cutter_at;               /* the filament cutter's lever: X meets it here */
+    bool cutter_below;              /* ... coming down (the lever is at the low end of X), not up */
+    double cutter_end;              /* with the lever at the low end: where X meets the frame at the high end */
+    /* the silicone strip the nozzle is wiped on, fixed to the frame at the nozzle's height: the
+       nozzle sensor feels it, most on the strip's middle line (wiper_y), nothing wiper_reach away */
+    double wiper_x[2], wiper_y, wiper_reach, wiper_counts;
     double bed_size[2];             /* the bed's size, mm */
     struct {                        /* thermistors that only feel the room, or mcu -1 */
         int mcu, channel;
@@ -319,6 +325,7 @@ struct BoardState {
     char *desc_path;
     int chip;                       /* the chip this emulator runs */
     bool bootloader;                /* it starts in Creality's boot loader (gd32f303.c) */
+    bool line_rate;                 /* its serial line carries bytes at the baud rate, not at once */
     char *world_path;
     World *w, own_world;
     int notify_fd, peer_fd[NMCU];   /* how the printer's emulators tell each other to look at what they share */
@@ -793,6 +800,14 @@ static void gauge_ready(void *opaque)
     }
     if (height < 0) {
         v += -height * d->gauge_per_mm * share;
+    }
+    if (d->wiper_reach > 0 && d->ngauge == 1) {
+        /* the nozzle dragged through the wiping strip (the K2's PRES_CHECK wants to see that) */
+        double x = coordinate(s, AXIS_X), off = fabs(coordinate(s, AXIS_Y) - d->wiper_y);
+
+        if (x >= d->wiper_x[0] && x <= d->wiper_x[1] && off < d->wiper_reach) {
+            v += d->wiper_counts * (1 - off / d->wiper_reach);
+        }
     }
     if (d->ngauge > 1) {
         int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -1506,7 +1521,14 @@ static void cutter_update(BoardState *s)
     const BoardDesc *d = s->d;
 
     if (d->cutter_pin != NOPIN) {
-        pin_set(s, d->cutter_pin, coordinate(s, AXIS_X) >= d->cutter_at);
+        double x = coordinate(s, AXIS_X);
+        /*
+         * The K2's lever stands at the low end of X, and the axis is homed by the same line
+         * at the other end, where the carriage meets the frame: held up at either.
+         */
+        bool held = d->cutter_below ? x <= d->cutter_at || x >= d->cutter_end : x >= d->cutter_at;
+
+        pin_set(s, d->cutter_pin, held);
     }
 }
 
@@ -1901,7 +1923,8 @@ static char *boards_get_description(Object *obj, Error **errp)
     desc_put_pin(o, "1", d->zlimit_pin[1]);
     g_string_append_printf(o, "\"at\": %g, \"high\": %s}, \"cutter\": {", d->zlimit_at, d->zlimit_high ? "true" : "false");
     desc_put_pin(o, "stalled", d->cutter_pin);
-    g_string_append_printf(o, "\"at\": %g}, \"wire\": {", d->cutter_at);
+    g_string_append_printf(o, "\"at\": %g, \"below\": %s, \"end\": %g}, \"wiper\": {\"x0\": %g, \"x1\": %g, \"y\": %g, \"reach\": %g, \"counts\": %g}, \"wire\": {",
+                           d->cutter_at, d->cutter_below ? "true" : "false", d->cutter_end, d->wiper_x[0], d->wiper_x[1], d->wiper_y, d->wiper_reach, d->wiper_counts);
     desc_put_pin(o, "0", d->wire[0]);
     desc_put_pin(o, "1", d->wire[1]);
     g_string_append(o, "\"\": 0}, \"accels\": [");
@@ -2027,6 +2050,7 @@ static const BoardDesc *desc_load(const char *path)
         QLIST_FOREACH_ENTRY(l, e) {
             sub = qobject_to(QDict, qlist_entry_obj(e));
             if (sub && d->nmcu < NMCU) {
+                d->behind[d->nmcu] = g_strdup(qdict_get_try_str(sub, "behind"));
                 d->mcu_name[d->nmcu] = g_strdup(qdict_get_try_str(sub, "name") ?: "mcu");
                 d->family[d->nmcu++] = g_strcmp0(qdict_get_try_str(sub, "family"), "gd32e230") ? GD32_F303 : GD32_E230;
             }
@@ -2134,6 +2158,14 @@ static const BoardDesc *desc_load(const char *path)
     sub = qdict_get_qdict(o, "cutter");
     d->cutter_pin = desc_pin(sub, "stalled");
     d->cutter_at = desc_num(sub, "at", 1e9);
+    d->cutter_below = sub && qdict_get_try_bool(sub, "below", false);
+    d->cutter_end = desc_num(sub, "end", 1e9);
+    sub = qdict_get_qdict(o, "wiper");
+    d->wiper_x[0] = desc_num(sub, "x0", 0);
+    d->wiper_x[1] = desc_num(sub, "x1", 0);
+    d->wiper_y = desc_num(sub, "y", 0);
+    d->wiper_reach = desc_num(sub, "reach", 0);
+    d->wiper_counts = desc_num(sub, "counts", 0);
     /* accelerometers: "accels", a list; "accel" is one ADXL345 on the tool head, as descriptions had it before */
     for (i = 0; i < NACCEL; i++) {
         d->accel[i].cs = NOPIN;
@@ -2220,9 +2252,19 @@ static void boards_init(MachineState *machine)
     mcu->pin_out = board_pin_out;
     mcu->adc_read = board_adc_read;
     gd32_init(mcu, OBJECT(machine), d->mcu_name[s->chip], d->family[s->chip], serial_hd(0));
+    if (d->behind[s->chip]) {
+        /* RS-485 boards on this chip's second serial port (the K2's extruder drive) */
+        char *bad = NULL;
+
+        if (!gd32_behind(mcu, d->behind[s->chip], &bad)) {
+            error_report("desc: chip \"%s\": \"behind\": not understood: %s", d->mcu_name[s->chip], bad ?: "");
+            exit(1);
+        }
+    }
     if (machine->kernel_filename) {
         gd32_load_app(mcu, machine->kernel_filename);
     }
+    gd32_line_rate(mcu, s->line_rate);
     if (s->bootloader) {
         /* Creality's firmware files are named by what the boot loader says: board-firmware.bin */
         g_autofree char *base = g_path_get_basename(machine->kernel_filename ?: "");
@@ -2489,6 +2531,16 @@ static void boards_set_bootloader(Object *obj, bool value, Error **errp)
     BOARDS_MACHINE(obj)->bootloader = value;
 }
 
+static bool boards_get_line_rate(Object *obj, Error **errp)
+{
+    return BOARDS_MACHINE(obj)->line_rate;
+}
+
+static void boards_set_line_rate(Object *obj, bool value, Error **errp)
+{
+    BOARDS_MACHINE(obj)->line_rate = value;
+}
+
 static void boards_class_init(ObjectClass *oc, const void *data)
 {
     static const char * const valid_cpu_types[] = { ARM_CPU_TYPE_NAME("cortex-m4"), NULL };
@@ -2507,6 +2559,9 @@ static void boards_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "bootloader", boards_get_bootloader, boards_set_bootloader);
     object_class_property_set_description(oc, "bootloader", "The chip answers as Creality's boot loader until the "
                                           "printer's system starts its firmware (the Hi's mcu_update expects that)");
+    object_class_property_add_bool(oc, "line-rate", boards_get_line_rate, boards_set_line_rate);
+    object_class_property_set_description(oc, "line-rate", "Bytes from the printer's system reach the chip no faster than "
+                                          "the line's baud rate carries them (Klipper reckons with that)");
     object_class_property_add_str(oc, "world", boards_get_world, boards_set_world);
     object_class_property_set_description(oc, "world", "A file through which the emulators of one printer's chips share "
                                           "where its axes are, how warm it is and what one chip's pin does to another's");

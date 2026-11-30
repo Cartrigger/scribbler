@@ -46,7 +46,7 @@ pub fn find(patterns: &[String]) -> Option<PathBuf> {
 
 /// How a model's firmware becomes an image: its board's way ("creality-ingenic", "creality-allwinner").
 pub fn image_kind(model: &Value) -> String {
-    crate::board::Board::by_id(model["pad"].as_str().unwrap_or("nebula")).map(|b| b.image_kind().to_string()).unwrap_or_else(|| "creality-ingenic".into())
+    crate::board::Board::of_model(model).or_else(|| crate::board::Board::by_id("nebula")).map(|b| b.image_kind().to_string()).unwrap_or_else(|| "creality-ingenic".into())
 }
 
 /// Creality's public firmware list, asked as its download page asks (the same request, with

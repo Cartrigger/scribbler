@@ -15,16 +15,25 @@
   "data": {"partition": "userdata", "overlay": "rootfs_data"},
   "networks": {"wifi": {"nic": "user"}, "ethernet": {"nic": "user", "option": "ethernet=on"}}
  },
- "creality-hi": {
-  "name": "Hi mainboard", "soc": "Allwinner T113-i", "family": "allwinner-t113",
-  "emulator": "qemu-system-arm", "machine": "creality-hi",
+ "t113": {
+  "name": "T113 mainboard", "soc": "Allwinner T113-i", "family": "allwinner-t113",
+  "emulator": "qemu-system-arm", "machine": "creality-t113",
   "uarts": 5, "console": 0, "rotate": null, "tb_size": null,
   "image": "creality-allwinner", "bios": "uboot",
   "data": {"partition": "UDISK", "overlay": "rootfs_data", "journal_guard": true},
   "networks": {"wifi": {"nic": "user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15"}},
-  "chips": {"bootloader": true, "reconnect_ms": 500},
+  "chips": {"bootloader": true, "reconnect_ms": 500, "line_rate": true},
   "options": {"rs485-store": "drives.txt"},
   "shell": {"uart": 1, "option": "debug-uart=on"},
-  "adb": {"device": "usb-net", "guest_port": 5555}
+  "adb": {"device": "usb-net", "guest_port": 5555},
+  "variants": {
+   "hi": {"name": "Hi mainboard", "machine": "creality-hi"},
+   "k2": {"name": "K2 mainboard", "rotate": 270, "machine_options": "screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5",
+          "data_options": {"rs485-boards": "rs485-k2.txt"},
+          "fitted": {"belt_modules": {"rs485-boards": "rs485-k2-belts.txt"}}, "behind": {"nozzle_mcu": "rs485-k2-extruder.txt"}},
+   "k2-pro": {"name": "K2 Pro mainboard", "rotate": 270, "machine_options": "screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5",
+          "data_options": {"rs485-boards": "rs485-k2.txt"},
+          "fitted": {"belt_modules": {"rs485-boards": "rs485-k2-belts.txt"}}, "behind": {"nozzle_mcu": "rs485-k2-extruder.txt"}}
+  }
  }
 }

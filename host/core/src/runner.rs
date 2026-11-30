@@ -66,9 +66,18 @@ pub fn chips(desc: &Value) -> Result<Vec<Chip>> {
     Ok(out)
 }
 
+/// The lifeline: an emulator's standard input is a pipe whose other end this program holds
+/// (in the `Child`, for as long as that lives - nothing is ever written to it), and
+/// NOCRY_LIFELINE=1 tells the emulator to end when that pipe closes. However `nocry-vm run`
+/// goes - an exit, a crash, a kill - its emulators go with it.
+fn lifeline(c: &mut Command) {
+    c.stdin(Stdio::piped()).env("NOCRY_LIFELINE", "1");
+}
+
 fn emulator(name: &str, run: &Path) -> Result<Command> {
     let mut c = Command::new(crate::paths::emulator(name)?);
-    c.current_dir(run).stdin(Stdio::null());
+    c.current_dir(run);
+    lifeline(&mut c);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -204,7 +213,9 @@ pub fn chip_args(board: &Board, c: &Chip, kernel: &Path, ends: &mut Endpoints) -
         add(s);
     }
     // on a board whose printer speaks to Creality's boot loader first, the chip starts in it
-    add(&format!("printer-boards,desc=printer.json,chip={},world=world{}", c.n, if board.chips_bootloader() { ",bootloader=on" } else { "" }));
+    // ... and where it is asked for, its serial line carries bytes at the baud rate
+    add(&format!("printer-boards,desc=printer.json,chip={},world=world{}{}", c.n, if board.chips_bootloader() { ",bootloader=on" } else { "" },
+                 if board.chips_line_rate() { ",line-rate=on" } else { "" }));
     add("-kernel");
     a.push(kernel.into());
     let mut add = |s: &str| a.push(s.into());
@@ -254,6 +265,9 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
     let network = setting(s.settings, "network", "none");
     let shell = board.shell().filter(|_| on(s.settings, "shell"));
     let mut machine = board.machine().to_string();
+    if !board.machine_options().is_empty() {
+        machine += &format!(",{}", board.machine_options());
+    }
     match s.settings["rotate"].as_i64().or(board.rotate()) {
         Some(r) => machine += &format!(",rotate={r}"),
         None => {}
@@ -265,6 +279,9 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
         machine += &format!(",{option}");
     }
     for (option, file) in board.file_options() {
+        machine += &format!(",{option}={}", comma(&s.dir.join(file)));
+    }
+    for (option, file, _) in board.data_options(s.settings) {
         machine += &format!(",{option}={}", comma(&s.dir.join(file)));
     }
     let mut a: Vec<OsString> = Vec::new();
@@ -400,6 +417,9 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
             bail!("the printer's directory has no \"{bios}\" (its firmware's boot package)");
         }
     }
+    for (_, file, text) in board.data_options(&m.meta["settings"]) {
+        std::fs::write(m.dir.join(&file), text).with_context(|| format!("writing {file}"))?;
+    }
     let board = machine;
     let mut cmd = emulator(m.board()?.emulator(), run)?;
     cmd.args(args);
@@ -423,6 +443,14 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         if STOP.load(Ordering::SeqCst) {
             return Ok(());
         }
+        // a printer with a dead controller is not a running printer: it is stopped, with the reason
+        for (c, child) in chips.iter().zip(children.iter_mut()) {
+            if let Some(st) = child.try_wait()? {
+                let err = std::fs::read_to_string(run.join(format!("{}.err", c.name))).unwrap_or_default();
+                let why = format!("the emulator of chip \"{}\" ended ({st}) while the printer ran: the printer is stopped. {}", c.name, err.lines().last().unwrap_or(""));
+                return Err(anyhow!(why)); // into the run's log, by the caller
+            }
+        }
         std::thread::sleep(Duration::from_millis(200));
     }
 }
@@ -434,6 +462,14 @@ mod tests {
 
     fn line(args: &[OsString]) -> String {
         args.iter().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn every_emulator_has_a_lifeline() {
+        // (that the standard input is a pipe cannot be read back from a Command: seen by running)
+        let mut c = Command::new("qemu-system-arm");
+        lifeline(&mut c);
+        assert!(c.get_envs().any(|(k, v)| k == "NOCRY_LIFELINE" && v == Some(std::ffi::OsStr::new("1"))));
     }
 
     fn chip(n: usize, name: &str, uart: u32) -> Chip {
@@ -487,13 +523,40 @@ mod tests {
     }
 
     #[test]
+    fn k2_command_line() {
+        // the same board entry and machine as the Hi's, the K2's panel and RS-485 boards as options
+        let mut ends = Endpoints::new(Path::new("/run/x"));
+        let model = json!({"pad": "t113", "variant": "k2"});
+        let k2 = Board::of_model(&model).unwrap();
+        let chips = vec![chip(0, "mcu", 2), chip(1, "nozzle", 3)];
+        let settings = json!({"network": "none", "shell": true});
+        let (machine, args) = board_args(&k2, &BoardStart { name: "K2", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                            net_port: None, adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+        assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,rotate=270,debug-uart=on,rs485-store=/m/drives.txt,rs485-boards=/m/rs485-k2.txt");
+        let l = line(&args);
+        assert!(l.contains("-serial chardev:uart3 -serial null -monitor"), "{l}");
+        assert!(k2.data_options(&settings).iter().all(|(_, _, text)| text.contains("boot fd") && !text.contains("belt ")));
+        // a K2 fitted with the belt-tension modules (the K2 Plus has them; a K2 very probably not)
+        let fitted = json!({"network": "none", "belt_modules": "on"});
+        let (machine, _) = board_args(&k2, &BoardStart { name: "K2", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &fitted,
+                                                         net_port: None, adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+        assert!(machine.ends_with(",rs485-boards=/m/rs485-k2-belts.txt"), "{machine}");
+        assert!(k2.data_options(&fitted).iter().all(|(_, _, text)| text.contains("belt 21 ")));
+        // the Hi by its model, and by the name its board entry had
+        let hi = Board::of_model(&json!({"pad": "t113", "variant": "hi"})).unwrap();
+        assert_eq!((hi.machine(), hi.machine_options()), ("creality-hi", ""));
+        assert_eq!(Board::by_id("creality-hi").unwrap().machine(), "creality-hi");
+        assert!(Board::of("t113", Some("nobody")).is_none());
+    }
+
+    #[test]
     fn hi_command_lines() {
         let mut ends = Endpoints::new(Path::new("/run/x"));
         let hi = Board::by_id("creality-hi").unwrap();
         let mut chips = vec![chip(0, "mcu", 2), chip(1, "nozzle", 3), chip(2, "bed", 4)];
         chips[2].stand_in_as = Some("bed0_110_G30-bed0_000_000-standin.bin".into());
         assert_eq!(line(&chip_args(&hi, &chips[2], Path::new("/run/x/bed0_110_G30-bed0_000_000-standin.bin"), &mut ends)),
-                   "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=2,world=world,bootloader=on \
+                   "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=2,world=world,bootloader=on,line-rate=on \
                     -kernel /run/x/bed0_110_G30-bed0_000_000-standin.bin -serial unix:bed.sock,server=on,wait=off \
                     -monitor unix:bed-mon.sock,server=on,wait=off -qmp unix:bed-qmp.sock,server=on,wait=off");
         let settings = json!({"network": "wifi"});

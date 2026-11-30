@@ -254,6 +254,14 @@ pub fn secure_storage(values: &[(&str, &str)]) -> Vec<u8> {
     items.iter().flat_map(|i| i.iter().chain(i.iter()).copied()).collect()
 }
 
+/// The version an update says it is: the first `version = "..."` of its sw-description.
+pub fn update_version(description: &str) -> Option<String> {
+    let rest = &description[description.find("version")? + 7..];
+    let rest = rest.trim_start().strip_prefix('=')?.trim_start().strip_prefix('"')?;
+    let v = &rest[..rest.find('"')?];
+    (!v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c))).then(|| v.to_string())
+}
+
 /// What a new image is to be.
 #[derive(Default, Clone, Debug)]
 pub struct Options {
@@ -320,6 +328,15 @@ pub fn new_image(image: &Path, update: &Path, o: &Options, say: &dyn Fn(&str)) -
     let mut env: Vec<(String, String)> = ENV.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     env.push(("snum".into(), id.serial.clone()));
     env.push(("wifi_mac".into(), id.mac.as_bytes().chunks(2).map(|c| String::from_utf8_lossy(c).to_string()).collect::<Vec<_>>().join(":")));
+    // What an update leaves in the environment besides (its sw-description's "bootenv"), and
+    // the firmware reads back: its own version (/etc/ota_bin/get_ota_current_version.sh) and
+    // the board's name (get_ota_board_name.sh; the factory's doing - taken to be the identity's).
+    if let Some(version) = files.get("sw-description").and_then(|d| update_version(&String::from_utf8_lossy(d))) {
+        env.push(("version".into(), version));
+    }
+    if !o.board.is_empty() {
+        env.push(("board".into(), o.board.clone()));
+    }
     for name in ["env", "env-redund"] {
         put(&mut f, part(name).first * SECTOR, &environment(&env, true))?;
     }
@@ -402,6 +419,13 @@ fn development(image: &Path, o: &Options, say: &dyn Fn(&str)) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_of_an_update() {
+        assert_eq!(update_version("software =\n{\n    version = \"1.1.7.1\";\n    description = \"x\";").as_deref(), Some("1.1.7.1"));
+        assert_eq!(update_version("software = { description = \"x\"; }"), None);
+        assert_eq!(update_version("version = \"a b; rm\";"), None);
+    }
 
     fn entry(name: &str, data: &[u8]) -> Vec<u8> {
         let mut e = format!("070702{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}{:08X}", 1, 0o100644, 0, 0, 1, 0, data.len(), 0, 0, 0, 0, name.len() + 1, 0).into_bytes();

@@ -1,6 +1,10 @@
 /*
- * What hangs on the Creality Hi's RS-485 line (the T113's UART5, 230400 baud): the two
- * closed-loop motor drives of X and Y and the RFID board, as far as the printer speaks to them.
+ * What hangs on the RS-485 line of a Creality printer with the T113 (230400 baud): closed-loop
+ * motor drives, belt-tension modules, the RFID board - as far as the printer speaks to them.
+ * Which of them a printer has is given by a description (rs485_describe() has its lines; the
+ * machine's rs485-boards=FILE); the Creality Hi's two drives and RFID board are built in
+ * (rs485_boards_hi()).  The K2's extruder drive is such a board too, but behind its tool
+ * head's chip: t113_rs485.h gives the same boards to that chip's model.
  *
  * A frame: f7, address, length (of what follows), a flag, the command, data, CRC-8 (polynomial
  * 7) from the length on.
@@ -9,7 +13,7 @@
  * (from that program): "who is there" (a1) to a class of boards (motors fd, belts fc, RFID fb,
  * filament box fe) is answered with kind, mode and a 12-byte serial by each board of the
  * class, one after another; each is then given an address (a0), asked its version (f0 00) and
- * told to start its program (f0 02).  Here: the two motors the tool looks for and the RFID
+ * told to start its program (f0 02).  The Hi's: the two motors the tool looks for and the RFID
  * board - the boards the printer's firmware carries programs for (fw/F018/motor, /rfid).
  * Which of the three motor programs a Hi's motors take is a guess; the version said is the
  * file's, so nothing is written.  No belt board, no filament box: those waits (2 s and 6 s) a
@@ -24,14 +28,19 @@
  *   0c 0b           faults and warnings, 4 bytes each: none      0c 05  clear them
  *   11 DD           what the "stall" line says (1 end of travel, 2 protection): taken, said back
  *   0e 02           its address      0f DD  versions      05 04  enable state      08 DD  a value
- * The parameters are t113_motor_params.h (the values a drive starts with are those the
- * printer's configuration wants, so nothing is written).  What the printer writes is kept
+ * and by the K2's newer module (the layouts from its struct formats; ~/nocry-work/src/k2-rs485.md):
+ *   12 02           the drive's own number, 8 bytes     13 02  the record of a fault: 66 bytes
+ *   and those of its kind      14 02  the record of a cut: 70 bytes      15 02, 16 02  a sample
+ *   of position, of speed: 16 bytes.  All zeros here but the number.
+ * The Hi's parameters are t113_motor_params.h (the values a drive starts with are those the
+ * printer's configuration wants, so nothing is written).  The belt modules' program: see
+ * rs485_belt_answer().  What the printer writes is kept
  * while the emulator runs; with the machine's rs485-store=FILE it is also read from that file
  * at the start and written to it when the printer says "save".
  *
  * None of this was compared with real drives: the answers are what Creality's programs accept.
  *
- * The machine gives this to UART5 when no -serial is given for it; a -serial there takes its
+ * The machine gives this to its RS-485 UART when no -serial is given for it; a -serial there takes its
  * place (tools/hi/bus485.py on a socket, for experiments).  NOCRY_RS485_DEBUG=1 prints every
  * frame with its direction and the machine's time.  Not in saved states.
  *
@@ -51,23 +60,51 @@
 #include "qapi/error.h"
 #include "chardev/char.h"
 #include "qom/object.h"
+#include "t113_rs485.h"
 #endif
 #include "t113_motor_params.h"
 
 #define RS485_FRAME_MAX     (3 + 255)
 #define RS485_KEPT_MAX      16          /* bytes of a written parameter that are kept */
-#define RS485_REPLIES_MAX   4
+#define RS485_REPLIES_MAX   8
+#define RS485_BOOT_MAX      12          /* boards with a boot loader */
+#define RS485_DRIVES_MAX    6
+#define RS485_BELTS_MAX     4
 
 typedef struct Rs485Kept {
     uint8_t len;                        /* 0: not written */
     uint8_t value[RS485_KEPT_MAX];
 } Rs485Kept;
 
-/* what the boards remember */
+/* a board's boot loader: the class it answers "who is there" in, what it says it is */
+typedef struct Rs485Boot {
+    uint8_t class, kind;
+    uint8_t serial[12];
+    char version[64];
+} Rs485Boot;
+
+/* a motor drive's program: its address, what it answers to a read of each parameter */
+typedef struct Rs485Drive {
+    uint8_t addr;
+    uint8_t stall_mode;
+    Rs485Kept param[256];               /* as it starts */
+    Rs485Kept kept[256];                /* as the printer wrote it */
+} Rs485Drive;
+
+/* a belt-tension module's program: its address, what its strain gauge reads, what it keeps */
+typedef struct Rs485Belt {
+    uint8_t addr;
+    uint32_t adc;                       /* the gauge's reading now */
+    uint32_t kept[3];                   /* its position, the readings at 140 N and at 160 N */
+} Rs485Belt;
+
+/* the boards on the line, and what they remember */
 typedef struct Rs485Boards {
-    Rs485Kept kept[2][256];             /* by drive (0x81, 0x82) and parameter */
+    int nboot, ndrive, nbelt;
+    Rs485Boot boot[RS485_BOOT_MAX];
+    Rs485Drive drive[RS485_DRIVES_MAX];
+    Rs485Belt belt[RS485_BELTS_MAX];
     uint8_t boot_addr[256];             /* address given to a boot loader -> its number + 1 */
-    uint8_t stall_mode[2];
     bool save;                          /* a drive was told to save its parameters */
 } Rs485Boards;
 
@@ -76,16 +113,109 @@ typedef struct Rs485Frame {
     uint8_t data[RS485_FRAME_MAX];
 } Rs485Frame;
 
-static const struct {
-    uint8_t class, kind;
-    uint8_t serial[12];
-    const char *version;
-} rs485_boot[] = {
-    { 0xfd, 2, { 'M', 'O', 'T', 'A', 0, 0, 0, 0, 0, 0, 0, 1 }, "mot2_023_C30-mot2_002_071" },
-    { 0xfd, 2, { 'M', 'O', 'T', 'B', 0, 0, 0, 0, 0, 0, 0, 2 }, "mot2_023_C30-mot2_002_071" },
-    { 0xfb, 4, { 'R', 'F', 'I', 'D', 0, 0, 0, 0, 0, 0, 0, 3 }, "rfd0_010_G21-rfd0_000_010" },
-};
-#define RS485_NBOOT ((int)(sizeof(rs485_boot) / sizeof(rs485_boot[0])))
+/* The Creality Hi's boards: two motor drives (x 0x81, y 0x82; t113_motor_params.h) and the RFID board. */
+static void rs485_boards_hi(Rs485Boards *b)
+{
+    static const Rs485Boot boot[] = {
+        { 0xfd, 2, { 'M', 'O', 'T', 'A', 0, 0, 0, 0, 0, 0, 0, 1 }, "mot2_023_C30-mot2_002_071" },
+        { 0xfd, 2, { 'M', 'O', 'T', 'B', 0, 0, 0, 0, 0, 0, 0, 2 }, "mot2_023_C30-mot2_002_071" },
+        { 0xfb, 4, { 'R', 'F', 'I', 'D', 0, 0, 0, 0, 0, 0, 0, 3 }, "rfd0_010_G21-rfd0_000_010" },
+    };
+    int d, n;
+
+    memset(b, 0, sizeof(*b));
+    b->nboot = 3;
+    memcpy(b->boot, boot, sizeof(boot));
+    b->ndrive = 2;
+    for (d = 0; d < 2; d++) {
+        b->drive[d].addr = 0x81 + d;
+        for (n = 0; n < 256; n++) {
+            const T113MotorParam *p = &t113_motor_params[n];
+
+            b->drive[d].param[n].len = p->len;
+            memcpy(b->drive[d].param[n].value, d ? p->y : p->x, p->len);
+        }
+    }
+}
+
+static Rs485Drive *rs485_drive(Rs485Boards *b, uint8_t addr)
+{
+    int d;
+
+    for (d = 0; d < b->ndrive; d++) {
+        if (b->drive[d].addr == addr) {
+            return &b->drive[d];
+        }
+    }
+    return NULL;
+}
+
+static int rs485_hex(const char *hex, uint8_t *out, int max)
+{
+    int n = 0;
+    unsigned v;
+
+    while (n < max && sscanf(hex + 2 * n, "%2x", &v) == 1) {
+        out[n++] = v;
+    }
+    return n;
+}
+
+/*
+ * One line of a description of the boards on a printer's line (the machine's rs485-boards=FILE):
+ *   boot CLASS KIND SERIAL VERSION   a board's boot loader: the class it answers in (hex: fd
+ *                                    motors, fc belts, fb RFID, fe filament box), its kind
+ *                                    (hex), its serial (24 hex digits), the version it says
+ *   drive ADDRESS                    a motor drive's program, at this address (hex)
+ *   param ADDRESS NUMBER BYTES       what that drive answers to a read of parameter NUMBER
+ *                                    (hex), as the bytes on the line
+ *   belt ADDRESS AT140 AT160 NOW     a belt-tension module's program at this address (hex):
+ *                                    what its strain gauge reads at 140 N and at 160 N (as
+ *                                    calibrated in the factory and kept by the module), and
+ *                                    what it reads now (decimal)
+ * Empty lines and those beginning with # say nothing.  False when the line is not understood.
+ */
+static bool rs485_describe(Rs485Boards *b, const char *line)
+{
+    char word[16], c[64], d[80];
+    unsigned x, y;
+
+    if (sscanf(line, "%15s", word) != 1 || word[0] == '#') {
+        return true;
+    }
+    if (!strcmp(word, "boot") && sscanf(line, "%*s %x %x %63s %79s", &x, &y, c, d) == 4 && b->nboot < RS485_BOOT_MAX) {
+        Rs485Boot *t = &b->boot[b->nboot];
+
+        if (strlen(c) != 24 || rs485_hex(c, t->serial, 12) != 12 || strlen(d) >= sizeof(t->version)) {
+            return false;
+        }
+        t->class = x;
+        t->kind = y;
+        strcpy(t->version, d);
+        b->nboot++;
+        return true;
+    }
+    if (!strcmp(word, "drive") && sscanf(line, "%*s %x", &x) == 1 && b->ndrive < RS485_DRIVES_MAX && !rs485_drive(b, x)) {
+        b->drive[b->ndrive++].addr = x;
+        return true;
+    }
+    if (!strcmp(word, "belt") && b->nbelt < RS485_BELTS_MAX) {
+        unsigned at140, at160, now;
+
+        if (sscanf(line, "%*s %x %u %u %u", &x, &at140, &at160, &now) != 4 || at140 == at160) {
+            return false;
+        }
+        b->belt[b->nbelt++] = (Rs485Belt){ .addr = x, .adc = now, .kept = { 0, at140, at160 } };
+        return true;
+    }
+    if (!strcmp(word, "param") && sscanf(line, "%*s %x %x %63s", &x, &y, c) == 3 && y < 256 && rs485_drive(b, x)) {
+        Rs485Kept *k = &rs485_drive(b, x)->param[y];
+
+        k->len = rs485_hex(c, k->value, RS485_KEPT_MAX);
+        return k->len > 0;
+    }
+    return false;
+}
 
 static uint8_t rs485_crc8(const uint8_t *data, int len)
 {
@@ -126,23 +256,23 @@ static int rs485_boot_answer(Rs485Boards *b, uint8_t addr, uint8_t cmd, const ui
 
     if (cmd == 0xa1) {
         memset(b->boot_addr, 0, sizeof(b->boot_addr));
-        for (i = 0; i < RS485_NBOOT; i++) {
-            if (rs485_boot[i].class == addr) {
-                reply[0] = rs485_boot[i].kind;
+        for (i = 0; i < b->nboot && n < RS485_REPLIES_MAX; i++) {
+            if (b->boot[i].class == addr) {
+                reply[0] = b->boot[i].kind;
                 reply[1] = 1;
-                memcpy(reply + 2, rs485_boot[i].serial, 12);
+                memcpy(reply + 2, b->boot[i].serial, 12);
                 rs485_make(&out[n++], addr, 0, 0xa1, reply, 14);
             }
         }
         return n;
     }
     if (cmd == 0xa0 && len >= 13) {
-        for (i = 0; i < RS485_NBOOT; i++) {
-            if (rs485_boot[i].class == addr && !memcmp(rs485_boot[i].serial, data + 1, 12)) {
+        for (i = 0; i < b->nboot; i++) {
+            if (b->boot[i].class == addr && !memcmp(b->boot[i].serial, data + 1, 12)) {
                 b->boot_addr[data[0]] = i + 1;
-                reply[0] = rs485_boot[i].kind;
+                reply[0] = b->boot[i].kind;
                 reply[1] = 1;
-                memcpy(reply + 2, rs485_boot[i].serial, 12);
+                memcpy(reply + 2, b->boot[i].serial, 12);
                 rs485_make(&out[0], data[0], 0, 0xa0, reply, 14);
                 return 1;
             }
@@ -150,7 +280,7 @@ static int rs485_boot_answer(Rs485Boards *b, uint8_t addr, uint8_t cmd, const ui
         return 0;
     }
     if (cmd == 0xf0 && b->boot_addr[addr] && len) {
-        const char *version = rs485_boot[b->boot_addr[addr] - 1].version;
+        const char *version = b->boot[b->boot_addr[addr] - 1].version;
 
         if (data[0] == 0) {
             rs485_make(&out[0], addr, 0, 0xf0, (const uint8_t *)version, strlen(version));
@@ -174,29 +304,32 @@ static int rs485_drive_answer(Rs485Boards *b, uint8_t addr, uint8_t cmd, const u
 {
     static const uint8_t versions[12] = { 1, 0, 0, 0, 1, 0, 1, 0, 2, 6, 1, 0 };
     static const uint8_t enabled[3] = { 0, 1, 1 };
-    uint8_t zero[8] = { 0 }, one = 1;
+    uint8_t zero[98] = { 0 }, one = 1;
+    /* the drive's own number, as the newer printers ask for it: made up, the address in it */
+    const uint8_t uuid[8] = { 'M', 'O', 'T', 0, 0, 0, 0, addr };
     const uint8_t *reply = zero;
-    int n = 1, drive = addr - 0x81;
+    int n = 1;
+    Rs485Drive *drive = rs485_drive(b, addr);
 
-    if ((addr != 0x81 && addr != 0x82) || !len) {
+    if (!drive || !len) {
         return 0;
     }
     if (cmd == 0x06) {
         if (data[0] == 2 && len >= 2) {
-            const Rs485Kept *k = &b->kept[drive][data[1]];
-            const T113MotorParam *p = &t113_motor_params[data[1]];
+            const Rs485Kept *k = &drive->kept[data[1]];
+            const Rs485Kept *p = &drive->param[data[1]];
 
             if (k->len) {
                 reply = k->value;
                 n = k->len;
             } else if (p->len) {
-                reply = drive ? p->y : p->x;
+                reply = p->value;
                 n = p->len;
             } else {
                 n = 2;
             }
         } else if (data[0] == 1 && len >= 3) {
-            Rs485Kept *k = &b->kept[drive][data[1]];
+            Rs485Kept *k = &drive->kept[data[1]];
 
             k->len = len - 2 > RS485_KEPT_MAX ? RS485_KEPT_MAX : len - 2;
             memcpy(k->value, data + 2, k->len);
@@ -209,7 +342,7 @@ static int rs485_drive_answer(Rs485Boards *b, uint8_t addr, uint8_t cmd, const u
     } else if (cmd == 0x0c) {
         n = data[0] == 0x0b ? 8 : 1;
     } else if (cmd == 0x11) {
-        b->stall_mode[drive] = data[0];
+        drive->stall_mode = data[0];
         reply = data;
     } else if (cmd == 0x0e) {
         reply = &addr;
@@ -221,9 +354,78 @@ static int rs485_drive_answer(Rs485Boards *b, uint8_t addr, uint8_t cmd, const u
         n = sizeof(enabled);
     } else if (cmd == 0x08) {
         n = 4;
+    } else if (cmd == 0x12) {
+        reply = uuid;
+        n = sizeof(uuid);
+    } else if (cmd == 0x13 || cmd == 0x14) {
+        /* the record of a fault (13: and what belongs to its kind), of a cut (14): no fault, zeros, its number in it */
+        memcpy(zero + 4, uuid, sizeof(uuid));
+        n = cmd == 0x13 ? 98 : 70;
+    } else if (cmd == 0x15 || cmd == 0x16) {
+        n = 16;                         /* a sample of position, of speed: four numbers */
     }
     rs485_make(&out[0], addr, 0, cmd, reply, n);
     return 1;
+}
+
+static void rs485_be32(uint8_t *p, uint32_t v)
+{
+    p[0] = v >> 24;
+    p[1] = v >> 16;
+    p[2] = v >> 8;
+    p[3] = v;
+}
+
+/*
+ * What a belt-tension module says (from Klipper's extras/belt_mdl.py, which is the printer's
+ * side; numbers are 32 bits, high byte first):
+ *   00          versions: four bytes (only printed there; these are made up)
+ *   02 03       what it keeps: 03, its tensioner's position, the gauge's readings at 140 N and 160 N
+ *   04 03 ...   keep these three instead: said back
+ *   06          the gauge's reading now - the printer works the newtons out by the two kept ones
+ *   08 DIR N    move the tensioner (1: tighten): said back.  The reading does not change by
+ *               it here: a belt that starts in the wanted range is never moved.
+ */
+static int rs485_belt_answer(Rs485Boards *b, uint8_t addr, uint8_t cmd, const uint8_t *data, int len, Rs485Frame *out)
+{
+    static const uint8_t versions[4] = { 0x00, 0x17, 0x00, 0x01 };
+    uint8_t reply[13];
+    Rs485Belt *belt = NULL;
+    int i;
+
+    for (i = 0; i < b->nbelt; i++) {
+        if (b->belt[i].addr == addr) {
+            belt = &b->belt[i];
+        }
+    }
+    if (!belt) {
+        return -1;
+    }
+    switch (cmd) {
+    case 0x00:
+        rs485_make(&out[0], addr, 0, cmd, versions, sizeof(versions));
+        return 1;
+    case 0x04:
+        for (i = 0; i < 3 && len >= 13; i++) {
+            belt->kept[i] = (uint32_t)data[1 + 4 * i] << 24 | data[2 + 4 * i] << 16 | data[3 + 4 * i] << 8 | data[4 + 4 * i];
+        }
+        /* fall through */
+    case 0x02:
+        reply[0] = 3;
+        for (i = 0; i < 3; i++) {
+            rs485_be32(reply + 1 + 4 * i, belt->kept[i]);
+        }
+        rs485_make(&out[0], addr, 0, cmd, reply, 13);
+        return 1;
+    case 0x06:
+        rs485_be32(reply, belt->adc);
+        rs485_make(&out[0], addr, 0, cmd, reply, 4);
+        return 1;
+    case 0x08:
+        rs485_make(&out[0], addr, 0, cmd, data, len);
+        return 1;
+    }
+    return 0;
 }
 
 /*
@@ -239,6 +441,9 @@ static int rs485_frame_answer(Rs485Boards *b, const uint8_t *f, int len, Rs485Fr
         return 0;
     }
     n = rs485_boot_answer(b, f[1], f[4], f + 5, len - 6, out);
+    if (n < 0) {
+        n = rs485_belt_answer(b, f[1], f[4], f + 5, len - 6, out);
+    }
     if (n < 0) {
         /* the command is f[4]; the flag f[3] is not looked at */
         n = rs485_drive_answer(b, f[1], f[4], f + 5, len - 6, out);
@@ -288,7 +493,7 @@ struct T113Rs485 {
     bool debug;
 };
 
-Chardev *t113_rs485_new(const char *store);
+Chardev *t113_rs485_new(const char *boards_file, bool hi_boards, const char *store);
 
 static void rs485_say(T113Rs485 *s, char mark, const uint8_t *f, int len, const char *note)
 {
@@ -315,8 +520,8 @@ static void rs485_store_read(T113Rs485 *s)
         return;
     }
     while (fgets(line, sizeof(line), f)) {
-        if (sscanf(line, "%x %x %63s", &addr, &number, value) == 3 && (addr == 0x81 || addr == 0x82) && number < 256) {
-            Rs485Kept *k = &s->boards.kept[addr - 0x81][number];
+        if (sscanf(line, "%x %x %63s", &addr, &number, value) == 3 && rs485_drive(&s->boards, addr) && number < 256) {
+            Rs485Kept *k = &rs485_drive(&s->boards, addr)->kept[number];
             size_t n = strlen(value) / 2, i;
             unsigned byte;
 
@@ -340,12 +545,12 @@ static void rs485_store_write(T113Rs485 *s)
         }
         return;
     }
-    for (drive = 0; drive < 2; drive++) {
+    for (drive = 0; drive < s->boards.ndrive; drive++) {
         for (number = 0; number < 256; number++) {
-            const Rs485Kept *k = &s->boards.kept[drive][number];
+            const Rs485Kept *k = &s->boards.drive[drive].kept[number];
 
             if (k->len) {
-                fprintf(f, "%02x %02x ", 0x81 + drive, number);
+                fprintf(f, "%02x %02x ", s->boards.drive[drive].addr, number);
                 for (i = 0; i < k->len; i++) {
                     fprintf(f, "%02x", k->value[i]);
                 }
@@ -475,17 +680,90 @@ static void rs485_register_types(void)
 
 type_init(rs485_register_types);
 
-/* The far end of the RS-485 line, for the UART to be given; `store`: see the head comment, or NULL. */
-Chardev *t113_rs485_new(const char *store)
+/*
+ * The far end of the RS-485 line, for the UART to be given.  The boards on it: those a file
+ * describes (rs485_describe), or the Creality Hi's, or none.  `store`: see the head comment, or NULL.
+ */
+Chardev *t113_rs485_new(const char *boards_file, bool hi_boards, const char *store)
 {
     Chardev *chr = qemu_chardev_new("rs485", TYPE_CHARDEV_T113_RS485, NULL, NULL, &error_fatal);
     T113Rs485 *s = CHARDEV_T113_RS485(chr);
+
+    if (boards_file && *boards_file) {
+        FILE *f = fopen(boards_file, "r");
+        char line[256];
+        int number = 0;
+
+        if (!f) {
+            error_report("rs485-boards: cannot read %s", boards_file);
+            exit(1);
+        }
+        while (fgets(line, sizeof(line), f)) {
+            number++;
+            if (!rs485_describe(&s->boards, line)) {
+                error_report("rs485-boards: %s, line %d: not understood: %s", boards_file, number, g_strchomp(line));
+                exit(1);
+            }
+        }
+        fclose(f);
+    } else if (hi_boards) {
+        rs485_boards_hi(&s->boards);
+    }
 
     s->debug = getenv("NOCRY_RS485_DEBUG") != NULL;
     s->store = store && *store ? g_strdup(store) : NULL;
     s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rs485_timer, s);
     rs485_store_read(s);
     return chr;
+}
+
+/* ---- the same boards for another model's line (t113_rs485.h) ---- */
+
+struct Rs485Line {
+    Rs485Boards boards;
+    uint8_t in[2 * RS485_FRAME_MAX];
+    int have;
+};
+
+Rs485Line *t113_rs485_line_new(const char *description, char **bad)
+{
+    Rs485Line *l = g_new0(Rs485Line, 1);
+    g_auto(GStrv) lines = g_strsplit(description ?: "", "\n", -1);
+    int i;
+
+    for (i = 0; lines[i]; i++) {
+        if (!rs485_describe(&l->boards, lines[i])) {
+            if (bad) {
+                *bad = g_strdup(lines[i]);
+            }
+            g_free(l);
+            return NULL;
+        }
+    }
+    return l;
+}
+
+int t113_rs485_line_byte(Rs485Line *l, uint8_t byte, uint8_t *out, int max)
+{
+    Rs485Frame replies[RS485_REPLIES_MAX];
+    int skip, flen, n, i, len = 0;
+
+    if (l->have == sizeof(l->in)) {
+        l->have = 0;
+    }
+    l->in[l->have++] = byte;
+    while ((flen = rs485_next_frame(l->in, l->have, &skip)) > 0 || skip) {
+        if (flen) {
+            n = rs485_frame_answer(&l->boards, l->in + skip, flen, replies);
+            for (i = 0; i < n && len + replies[i].len <= max; i++) {
+                memcpy(out + len, replies[i].data, replies[i].len);
+                len += replies[i].len;
+            }
+        }
+        memmove(l->in, l->in + skip + flen, l->have - skip - flen);
+        l->have -= skip + flen;
+    }
+    return len;
 }
 
 #else /* T113_RS485_TEST */
@@ -512,6 +790,7 @@ static void check(const char *what, const char *request, const char *want)
     char got[RS485_REPLIES_MAX * (2 * RS485_FRAME_MAX + 1) + 1] = "";
     int len = unhex(request, in), skip, flen, n, i, k;
 
+
     flen = rs485_next_frame(in, len, &skip);
     n = flen ? rs485_frame_answer(&boards, in + skip, flen, out) : 0;
     for (i = 0; i < n; i++) {
@@ -532,6 +811,7 @@ static void check(const char *what, const char *request, const char *want)
 
 int main(void)
 {
+    rs485_boards_hi(&boards);
     /* the motors' program */
     check("read parameter 0c", "f781050006020c9e", "f7810500060200ba");
     check("read parameter 3e (the baud rate, 32 bits)", "f781050006023e00", "f7810700060003840007");
@@ -563,6 +843,47 @@ int main(void)
     if (!boards.save) {
         printf("FAILED: \"save\" was not noted\n");
         failed++;
+    }
+    /* boards from a description, as the machine's rs485-boards=FILE gives them */
+    {
+        static const char *const lines[] = {
+            "# a printer with three drives",
+            "boot fd 02 4d4f54410000000000000001 mot2_022_C30-mot2_002_081",
+            "boot fd 02 4d4f54420000000000000002 mot2_022_C30-mot2_002_081",
+            "boot fd 02 4d4f54430000000000000003 mot2_022_C30-mot2_002_081",
+            "drive 81", "drive 82", "drive 83",
+            "param 83 0c 0500",
+            "",
+        };
+        unsigned i;
+
+        memset(&boards, 0, sizeof(boards));
+        for (i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+            if (!rs485_describe(&boards, lines[i])) {
+                printf("FAILED: description line not taken: %s\n", lines[i]);
+                failed++;
+            }
+        }
+        if (rs485_describe(&boards, "param 84 0c 0500") || rs485_describe(&boards, "boot fd 02 4d4f mot") ||
+            rs485_describe(&boards, "drive 81") || rs485_describe(&boards, "nonsense 1 2")) {
+            printf("FAILED: a wrong description line was taken\n");
+            failed++;
+        }
+        check("described: three motors answer", "f7fd0500a1fdfdce",
+              "f7fd1100a102014d4f544100000000000000014b f7fd1100a102014d4f54420000000000000002c9 f7fd1100a102014d4f54430000000000000003b7");
+        check("described: the third drive's parameter", "f783050006020c9e", "f7830500060500d1");
+        check("described: a parameter not given", "f781050006020c9e", "f781050006000090");
+        check("described: no RFID board", "f7fb0500a1fbfba2", "");
+        if (!rs485_describe(&boards, "belt 21 100000 120000 100000") || rs485_describe(&boards, "belt 22 5 5 5")) {
+            printf("FAILED: the belt module's description\n");
+            failed++;
+        }
+        check("the drive's own number", "f781040012022b", "f7810b00124d4f540000000081cb");
+        check("belt module: versions", "f721030000bd", "f72107000000170001a0");
+        check("belt module: what it keeps", "f721040002037b", "f7211000020300000000000186a00001d4c0ab");
+        check("belt module: the gauge", "f721030006af", "f721070006000186a092");
+        check("belt module: move", "f7210800080100000005ae", "f7210800080100000005ae");
+        check("belt module: the other address is nobody's", "f722030006af", "");
     }
     printf(failed ? "%d FAILED\n" : "all passed\n", failed);
     return failed != 0;

@@ -229,13 +229,19 @@ pub struct Hints {
     /// every chip of the configuration to answer; such a chip answers with another's firmware
     /// until its own can be read out of a real printer.
     pub stand_in: IndexMap<String, String>,
+    /// Which fan a speed signal of [fan_feedback] belongs to, where the order does not tell
+    /// (the K2: fan0_pin the chamber's, fan1_pin the hot end's, fan2_pin the model fan's - by
+    /// the comments in its configuration): "fan1_pin" -> "hotend", "model", "none" (a fan that
+    /// is not simulated: it stands still) or the pin that switches it ("!PB14").
+    pub fans: IndexMap<String, String>,
 }
 
 impl Hints {
     /// From a model of models.json ("stand_in": {"bed_mcu": "nozzle_mcu"}).
     pub fn of_model(model: &Value) -> Hints {
         let stand_in = model["stand_in"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
-        Hints { stand_in }
+        let fans = model["fan_signals"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+        Hints { stand_in, fans }
     }
 }
 
@@ -487,18 +493,60 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     // filament cutter's lever. Where the lever stands: Creality's own figure where the
     // configuration has one ([box] cut_pos_x, less its correction), else 1.15 mm before the end.
     if let Some(pin) = p.sec("motor_control").and_then(|t| p.pin(t.get("motor_x_stall"))) {
-        let xmax = num(p.sec("stepper_x"), "position_max", 0.0);
-        let at = xmax - 1.15;
-        d.insert("cutter".into(), json!({"stalled": pin, "at": at}));
-        guesses.push(format!("where the filament cutter's lever stands: X {} mm", at));
+        let b = p.sec("box");
+        match (b.and_then(|b| b.get("check_cut_pos_x_min")), b.and_then(|b| b.get("check_cut_pos_x_max"))) {
+            // The K2: the lever is at the low end of X, and the configuration says between
+            // which two places a calibration must find it (its result: where the line rose,
+            // plus [motor_control] cut_pos_offset): taken to be found in the middle. Where
+            // that is on the frame: the K2's [homing_override] ends with one of the two
+            // CoreXY motors alone moved by 3 mm (FORCE_MOVE STEPPER=stepper_y DISTANCE=-3),
+            // which shifts the head by half of that against what Klipper believes - seen in
+            // a run: the line rose 1.45 mm before the lever's place in Klipper's numbers.
+            (Some(_), Some(_)) => {
+                static SHIFT: OnceLock<Regex> = OnceLock::new();
+                let found = (num(b, "check_cut_pos_x_min", 0.0) + num(b, "check_cut_pos_x_max", 0.0)) / 2.0
+                    - num(p.sec("motor_control"), "cut_pos_offset", 0.0);
+                let gcode = p.sec("homing_override").and_then(|h| h.get("gcode")).cloned().unwrap_or_default();
+                let shift = re(&SHIFT, r"FORCE_MOVE STEPPER=stepper_y DISTANCE=(-?[0-9.]+)").captures(&gcode)
+                    .and_then(|c| c[1].parse::<f64>().ok()).filter(|_| kin == "corexy").map(|d| d / 2.0).unwrap_or(0.0);
+                let at = round3(found + shift);
+                // the same line homes X at the other end, against the frame
+                let end = num(p.sec("stepper_x"), "position_max", 0.0);
+                d.insert("cutter".into(), json!({"stalled": pin, "at": at, "below": true, "end": end}));
+                guesses.push(format!("where the filament cutter's lever stands: X {} mm", at));
+            }
+            _ => {
+                let xmax = num(p.sec("stepper_x"), "position_max", 0.0);
+                let at = xmax - 1.15;
+                d.insert("cutter".into(), json!({"stalled": pin, "at": at}));
+                guesses.push(format!("where the filament cutter's lever stands: X {} mm", at));
+            }
+        }
     }
-    // [z_align] (the Hi): a light barrier for each of the two Z motors at the far end of Z.
-    // Where on the way down they switch is not in the configuration: taken as 10 mm before
-    // the end of travel, where Klipper then says "real_zmax".
+    // [box] clean_pos_*: the silicone strip the nozzle is wiped on, behind the bed. A printer
+    // whose nozzle has a pressure sensor checks the sensor by it (PRES_CHECK around
+    // BOX_NOZZLE_CLEAN: the readings must swing by pres_chk_hold, 15000 by default, while the
+    // nozzle circles 4 mm about the strip's ends). How hard the strip pushes is not in the
+    // configuration: twice that threshold on its middle line, nothing 4 mm from it.
+    if let Some(b) = p.sec("box").filter(|b| b.contains_key("clean_pos_middle_y") && p.sec("prtouch_v3").is_some()) {
+        let (left, right) = (num(Some(b), "clean_pos_left_x", 0.0), num(Some(b), "clean_pos_right_x", 0.0));
+        let hold = num(p.sec("prtouch_v3"), "pres_chk_hold", 15000.0);
+        d.insert("wiper".into(), json!({"x0": left - 4.0, "x1": right + 4.0, "y": num(Some(b), "clean_pos_middle_y", 0.0), "reach": 4.0, "counts": 2.0 * hold}));
+        guesses.push(format!("how hard the nozzle wiper pushes: {} counts of the nozzle sensor", 2.0 * hold));
+    }
+    // [z_align]: a light barrier at the far end of Z for each Z motor (the Hi: two, the second
+    // as endstop_pin_z1; the K2: one). Where on the way down they switch is not in the
+    // configuration: taken as 10 mm before the end of travel, where Klipper then says "real_zmax".
     if let Some(t) = p.sec("z_align") {
-        if let (Some(a), Some(b)) = (p.pin(t.get("endstop_pin_z")), p.pin(t.get("endstop_pin_z1"))) {
+        // "endstop_pin_z: PA15, PA8..." is also allowed there: the first of them
+        let first = t.get("endstop_pin_z").map(|v| v.split(',').next().unwrap_or("").trim().to_string());
+        if let Some(a) = p.pin(first.as_ref()) {
             let zmax = num(p.sec("stepper_z"), "position_max", 250.0);
-            d.insert("z_limits".into(), json!({"0": a, "1": b, "at": zmax - 10.0, "high": num(Some(t), "zes_untrig", 0.0) == 0.0}));
+            let mut z = json!({"0": a, "at": zmax - 10.0, "high": num(Some(t), "zes_untrig", 0.0) == 0.0});
+            if let Some(b) = p.pin(t.get("endstop_pin_z1")) {
+                z["1"] = json!(b);
+            }
+            d.insert("z_limits".into(), z);
             guesses.push(format!("where the Z limit switches trip: {} mm", zmax - 10.0));
         }
     }
@@ -563,9 +611,18 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     // Where there are more speed signals than hot-end fans (the Hi: one hot-end fan, then
     // the model fan), the next signal is the model fan's: [output_pin fan0], else [fan].
     let model = cfg.get("output_pin fan0").or(cfg.get("fan")).and_then(|s| s.get("pin"));
-    for (i, (_, tach)) in tachs.iter().take(3).enumerate() {
+    let hotend = cfg.get("heater_fan hotend_fan").and_then(|s| pins_of(s.get("pin")).into_iter().next()).or(drives.first().cloned());
+    for (i, (key, tach)) in tachs.iter().take(3).enumerate() {
         let (mut drive, mut low) = (drives.get(i).cloned(), false);
-        if drive.is_none() {
+        if let Some(whose) = hints.fans.get(key) {
+            // the model says whose signal this is
+            (drive, low) = match whose.as_str() {
+                "hotend" => (hotend.clone(), false),
+                "model" => (model.and_then(|m| pins_of(Some(m)).into_iter().next()), p.inverted(model)),
+                "none" => (None, false),
+                pin => (pins_of(Some(&pin.to_string())).into_iter().next(), p.inverted(Some(&pin.to_string()))),
+            };
+        } else if drive.is_none() {
             if let Some(pin) = model.and_then(|m| pins_of(Some(m)).into_iter().next()) {
                 low = p.inverted(model);
                 drive = Some(pin);

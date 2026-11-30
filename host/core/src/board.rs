@@ -5,7 +5,20 @@
 //! boards.json, by the name of the board:
 //! - "name", "soc": for people.
 //! - "family": "ingenic-x2000" or "allwinner-t113".
-//! - "emulator": the program; "machine": its -M.
+//! - "emulator": the program; "machine": its -M; "machine_options": what follows it, as the
+//!   emulator takes it ("screen=480x800,panel=dsi").
+//! - "variants": what differs between the printers one board entry serves, by a name that a
+//!   model gives as its "variant" beside "pad": each a set of the keys of this list, taken
+//!   in the place of the board's own (the T113 mainboards: one machine in the emulator, the
+//!   Hi's and the K2's panels and RS-485 boards as variants).
+//! - "behind": for a chip, by its name in the printer's configuration, a data file describing
+//!   RS-485 boards on that chip's second serial port; it goes into the printer's description
+//!   as the chip's "behind".
+//! - "fitted": parts a printer on this board may or may not have, by the name of the
+//!   printer's setting that says it has ("belt_modules"): the data_options that then take
+//!   the place of the board's.
+//! - "data_options": machine options naming a file of data that comes with this program and
+//!   is written into the printer's directory at each start (`data_file`).
 //! - "uarts": how many of the SoC's UARTs get a -serial each, ttyS0 upwards; "console": which
 //!   of them is the Linux console. The emulator takes the console first and then the others in
 //!   their order, except where the console is ttyS0 anyway. A UART beyond "uarts" is left to
@@ -23,6 +36,8 @@
 //! - "chips": "bootloader" - the microcontrollers start in Creality's boot loader, which the
 //!   printer talks to before Klipper does; "reconnect_ms" - the board takes up a chip's serial
 //!   line again by itself (a chip's emulator can then be started anew under a running board).
+//!   "line_rate" - bytes reach a chip no faster than the baud rate carries them (Klipper
+//!   reckons its clocks by that; without it a busy line bends them).
 //! - "options": machine options naming a file in the printer's directory.
 //! - "shell", "adb": what the development services need of the emulator (settings of a
 //!   printer, off unless chosen when it is made).
@@ -41,8 +56,28 @@ fn all() -> Value {
 
 impl Board {
     pub fn by_id(id: &str) -> Option<Board> {
-        let v = all().get(id)?.clone();
+        // the Hi's board had an entry of its own once, under this name
+        if id == "creality-hi" {
+            return Board::of("t113", Some("hi"));
+        }
+        Board::of(id, None)
+    }
+
+    /// The board of that name, as the printer of that variant has it.
+    pub fn of(id: &str, variant: Option<&str>) -> Option<Board> {
+        let mut v = all().get(id)?.clone();
+        if let Some(name) = variant.filter(|n| !n.is_empty()) {
+            let differs = v["variants"].get(name)?.as_object()?.clone();
+            for (k, d) in differs {
+                v[k] = d;
+            }
+        }
         Some(Board { id: id.to_string(), v })
+    }
+
+    /// The board a model of models.json runs on.
+    pub fn of_model(model: &Value) -> Option<Board> {
+        Board::of(model["pad"].as_str()?, model["variant"].as_str())
     }
 
     fn text(&self, key: &str) -> &str {
@@ -67,6 +102,39 @@ impl Board {
 
     pub fn machine(&self) -> &str {
         self.text("machine")
+    }
+
+    /// What follows the machine's name in -M, as the emulator takes it; may be empty.
+    pub fn machine_options(&self) -> &str {
+        self.text("machine_options")
+    }
+
+    /// Machine options that name a data file of this program's: (option, file name, contents).
+    /// `settings`: the printer's; a part that is fitted there ("belt_modules": true) can put
+    /// another file in an option's place (the board's "fitted").
+    pub fn data_options(&self, settings: &Value) -> Vec<(String, String, &'static str)> {
+        let mut files: Vec<(String, String)> = self.v["data_options"].as_object().into_iter().flatten()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+        for (part, instead) in self.v["fitted"].as_object().into_iter().flatten() {
+            let on = matches!(&settings[part], Value::Bool(true)) || matches!(settings[part].as_str(), Some("on" | "true" | "yes" | "1"));
+            for (option, file) in instead.as_object().into_iter().flatten().filter(|_| on) {
+                files.retain(|(k, _)| k != option);
+                files.push((option.clone(), file.as_str().unwrap_or("").to_string()));
+            }
+        }
+        files.into_iter().filter_map(|(k, name)| { let text = data_file(&name)?; Some((k, name, text)) }).collect()
+    }
+
+    /// The parts a printer on this board can be fitted with besides (settings of a printer: "belt_modules=on").
+    pub fn fittable(&self) -> Vec<String> {
+        self.v["fitted"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default()
+    }
+
+    /// RS-485 boards that hang behind one of the printer's chips instead of on the board's own
+    /// line (the K2's extruder drive, on the tool head's chip): (the chip's name in the
+    /// printer's configuration, the description of the boards).
+    pub fn behind(&self) -> Vec<(String, &'static str)> {
+        self.v["behind"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), data_file(v.as_str()?)?))).collect()
     }
 
     /// How a firmware becomes an image: "creality-ingenic" or "creality-allwinner".
@@ -121,6 +189,10 @@ impl Board {
         self.v["chips"]["bootloader"] == true
     }
 
+    pub fn chips_line_rate(&self) -> bool {
+        self.v["chips"]["line_rate"] == true
+    }
+
     pub fn chips_reconnect_ms(&self) -> Option<u64> {
         self.v["chips"]["reconnect_ms"].as_u64()
     }
@@ -146,5 +218,16 @@ impl Board {
     pub fn summary(&self) -> Value {
         serde_json::json!({"id": self.id, "name": self.name(), "soc": self.soc(), "family": self.family(),
                            "shell": self.shell().is_some(), "adb": self.adb().is_some()})
+    }
+}
+
+/// The data files that come with this program, by name: what hangs on a printer's RS-485 line,
+/// as the emulator's rs485-boards wants it (qemu/hw/arm/t113_rs485.c has the format).
+pub fn data_file(name: &str) -> Option<&'static str> {
+    match name {
+        "rs485-k2.txt" => Some(include_str!("rs485-k2.txt")),
+        "rs485-k2-belts.txt" => Some(include_str!("rs485-k2-belts.txt")),
+        "rs485-k2-extruder.txt" => Some(include_str!("rs485-k2-extruder.txt")),
+        _ => None,
     }
 }

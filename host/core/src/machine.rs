@@ -35,7 +35,7 @@ pub fn models_listed() -> Value {
         m["can_fetch"] = json!(m["firmware"]["fetch"].is_string() || m["firmware"]["fetch"].is_object());
         // whether a printer of it can be made at all (a model the emulator cannot run yet says why not in "why")
         m["can_make"] = json!(m["state"] != "not yet" && m["pad"].is_string());
-        if let Some(b) = Board::by_id(m["pad"].as_str().unwrap_or("")) {
+        if let Some(b) = Board::of_model(m) {
             m["board"] = b.summary();
         }
     }
@@ -121,7 +121,7 @@ impl Machine {
         model(self.meta["model"].as_str().unwrap_or("")).unwrap_or_else(|| json!({"name": self.meta["model"], "pad": "nebula"}))
     }
 
-    /// The board its Linux runs on, by name: "nebula" (the Nebula Pad), "k1", "creality-hi".
+    /// The board its Linux runs on, by name: "nebula" (the Nebula Pad), "k1", "t113".
     pub fn pad(&self) -> String {
         self.model()["pad"].as_str().unwrap_or("nebula").to_string()
     }
@@ -129,7 +129,7 @@ impl Machine {
     /// What the launcher knows of that board (boards.json).
     pub fn board(&self) -> Result<Board> {
         let pad = self.pad();
-        Board::by_id(&pad).ok_or_else(|| anyhow!("unknown board \"{pad}\""))
+        Board::of_model(&self.model()).or_else(|| Board::by_id(&pad)).ok_or_else(|| anyhow!("unknown board \"{pad}\""))
     }
 
     fn data_partition(&self) -> String {
@@ -312,6 +312,15 @@ impl Machine {
         }
         let (d, guesses) = cfg::describe_with(&now.join("printer.cfg"), Some(&self.dir.join("fw")), &cfg::Hints::of_model(&self.model()))?;
         let mut d = d;
+        // boards that hang behind one of the chips (the board's "behind"): into that chip's entry
+        for (chip, boards) in self.board().map(|b| b.behind()).unwrap_or_default() {
+            for m in d["mcus"].as_array_mut().into_iter().flatten() {
+                let name = m["name"].as_str().unwrap_or("");
+                if name == chip || Some(name) == chip.strip_suffix("_mcu") {
+                    m["behind"] = json!(boards);
+                }
+            }
+        }
         d["guesses"] = json!(guesses);
         std::fs::write(self.dir.join("printer.json"), serde_json::to_vec_pretty(&d)?)?;
         Ok(note)
@@ -735,7 +744,7 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     if m["state"] == "not yet" || !m["pad"].is_string() {
         bail!("the {} cannot be emulated yet: {}", m["name"].as_str().unwrap_or("model"), m["why"].as_str().unwrap_or("its board is not emulated"));
     }
-    let board = Board::by_id(m["pad"].as_str().unwrap_or("")).ok_or_else(|| anyhow!("the model's board is not known"))?;
+    let board = Board::of_model(&m).ok_or_else(|| anyhow!("the model's board is not known"))?;
     let allwinner = board.image_kind() == "creality-allwinner";
     let without: Vec<String> = match &options["without"] {
         Value::String(s) => s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect(),

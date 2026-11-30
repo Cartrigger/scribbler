@@ -65,6 +65,16 @@ struct GD32State {
     uint32_t us_stat, us_ctl[3], us_baud;
     uint8_t us_rx;
     qemu_irq us_irq;
+    bool us_paced;                  /* bytes come in at the line's speed (gd32_line_rate()) */
+    int64_t us_rx_free_at;          /* when the byte now coming in is in, in the machine's time */
+    QEMUTimer *us_rx_timer;
+
+    /* USART2: on some tool head boards the line to a board behind the chip (gd32_behind()) */
+    struct Rs485Line *u2_line;
+    uint32_t u2_ctl[3], u2_baud;
+    uint8_t u2_rx[1024];            /* what the board behind has said, not yet read */
+    int u2_len, u2_at;
+    int64_t u2_due;                 /* when the next of those bytes has come in, in the machine's time */
 
     /* Creality's boot loader, played on the serial line (see gd32f303.c) */
     bool boot_have;                 /* the chip has one (gd32_boot_loader()) */
@@ -88,6 +98,10 @@ void gd32_load_app(GD32State *s, const char *file);
 void gd32_reset(GD32State *s);
 /* the chip has Creality's boot loader, which gives VERSION as the board's and the firmware's (25 characters) */
 void gd32_boot_loader(GD32State *s, const char *version);
+/* what hangs on the chip's USART2: the boards of this description (t113_rs485.h); false if it cannot be read */
+bool gd32_behind(GD32State *s, const char *description, char **bad);
+/* bytes come in no faster than the line's baud rate carries them (see usart_rx_timer()) */
+void gd32_line_rate(GD32State *s, bool on);
 uint64_t gd32_cycles(GD32State *s);                     /* CPU cycles since power-on */
 void gd32_set_pin(GD32State *s, int pin, int level);    /* the board drives a pin; -1: lets go */
 void gd32_set_idle(GD32State *s, int pin, int level);

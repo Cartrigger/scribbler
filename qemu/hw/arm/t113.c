@@ -1,5 +1,6 @@
 /*
- * Creality boards with the Allwinner T113-i (two Cortex-A7): the Creality Hi's mainboard.
+ * Creality's printer mainboards with the Allwinner T113-i (two Cortex-A7): the Creality Hi's,
+ * the K2's.  What differs between them is the machine's properties.
  *
  * The chip's first-stage loader (boot0) is not part of Creality's firmware updates, so the
  * machine plays it: "-bios FILE" is the update's boot package ("uboot": Allwinner's TOC1 with
@@ -70,9 +71,11 @@
 #define T113_MMC2       0x04022000u     /* the eMMC's controller */
 #define T113_DE         0x05000000u     /* display engine: 4 MiB of registers */
 #define T113_TCON       0x05460000u     /* its timing controllers */
+#define T113_DSI        0x05450000u     /* the MIPI-DSI host, and at 0x1000 its line drivers */
 #define T113_R_CPUCFG   0x07000400u     /* where each processor is to start (0x1c4, 0x1c8) */
 #define T113_CPUCFG     0x09010000u     /* the processors' reset lines */
 #define T113_EHCI1      0x04200000u     /* the USB socket: high speed, and at 0x400 the slower kind */
+#define T113_EHCI0      0x04101000u     /* the same for the other USB port, when that is switched to "host" */
 #define T113_GIC_DIST   0x03021000u
 #define T113_GIC_CPU    0x03022000u
 #define T113_GIC_HYP    0x03024000u
@@ -82,6 +85,8 @@
 #define T113_IRQ_UART0  2
 #define T113_IRQ_TWI1   10
 #define T113_IRQ_TWI3   12
+#define T113_IRQ_EHCI0  30
+#define T113_IRQ_OHCI0  31
 #define T113_IRQ_EHCI1  33
 #define T113_IRQ_OHCI1  34
 #define T113_IRQ_MMC1   41
@@ -89,6 +94,7 @@
 #define T113_IRQ_PB     69              /* the pins of port B; each further port two on */
 #define T113_IRQ_TIMER0 59
 #define T113_IRQ_LCD     90
+#define T113_IRQ_DSI     92
 #define T113_IRQ_TIMER1 60
 
 /* each processor's own */
@@ -106,7 +112,14 @@
 #define PIO_PORTS        7               /* A (not there on this chip) to G */
 #define T113_DE_SIZE     0x400000
 
-#define TYPE_T113_MACHINE MACHINE_TYPE_NAME("creality-hi")
+/*
+ * One machine for every printer mainboard with this chip, "creality-t113"; what differs
+ * between the printers is given as its properties (t113_machine_class_init has the list):
+ * the panel (dots, how it is connected, what it says it is, how it sits in the printer) and
+ * what hangs on the RS-485 line and on which UART that is.  "creality-hi" is the same machine
+ * with the Creality Hi's values (t113_hi_instance_init).
+ */
+#define TYPE_T113_MACHINE MACHINE_TYPE_NAME("creality-t113")
 OBJECT_DECLARE_SIMPLE_TYPE(T113State, T113_MACHINE)
 
 struct T113State {
@@ -123,6 +136,13 @@ struct T113State {
     MemoryRegion iommu, cpucfg, r_cpucfg;
     uint32_t cpucfg_regs[0x100 / 4], r_cpucfg_regs[0x400 / 4];
     uint32_t iommu_regs[0x400 / 4];
+    /* the printer's own, from the machine's properties */
+    uint32_t screen_w, screen_h;        /* the panel's dots */
+    bool panel_dsi;                     /* the panel hangs on the MIPI-DSI host, not on the RGB pins */
+    uint8_t panel_id[3];                /* what a DSI panel answers when asked who it is (registers 0xda, 0xdb, 0xdc) */
+    int32_t rs485_uart;                 /* which UART is the RS-485 line; -1: none */
+    char *rs485_boards;                 /* a file describing the boards on it (t113_rs485.c) */
+    bool rs485_hi;                      /* ... or the Creality Hi's boards, which are built in */
     bool debug_uart;                    /* the unused second UART switched on in the device tree */
     uint32_t rotate;                    /* the window shows the picture turned clockwise by 0, 90, 180 or 270 degrees */
     char *rs485_store;                  /* a file for what the motor drives are told to keep (t113_rs485.c) */
@@ -141,6 +161,11 @@ struct T113State {
     QemuConsole *con;
     QEMUTimer *frame;
     qemu_irq lcd_irq;
+    MemoryRegion dsi;
+    uint32_t dsi_regs[0x2000 / 4];
+    qemu_irq dsi_irq;
+    int64_t frame_at;                   /* when the picture now being sent began */
+    bool dsi_debug;
 
     /* the video engine */
     MemoryRegion ve;
@@ -225,10 +250,217 @@ static const MemoryRegionOps t113_tcon_ops = {
     .valid.max_access_size = 4,
 };
 
+/*
+ * The MIPI-DSI host (the K2's panel hangs on it; the Hi's is on the RGB pins and leaves this
+ * alone).  From the driver of Allwinner's vendor kernel for this chip family (disp2,
+ * lowlevel_v2x/de_dsi.c, "version 40"; the copy in github.com/rvboards/linux_kernel_for_d1).
+ * The host runs a small programme of "instructions"; writing bit 0 of 0x10 starts it, and
+ * 0x48 says which instruction follows which (four bits each, by the number of the one before):
+ *   LPDT (4) after the idle state (0): the packet at 0x300, of (0x200 & 0xff) + 1 bytes, goes
+ *     to the panel in low-power mode; when a turn of the bus follows it (TBA, 1), the panel's
+ *     answer is at 0x240, its length less one in bits 16-20 of 0x200 and bit 25 set there;
+ *   NOP (6) or HSC (2): the picture - goes on until stopped, and each picture's start sets bit
+ *     2 of the flags in 0x04 (high half; the low half says which flags interrupt; a flag is
+ *     cleared by writing it).
+ * Bit 0 of 0x10 reads 1 while the programme runs: the picture's goes on, a packet's is over
+ * at once here.  All other registers, and the line drivers' at 0x1000, keep what is written.
+ *
+ * The panel, a Sitronix ST7701S (Creality's "st7701_9bit_mipi_tjc_480_800"): commands written
+ * are taken and forgotten; read, it says who it is - registers 0xda, 0xdb, 0xdc a byte each,
+ * the three together as 0x04 - the bytes the printer's device tree lists as lcd_id_1..3.
+ * What it answers to any other read is not known here: a zero.
+ */
+#define DSI_GINT0       0x04
+#define DSI_CTL0        0x10
+#define DSI_SIZE0       0x18
+#define DSI_SIZE1       0x1c
+#define DSI_JUMP        0x48
+#define DSI_CMD_CTL     0x200
+#define DSI_CMD_RX      0x240
+#define DSI_LINE        0x2e0
+#define DSI_CMD_TX      0x300
+
+static uint8_t dsi_ecc(uint32_t h)
+{
+    static const uint32_t rows[6] = { 0xf12cb7, 0xf2555b, 0x749a6d, 0xb8e38e, 0xdf03f0, 0xeffc00 };
+    uint8_t ecc = 0;
+    int i;
+
+    for (i = 0; i < 6; i++) {
+        ecc |= (ctpop32(h & rows[i]) & 1) << i;
+    }
+    return ecc;
+}
+
+static uint16_t dsi_crc(const uint8_t *p, int n)
+{
+    uint16_t c = 0xffff;
+    int bit;
+
+    while (n--) {
+        c ^= *p++;
+        for (bit = 0; bit < 8; bit++) {
+            c = c & 1 ? (c >> 1) ^ 0x8408 : c >> 1;
+        }
+    }
+    return c;
+}
+
+static void t113_dsi_irq(T113State *s)
+{
+    uint32_t v = s->dsi_regs[DSI_GINT0 / 4];
+
+    qemu_set_irq(s->dsi_irq, ((v >> 16) & v & 0xffff) != 0);
+}
+
+static bool t113_dsi_video(T113State *s)
+{
+    int first = s->dsi_regs[DSI_JUMP / 4] & 0xf;
+
+    return (s->dsi_regs[0] & 1) && (s->dsi_regs[DSI_CTL0 / 4] & 1) && (first == 6 || first == 2);
+}
+
+/* the panel's answer to a read of one of its registers: how many bytes */
+static int t113_panel_read(T113State *s, uint8_t reg, uint8_t *out)
+{
+    const uint8_t *id = s->panel_id;
+
+    switch (reg) {
+    case 0x04:
+        memcpy(out, id, 3);
+        return 3;
+    case 0xda: case 0xdb: case 0xdc:
+        out[0] = id[reg - 0xda];
+        return 1;
+    default:
+        out[0] = 0;
+        return 1;
+    }
+}
+
+static void t113_dsi_start(T113State *s)
+{
+    uint32_t *r = s->dsi_regs, jump = r[DSI_JUMP / 4];
+    uint8_t tx[256], rx[32] = { 0 }, data[16];
+    int n = (r[DSI_CMD_CTL / 4] & 0xff) + 1, i, len;
+    bool turn = ((jump >> 16) & 0xf) == 7 && ((jump >> 28) & 0xf) == 1;
+
+    if ((jump & 0xf) != 4) {
+        return;                         /* the picture's programme: it runs on (t113_dsi_video) */
+    }
+    for (i = 0; i < n; i++) {
+        tx[i] = r[(DSI_CMD_TX + i) / 4] >> (i % 4 * 8);
+    }
+    if (s->dsi_debug) {
+        g_autoptr(GString) hex = g_string_new(NULL);
+
+        for (i = 0; i < n; i++) {
+            g_string_append_printf(hex, "%02x", tx[i]);
+        }
+        fprintf(stderr, "dsi %12.6f > %s%s\n", qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, hex->str, turn ? "  (read)" : "");
+    }
+    r[DSI_CTL0 / 4] &= ~1u;             /* sent */
+    r[DSI_CMD_CTL / 4] |= BIT(9);
+    if (!turn) {
+        return;
+    }
+    /* 0x06: read a register (DCS); 0x04, 0x14, 0x24: the same asked the "generic" way */
+    if (tx[0] != 0x06 && (tx[0] & 0xcf) != 0x04) {
+        return;                         /* nothing asked: nothing comes back */
+    }
+    len = t113_panel_read(s, tx[1], data);
+    if (len <= 2) {
+        rx[0] = (tx[0] == 0x06 ? 0x20 : 0x10) | len;
+        rx[1] = data[0];
+        rx[2] = len == 2 ? data[1] : 0;
+        rx[3] = dsi_ecc(rx[0] | rx[1] << 8 | rx[2] << 16);
+        n = 4;
+    } else {
+        rx[0] = tx[0] == 0x06 ? 0x1c : 0x1a;
+        rx[1] = len;
+        rx[3] = dsi_ecc(rx[0] | rx[1] << 8);
+        memcpy(rx + 4, data, len);
+        stw_le_p(rx + 4 + len, dsi_crc(data, len));
+        n = 4 + len + 2;
+    }
+    for (i = 0; i < 32; i += 4) {
+        r[(DSI_CMD_RX + i) / 4] = ldl_le_p(rx + i);
+    }
+    r[DSI_CMD_CTL / 4] = (r[DSI_CMD_CTL / 4] & ~(0x1fu << 16)) | (n - 1) << 16 | BIT(25);
+    if (s->dsi_debug) {
+        fprintf(stderr, "dsi %12.6f < %02x%02x%02x%02x...\n", qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, rx[0], rx[1], rx[2], rx[3]);
+    }
+}
+
+static uint64_t t113_dsi_read(void *opaque, hwaddr addr, unsigned size)
+{
+    T113State *s = opaque;
+    uint32_t v = s->dsi_regs[addr / 4];
+
+    if ((addr & ~3) == DSI_LINE && t113_dsi_video(s)) {
+        /*
+         * The line being sent.  The host counts from the start of the vertical sync pulse,
+         * and tells of a picture ("vertical blanking", t113_frame) when its last line is
+         * out: at sync + back porch + lines.  Inferred from the driver's arithmetic, which
+         * adds the front porch to this count, takes the whole from it when it is more, and
+         * wants the result - lines into the blanking - under ten or so when it is told.
+         */
+        uint32_t size0 = s->dsi_regs[DSI_SIZE0 / 4], size1 = s->dsi_regs[DSI_SIZE1 / 4];
+        uint32_t total = (size1 >> 16) & 0x1fff;
+        uint32_t shown_by = (size0 & 0xfff) + ((size0 >> 16) & 0xfff) + (size1 & 0xfff);
+        int64_t gone = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->frame_at;
+
+        if (total) {
+            v = (v & ~0x1fffu) | (shown_by + (uint32_t)(gone * total * 60 / NANOSECONDS_PER_SECOND)) % total;
+        }
+    }
+    return extract64(v, (addr & 3) * 8, size * 8);
+}
+
+static void t113_dsi_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+{
+    T113State *s = opaque;
+    uint32_t *reg = &s->dsi_regs[addr / 4], was = *reg, v = deposit64(was, (addr & 3) * 8, size * 8, value);
+
+    switch (addr & ~3) {
+    case DSI_GINT0:
+        /* a flag written as 1 is cleared (the driver writes back what it read, with the flag) */
+        *reg = (v & 0xffff) | (was & ~v & 0xffff0000);
+        t113_dsi_irq(s);
+        return;
+    case DSI_CMD_CTL:
+        /* "sent", "an answer is there", "too long an answer": cleared by writing them */
+        *reg = (v & ~(BIT(9) | BIT(25) | BIT(26))) | (was & ~v & (BIT(9) | BIT(25) | BIT(26)));
+        return;
+    case DSI_CTL0:
+        *reg = v;
+        if ((v & ~was) & 1) {
+            t113_dsi_start(s);
+        }
+        return;
+    }
+    *reg = v;
+}
+
+static const MemoryRegionOps t113_dsi_ops = {
+    .read = t113_dsi_read,
+    .write = t113_dsi_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 4,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 4,
+};
+
 static void t113_frame(void *opaque)
 {
     T113State *s = opaque;
 
+    s->frame_at = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    if (t113_dsi_video(s)) {
+        s->dsi_regs[DSI_GINT0 / 4] |= BIT(16 + 2);
+        t113_dsi_irq(s);
+    }
     if (s->tcon_regs[TCON_GCTL / 4] & BIT(31)) {
         s->tcon_regs[TCON_GINT0 / 4] |= BIT(15);
         t113_lcd_irq(s);
@@ -398,17 +630,17 @@ static const MemoryRegionOps t113_pio_ops = {
  * finger is down the chip reports about a hundred times a second, and once more when it lifts.
  */
 void t113_wifi_init(BusState *sdbus, qemu_irq sdio_irq);
-Chardev *t113_rs485_new(const char *store);
-
-#define T113_UART_RS485 5               /* ttyS5: the line to the motor drives and the RFID board */
+Chardev *t113_rs485_new(const char *boards_file, bool hi_boards, const char *store);
 
 #define TYPE_T113_GT9XX "t113-gt9xx"
 OBJECT_DECLARE_SIMPLE_TYPE(T113TouchState, T113_GT9XX)
 
 #define GT9XX_PIN       (4 * 32 + 15)   /* PE15 */
 #define GT9XX_BASE      0x8040
-#define GT9XX_W         240             /* the panel's own dots: Creality's screen program takes the */
-#define GT9XX_H         320             /* chip's numbers as places on the picture, unscaled */
+/* the chip reports in the panel's own dots: Creality's screen program takes its numbers as
+   places on the picture, unscaled */
+#define GT9XX_W         ((int)s->m->screen_w)
+#define GT9XX_H         ((int)s->m->screen_h)
 
 struct T113TouchState {
     I2CSlave parent_obj;
@@ -1170,8 +1402,19 @@ static void t113_reset(void *opaque)
     memset(s->cpucfg_regs, 0, sizeof(s->cpucfg_regs));
     memset(s->r_cpucfg_regs, 0, sizeof(s->r_cpucfg_regs));
     memset(s->tcon_regs, 0, sizeof(s->tcon_regs));
+    memset(s->dsi_regs, 0, sizeof(s->dsi_regs));
     /* what boot0 leaves switched on: the console's UART (OP-TEE finds its console by this) */
     s->ccu_regs[0x90c / 4] = BIT(16) | BIT(0);
+    /*
+     * ... and the loop the peripherals' clocks come from: 24 MHz x 100, a half of that (1200
+     * MHz) and a quarter going out.  U-Boot works the display engine's clock out from this
+     * register (a quarter of the 1200 MHz: 300 MHz) and from that when in a picture the DSI
+     * panel's timing controller starts; with a zero here it took the clock for 6 MHz, and the
+     * kernel, which knows the 300 MHz, then found every picture's start late and showed
+     * none.  The value is the chip's own after reset with "on" added, from its manual: inferred,
+     * not read from a printer.
+     */
+    s->ccu_regs[0x20 / 4] = 0xc8216300;
     /* the chip's own value: the bus clock beside the (absent) RISC-V core's divided by 2; as
        zero the kernel warns of a divider that cannot be */
     s->ccu_regs[0xd00 / 4] = 0x100;
@@ -1194,6 +1437,11 @@ static void t113_reset(void *opaque)
 static void t113_init(MachineState *machine)
 {
     T113State *s = T113_MACHINE(machine);
+
+    if (!s->screen_w || !s->screen_h) {
+        error_report("%s: the panel's size is needed (screen=WIDTHxHEIGHT)", MACHINE_GET_CLASS(machine)->name);
+        exit(1);
+    }
     MemoryRegion *sysmem = get_system_memory();
     SysBusDevice *gicbus;
     DeviceState *timer;
@@ -1264,9 +1512,9 @@ static void t113_init(MachineState *machine)
     for (i = 0; i < 6; i++) {
         Chardev *chr = serial_hd(i);
 
-        if (!chr && i == T113_UART_RS485) {
+        if (!chr && i == s->rs485_uart) {
             /* nothing given for the RS-485 line (a -serial there takes its place): the boards on it */
-            chr = t113_rs485_new(s->rs485_store);
+            chr = t113_rs485_new(s->rs485_boards, s->rs485_hi, s->rs485_store);
         }
         serial_mm_init(sysmem, T113_UART0 + i * 0x400, 2, qdev_get_gpio_in(s->gic, T113_IRQ_UART0 + i),
                        115200, chr, DEVICE_LITTLE_ENDIAN);
@@ -1345,10 +1593,29 @@ static void t113_init(MachineState *machine)
     memory_region_init_io(&s->tcon, OBJECT(machine), &t113_tcon_ops, s, "t113.tcon", sizeof(s->tcon_regs));
     memory_region_add_subregion(sysmem, T113_TCON, &s->tcon);
     s->lcd_irq = qdev_get_gpio_in(s->gic, T113_IRQ_LCD);
+    if (s->panel_dsi) {
+        memory_region_init_io(&s->dsi, OBJECT(machine), &t113_dsi_ops, s, "t113.dsi", sizeof(s->dsi_regs));
+        memory_region_add_subregion(sysmem, T113_DSI, &s->dsi);
+        s->dsi_irq = qdev_get_gpio_in(s->gic, T113_IRQ_DSI);
+        s->dsi_debug = getenv("NOCRY_DSI_DEBUG") != NULL;
+    }
     s->con = qemu_graphic_console_create(NULL, 0, &t113_screen_ops, s);
-    qemu_console_resize(s->con, s->rotate / 90 % 2 ? 320 : 240, s->rotate / 90 % 2 ? 240 : 320);
+    qemu_console_resize(s->con, s->rotate / 90 % 2 ? s->screen_h : s->screen_w,
+                        s->rotate / 90 % 2 ? s->screen_w : s->screen_h);
     s->frame = timer_new_ns(QEMU_CLOCK_VIRTUAL, t113_frame, s);
     timer_mod(s->frame, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / 60);
+
+    /*
+     * The chip's other USB port can be a device or a host; as a host it has the same two
+     * controllers.  The K2 has a camera there and switches the port to "host" over and over
+     * while it finds none (/usr/bin/chamber_cam_power.sh); with nothing at these addresses
+     * the kernel's drivers failed each time ("can't setup: -110", "init err").  Nothing is
+     * plugged in.  The device side of the port (0x04100000) is not made.
+     * (Made before the socket's controllers: a "-device usb-..." without a bus of its own is
+     * given to the controllers made last, and those are to stay the socket's.)
+     */
+    sysbus_create_simple(TYPE_AW_H3_EHCI, T113_EHCI0, qdev_get_gpio_in(s->gic, T113_IRQ_EHCI0));
+    sysbus_create_simple(TYPE_SYSBUS_OHCI, T113_EHCI0 + 0x400, qdev_get_gpio_in(s->gic, T113_IRQ_OHCI0));
 
     /*
      * The printer's USB socket (for a flash drive, a camera): two standard host controllers
@@ -1409,9 +1676,112 @@ static void t113_set_rs485_store(Object *obj, const char *value, Error **errp)
     T113_MACHINE(obj)->rs485_store = g_strdup(value);
 }
 
+static char *t113_get_screen(Object *obj, Error **errp)
+{
+    T113State *s = T113_MACHINE(obj);
+
+    return g_strdup_printf("%ux%u", s->screen_w, s->screen_h);
+}
+
+static void t113_set_screen(Object *obj, const char *value, Error **errp)
+{
+    T113State *s = T113_MACHINE(obj);
+    unsigned w, h;
+    char end;
+
+    if (sscanf(value, "%ux%u%c", &w, &h, &end) != 2 || !w || !h || w > 2048 || h > 2048) {
+        error_setg(errp, "screen: WIDTHxHEIGHT in the panel's dots, as in 480x800");
+        return;
+    }
+    s->screen_w = w;
+    s->screen_h = h;
+}
+
+static char *t113_get_panel(Object *obj, Error **errp)
+{
+    return g_strdup(T113_MACHINE(obj)->panel_dsi ? "dsi" : "rgb");
+}
+
+static void t113_set_panel(Object *obj, const char *value, Error **errp)
+{
+    if (strcmp(value, "dsi") && strcmp(value, "rgb")) {
+        error_setg(errp, "panel: rgb or dsi");
+        return;
+    }
+    T113_MACHINE(obj)->panel_dsi = !strcmp(value, "dsi");
+}
+
+static char *t113_get_panel_id(Object *obj, Error **errp)
+{
+    const uint8_t *id = T113_MACHINE(obj)->panel_id;
+
+    return g_strdup_printf("%02x%02x%02x", id[0], id[1], id[2]);
+}
+
+static void t113_set_panel_id(Object *obj, const char *value, Error **errp)
+{
+    unsigned a, b, c;
+    char end;
+
+    if (strlen(value) != 6 || sscanf(value, "%2x%2x%2x%c", &a, &b, &c, &end) != 3) {
+        error_setg(errp, "panel-id: three bytes in hex, as in 540501");
+        return;
+    }
+    T113_MACHINE(obj)->panel_id[0] = a;
+    T113_MACHINE(obj)->panel_id[1] = b;
+    T113_MACHINE(obj)->panel_id[2] = c;
+}
+
+static void t113_get_rs485_uart(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_int32(v, name, &T113_MACHINE(obj)->rs485_uart, errp);
+}
+
+static void t113_set_rs485_uart(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    int32_t value;
+
+    if (!visit_type_int32(v, name, &value, errp)) {
+        return;
+    }
+    if (value < -1 || value > 5) {
+        error_setg(errp, "rs485-uart: 0 to 5, or -1 for none");
+        return;
+    }
+    T113_MACHINE(obj)->rs485_uart = value;
+}
+
+static char *t113_get_rs485_boards(Object *obj, Error **errp)
+{
+    return g_strdup(T113_MACHINE(obj)->rs485_boards);
+}
+
+static void t113_set_rs485_boards(Object *obj, const char *value, Error **errp)
+{
+    g_free(T113_MACHINE(obj)->rs485_boards);
+    T113_MACHINE(obj)->rs485_boards = g_strdup(value);
+    T113_MACHINE(obj)->rs485_hi = false;
+}
+
 static void t113_instance_init(Object *obj)
 {
-    T113_MACHINE(obj)->rotate = 270;    /* the panel is mounted on its side */
+    T113_MACHINE(obj)->rs485_uart = -1;
+}
+
+/*
+ * The Creality Hi (board CR4NU200360C20): a 240 x 320 panel on the RGB pins, set up over SPI
+ * (gc9307_9bit_spi_tjc_240_320), mounted on its side; on UART5 the RS-485 line with the two
+ * motor drives and the RFID board that t113_rs485.c has built in.
+ */
+static void t113_hi_instance_init(Object *obj)
+{
+    T113State *s = T113_MACHINE(obj);
+
+    s->screen_w = 240;
+    s->screen_h = 320;
+    s->rotate = 270;
+    s->rs485_uart = 5;
+    s->rs485_hi = true;
 }
 
 static void t113_machine_class_init(ObjectClass *oc, const void *data)
@@ -1419,7 +1789,7 @@ static void t113_machine_class_init(ObjectClass *oc, const void *data)
     MachineClass *mc = MACHINE_CLASS(oc);
     static const char * const valid_cpu_types[] = { ARM_CPU_TYPE_NAME("cortex-a7"), NULL };
 
-    mc->desc = "Creality Hi mainboard (Allwinner T113-i)";
+    mc->desc = "Creality printer mainboards with the Allwinner T113-i (screen=WxH is needed)";
     mc->init = t113_init;
     mc->min_cpus = mc->max_cpus = mc->default_cpus = T113_NCPU;
     mc->default_cpu_type = ARM_CPU_TYPE_NAME("cortex-a7");
@@ -1435,8 +1805,26 @@ static void t113_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "rs485-store", "A file for what the motor drives on the RS-485 line are "
                                           "told to keep: read at the start, written when the printer says \"save\" "
                                           "(without it they forget when the emulator ends)");
+    object_class_property_add_str(oc, "screen", t113_get_screen, t113_set_screen);
+    object_class_property_set_description(oc, "screen", "The panel's size in its own dots: WIDTHxHEIGHT");
+    object_class_property_add_str(oc, "panel", t113_get_panel, t113_set_panel);
+    object_class_property_set_description(oc, "panel", "How the panel is connected: rgb (the chip's RGB pins; the default) "
+                                          "or dsi (the MIPI-DSI host)");
+    object_class_property_add_str(oc, "panel-id", t113_get_panel_id, t113_set_panel_id);
+    object_class_property_set_description(oc, "panel-id", "What a DSI panel answers when asked who it is: three bytes "
+                                          "in hex (the device tree's lcd_id_1, _2, _3)");
+    object_class_property_add(oc, "rs485-uart", "int32", t113_get_rs485_uart, t113_set_rs485_uart, NULL, NULL);
+    object_class_property_set_description(oc, "rs485-uart", "Which UART is the printer's RS-485 line (-1: none, the default)");
+    object_class_property_add_str(oc, "rs485-boards", t113_get_rs485_boards, t113_set_rs485_boards);
+    object_class_property_set_description(oc, "rs485-boards", "A file describing the boards on the RS-485 line "
+                                          "(hw/arm/t113_rs485.c has the format); without it nothing answers there");
     object_class_property_set_description(oc, "rotate", "The window shows the picture turned clockwise by this many "
-                                          "degrees: 0, 90, 180 or 270 (270: upright, as the screen sits in the printer)");
+                                          "degrees: 0, 90, 180 or 270 (the Hi's panel lies on its side: 270 is upright there)");
+}
+
+static void t113_hi_class_init(ObjectClass *oc, const void *data)
+{
+    MACHINE_CLASS(oc)->desc = "Creality Hi mainboard (Allwinner T113-i)";
 }
 
 static const TypeInfo t113_machine_types[] = {
@@ -1446,6 +1834,13 @@ static const TypeInfo t113_machine_types[] = {
         .instance_size = sizeof(T113State),
         .instance_init = t113_instance_init,
         .class_init = t113_machine_class_init,
+        .interfaces = arm_machine_interfaces,
+    },
+    {
+        .name = MACHINE_TYPE_NAME("creality-hi"),
+        .parent = TYPE_T113_MACHINE,
+        .instance_init = t113_hi_instance_init,
+        .class_init = t113_hi_class_init,
         .interfaces = arm_machine_interfaces,
     },
     {

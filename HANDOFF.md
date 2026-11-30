@@ -1310,3 +1310,57 @@ unpacked in ~/nocry-work/firmware/survey/<internal name>/: swu/, root/, describe
   (NOCRY_LIFELINE=1: the emulator ends when its standard input closes, i.e. when `nocry-vm
   run` is gone however it went) and "a chip's emulator ends, the printer stops" are being
   done with the K2 work.
+
+## The K2 (F021) and K2 Pro; one T113 machine; no orphaned emulators (2026-11-29/30)
+
+Done by a job that was stopped before it wrote its hand-back: what follows is from its
+progress notes and its own notes file, ~/nocry-work/src/k2-bringup.md (with k2-rs485.md,
+k2-prtouch-pres-check.md, k2-motor-params.json, k2pro-motor-params.json). Checked afterwards
+here: both emulators and the launcher build, 12 library tests and the RS-485 model's test pass,
+the patch file matches the QEMU tree. Not re-run here: any printer.
+
+- **One machine, `creality-t113`**, with what differs between printers as properties: screen
+  (`screen=480x800`), `panel=dsi`, `panel-id=540501`, `rotate`, `rs485-uart`, `rs485-boards`
+  (a description file of the boards on the line and their parameter table), `rs485-store`,
+  `debug-uart`. `creality-hi` is an alias with the Hi's values. boards.json has one "t113"
+  entry with variants hi / k2 / k2-pro.
+- **K2, seen in runs through the launcher** (update 1.1.7.1): U-Boot reads the panel's identity
+  over DSI and names it to the kernel; Creality's interface at 480x800 in about 105 s; boot
+  pictures; touch; Wi-Fi list; both chips (GD32F303xE and xB) through the printer's update
+  tool; Klipper "Printer is ready", "All motors are normal"; and the whole first-start
+  self-check, all seven items, "Self-Check Completed" (heating, both fans, cutter position
+  with the first G28, input shaping, auto leveling).
+- What it took: the DSI host (0x05450000, SPI 92) with its line counter in the phase the
+  driver's "late" check wants; PLL_PERI's reset value in the clock controller (U-Boot took the
+  display clock for 6 MHz without); EHCI0/OHCI0 of the OTG port (the K2 looks for its chamber
+  camera there every 10 s); USART2 on the tool head's chip with the **extruder's closed-loop
+  drive behind it** (Klipper's transparent_send); the RS-485 boards from a description
+  (tools/rs485-boards.py; the Hi's set stays built in); the drives' command 12 (an ID,
+  exactly 8 bytes, or Klipper shuts down on master-server's request motor_dev_uuid); the fan
+  speed signals in the K2's order (models.json "fan_signals"); **a nozzle wiper** in the
+  simulated machine (PRES_CHECK wants the strain gauge to swing by 15000 counts on it, else
+  key762 / TE2762); X homed at the high end and the cutter's lever at the low end on the same
+  stall line; `version` and `board` in U-Boot's environment.
+- **The chips' serial input is paced at the line's speed** (`printer-boards ... line-rate=on`,
+  for the T113 board only). Without it the K2's input-shaping sweep died at 88 Hz of "Move
+  queue overflow": bytes arrived at once, Klipper's round-trip times went negative and its
+  estimate of the chip's clock wandered. Not tried on the Ingenic boards.
+- **Belt-tension modules**: a part that can be fitted (`nocry-vm set k2 belt_modules=on`),
+  **off for the K2 and K2 Pro**: the owner says only the K2 Plus has them; the K2's
+  configuration names them all the same. Without them the update tool waits a second and goes
+  on, Klipper is ready, nothing on screen; BELT_MDL_INFO by hand gives key712 / "[CA2712] Belt
+  tension module error" and no shutdown. Whether the firmware ever asks them by itself on a
+  K2 was not found out.
+- **K2 Pro** (F012, the same update): created and run - boot, interface, chips, Klipper ready,
+  self-check to its end in one run with the cutter's lever 0.1 mm off, the cutter item passed
+  in a second run that was not continued.
+- GMAC is enabled in the K2's device tree and not modelled: "No PHY found" four times a boot.
+- **No emulator outlives its printer**: NOCRY_LIFELINE=1 (system/cpu-timers.c): the emulator
+  ends when its standard input closes; `nocry-vm run` holds the other end. Seen: kill -9 of
+  `nocry-vm run` and all three emulators were gone within a second; one chip killed and the
+  printer stopped, launch.log saying which chip ended.
+- **A Hi created and started through the launcher** reached its interface, "All motors are
+  normal", "Printer is ready", with the motor boards inside the emulator.
+- Left: the job's test printers in ~/nocry-work/vm-k2 (hi, k2, k2pro); a K2 print; the K2's
+  chamber camera; whether real K2s have belt modules; the tools/hi scripts still carry the
+  Hi's name and are superseded by the launcher.

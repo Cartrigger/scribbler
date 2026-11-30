@@ -27,6 +27,7 @@
 #include "hw/core/sysbus.h"
 #include "system/address-spaces.h"
 #include "gd32f303.h"
+#include "t113_rs485.h"
 
 #define FLASH_BASE      0x08000000
 #define FLASH_SIZE      (512 * KiB)
@@ -38,6 +39,7 @@
 
 #define FWDGT           0x03000
 #define USART1          0x04400
+#define USART2          0x04800
 #define PMU             0x07000
 #define AFIO            0x10000
 #define GPIOA           0x10800         /* a port every 0x400 */
@@ -428,7 +430,34 @@ static int usart_can_receive(void *opaque)
     if (s->boot) {
         return 1;
     }
+    if (s->us_paced && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < s->us_rx_free_at) {
+        return 0;                   /* the next byte is still on its way (usart_rx_timer) */
+    }
     return (s->us_ctl[0] & (1 << 13 | 1 << 2)) == (1 << 13 | 1 << 2) && !(s->us_stat & US_RBNE);
+}
+
+/*
+ * The line's speed (gd32_line_rate()).  Without it a byte the printer's system writes is in
+ * the chip at once, whatever was written before it.  Klipper reckons when each of its
+ * messages will have gone down the line at the baud rate, and takes the chip's clock from when
+ * it thinks a message was sent and when the answer came: with the line busy (a resonance
+ * test: half its capacity for seconds) answers came "before the question" - Klipper's
+ * statistics showed round trips of -0.1 s - its idea of the chip's clock wandered by tens of
+ * milliseconds, and it filled the chip's queue of moves past its end ("Move queue overflow").
+ * With it, a byte takes its ten bits' time, and the next one cannot come before.
+ * The bit rate is the register's divider of the 60 MHz this USART runs on in an F303 clocked
+ * as Creality's firmware does it (260: 230400); an E230's is not worked out: not paced.
+ */
+static void usart_rx_timer(void *opaque)
+{
+    GD32State *s = opaque;
+
+    qemu_chr_fe_accept_input(&s->chr);
+}
+
+void gd32_line_rate(GD32State *s, bool on)
+{
+    s->us_paced = on && s->family == GD32_F303;
 }
 
 static void usart_receive(void *opaque, const uint8_t *buf, int size)
@@ -452,6 +481,12 @@ static void usart_receive(void *opaque, const uint8_t *buf, int size)
         } else {
             s->boot_left--;
         }
+    }
+    if (s->us_paced && s->us_baud) {
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+        s->us_rx_free_at = MAX(s->us_rx_free_at, now) + (int64_t)(s->us_baud & 0xffff) * 10 * NANOSECONDS_PER_SECOND / 60000000;
+        timer_mod(s->us_rx_timer, s->us_rx_free_at);
     }
     s->us_rx = buf[0];
     s->us_stat |= US_RBNE;
@@ -663,6 +698,84 @@ static void usart_write(GD32State *s, unsigned reg, uint32_t val)
     usart_update(s);
 }
 
+/*
+ * ---- USART2 ----
+ * The K2's tool head board has the extruder's closed-loop motor drive on it: an RS-485 board
+ * like those of X and Y, but on this chip's USART2 instead of the printer's own line.
+ * Klipper speaks to it through the chip (the firmware's "transparent_send": the bytes go out
+ * here, and what comes back within the time given is sent on as "transparent_response").
+ * The firmware does not use the USART's interrupt: it looks at the status register from its
+ * timer - "may send" (bit 7) and "a byte has come" (bit 5).  So: what is written goes to the
+ * boards behind (gd32_behind(); none: nobody answers), and their answer can be read byte by
+ * byte, the first a moment after the question's last, the others a byte's time apart.
+ * On a board with nothing there, the registers keep what is written and nothing ever comes.
+ */
+#define U2_TURN_NS  (200 * SCALE_US)
+
+static int64_t u2_byte_ns(GD32State *s)
+{
+    /* ten bits a byte; the divider is of the 60 MHz of this half of the chip (230400: 260) */
+    return s->u2_baud ? (int64_t)s->u2_baud * 10 * NANOSECONDS_PER_SECOND / 60000000 : 43 * SCALE_US;
+}
+
+static bool u2_has_byte(GD32State *s)
+{
+    return s->u2_at < s->u2_len && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) >= s->u2_due;
+}
+
+static uint32_t usart2_read(GD32State *s, unsigned reg)
+{
+    switch (reg) {
+    case 0x00:
+        return US_TBE | US_TC | (u2_has_byte(s) ? US_RBNE : 0);
+    case 0x04:
+        if (u2_has_byte(s)) {
+            s->u2_due += u2_byte_ns(s);
+            return s->u2_rx[s->u2_at++];
+        }
+        return 0;
+    case 0x08:
+        return s->u2_baud;
+    case 0x0c: case 0x10: case 0x14:
+        return s->u2_ctl[(reg - 0x0c) / 4];
+    }
+    return 0;
+}
+
+static void usart2_write(GD32State *s, unsigned reg, uint32_t val)
+{
+    switch (reg) {
+    case 0x04:
+        if (s->u2_line && (s->u2_ctl[0] & (1 << 13 | 1 << 3)) == (1 << 13 | 1 << 3)) {
+            int n;
+
+            if (s->u2_at == s->u2_len) {
+                s->u2_at = s->u2_len = 0;
+            }
+            n = t113_rs485_line_byte(s->u2_line, val, s->u2_rx + s->u2_len, sizeof(s->u2_rx) - s->u2_len);
+            if (n) {
+                if (s->u2_at == s->u2_len) {
+                    s->u2_due = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + u2_byte_ns(s) + U2_TURN_NS;
+                }
+                s->u2_len += n;
+            }
+        }
+        break;
+    case 0x08:
+        s->u2_baud = val;
+        break;
+    case 0x0c: case 0x10: case 0x14:
+        s->u2_ctl[(reg - 0x0c) / 4] = val;
+        break;
+    }
+}
+
+bool gd32_behind(GD32State *s, const char *description, char **bad)
+{
+    s->u2_line = t113_rs485_line_new(description, bad);
+    return s->u2_line != NULL;
+}
+
 /* ---- ADC0 ---- */
 
 #define ADC_STAT    (0x00 / 4)
@@ -697,6 +810,8 @@ static uint64_t periph_read(void *opaque, hwaddr addr, unsigned size)
         return reg < 0x0c ? s->fwdgt[reg / 4] : 0;      /* status: no update pending */
     case USART1:
         return usart_read(s, reg);
+    case USART2:
+        return usart2_read(s, reg);
     case PMU:
         /* status: the high-drive mode is on and switched to as soon as it is asked for */
         return reg == 0 ? s->pmu[0] : reg == 4 ? (s->pmu[0] & (3 << 16)) : 0;
@@ -737,6 +852,9 @@ static void periph_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
         return;
     case USART1:
         usart_write(s, reg, val);
+        return;
+    case USART2:
+        usart2_write(s, reg, val);
         return;
     case PMU:
         if (reg == 0) {
@@ -961,5 +1079,6 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     }
     qemu_chr_fe_init(&s->chr, usart1, &error_abort);
     s->us_tx_bh = qemu_bh_new(usart_tx_bh, s);
+    s->us_rx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_rx_timer, s);
     qemu_chr_fe_set_handlers(&s->chr, usart_can_receive, usart_receive, NULL, NULL, s, NULL, true);
 }

@@ -1181,3 +1181,32 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   black rows or at the picture's edge. Seen gone by the user. Why exactly the desktop darkens
   such an edge was not found out; QEMU's ui/gtk.c gd_update is where to look if it shows
   again on a screen with no black rows.
+
+## To do (follow-up list, begun 2026-11-29)
+
+Open items that have a cause to find or a piece to build; the sections above have the detail.
+
+- **Why a scaled desktop darkens the edge of a part of the window redrawn alone.** Worked
+  round (the Hi's model ends such parts in black rows), not understood. A screen with no black
+  rows near what changes would show the line again, and the other machines' screens (KE, K1)
+  do not have the work-round. Where to look: QEMU's ui/gtk.c - gd_update (how a changed area
+  becomes the area asked to be drawn again) against gd_draw_event (where the picture is put,
+  scaled) - and whether it is the same with -display sdl, on X11, and at a whole-number
+  desktop scale. Seen on a desktop scaling by 1.5 with the window's own scale=2.
+- CHECK_ZMOTOR_LINE can end Klipper (KeyError tmcuart_response): time the driver chips'
+  serial traffic in the emulation against Creality's unlocked read half a second after enable.
+- The processors' timer counts 1.7 % fast (measured: 1.017 printer seconds a second); thought
+  to be the 24 MHz period rounded down to 41 ns - not checked.
+- The Hi's resonances are the K1's figures (52 and 43 Hz); a real Hi's are not known.
+- The fans turn at one speed whatever they are driven with.
+- The video engine's version numbers and the motors' answers come from Creality's programs,
+  not from hardware; the motors' "stalled" line is held, a real drive may pulse it.
+- The K1's secured Wi-Fi network is built and not tried with the K1's firmware.
+- The MIPS machines have not been run since the changes to the shared translator (jump
+  cache, TLB flushes, WFE).
+- Start-up: the app partition's variables (appAB_now, appAB_next) and what wipe_data does;
+  the Wi-Fi connect request sent twice; the Wi-Fi MAC comes from QEMU, not the identity.
+- Saved states: the Wi-Fi chip's and the video engine's state are not in them.
+- No camera on the Hi (the self-check's camera item fails; not wanted for now).
+- The old commit ce2835c still holds nocry-identities.log: rewriting history waits on the
+  owner's word.

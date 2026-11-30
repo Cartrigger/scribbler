@@ -47,8 +47,25 @@
  *   filament when the program starts count as just put in (the firmware debounces them from
  *   "nothing"): inferred.
  * - Hardware 300 (program 326) has a buffer a channel and refills it while printing; here
- *   the buffers always read "middle" and a channel's filament simply follows the extruder -
- *   which is also all that hardware 200 (program 231) does.
+ *   the buffers read "middle" and a channel's filament simply follows the extruder - which is
+ *   also all that hardware 200 (program 231) does - with one exception: a filament stuck in
+ *   the unit ("jam") while it is printed from.  The extruder then empties the buffer
+ *   (NANO_BUFFER mm, chosen), the program's refill stalls twice (its feed_buffer_full: 16
+ *   samples of 100 ms without a millimetre, a retry, and all that once more: NANO_REFILL_MS,
+ *   chosen from those numbers) and it stores error 52; the buffer reads "empty" (2) meanwhile.
+ * - What a person can do to a channel (nano_control):
+ *     out / in   the filament pulled out of the unit, all of it / one pushed in (what was left
+ *                in the tube of an earlier one that ran out is forgotten: chosen)
+ *     empty      the spool's end passes the inlet.  What is ahead of it stays and goes on to
+ *                the nozzle with the extruder: its rear end (`tail`) travels along; the
+ *                odometer stops counting when it has passed the wheel (NANO_WHEEL mm into the
+ *                unit, chosen), the head's switch opens when it has passed the switch, and
+ *                the gears turn without it after that.  The unit's motor does not move what
+ *                is left (nothing at the inlet: the firmware feeds nothing then).
+ *     jam / ok   stuck in the unit: neither the unit's motor nor the extruder moves it, in
+ *                either direction, and its odometer stands (the gears slip)
+ *     clog / ok  stuck beyond the unit (a blocked hot end): as "jam" for the motors and the
+ *                odometer, but the buffer stays full, so the program sees nothing wrong
  *
  * With the simulated machine (printer_boards.c) the unit shares the file the filament boxes
  * use (CfsLink): it says which hot ends have filament up to the head's switch; the machine
@@ -62,7 +79,8 @@
  *   path MM                        from the unit to the tool head's switch
  *   heads 1                        the printer has one tool head (the SPARKX i7; see below)
  * and, as the unit was left at the last switching off (nano_save() writes them):
- *   at LETTER MM                   where this channel's filament ends
+ *   at LETTER MM [TAIL]            where this channel's filament ends; with TAIL: its spool ran out and
+ *                                  the rear end of what is left is TAIL mm from the inlet
  * Empty lines and those beginning with # say nothing.
  *
  * "heads 1" - the unit on a printer with one tool head, as the SPARKX i7 has it on its CAN
@@ -106,6 +124,9 @@
 #define NANO_MM_S       (40.0 / 220)    /* mm/s for 1 of the motor's speed (chosen: the i7's source speaks of 37 mm/s) */
 #define NANO_CAM_MS     600             /* a turn of the cam (chosen) */
 #define NANO_SLICE      0.002           /* s: motion is reckoned in steps no longer than this */
+#define NANO_WHEEL      30.0            /* mm from the inlet's switch to the feed gear and the odometer (chosen) */
+#define NANO_BUFFER     20.0            /* mm the extruder can take out of a channel's buffer before it reads "empty" (chosen) */
+#define NANO_REFILL_MS  7000            /* from "buffer empty" to error 52 when the refill stalls (chosen from the program's numbers) */
 #define NANO_MERGE      5.0             /* one tool head: mm from where the four ways join to the head's switch (chosen) */
 #define NANO_ADDR       0x35
 #define NANO_CLASS      0xfa
@@ -123,7 +144,11 @@ enum {
 
 typedef struct NanoChannel {
     bool present;               /* filament at the inlet */
-    bool jam;                   /* stuck in the unit: its motor does not move it, the extruder cannot pull it */
+    bool jam;                   /* stuck in the unit: its motor does not move it, the extruder cannot move it */
+    bool clog;                  /* stuck beyond the unit: the same, but the unit's buffer stays full */
+    double tail;                /* the spool has run out: where the rear end of what is left is (mm from the inlet); < 0: there is a spool behind it */
+    double starved;             /* mm the extruder has turned without getting any of a jammed filament: the buffer's way */
+    int64_t starved_at;         /* when the buffer became empty; 0: it is not */
     bool waiting;               /* put in, not yet pre-loaded */
     int64_t since;              /* when it was put in */
     double tip;
@@ -252,6 +277,7 @@ Nano *nano_new(void)
     for (i = 0; i < 4; i++) {
         n->ch[i].sign = 1;
         n->ch[i].tip = -1;      /* not said yet */
+        n->ch[i].tail = -1;
     }
     return n;
 }
@@ -275,7 +301,7 @@ bool nano_describe(Nano *n, const char *line)
 {
     char word[16], a[64], b[64], d[64] = "";
     unsigned x;
-    double v;
+    double v, w;
     int i, got;
 
     if (sscanf(line, "%15s", word) != 1 || word[0] == '#') {
@@ -318,9 +344,13 @@ bool nano_describe(Nano *n, const char *line)
         n->single = x == 1;
         return true;
     }
-    if (!strcmp(word, "at") && sscanf(line, "%*s %15s %lf", a, &v) == 2 && a[0] >= 'A' && a[0] <= 'D' && !a[1]) {
+    if (!strcmp(word, "at") && (got = sscanf(line, "%*s %15s %lf %lf", a, &v, &w)) >= 2 && a[0] >= 'A' && a[0] <= 'D' && !a[1]) {
         if (v >= 0 && v <= nano_gears(n) + NANO_NOZZLE) {
             n->ch[a[0] - 'A'].tip = v;
+            n->ch[a[0] - 'A'].tail = got == 3 && w >= 0 && w <= v ? w : -1;
+            if (n->ch[a[0] - 'A'].tail >= 0) {
+                n->ch[a[0] - 'A'].present = false;      /* its spool ran out: nothing at the inlet, whatever the "inlet" line says */
+            }
         }
         return true;
     }
@@ -345,12 +375,18 @@ static void nano_set_mode(Nano *n, uint8_t mode)
     }
 }
 
+/* a filament is in its tool head's switch: its front end is past it and, of one that ran out, the rear end is not */
+static bool nano_at_switch(const Nano *n, const NanoChannel *c)
+{
+    return c->tip >= n->path - 1e-9 && c->tail < n->path;
+}
+
 int nano_loaded(const Nano *n)
 {
     int i, mask = 0;
 
     for (i = 0; i < 4; i++) {
-        mask |= (n->ch[i].tip >= n->path - 1e-9) << i;
+        mask |= nano_at_switch(n, &n->ch[i]) << i;
     }
     return mask;
 }
@@ -360,7 +396,7 @@ int nano_at_toolhead(const Nano *n)
     int i;
 
     for (i = 0; n->single && i < 4; i++) {
-        if (n->ch[i].tip >= n->path - 1e-9) {
+        if (nano_at_switch(n, &n->ch[i])) {
             return 1 + i;
         }
     }
@@ -415,7 +451,12 @@ static void nano_move(Nano *n, double dt, double de)
     for (i = 0; i < 4; i++) {
         NanoChannel *c = &n->ch[i];
         bool mounted = n->gripped && n->in_head == i;
-        double push = n->cam == i && c->present && !c->jam ? n->cog * n->cog_speed * dt : 0, moved = 0, e = mounted ? de : 0;
+        bool stuck = c->jam || c->clog;
+        double push = n->cam == i && c->present && !stuck ? n->cog * n->cog_speed * dt : 0, moved = 0, e = mounted ? de : 0;
+
+        if (c->tail >= gears) {
+            e = 0;                              /* the end of a filament that ran out has left the gears: they turn without it */
+        }
 
         /*
          * In the extruder's gears they move it, whatever the unit does.  A filament the unit has
@@ -423,8 +464,15 @@ static void nano_move(Nano *n, double dt, double de)
          * it away again, as its pre-load does after running against the stop.
          */
         if (mounted && c->tip >= gears - 0.01 && (c->tip > gears + 0.01 || e > 0 || push >= 0)) {
-            if (c->jam && e > 0) {
-                e = 0;                          /* it cannot be pulled out of the unit: the gears slip */
+            if (stuck) {
+                /* it cannot be pulled out of the unit, nor pushed back into it: the gears slip.  Printing, they empty the unit's buffer */
+                if (c->jam && e > 0 && n->mode == MODE_PRINTING && n->cur == i && !n->loader && !n->off) {
+                    c->starved += e;
+                    if (c->starved >= NANO_BUFFER && !c->starved_at) {
+                        c->starved_at = n->now ? n->now : 1;
+                    }
+                }
+                e = 0;
             }
             moved = e;
             c->tip += e;
@@ -453,8 +501,13 @@ static void nano_move(Nano *n, double dt, double de)
             c->tip = to;
         }
         if (moved > 1e-7 || moved < -1e-7) {
-            c->odo += moved * c->sign;
-            c->moved_at = n->now;
+            if (c->tail < NANO_WHEEL) {
+                c->odo += moved * c->sign;      /* (the end of a filament that ran out has not passed the wheel) */
+                c->moved_at = n->now;
+            }
+            if (c->tail >= 0) {
+                c->tail = c->tail + moved > 0 ? c->tail + moved : 0;
+            }
         }
     }
 }
@@ -622,6 +675,34 @@ static void nano_job_run(Nano *n)
     }
 }
 
+/*
+ * Printing (program 326): the channel's buffer is empty and the refill does not move the
+ * filament - twice - : error 52.  Without the jam, or out of "print", the buffer is as it was.
+ */
+static void nano_refill(Nano *n)
+{
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        NanoChannel *c = &n->ch[i];
+
+        if (!c->jam || n->mode != MODE_PRINTING || n->cur != i) {
+            c->starved = 0;
+            c->starved_at = 0;
+        } else if (c->starved_at && n->now - c->starved_at >= NANO_REFILL_MS * MS) {
+            c->starved_at = 0;
+            c->starved = 0;
+            nano_set_error(n, 0x52);
+        }
+    }
+}
+
+/* a channel's buffer as commands 05 and 08 say it: 0 middle, 2 empty */
+static uint8_t nano_buffer(const NanoChannel *c)
+{
+    return c->starved_at ? 2 : 0;
+}
+
 /* pre-loading by itself: idle, enabled for all four, a filament put in 2 s ago and more */
 static void nano_auto(Nano *n)
 {
@@ -755,6 +836,7 @@ static void nano_advance(Nano *n, int64_t now)
         nano_move(n, dt / steps, de / steps);
         if (!n->loader && !n->off) {
             nano_job_run(n);
+            nano_refill(n);
             nano_auto(n);
         }
     }
@@ -934,7 +1016,10 @@ static void nano_command(Nano *n, uint8_t to, uint8_t cmd, const uint8_t *data, 
         }
         return;
     case 0x05:
-        count = 4;                      /* the buffers: all "middle" */
+        for (i = 0; i < 4; i++) {
+            d[i] = nano_buffer(&n->ch[i]);      /* the buffers: "middle", but see nano_refill() */
+        }
+        count = 4;
         break;
     case 0x06:
         if (n->mode != MODE_IDLE) {
@@ -946,6 +1031,7 @@ static void nano_command(Nano *n, uint8_t to, uint8_t cmd, const uint8_t *data, 
     case 0x08:
         for (i = 0; i < 4; i++) {
             d[0] |= n->ch[i].present << i;
+            d[1 + i] = nano_buffer(&n->ch[i]);
         }
         count = 5;
         break;
@@ -1292,24 +1378,31 @@ bool nano_control(Nano *n, int64_t now, const char *word)
     n->now = now > n->now ? now : n->now;
     if (!strcmp(value, "out")) {
         c->tip = 0;                     /* pulled out of the unit by hand, all of it */
-        c->jam = false;
+        c->tail = -1;
+        c->jam = c->clog = false;
         if (c->present) {
             nano_removed(n, i);
         }
     } else if (!strcmp(value, "in")) {
         if (!c->present) {
-            c->tip = 0;
-            c->jam = false;
+            c->tip = 0;                 /* (what an earlier filament left in the tube is forgotten) */
+            c->tail = -1;
+            c->jam = c->clog = false;
             nano_inserted(n, i);
         }
     } else if (!strcmp(value, "empty")) {
         if (c->present) {
             nano_removed(n, i);         /* the spool's end has passed the inlet; what is ahead of it stays */
+            if (c->tip > 0) {
+                c->tail = 0;
+            }
         }
     } else if (!strcmp(value, "jam")) {
         c->jam = true;
+    } else if (!strcmp(value, "clog")) {
+        c->clog = true;
     } else if (!strcmp(value, "ok")) {
-        c->jam = false;
+        c->jam = c->clog = false;
     } else {
         return false;
     }
@@ -1330,7 +1423,9 @@ bool nano_save(const Nano *n, char *out, int max)
         return false;
     }
     for (i = 0; i < 4; i++) {
-        if (n->ch[i].tip >= 0) {
+        if (n->ch[i].tip >= 0 && n->ch[i].tail >= 0) {
+            PUT("at %c %.0f %.0f\n", 'A' + i, n->ch[i].tip, n->ch[i].tail);    /* what is left of one that ran out */
+        } else if (n->ch[i].tip >= 0) {
             PUT("at %c %.0f\n", 'A' + i, n->ch[i].tip);
         }
     }
@@ -1349,8 +1444,9 @@ void nano_status(const Nano *n, char *out, int max)
     for (i = 0; i < 4; i++) {
         const NanoChannel *c = &n->ch[i];
 
-        PUT("%s{\"spool\": %s, \"tip\": %.1f, \"wheel\": %.1f, \"loaded\": %s, \"jam\": %s}", i ? ", " : "", c->present ? "true" : "false",
-            c->tip < 0 ? 0.0 : c->tip, c->odo, c->tip >= n->path - 1e-9 ? "true" : "false", c->jam ? "true" : "false");
+        PUT("%s{\"spool\": %s, \"tip\": %.1f, \"wheel\": %.1f, \"loaded\": %s, \"jam\": %s, \"clog\": %s, \"tail\": %.1f, \"buffer\": %d}",
+            i ? ", " : "", c->present ? "true" : "false", c->tip < 0 ? 0.0 : c->tip, c->odo, nano_at_switch(n, c) ? "true" : "false",
+            c->jam ? "true" : "false", c->clog ? "true" : "false", c->tail, nano_buffer(c));
     }
     PUT("]}");
 }

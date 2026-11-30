@@ -33,6 +33,11 @@
 //! While the printer runs, `nocry-vm control ID nano_a=out` and the like are the person at the
 //! unit (`control_words`), `tag_a=off` and the like the person at the spools
 //! (`tag_control_words`), and `status` has them under "feed_unit" and "tags".
+//! The unit's words, for an inlet A to D (the emulator takes them; creality_nano.c says what
+//! each does to the filament): nano_a=out (pulled out), =in (one pushed in), =empty (the spool
+//! runs out: what is in the tube goes on to the nozzle, the head's switch opens when its end
+//! has passed), =jam (stuck in the unit), =clog (stuck beyond the unit: a blocked hot end),
+//! =ok (free again); nano=off | on (the unit's cable).
 
 use serde_json::Value;
 use std::path::Path;
@@ -301,5 +306,6 @@ mod tests {
     fn words_for_the_unit() {
         assert_eq!(control_words("filament0=out NANO_A=out fan0=blocked nano=off"), ("nano_a=out nano=off".into(), "filament0=out fan0=blocked".into()));
         assert_eq!(control_words("cfs1a=out"), ("".into(), "cfs1a=out".into()));
+        assert_eq!(control_words("nano_b=clog tag_b=off"), ("nano_b=clog".into(), "tag_b=off".into()));
     }
 }

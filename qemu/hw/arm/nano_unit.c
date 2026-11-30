@@ -26,7 +26,8 @@
  *                           loader shall say; their first 12 are the board (cfs4_300_G31: with
  *                           buffers; cfs4_200_G31: without)
  *   inlet LETTER spool|none what is at an inlet (A to D)
- *   path MM                 from the unit to the tool head's filament switch (500)
+ *   path MM                 from the unit to the tool head's filament switch (700: the program feeds a
+ *                           filament 620 mm in by itself when it is put in, and must not meet a stop on that way)
  *   at LETTER MM [TAIL]     where this channel's filament ends (as `store` keeps it)
  *   order reversed|straight which of the program's channels an inlet is: A = CH4 .. D = CH1
  *                           (reversed, as a K3 tells the unit by command 22), or A = CH1
@@ -139,6 +140,10 @@ struct UnitState {
     uint32_t cuts_seen;
     bool machine_seen;
     bool off;                   /* the cable is out */
+    bool fresh;                 /* a unit that never ran (nothing kept of it): its filaments are put in once its program runs */
+    bool put_in[4];
+    int64_t running_since;
+    unsigned sent_before;
 
     /* the program's log and shell: see console_look() */
     CharFrontend console;
@@ -558,11 +563,33 @@ static void unit_tick(void *opaque)
     qatomic_set(&l->at_toolhead, 0);
     qatomic_set(&l->box_seq, l->box_seq + 1);
 
+    if (s->fresh) {
+        /*
+         * The program says nothing about filaments that are at its inlets when it starts: a
+         * printer knows them from before.  At the very first start a person puts them in, 5 s
+         * after the program has first said something on the line - else the printer would never
+         * hear of them.
+         */
+        bool running = address_space_ldl_le(CPU(s->chip.armv7m.cpu)->as, 0xe000ed08, MEMTXATTRS_UNSPECIFIED, NULL) == 0x08000000 + UNIT_PROGRAM;
+
+        /* ... has answered the printer (put in before the printer listens, it would hear "pre-loaded" without the "put in" before it) */
+        if (!running) {
+            s->sent_before = s->chip.us_sent;   /* (what the boot loader said) */
+        }
+        s->running_since = !running || s->chip.us_sent == s->sent_before ? 0 : s->running_since ? s->running_since : now;
+        if (s->running_since && now - s->running_since > 5 * NANOSECONDS_PER_SECOND) {
+            for (i = 0; i < 4; i++) {
+                s->f[i].present = s->put_in[i];
+            }
+            s->fresh = false;
+            s->stored[0] = 0;                   /* written down: it has run */
+        }
+    }
     console_look(s, now);
     if (s->flash_dirty && now - s->flash_at > 200 * SCALE_MS) {
         flash_save(s);
     }
-    if (s->store_path && !motors_on(s) && now - s->moved_at > 500 * SCALE_MS) {
+    if (s->store_path && !s->fresh && !motors_on(s) && now - s->moved_at > 500 * SCALE_MS) {
         char text[sizeof(s->stored)];
 
         unit_save(s, text, sizeof(text));
@@ -629,6 +656,7 @@ static bool unit_describe(UnitState *s, const char *line)
     if (!strcmp(word, "at") && (got = sscanf(line, "%*s %15s %lf %lf", a, &v, &w)) >= 2 && a[0] >= 'A' && a[0] <= 'D' && !a[1]) {
         Filament *f = &s->f[a[0] - 'A'];
 
+        s->fresh = false;
         if (v >= 0 && v <= gears(s) + UNIT_NOZZLE) {
             f->tip = v;
             f->tail = got == 3 && w >= 0 && w <= v ? w : -1;
@@ -686,8 +714,9 @@ static void unit_init(MachineState *machine)
     gsize len = 0;
     int i;
 
-    s->path = 500;
+    s->path = 700;
     s->reversed = true;
+    s->fresh = true;
     for (i = 0; i < 4; i++) {
         s->f[i].tip = 0;
         s->f[i].tail = -1;
@@ -703,6 +732,10 @@ static void unit_init(MachineState *machine)
     }
     unit_read(s, s->store_path, false, true);
     unit_save(s, s->stored, sizeof(s->stored));
+    for (i = 0; i < 4 && s->fresh; i++) {
+        s->put_in[i] = s->f[i].present;
+        s->f[i].present = false;
+    }
 
     s->chip.board = s;
     s->chip.pin_out = unit_pin_out;

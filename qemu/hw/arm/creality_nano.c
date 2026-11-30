@@ -116,13 +116,20 @@
 #include "qemu/osdep.h"
 #endif
 #include "creality_nano.h"
+#include <math.h>
 
 #define MS              1000000ll
 #define NANO_GEARS      12.0            /* mm from the tool head's switch to the extruder's gears (chosen) */
 #define NANO_CUTTER     5.0             /* mm from the gears to the cutter (chosen) */
 #define NANO_NOZZLE     60.0            /* mm from the gears to the nozzle's end (chosen) */
-#define NANO_MM_S       (40.0 / 220)    /* mm/s for 1 of the motor's speed (chosen: the i7's source speaks of 37 mm/s) */
-#define NANO_CAM_MS     600             /* a turn of the cam (chosen) */
+#define NANO_MM_S       (37.9 / 220)    /* mm/s for 1 of the motor's speed: 16667 steps/s at 439.5 steps/mm for "220" (the program's numbers) */
+#define NANO_MM_S_ONE   (40.0 / 220)    /* ... of a unit for one tool head (other hardware, program 154: not run; chosen) */
+#define NANO_CAM_MS     600             /* ... and a move of its cam (chosen) */
+#define NANO_CAM_TURN_MS 1470           /* a turn of the cam: 24576 steps at that rate */
+#define NANO_CAM_HOME_MS 250            /* the program looks for the cam's home flag again before it turns it (seen: 260 ms) */
+#define NANO_EDGE       2.33            /* mm of filament from one edge of an odometer's signal to the next: what it counts in */
+#define NANO_PUT_IN_MS  5000            /* a unit that never ran: its filaments are put in so long after the printer first asked its state */
+#define NANO_FILL_MS    900             /* board 300, "mode print": feeding the channel's buffer full first (seen: 1.2 to 1.3 s with the cam) */
 #define NANO_SLICE      0.002           /* s: motion is reckoned in steps no longer than this */
 #define NANO_WHEEL      30.0            /* mm from the inlet's switch to the feed gear and the odometer (chosen) */
 #define NANO_BUFFER     20.0            /* mm the extruder can take out of a channel's buffer before it reads "empty" (chosen) */
@@ -152,8 +159,10 @@ typedef struct NanoChannel {
     bool waiting;               /* put in, not yet pre-loaded */
     int64_t since;              /* when it was put in */
     double tip;
-    double odo;
-    int sign;                   /* the odometer counts forward as +1 or -1 (command 17) */
+    double odo;                 /* what the odometer says: whole edges of NANO_EDGE mm */
+    double passed;              /* mm of filament that have passed its wheel, back counted off */
+    int sign;                   /* an edge counts +1 or -1: as command 17 said last, or the unit's own last move (forward +1, back -1) */
+    bool full;                  /* board 300: the unit has pushed this filament up against something - its buffer reads "full" */
     uint8_t event;              /* for the next state answer: 1 put in, 2 taken out, 3 pre-load done */
     int64_t moved_at;
 } NanoChannel;
@@ -164,12 +173,18 @@ typedef struct NanoJob {
     int dir;
     double speed, mm, from;
     int64_t start, until;
+    int64_t wait;               /* more time before it is done, besides the cam's */
 } NanoJob;
 
 #define NANO_JOBS 4
 
 struct Nano {
     bool there, off, loader;
+    bool pro;                   /* board 300 (program 326): a buffer a channel; the program says it is kind 12 */
+    bool path_said;
+    bool fresh;                 /* never run before (no "at" line): its filaments are put in once the printer speaks to its program */
+    uint8_t put_in;             /* ... those: a bit a channel */
+    int64_t put_in_at;          /* ... when; 0: the printer has not spoken yet */
     bool single;                /* the printer has one tool head: the four ways join before it */
     uint8_t loader_addr, addr;
     int64_t reset_at, loader_until;
@@ -266,7 +281,8 @@ Nano *nano_new(void)
     Nano *n = calloc(1, sizeof(*n));
     int i;
 
-    n->path = 500;
+    n->path = 700;              /* more than the 620 mm the program feeds a filament that is put in */
+    n->fresh = true;
     n->preload = 580;           /* the program 326's own numbers until the printer sets them (it sets 580 and 95) */
     n->back = 95;
     n->enable = 0x0f;
@@ -319,6 +335,7 @@ bool nano_describe(Nano *n, const char *line)
             n->random = n->random * 31 + x;
         }
         strcpy(n->version, b);
+        n->pro = !strncmp(b, "cfs4_300", 8);
         strcpy(n->sn, got == 3 ? d : "");
         n->there = true;
         n->loader = true;       /* as switched on */
@@ -338,13 +355,18 @@ bool nano_describe(Nano *n, const char *line)
     }
     if (!strcmp(word, "path") && sscanf(line, "%*s %lf", &v) == 1 && v >= 200 && v <= 2400) {
         n->path = v;
+        n->path_said = true;
         return true;
     }
     if (!strcmp(word, "heads") && sscanf(line, "%*s %u", &x) == 1 && (x == 1 || x == 4)) {
         n->single = x == 1;
+        if (n->single && !n->path_said) {
+            n->path = 500;
+        }
         return true;
     }
     if (!strcmp(word, "at") && (got = sscanf(line, "%*s %15s %lf %lf", a, &v, &w)) >= 2 && a[0] >= 'A' && a[0] <= 'D' && !a[1]) {
+        n->fresh = false;
         if (v >= 0 && v <= nano_gears(n) + NANO_NOZZLE) {
             n->ch[a[0] - 'A'].tip = v;
             n->ch[a[0] - 'A'].tail = got == 3 && w >= 0 && w <= v ? w : -1;
@@ -501,8 +523,21 @@ static void nano_move(Nano *n, double dt, double de)
             c->tip = to;
         }
         if (moved > 1e-7 || moved < -1e-7) {
-            if (c->tail < NANO_WHEEL) {
-                c->odo += moved * c->sign;      /* (the end of a filament that ran out has not passed the wheel) */
+            if (c->tail < NANO_WHEEL) {         /* (the end of a filament that ran out has not passed the wheel) */
+                /*
+                 * The wheel gives an edge every NANO_EDGE mm, whichever way the filament goes, and the
+                 * program adds or takes one for each as its direction byte stands: set by command 17
+                 * and by every move the unit makes itself.  So what the extruder pulls back after a
+                 * feed counts up.
+                 */
+                double before = floor(c->passed / NANO_EDGE);
+
+                c->passed += moved;
+                if (n->single) {
+                    c->odo += moved * c->sign;  /* (that unit's program was not run: as before, the way itself) */
+                } else {
+                    c->odo += fabs(floor(c->passed / NANO_EDGE) - before) * NANO_EDGE * c->sign;
+                }
                 c->moved_at = n->now;
             }
             if (c->tail >= 0) {
@@ -526,6 +561,11 @@ static void nano_job_end(Nano *n, uint8_t result)
     }
 }
 
+static int nano_cam_place(const Nano *n, int ch)
+{
+    return n->single ? 45 + 90 * ch : 315 - 90 * ch;
+}
+
 static void nano_job_begin(Nano *n, const NanoJob *j)
 {
     n->job = *j;
@@ -536,16 +576,20 @@ static void nano_job_begin(Nano *n, const NanoJob *j)
         n->job.cam = j->ch;
     }
     if (n->cam != n->job.cam) {
+        /* the cam turns one way only: home is 0 degrees; the inlets' places 315, 225, 135, 45 (A is the program's channel 4 on a K3) */
+        int from = n->cam < 0 ? 0 : nano_cam_place(n, n->cam), to = n->job.cam < 0 ? 360 : nano_cam_place(n, n->job.cam);
+
         n->cam = CAM_MOVING;
-        n->job.until = n->now + NANO_CAM_MS * MS;
+        n->job.until = n->now + (n->single ? NANO_CAM_MS : NANO_CAM_HOME_MS + (to - from + 360) % 360 * NANO_CAM_TURN_MS / 360) * MS;
     } else {
         n->job.until = n->now;
     }
+    n->job.until += j->wait;
 }
 
 static void nano_job(Nano *n, int kind, int ch, int cam, uint8_t reply, int dir, double speed, double mm)
 {
-    NanoJob j = { .kind = kind, .ch = ch, .cam = cam, .reply = reply, .dir = dir, .speed = speed * NANO_MM_S, .mm = mm };
+    NanoJob j = { .kind = kind, .ch = ch, .cam = cam, .reply = reply, .dir = dir, .speed = speed * (n->single ? NANO_MM_S_ONE : NANO_MM_S), .mm = mm };
 
     if (n->job.kind == JOB_NONE) {
         nano_job_begin(n, &j);
@@ -612,6 +656,12 @@ static void nano_job_run(Nano *n)
         j->from = c->tip;
         j->start = n->now;
         c->moved_at = n->now;
+        if (!n->single) {
+            c->sign = j->dir < 0 ? -1 : 1;
+        }
+        if (j->dir < 0) {
+            c->full = false;
+        }
         n->cog = j->dir;
         n->cog_speed = j->speed;
         return;
@@ -622,10 +672,19 @@ static void nano_job_run(Nano *n)
     case JOB_FEED0:
         /* until it has fed all it may, is told to stop, or the odometer stands for 0.8 s (error 9), or too long (error 10) */
         if (n->stop || went >= j->mm) {
+            c->full = c->full || c->tip >= nano_gears(n) - 0.01;
             nano_job_end(n, 0);
         } else if (still >= 800 * MS) {
+            /*
+             * It stands.  After a feed that ran, the program stops its motor and says nothing (seen
+             * with program 326: a filament 2 s against the extruder's gears, no error) - the
+             * printer's "stop" is on its way; one that never moved is error 9.
+             */
+            c->full = went >= 3;
             nano_job_end(n, 0);
-            nano_set_error(n, 0x09);
+            if (went < 3 || n->single) {
+                nano_set_error(n, 0x09);
+            }
         } else if (n->now - j->start >= (int64_t)(j->mm / j->speed * 1000 + 5000) * MS) {
             nano_job_end(n, 0);
             nano_set_error(n, 0x0a);
@@ -645,8 +704,13 @@ static void nano_job_run(Nano *n)
         if (j->phase == 1) {
             bool stalled = still >= 800 * MS;
 
-            if (!c->present || n->stop || (stalled && went < n->back - 0.5)) {
-                j->phase = 3;                   /* given up */
+            if (!c->present || n->stop || (stalled && (went < n->back - 0.5 || !n->single))) {
+                /*
+                 * Given up.  A nozzle changer's unit that meets a stop before the length is fed
+                 * says nothing (seen with program 326: "move_by_distance: odom not change", no event):
+                 * its tubes are longer than what it feeds by itself.
+                 */
+                j->phase = 3;
             } else if (stalled) {
                 j->phase = 2;                   /* against something: back off */
                 j->from = c->tip;
@@ -700,7 +764,7 @@ static void nano_refill(Nano *n)
 /* a channel's buffer as commands 05 and 08 say it: 0 middle, 2 empty */
 static uint8_t nano_buffer(const NanoChannel *c)
 {
-    return c->starved_at ? 2 : 0;
+    return c->starved_at ? 2 : c->full ? 1 : 0;
 }
 
 /* pre-loading by itself: idle, enabled for all four, a filament put in 2 s ago and more */
@@ -774,14 +838,28 @@ static void nano_start(Nano *n)
         c->waiting = false;
         c->odo = 0;
         c->sign = 1;
+        c->full = false;
         if (c->tip < 0) {
-            c->tip = c->present ? nano_parked(n) : 0;   /* a unit never run before: its filaments as pre-loaded once */
+            c->tip = c->present && n->single ? nano_parked(n) : 0;
         }
-        if (c->present) {
+        /*
+         * The program says nothing about filaments that are at its inlets when it starts, and does
+         * nothing with them (seen with programs 326 and 231): no event, no pre-load.  A printer
+         * knows them from before.  Only a unit that never ran is different here: its filaments
+         * are put in as a person would after switching on for the first time, NANO_PUT_IN_MS
+         * after the printer has first asked the program how it stands (nano_command()) - else
+         * the printer would never hear of them.  (Put in before the printer listens, it hears
+         * "pre-loaded" without the "put in" before it, and does not read the spools' tags.)
+         */
+        if (c->present && n->single) {
             nano_inserted(n, i);
             c->since = n->now - 1500 * MS;      /* (the inlet's switch takes half a second to be believed) */
+        } else if (c->present && n->fresh) {
+            n->put_in |= 1 << i;
+            c->present = false;
         }
     }
+    n->put_in_at = 0;
 }
 
 static void nano_reset(Nano *n)
@@ -816,6 +894,19 @@ static void nano_advance(Nano *n, int64_t now)
     if (n->loader && !n->off && now >= n->loader_until) {
         n->now = now;
         nano_start(n);
+    }
+    if (n->fresh && n->put_in_at && now >= n->put_in_at && !n->loader && !n->off) {
+        int i;
+
+        n->now = now;
+        for (i = 0; i < 4; i++) {
+            if (n->put_in >> i & 1) {
+                n->ch[i].tip = 0;
+                nano_inserted(n, i);
+            }
+        }
+        n->fresh = false;
+        n->put_in = 0;
     }
     /* the cutter cuts the filament of the hot end in the head: the rest stays in the hot end */
     if (n->cuts != n->cuts_seen) {
@@ -1010,7 +1101,20 @@ static void nano_command(Nano *n, uint8_t to, uint8_t cmd, const uint8_t *data, 
             }
             n->mode = MODE_PRINTING;
             n->cur = ch;
-            nano_job(n, JOB_CAM, -1, (ch + 1) & 3, cmd, 0, 0, 0);   /* on to the next channel's place: this one runs free */
+            if (n->pro) {
+                /* board 300: the cam to the channel itself, its buffer fed full; it stays there and refills */
+                NanoJob j = { .kind = JOB_CAM, .ch = -1, .cam = ch, .reply = cmd, .wait = NANO_FILL_MS * MS };
+
+                n->ch[ch].full = n->ch[ch].present;
+                n->ch[ch].sign = 1;
+                if (n->job.kind == JOB_NONE) {
+                    nano_job_begin(n, &j);
+                } else if (n->nnext < NANO_JOBS) {
+                    n->next[n->nnext++] = j;
+                }
+            } else {
+                nano_job(n, JOB_CAM, -1, (ch + 1) & 3, cmd, 0, 0, 0);   /* on to the next channel's place: this one runs free */
+            }
         } else if (data[1] == 4 && ch >= 0) {
             nano_set_error(n, 3);
         }
@@ -1036,6 +1140,9 @@ static void nano_command(Nano *n, uint8_t to, uint8_t cmd, const uint8_t *data, 
         count = 5;
         break;
     case 0x0a:
+        if (n->fresh && n->put_in && !n->put_in_at) {
+            n->put_in_at = n->now + NANO_PUT_IN_MS * MS;
+        }
         if (n->err == 0 || n->mode == MODE_IDLE) {
             for (i = 0; i < 4; i++) {
                 d[i] = n->ch[i].event;
@@ -1263,7 +1370,7 @@ static void nano_command(Nano *n, uint8_t to, uint8_t cmd, const uint8_t *data, 
 
 static void nano_program(Nano *n, bool crc_ok, uint8_t to, uint8_t cmd, const uint8_t *data, int len)
 {
-    uint8_t reply[14] = { 8, 0 };       /* a feed unit; its program runs */
+    uint8_t reply[14] = { n->pro ? 12 : 8, 0 };     /* a feed unit - board 300's program says kind 12, "CFS-Nano-Pro" to Klipper; its program runs */
     uint8_t wire = nano_wire(n);
 
     if (to != wire && (to != 0xeb || n->single) && to != NANO_CLASS && to != 0xff) {
@@ -1378,6 +1485,7 @@ bool nano_control(Nano *n, int64_t now, const char *word)
     n->now = now > n->now ? now : n->now;
     if (!strcmp(value, "out")) {
         c->tip = 0;                     /* pulled out of the unit by hand, all of it */
+        c->full = false;
         c->tail = -1;
         c->jam = c->clog = false;
         if (c->present) {
@@ -1416,8 +1524,8 @@ bool nano_save(const Nano *n, char *out, int max)
     int k = 0, i;
 
     out[0] = 0;
-    if (!n->there) {
-        return true;
+    if (!n->there || (n->fresh && n->put_in)) {
+        return true;                    /* (a unit that never ran is not yet one that has) */
     }
     if (n->cog || n->job.kind != JOB_NONE || n->nnext) {
         return false;

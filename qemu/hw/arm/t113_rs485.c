@@ -1852,7 +1852,7 @@ static void unit_tests(void)
 {
     static const char *const lines[] = {
         "unit 4e414e4f0000000000000001 cfs4_300_G31-cfs4_326_000",
-        "inlet A spool", "inlet B spool", "inlet C spool", "inlet D none", "path 500",
+        "inlet A spool", "inlet B spool", "inlet C spool", "inlet D none", "path 700",
     };
     char text[512], json[2048];
     double w;
@@ -1878,9 +1878,13 @@ static void unit_tests(void)
     unit("unit, boot loader: start", 0x35, 0xf0, "02", 0x35, 0, "75");
     unit_silent("unit: the boot loader is gone", 0x35, 0xf0, "00");
     /* the program: what the printer asks when it first sees the unit */
-    check("unit: state: three filaments found at the inlets", "f73503ff0a5c", "f73507300a0101010003");
+    /* a unit that never ran: its three filaments are put in 5 s after the printer first asks (later starts: nothing, see the end) */
+    unit("unit: state: nothing at the inlets yet", 0x35, 0x0a, "", 0x35, 0, "*30");
+    unit_later("unit: the filaments are put in", 5100, 0, 0, 0);
+    check("unit: state: three filaments put in", "f73503ff0a5c", "f73507300a0101010003");
     unit("unit: state: 30 bytes, idle, the cam at home", 0x35, 0x0a, "", 0x35, 0, "000000000000000000000000000000000000000000000000000000000006");
-    check("unit: version (a2 at its address)", "f73503ffa20d", "f7351100a208004e414e4f000000000000000171");
+    /* board 300's program says it is kind 12 (Klipper: "CFS-Nano-Pro"); board 200's says 8 */
+    check("unit: version (a2 at its address)", "f73503ffa20d", "f7351100a20c004e414e4f0000000000000001ec");
     unit_silent("unit: a2 to all: not answered", 0xff, 0xa2, "");
     unit("unit: program and serial number", 0x35, 0x14, "", 0x35, 0, "333236ffffffffffffffffffffffffffffffffffffff");
     unit("unit: channel order", 0x35, 0x22, "0000", 0x35, 0, "00");
@@ -1896,13 +1900,13 @@ static void unit_tests(void)
     unit_silent("unit: another address", 0x36, 0x0a, "");
     check("unit: a wrong CRC at its address", "f73503ff0a5d", "f73503020aa1");
     unit_send(0xfa, 0xa1, "fafa");
-    unit_expect("unit: \"who is there\" for fa..fa: answered from fa, kind 8, program", unit_replies == 1 && unit_reply[0][1] == 0xfa && unit_reply[0][5] == 8 && unit_reply[0][6] == 0);
+    unit_expect("unit: \"who is there\" for fa..fa: answered from fa, kind 12, program", unit_replies == 1 && unit_reply[0][1] == 0xfa && unit_reply[0][5] == 12 && unit_reply[0][6] == 0);
     unit_silent("unit: \"who is there\" for 35..35", 0xff, 0xa1, "3535");
-    /* by itself: the three filaments are fed until they stop and backed off, one after another */
+    /* by itself (a unit that never ran: its filaments are put in now): each is fed 40 + 580 mm into its tube, one after another */
     unit("unit: mode: pre-loading", 0x35, 0x0c, "", 0x35, 0, NULL);
-    unit_later("unit: pre-loading", 1000, 0, 0, 0);
+    unit_later("unit: pre-loading", 3000, 0, 0, 0);
     unit("unit: mode idle refused while it pre-loads", 0x35, 0x04, "0001", 0x35, 3, "01");
-    unit_later("unit: pre-loading", 45000, 0, 0, 0);
+    unit_later("unit: pre-loading", 85000, 0, 0, 0);
     check("unit: state: three pre-loaded", "f73503ff0a5c", "f73507300a03030300d3");
     unit("unit: mode: idle", 0x35, 0x0c, "", 0x35, 0, "00");
     unit_expect("unit: no filament at the head's switch", nano_loaded(boards.nano) == 0);
@@ -1910,12 +1914,12 @@ static void unit_tests(void)
     unit_head = 0;
     unit_send(0x35, 0x04, "0001");
     unit_expect("unit: mode idle: answered when the cam has turned", unit_replies == 0);
-    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
+    unit_later("unit: ... the cam", 1900, 0, 0x04, 0);
     unit("unit: wheel direction A", 0x35, 0x17, "0100", 0x35, 0, "");
     unit("unit: wheels to zero", 0x35, 0x0e, "0f00", 0x35, 0, "");
     unit("unit: feed A, stage 0: at once", 0x35, 0x10, "010000", 0x35, 0, "");
     unit("unit: feed B while A feeds: refused", 0x35, 0x10, "020000", 0x35, 3, "03");
-    unit_later("unit: A on its way", 2000, 0, 0, 0);
+    unit_later("unit: A on its way", 3000, 0, 0, 0);
     unit_expect("unit: not yet at the switch", nano_loaded(boards.nano) == 0);
     unit_later("unit: A on its way", 900, 0, 0, 0);
     unit_expect("unit: A at the head's switch", nano_loaded(boards.nano) == 1);
@@ -1929,24 +1933,26 @@ static void unit_tests(void)
     unit_expect("unit: A's wheel went on by more than 12", unit_wheel(0) - w > 12);
     w = unit_wheel(0);
     unit_silent("unit: let go of A", 0x35, 0x11, "0102");
-    unit_later("unit: ... the cam", 700, 0, 0x11, 0);
+    unit_later("unit: ... the cam", 1900, 0, 0x11, 0);
     unit_later("unit: the extruder alone, 10 mm", 1000, 10, 0, 0);
-    unit_expect("unit: A's wheel follows the extruder", unit_wheel(0) - w > 9.9 && unit_wheel(0) - w < 10.1);
+    /* (the wheel counts in edges of 2.33 mm) */
+    unit_expect("unit: A's wheel follows the extruder", unit_wheel(0) - w > 7.6 && unit_wheel(0) - w < 12.4);
     unit_silent("unit: mode print, A", 0x35, 0x04, "0100");
-    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
-    unit("unit: state: printing, the cam on B's place (A runs free)", 0x35, 0x0a, "", 0x35, 0, NULL);
-    unit_expect("unit: ... mode 2, cam mask 0d", unit_reply[0][5 + 3] == 2 && unit_reply[0][5 + 29] == 0x0d);
+    unit_later("unit: ... the cam", 2700, 0, 0x04, 0);
+    unit("unit: state: printing, the cam on A's place (board 300 keeps A's buffer full)", 0x35, 0x0a, "", 0x35, 0, NULL);
+    unit_expect("unit: ... mode 2, cam mask 0e", unit_reply[0][5 + 3] == 2 && unit_reply[0][5 + 29] == 0x0e);
+    unit("unit: ... A's buffer reads full", 0x35, 0x05, "", 0x35, 0, "01000000");
     w = unit_wheel(0);
     unit_later("unit: printing 200 mm", 5000, 200, 0, 0);
-    unit_expect("unit: A's wheel shows 200 more", unit_wheel(0) - w > 199.9 && unit_wheel(0) - w < 200.1);
+    unit_expect("unit: A's wheel shows 200 more", unit_wheel(0) - w > 197.6 && unit_wheel(0) - w < 202.4);
     /* a nozzle change: B's hot end in the head; B is not loaded */
     unit_head = -1;
     unit_later("unit: the head is empty", 100, 0, 0, 0);
     unit_head = 1;
     unit_silent("unit: mode idle", 0x35, 0x04, "0001");
-    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
+    unit_later("unit: ... the cam", 1900, 0, 0x04, 0);
     unit_silent("unit: mode print, B", 0x35, 0x04, "0200");
-    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
+    unit_later("unit: ... the cam", 2700, 0, 0x04, 0);
     w = unit_wheel(0) + unit_wheel(1);
     unit_later("unit: the extruder turns with B's hot end, which has no filament in its gears", 500, 20, 0, 0);
     unit_expect("unit: no wheel turns; A stays loaded, B is not", unit_wheel(0) + unit_wheel(1) == w && nano_loaded(boards.nano) == 1);
@@ -1955,26 +1961,26 @@ static void unit_tests(void)
                 !nano_control(boards.nano, test_now, "nano_a=up") && !nano_control(boards.nano, test_now, "cfs1a=out"));
     unit("unit: state: ran out while printing", 0x35, 0x0a, "", 0x35, 0x50, "*30");
     unit_silent("unit: mode idle", 0x35, 0x04, "0001");
-    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
+    unit_later("unit: ... the cam", 1900, 0, 0x04, 0);
     check("unit: state: B was taken out", "f73503ff0a5c", "f73507300a00020000bd");
     /* unload A: cut, the extruder lets go, the unit pulls back */
     unit_head = 0;
     unit_cuts = 1;
     unit_later("unit: the cutter cuts A", 100, 0, 0, 0);
     unit_silent("unit: let go of A", 0x35, 0x11, "0102");
-    unit_later("unit: ... the cam", 700, 0, 0x11, 0);
+    unit_later("unit: ... the cam", 1900, 0, 0x11, 0);
     unit_later("unit: the extruder back 18 mm", 1200, -18, 0, 0);
     unit_silent("unit: grip A", 0x35, 0x11, "0100");
-    unit_later("unit: ... the cam", 700, 0, 0x11, 0);
+    unit_later("unit: ... the cam", 1900, 0, 0x11, 0);
     w = unit_wheel(0);
     unit_silent("unit: back 14 mm", 0x35, 0x11, "010e");
     unit_later("unit: ... while the extruder turns back", 1000, -30, 0x11, 0);
-    unit_expect("unit: A's wheel went back by 14; nothing at the head's switch", w - unit_wheel(0) > 13.5 && w - unit_wheel(0) < 14.5 && nano_loaded(boards.nano) == 0);
+    unit_expect("unit: A's wheel went back by 14; nothing at the head's switch", w - unit_wheel(0) > 11.6 && w - unit_wheel(0) < 16.4 && nano_loaded(boards.nano) == 0);
     unit_silent("unit: back 100 mm", 0x35, 0x11, "0164");
     unit_later("unit: ...", 3500, 0, 0x11, 0);
-    unit_expect("unit: A's wheel went back by 114", w - unit_wheel(0) > 113.5 && w - unit_wheel(0) < 114.5);
+    unit_expect("unit: A's wheel went back by 114", w - unit_wheel(0) > 111.6 && w - unit_wheel(0) < 116.4);
     unit_silent("unit: let go of A", 0x35, 0x11, "0102");
-    unit_later("unit: ... the cam", 700, 0, 0x11, 0);
+    unit_later("unit: ... the cam", 1900, 0, 0x11, 0);
     /* a filament stuck in the unit: the feed ends with error 9 */
     nano_control(boards.nano, test_now, "nano_c=jam");
     unit("unit: feed C, stage 0", 0x35, 0x10, "040000", 0x35, 0, "");
@@ -1982,16 +1988,16 @@ static void unit_tests(void)
     unit("unit: feed, stage 1: error 9", 0x35, 0x10, "040100", 0x35, 9, "*4");
     unit("unit: state: error 9, mode 4", 0x35, 0x0a, "", 0x35, 9, "*30");
     unit_silent("unit: mode idle clears it", 0x35, 0x04, "0001");
-    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
+    unit_later("unit: ... the cam", 1900, 0, 0x04, 0);
     unit("unit: state: no error", 0x35, 0x0a, "", 0x35, 0, "*30");
     /* how it stands, for the next start */
     nano_status(boards.nano, json, sizeof(json));
-    unit_expect("unit: how it stands", nano_save(boards.nano, text, sizeof(text)) && strstr(text, "at A 3") && strstr(text, "at D 0\n") &&
-                strstr(json, "\"mode\": \"idle\"") && rs485_describe(&boards, "at A 512"));
+    unit_expect("unit: how it stands", nano_save(boards.nano, text, sizeof(text)) && strstr(text, "at A 5") && strstr(text, "at D 0\n") &&
+                strstr(json, "\"mode\": \"idle\"") && rs485_describe(&boards, "at A 712"));
     unit_expect("unit: ... taken again: A at the switch", nano_loaded(boards.nano) == 1);
     /*
-     * A filament pulled out and pushed in again while its hot end is in the head: pre-loaded,
-     * it runs against the gears, which stand, and is pulled back by the "back" distance.
+     * A filament pulled out and pushed in again: pre-loaded, 620 mm into its tube, short of
+     * the head's switch.
      */
     unit_head = 1;
     nano_control(boards.nano, test_now, "nano_b=out");
@@ -2001,8 +2007,8 @@ static void unit_tests(void)
     unit_later("unit: B is pre-loaded with its hot end in the head", 30000, 0, 0, 0);
     unit("unit: state: B pre-loaded", 0x35, 0x0a, "", 0x35, 0x30, "00030000");
     nano_status(boards.nano, json, sizeof(json));
-    unit_expect("unit: ... and stands 95 mm back from the gears, not in the head's switch",
-                !(nano_loaded(boards.nano) & 2) && strstr(json, "{\"spool\": true, \"tip\": 417.0"));
+    unit_expect("unit: ... and stands 620 mm in, not in the head's switch",
+                !(nano_loaded(boards.nano) & 2) && strstr(json, "{\"spool\": true, \"tip\": 620.0"));
     /*
      * Printing from A (its filament stands at the gears of its hot end, which is in the head),
      * and what can go wrong with it.  Stuck in the unit: the extruder's gears slip, the wheel
@@ -2011,14 +2017,14 @@ static void unit_tests(void)
     unit_head = 0;
     unit_send(0x35, 0x0a, "");
     unit_silent("unit: mode print, A", 0x35, 0x04, "0100");
-    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
+    unit_later("unit: ... the cam", 2700, 0, 0x04, 0);
     w = unit_wheel(0);
     unit_later("unit: printing 100 mm", 2000, 100, 0, 0);
-    unit_expect("unit: A's wheel shows 100 more", unit_wheel(0) - w > 99.9 && unit_wheel(0) - w < 100.1);
+    unit_expect("unit: A's wheel shows 100 more", unit_wheel(0) - w > 97.6 && unit_wheel(0) - w < 102.4);
     w = unit_wheel(0);
     unit_expect("unit: A sticks in the unit", nano_control(boards.nano, test_now, "nano_a=jam"));
     unit_later("unit: the extruder turns 10 mm", 1000, 10, 0, 0);
-    unit("unit: the buffers: nothing yet", 0x35, 0x05, "", 0x35, 0, "00000000");
+    unit("unit: the buffers: A's still full", 0x35, 0x05, "", 0x35, 0, "01000000");
     unit_later("unit: ... and takes 3 mm back", 300, -3, 0, 0);
     unit_expect("unit: A's wheel has not moved, either way", unit_wheel(0) == w);
     unit_later("unit: the extruder turns 15 mm more", 1000, 15, 0, 0);
@@ -2031,15 +2037,15 @@ static void unit_tests(void)
     unit("unit: mode print refused in the error", 0x35, 0x04, "0100", 0x35, 3, "04");
     unit_expect("unit: A comes free", nano_control(boards.nano, test_now, "nano_a=ok"));
     unit_silent("unit: mode idle clears it", 0x35, 0x04, "0001");
-    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
-    unit("unit: the buffers: as before", 0x35, 0x05, "", 0x35, 0, "00000000");
+    unit_later("unit: ... the cam", 1900, 0, 0x04, 0);
+    unit("unit: the buffers: as before", 0x35, 0x05, "", 0x35, 0, "01000000");
     /* stuck beyond the unit (a blocked hot end): the wheel stands, the unit finds nothing wrong */
     unit_silent("unit: mode print, A", 0x35, 0x04, "0100");
-    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
+    unit_later("unit: ... the cam", 2700, 0, 0x04, 0);
     unit_expect("unit: A's hot end is blocked", nano_control(boards.nano, test_now, "nano_a=clog"));
     unit_later("unit: the extruder turns 60 mm", 9000, 60, 0, 0);
     unit("unit: state: no error", 0x35, 0x0a, "", 0x35, 0, "*30");
-    unit("unit: the buffers: nothing", 0x35, 0x05, "", 0x35, 0, "00000000");
+    unit("unit: the buffers: nothing wrong", 0x35, 0x05, "", 0x35, 0, "01000000");
     unit_expect("unit: A's wheel has not moved", unit_wheel(0) == w && nano_control(boards.nano, test_now, "nano_a=ok"));
     /*
      * A's spool runs out while it is printed from: error 50 at once.  What is ahead of the
@@ -2051,28 +2057,28 @@ static void unit_tests(void)
     unit_expect("unit: A's spool ends", nano_control(boards.nano, test_now, "nano_a=empty"));
     unit("unit: state: ran out while printing", 0x35, 0x0a, "", 0x35, 0x50, "*30");
     unit_later("unit: printing 20 mm", 1000, 20, 0, 0);
-    unit_expect("unit: the wheel still counts", unit_wheel(0) - w > 19.9 && unit_wheel(0) - w < 20.1);
+    unit_expect("unit: the wheel still counts", unit_wheel(0) - w > 17.6 && unit_wheel(0) - w < 22.4);
     unit_later("unit: printing 100 mm", 2000, 100, 0, 0);
-    unit_expect("unit: ... until the end has passed it, 30 mm in", unit_wheel(0) - w > 29.5 && unit_wheel(0) - w < 30.5);
-    unit_later("unit: printing 370 mm", 8000, 370, 0, 0);
+    unit_expect("unit: ... until the end has passed it, 30 mm in", unit_wheel(0) - w > 27.6 && unit_wheel(0) - w < 32.4);
+    unit_later("unit: printing 570 mm", 12000, 570, 0, 0);
     unit_expect("unit: the end is 10 mm short of the head's switch: filament there", nano_loaded(boards.nano) & 1);
     unit_later("unit: printing 15 mm", 1000, 15, 0, 0);
     unit_expect("unit: the end has passed the head's switch", !(nano_loaded(boards.nano) & 1));
     unit_later("unit: the extruder turns 100 mm more", 2000, 100, 0, 0);
     nano_status(boards.nano, json, sizeof(json));
     unit_expect("unit: what is left stays in the hot end, its end at the gears; the wheel stood",
-                strstr(json, "\"tail\": 512.") && unit_wheel(0) - w > 29.5 && unit_wheel(0) - w < 30.5);
+                strstr(json, "\"tail\": 712.") && unit_wheel(0) - w > 27.6 && unit_wheel(0) - w < 32.4);
     unit_silent("unit: mode idle", 0x35, 0x04, "0001");
-    unit_later("unit: ... the cam", 700, 0, 0x04, 0);
+    unit_later("unit: ... the cam", 1900, 0, 0x04, 0);
     unit("unit: state: A was taken out", 0x35, 0x0a, "", 0x35, 0x30, "02000000");
-    unit_expect("unit: kept for the next start with its end", nano_save(boards.nano, text, sizeof(text)) && strstr(text, "at A 572 512\n"));
+    unit_expect("unit: kept for the next start with its end", nano_save(boards.nano, text, sizeof(text)) && strstr(text, "at A 772 712\n"));
     unit_expect("unit: a new filament at A", nano_control(boards.nano, test_now, "nano_a=in"));
     nano_status(boards.nano, json, sizeof(json));
     unit_expect("unit: ... from the inlet, with a spool behind it", strstr(json, "[{\"spool\": true, \"tip\": 0.0") && strstr(json, "\"tail\": -1.0"));
     unit_later("unit: A is pre-loaded", 30000, 0, 0, 0);
     unit("unit: state: A put in and pre-loaded", 0x35, 0x0a, "", 0x35, 0x30, "03000000");
     unit_expect("unit: a filament that ran out, from the kept state: at the switch, nothing at the inlet",
-                rs485_describe(&boards, "at A 572 300") && (nano_loaded(boards.nano) & 1));
+                rs485_describe(&boards, "at A 772 300") && (nano_loaded(boards.nano) & 1));
     unit("unit: ... the inlets", 0x35, 0x08, "", 0x35, 0, NULL);
     unit_expect("unit: ... A's is empty", !(unit_reply[0][5] & 1));
     unit_expect("unit: ... and back", nano_control(boards.nano, test_now, "nano_a=out") && nano_control(boards.nano, test_now, "nano_a=in"));
@@ -2086,7 +2092,8 @@ static void unit_tests(void)
     unit_later("unit: cable in: the boot loader", 1000, 0, 0, 0);
     unit_silent("unit: ... no program yet", 0x35, 0x0a, "");
     unit_later("unit: ... which starts the program by itself", 30000, 0, 0, 0);
-    unit("unit: ... state", 0x35, 0x0a, "", 0x35, 0x30, "*4");
+    /* the filaments that are at its inlets are not news to it: no event, no pre-load (the first start was different) */
+    unit("unit: ... state: nothing to tell", 0x35, 0x0a, "", 0x35, 0, "*30");
     /* back to the boot loader, as at every start of the printer */
     check("unit: back to the boot loader: acknowledged", "f7eb03ff56cf", "f73503005618");
     unit_later("unit: 100 ms", 150, 0, 0, 0);

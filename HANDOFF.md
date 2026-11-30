@@ -1858,3 +1858,11 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
   and every purge with key845. Order: boot record on class 0xfa; connected (heartbeat and the
   first commands); four filaments on the screen; coupling with load, unload and the cut; a
   print with nozzle changes; errors; the RFID board at 0x11.
+- **A G-code line in the window's Machine panel** ("Command", under Nozzle / Bed / Head /
+  Filament laid; Up and Down bring back what was sent), and `nocry-vm gcode ID COMMAND`:
+  Machine::gcode - through Moonraker where the printer has it (the fourth forwarded port;
+  the answer is "ok" or Klipper's error text), else Creality's LAN protocol. Both need the
+  printer on its network. Seen: `nocry-vm gcode k3-work M115` -> via moonraker, ok. Klipper's
+  own lines in answer to a command do not come back this way; a command Creality's Klipper
+  does not know is answered "ok" too (it only writes key61 to its log). The line in the window
+  was seen drawn, not typed into.

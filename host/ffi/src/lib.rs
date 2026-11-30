@@ -189,6 +189,12 @@ pub unsafe extern "C" fn nvm_lan_json(id: *const c_char, action: *const c_char, 
     guarded(move || Machine::open(&id)?.lan(&action, &arg))
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn nvm_gcode_json(id: *const c_char, script: *const c_char) -> *mut c_char {
+    let (id, script) = (text(id), text(script));
+    guarded(move || Machine::open(&id)?.gcode(&script))
+}
+
 // ---- the screen
 
 #[allow(non_camel_case_types)]

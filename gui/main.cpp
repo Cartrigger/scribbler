@@ -204,6 +204,33 @@ public:
         form->addRow(tr("Probe"), probe);
         probeRow = form;
         ml->addLayout(form);
+        // a line to give Klipper a command on, as on a console; Up brings back the ones sent
+        gcodeLine = new QLineEdit;
+        gcodeLine->setPlaceholderText(tr("G-code: G28, T1, M104 S200 …"));
+        gcodeLine->setToolTip(tr("A command for the printer's Klipper, sent over the printer's network when Enter is pressed"));
+        gcodeLine->installEventFilter(this);
+        gcodeAnswer = new QLabel;
+        gcodeAnswer->setWordWrap(true);
+        gcodeAnswer->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        form->addRow(tr("Command"), gcodeLine);
+        form->addRow(QString(), gcodeAnswer);
+        connect(gcodeLine, &QLineEdit::returnPressed, this, [this] {
+            const QString c = gcodeLine->text().trimmed();
+            if (c.isEmpty() || !gcodeLine->isEnabled())
+                return;
+            gcodeSent.removeAll(c);
+            gcodeSent.append(c);
+            gcodeAt = gcodeSent.size();
+            gcodeLine->clear();
+            gcodeLine->setEnabled(false);
+            gcodeAnswer->setText(tr("%1 …").arg(c));
+            QByteArray i = this->id.toUtf8(), g = c.toUtf8();
+            async(this, [i, g] { return take(nvm_gcode_json(i.constData(), g.constData())); }, [this, c](const QJsonObject &r) {
+                gcodeLine->setEnabled(true);
+                gcodeLine->setFocus();
+                gcodeAnswer->setText(r["ok"].toBool() ? tr("%1: done").arg(c) : tr("%1: %2").arg(c, r["error"].toString()));
+            });
+        });
         ledBox = new QWidget;
         ledLayout = new QVBoxLayout(ledBox);
         ledLayout->setContentsMargins(0, 0, 0, 0);
@@ -267,6 +294,20 @@ public:
     QString id;
 
 protected:
+    // Up and Down in the command line go through the commands sent before
+    bool eventFilter(QObject *o, QEvent *e) override
+    {
+        if (o == gcodeLine && e->type() == QEvent::KeyPress && !gcodeSent.isEmpty()) {
+            const int key = static_cast<QKeyEvent *>(e)->key();
+            if (key == Qt::Key_Up || key == Qt::Key_Down) {
+                gcodeAt = qBound(0, gcodeAt + (key == Qt::Key_Up ? -1 : 1), int(gcodeSent.size()));
+                gcodeLine->setText(gcodeAt < gcodeSent.size() ? gcodeSent[gcodeAt] : QString());
+                return true;
+            }
+        }
+        return QMainWindow::eventFilter(o, e);
+    }
+
     void closeEvent(QCloseEvent *e) override
     {
         QSettings().setValue("printer-window/state", saveState());
@@ -706,6 +747,10 @@ private:
     QAction *jobNote;
     QLabel *jobLabel;
     QString lastGcode;
+    QLineEdit *gcodeLine = nullptr;
+    QLabel *gcodeAnswer = nullptr;
+    QStringList gcodeSent;
+    int gcodeAt = 0;
     bool jobBusy = false, hasNetwork = false;
     QWidget *handsPanel, *ledBox;
     QVBoxLayout *handsLayout, *ledLayout;

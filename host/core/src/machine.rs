@@ -706,6 +706,33 @@ impl Machine {
         Ok(out)
     }
 
+    /// A G-code command given to the running printer's Klipper, and what Klipper said to it.
+    /// Through Moonraker where the printer has it (the Allwinner printers: its answer is
+    /// Klipper's own, an error with its message), else as Creality Print would send it.
+    /// Both go over the printer's network: it must have one and have joined it.
+    pub fn gcode(&self, script: &str) -> Result<Value> {
+        let network = self.meta["settings"]["network"].as_str().unwrap_or("none");
+        let Some(port) = self.meta["net_port"].as_u64().filter(|_| network != "none") else {
+            bail!("This printer has no network (Settings), so nothing can be sent to it while it runs.");
+        };
+        // the fourth of the forwarded ports is Moonraker's (GUEST_PORTS)
+        let url = format!("http://127.0.0.1:{}/printer/gcode/script", port + 3);
+        match ureq::post(&url).timeout(std::time::Duration::from_secs(900)).set("Content-Type", "application/json").send_string(&json!({"script": script}).to_string()) {
+            Ok(_) => Ok(json!({"via": "moonraker", "answer": "ok"})),
+            Err(ureq::Error::Status(_, r)) => {
+                let v: Value = r.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+                let m = v["error"]["message"].as_str().unwrap_or("Klipper refused the command").to_string();
+                // Klipper's errors come as a little JSON text of their own
+                let m = serde_json::from_str::<Value>(&m.replace('\'', "\"")).ok().and_then(|e| e["message"].as_str().map(str::to_string)).unwrap_or(m);
+                bail!("{m}")
+            }
+            Err(_) => {
+                let r = self.lan("gcode", script).context("The printer does not answer on its network. Has it joined it? (Its Wi-Fi page: nocry-vm.)")?;
+                Ok(json!({"via": "lan", "answer": r["answers"]}))
+            }
+        }
+    }
+
     /// The G-code files on the printer.
     pub fn files(&self) -> Value {
         let image = self.data_image();

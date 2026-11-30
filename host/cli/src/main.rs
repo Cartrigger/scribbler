@@ -28,6 +28,7 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      in them: 1A=pla/FF0000/80,1B=unknown,1C=none ...)
   log ID [WHICH [LINES]]             klippy, console, launch, pad, a chip's name, wire-<chip>
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
+  gcode ID COMMAND                   a G-code command to the running printer's Klipper (over its network), and its answer
   lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N
                                      ask the running printer over its network, as Creality Print would
   describe PRINTER.CFG [FW-DIR] [CHIP=DONOR ...]
@@ -131,6 +132,10 @@ fn go(args: &[String]) -> Result<()> {
         "upload" => {
             let Some(f) = args.get(2) else { bail!("upload ID FILE") };
             println!("stored as {}", id()?.upload(Path::new(f))?);
+        }
+        "gcode" => {
+            if args.len() < 3 { bail!("gcode ID COMMAND") }
+            show(&id()?.gcode(&args[2..].join(" "))?);
         }
         "lan" => {
             let Some(action) = args.get(2) else { bail!("lan ID status|send FILE|upload FILE|print NAME|pause|resume|stop|gcode CMD|nozzle N|bed N") };

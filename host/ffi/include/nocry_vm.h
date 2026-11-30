@@ -76,6 +76,10 @@ char *nvm_upload_json(const char *id, const char *path);
  * {"ok":true,"job":{"state":"idle|printing|finished|failed|stopped|paused|unknown","file",
  * "progress","layer","layers","nozzle_target","bed_target","seconds","seconds_left","error"}} */
 char *nvm_lan_json(const char *id, const char *action, const char *arg);
+/* A G-code command to the running printer's Klipper (over its network: Moonraker where the
+ * printer has it, else as Creality Print sends one): {"ok":true,"via":"moonraker|lan","answer"},
+ * or {"ok":false,"error": Klipper's own message}. Waits until the command is done. */
+char *nvm_gcode_json(const char *id, const char *script);
 
 /* The printer's screen, live. A screen keeps trying to reach its printer until closed. */
 typedef struct nvm_screen nvm_screen;

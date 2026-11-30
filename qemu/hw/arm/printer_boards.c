@@ -1,8 +1,8 @@
 /*
  * Creality printers as their microcontrollers see them: a chip that runs Klipper's firmware,
  * and a simulated printer on its pins - motors that move axes, end switches, stepper
- * drivers' serial lines, heaters and thermistors, probes, strain gauges, fans, an
- * accelerometer.
+ * drivers' serial lines, heaters and thermistors, probes, strain gauges, fans,
+ * accelerometers.
  *
  * usage: qemu-system-arm -M printer-boards,desc=<file>[,chip=<number>,world=<file>] -kernel <the chip's firmware>
  *                        -icount shift=3,sleep=on,align=on -serial <its line to the SoC> [-serial <motion>]
@@ -57,6 +57,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(BoardState, BOARDS_MACHINE)
 #define NFAN            3           /* the hot end's, the model's, and (the Hi) a second on the model fan's drive */
 #define NGAUGE          4
 #define NLED            2
+#define NACCEL          2           /* the Hi: one on the tool head, one on the bed */
 #define LED_MAX         64          /* lights in a strip, at most */
 #define P(mcu, port, n) ((mcu) << 8 | GD32_PIN(port, n))    /* a pin of one of the printer's chips */
 #define NOPIN           (-1)
@@ -81,6 +82,18 @@ typedef struct Heater {
     bool on;
     int64_t since;                  /* virtual time of 'temp' */
 } Heater;
+
+typedef struct AccelDesc {          /* an accelerometer on four pins of a chip, or cs NOPIN */
+    int cs, clk, mosi, miso;
+    bool lis2dw;                    /* an LIS2DW12 (the Hi's); else an ADXL345 (the K1's) */
+    int map[3];                     /* which of the printer's axes the chip's x, y, z measure: 1..3, minus: reversed */
+    /*
+     * What shakes it: the printer's travel in X, in Y.  On the tool head of a printer whose
+     * head goes both ways (the K1) both; where the bed is what travels in Y (the Hi), the
+     * one on the tool head feels X only and the one screwed under the bed Y only.
+     */
+    bool feels[2];
+} AccelDesc;
 
 typedef struct BoardDesc {
     const char *desc;
@@ -128,6 +141,8 @@ typedef struct BoardDesc {
     int zlimit_pin[2];
     double zlimit_at;               /* pressed at this height of the nozzle over the bed, and above */
     bool zlimit_high;               /* pressed, the line is high */
+    int cutter_pin;                 /* the X motor's "stalled" line, or NOPIN */
+    double cutter_at;               /* the filament cutter's lever: X meets it here */
     double bed_size[2];             /* the bed's size, mm */
     struct {                        /* thermistors that only feel the room, or mcu -1 */
         int mcu, channel;
@@ -140,10 +155,7 @@ typedef struct BoardDesc {
     struct {                        /* strips of WS2812 lights ("NeoPixel"), or pin NOPIN */
         int pin, count;
     } led[NLED];
-    struct {                        /* ADXL345 on the tool head, or cs NOPIN */
-        int cs, clk, mosi, miso;
-        int map[3];                 /* which of the printer's axes the chip's x, y, z measure: 1..3, minus: reversed */
-    } accel;
+    AccelDesc accel[NACCEL];
 } BoardDesc;
 
 /* what heaters are made of, where the description does not say: 60 W in the hotend that would
@@ -207,13 +219,16 @@ typedef struct Gauge {
  * emulator of the chip whose pins move it.
  */
 /*
- * ADXL345.  What it measures is made here: the tool head hangs on the belts like a mass on
- * a spring, a little damped, and what the chip feels is how the spring pulls.  So a
- * resonance test finds a resonance - at ACCEL_HZ, a different one for X and for Y.
+ * Accelerometers: an ADXL345 (the K1's, on the tool head) or LIS2DW12s (the Hi's: one on the
+ * tool head, one under the bed).  What one measures is made here: what it sits on - the tool
+ * head, the bed - hangs on its belt like a mass on a spring, a little damped, and what the
+ * chip feels is how the spring pulls.  So a resonance test finds a resonance - at accel_hz, a
+ * different one for the travel in X and in Y - and gravity is on the chip's axis that points up.
  */
-#define ACCEL_FIFO  32
+#define ACCEL_FIFO  32              /* both chips queue 32 measurements */
 typedef struct Accel {
     BoardState *board;
+    const AccelDesc *d;
     QEMUTimer *timer;
     bool selected, clk, mosi, read, multi;
     int nbit, nbyte;
@@ -221,14 +236,45 @@ typedef struct Accel {
     uint8_t reg[0x40];
     int16_t fifo[ACCEL_FIFO][3], cur[3];
     int head, count;
-    double x[2], v[2];              /* where the head is and how fast, mm and mm/s */
+    double x[2], v[2];              /* where the mass is and how fast, mm and mm/s */
     unsigned noise;
     bool slow;                      /* time is slowed for it */
     int unread;                     /* measurements lost in a row because nobody takes them */
+    /* an LIS2DW's: */
+    bool on;                        /* it measures into its queue */
+    bool lost, fresh;               /* the queue ran over; a measurement nobody has fetched */
 } Accel;
 static const double accel_hz[2] = { 52, 43 };
 #define ACCEL_DAMPING   0.07
-#define ACCEL_LSB       (9806.65 * 0.0039)  /* mm/s^2 for one count */
+#define ACCEL_LSB       (9806.65 * 0.0039)  /* an ADXL345's: mm/s^2 for one count */
+
+/*
+ * LIS2DW12 (ST).  The registers Klipper's lis2dw.py and the chip's firmware use:
+ *   0x0f WHO_AM_I      reads 0x44
+ *   0x20 CTRL1         bits 7-4 how often it measures (9: 1600 a second), bits 3-2 the mode
+ *                      (1: "high performance", 14 bits), bits 1-0 which low-power mode
+ *   0x21 CTRL2         bit 2 (set at power-on): the address counts up by itself in a
+ *                      transfer of several bytes; bit 6: back to the power-on state
+ *   0x25 CTRL6         bits 5-4 the range: +-2, 4, 8, 16 g; the rest is filters
+ *   0x27 STATUS        bit 0: a new measurement
+ *   0x28-0x2d OUT      x, y, z, low byte first: 14 bits at the top of 16.  One count of the
+ *                      14 is 0.244 mg at +-2 g, twice that for each range above it
+ *   0x2e FIFO_CTRL     bits 7-5 the queue: 0 none ("bypass"), 6 "continuous" - when it is
+ *                      full the oldest is lost; bits 4-0 a fill level to flag
+ *   0x2f FIFO_SAMPLES  bits 5-0 how many are queued (to 32), bit 6 some were lost, bit 7 the
+ *                      fill level is reached
+ * With the queue on, the output registers give its oldest measurement.
+ * SPI as the ADXL345's but for the address byte: bit 7 read, seven bits of address.
+ */
+#define LIS_WHO_AM_I        0x0f
+#define LIS_CTRL1           0x20
+#define LIS_CTRL2           0x21
+#define LIS_CTRL6           0x25
+#define LIS_STATUS          0x27
+#define LIS_OUT             0x28
+#define LIS_FIFO_CTRL       0x2e
+#define LIS_FIFO_SAMPLES    0x2f
+#define LIS_LSB_2G          (9806.65 * 0.000244)    /* mm/s^2 for one count of the 14 bits, at +-2 g */
 
 typedef struct World {
     int64_t pos[4];                 /* each axis: microsteps from coordinate 0 */
@@ -254,7 +300,10 @@ typedef struct World {
     int32_t notify_port[NMCU];      /* where each chip's emulator listens for "look", if they tell each other by UDP */
 } World;
 
-enum { SLOW_ACCEL = 1, SLOW_PROBE = 2 };
+/* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
+enum { SLOW_PROBE = 2, SLOW_ACCEL = 4 };
+#define SLOW_ACCEL_ON(chip) (SLOW_ACCEL << (chip))
+#define SLOW_ACCEL_ANY      (SLOW_ACCEL_ON(NMCU) - SLOW_ACCEL)
 
 typedef struct McuLink {            /* what a chip is given to find its board by */
     struct BoardState *board;
@@ -306,7 +355,7 @@ struct BoardState {
     int lag_quiet[NMCU], lag_peak_pct, lag_peak_us, lag_worst;
     int64_t lag_since;
 
-    Accel accel;
+    Accel accel[NACCEL];
 
     /* the report of the motion */
     CharFrontend motion;
@@ -882,28 +931,75 @@ static void fan_tick(void *opaque)
     timer_mod(s->fan_timer, now + NANOSECONDS_PER_SECOND * 60 / (FAN_RPM * 4));
 }
 
-/* ---- accelerometer ---- */
+/* ---- accelerometers ---- */
 
 static void accel_slow(Accel *a, bool slow, const char *why);
 
+/* nanoseconds from one measurement to the next; 0: it does not measure by itself */
 static int accel_period(Accel *a)
 {
-    int rate = a->reg[0x2c] & 15;
+    if (a->d->lis2dw) {
+        int odr = a->reg[LIS_CTRL1] >> 4, mode = a->reg[LIS_CTRL1] >> 2 & 3;
+        double hz = odr < 2 ? 12.5 * odr : 12.5 * (1 << (MIN(odr, 9) - 2));
 
-    return NANOSECONDS_PER_SECOND / 3200 << (15 - MAX(rate, 6));
+        if (mode == 0) {                        /* low power: 200 a second at most, and 1.6 for the slowest */
+            hz = odr == 1 ? 1.6 : MIN(hz, 200);
+        }
+        return mode < 2 && hz > 0 ? NANOSECONDS_PER_SECOND / hz : 0;    /* mode 2: one measurement when asked */
+    } else {
+        int rate = a->reg[0x2c] & 15;
+
+        return NANOSECONDS_PER_SECOND / 3200 << (15 - MAX(rate, 6));
+    }
+}
+
+/* what the chip's three axes read for these accelerations along the printer's, mm/s^2 */
+static void accel_counts(Accel *a, const double *acc, int16_t *e)
+{
+    bool lis = a->d->lis2dw;
+    double lsb = lis ? LIS_LSB_2G * (1 << (a->reg[LIS_CTRL6] >> 4 & 3)) : ACCEL_LSB;
+    int top = lis ? 8191 : 4095, i;
+
+    for (i = 0; i < 3; i++) {
+        int m = a->d->map[i], n;
+
+        a->noise = a->noise * 1103515245 + 12345;
+        n = lrint(acc[abs(m) - 1] / lsb * (m < 0 ? -1 : 1)) + (int)(a->noise >> 16 & 3) - 1;
+        n = MAX(-top, MIN(top, n));
+        e[i] = lis ? n * 4 : n;                 /* the LIS2DW's 14 bits are the top ones of 16 */
+    }
+}
+
+/* measuring starts: from rest, where the belts hold the head and the bed */
+static void accel_start(Accel *a)
+{
+    BoardState *s = a->board;
+
+    a->unread = 0;
+    a->x[0] = coordinate(s, AXIS_X);
+    a->x[1] = coordinate(s, AXIS_Y);
+    a->v[0] = a->v[1] = 0;
+    a->head = a->count = 0;
+    a->lost = false;
+    timer_mod(a->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + accel_period(a));
 }
 
 static void accel_sample(void *opaque)
 {
     Accel *a = opaque;
     BoardState *s = a->board;
-    double dt = accel_period(a) / 1e9, acc[3] = { 0, 0, 9806.65 };
-    int16_t *e;
-    int i;
+    int period = accel_period(a), i;
+    double dt = period / 1e9, acc[3] = { 0, 0, 9806.65 };
 
+    if (!period) {
+        return;
+    }
     for (i = 0; i < 2; i++) {
         double w = 2 * M_PI * accel_hz[i];
 
+        if (!a->d->feels[i]) {
+            continue;
+        }
         acc[i] = w * w * (coordinate(s, i) - a->x[i]) - 2 * ACCEL_DAMPING * w * a->v[i];
         a->v[i] += acc[i] * dt;
         a->x[i] += a->v[i] * dt;
@@ -911,19 +1007,14 @@ static void accel_sample(void *opaque)
     if (a->count == ACCEL_FIFO) {               /* full: the oldest is lost */
         a->head = (a->head + 1) % ACCEL_FIFO;
         a->count--;
+        a->lost = true;
         if (++a->unread * dt > 1) {
             accel_slow(a, false, "nobody reads");
         }
     }
-    e = a->fifo[(a->head + a->count++) % ACCEL_FIFO];
-    for (i = 0; i < 3; i++) {
-        int m = s->d->accel.map[i];
-        double v = acc[abs(m) - 1] / ACCEL_LSB * (m < 0 ? -1 : 1);
-
-        a->noise = a->noise * 1103515245 + 12345;
-        e[i] = lrint(MAX(-4095, MIN(4095, v))) + (int)(a->noise >> 16 & 3) - 1;
-    }
-    timer_mod(a->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + accel_period(a));
+    accel_counts(a, acc, a->fifo[(a->head + a->count++) % ACCEL_FIFO]);
+    a->fresh = true;
+    timer_mod(a->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + period);
 }
 
 /*
@@ -952,7 +1043,7 @@ static int slow_factor_pct(const char *name, int otherwise)
 static int board_slow_apply(BoardState *s)
 {
     int32_t now = qatomic_read(&s->w->slow);
-    int pct = MAX(now & SLOW_ACCEL ? slow_factor_pct("NOCRY_BUSY_SLOW", 100) : 0,
+    int pct = MAX(now & SLOW_ACCEL_ANY ? slow_factor_pct("NOCRY_BUSY_SLOW", 100) : 0,
                   now & SLOW_PROBE ? slow_factor_pct("NOCRY_PROBE_SLOW", 100) : 0);
 
     pct = MAX(pct, qatomic_read(&s->w->lag_pct));
@@ -969,7 +1060,7 @@ static void board_slow(BoardState *s, int reason, bool on, const char *why)
         return;
     }
     pct = board_slow_apply(s);
-    fprintf(stderr, "%s at %.3f s: %s; time now passes at 1/%.3g\n", reason == SLOW_ACCEL ? "accelerometer" : "probe",
+    fprintf(stderr, "%s at %.3f s: %s; time now passes at 1/%.3g\n", reason & SLOW_ACCEL_ANY ? "accelerometer" : "probe",
             qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, why, MAX(pct, 100) / 100.0);
 }
 
@@ -1041,20 +1132,116 @@ static void lag_tick(void *opaque)
 }
 
 /*
- * The accelerometer: slow from the first measurement taken to the chip being told to stop -
+ * An accelerometer: slow from the first measurement taken to the chip being told to stop -
  * or reset, or left alone for a second with its queue running over (Klipper shut down in
  * the middle of it).
  */
 static void accel_slow(Accel *a, bool slow, const char *why)
 {
+    BoardState *s = a->board;
+    int i;
+
     if (slow != a->slow) {
         a->slow = slow;
-        board_slow(a->board, SLOW_ACCEL, slow, why);
+        for (i = 0; i < NACCEL; i++) {          /* another on the same chip still measures */
+            slow |= s->accel[i].slow;
+        }
+        board_slow(s, SLOW_ACCEL_ON(s->chip), slow, why);
     }
+}
+
+/* an LIS2DW as it is when power comes on: measuring nothing, no queue */
+static void lis2dw_reset(Accel *a)
+{
+    static const double rest[3] = { 0, 0, 9806.65 };
+
+    timer_del(a->timer);
+    memset(a->reg, 0, sizeof(a->reg));
+    a->reg[LIS_CTRL2] = 0x04;
+    a->on = a->lost = a->fresh = false;
+    a->head = a->count = 0;
+    accel_counts(a, rest, a->cur);
+    accel_slow(a, false, "reset");
+}
+
+/*
+ * After a write to its control registers: it measures into its queue while it has a rate
+ * and the queue is on.  (Klipper sets the rate once and leaves it; with the queue off the
+ * real chip goes on measuring into its output registers alone.  Here it then rests, and
+ * the registers keep saying what a chip lying still says: nothing computes 1600 times a
+ * second for a chip nobody reads.)
+ */
+static void lis2dw_run(Accel *a)
+{
+    static const double rest[3] = { 0, 0, 9806.65 };
+    bool on = accel_period(a) && a->reg[LIS_FIFO_CTRL] >> 5;
+
+    if (on && !a->on) {
+        a->on = true;
+        accel_start(a);
+    } else if (!on && a->on) {
+        a->on = false;
+        timer_del(a->timer);
+        a->head = a->count = 0;
+        a->lost = a->fresh = false;
+        accel_counts(a, rest, a->cur);
+        accel_slow(a, false, "stopped");
+    }
+}
+
+static uint8_t lis2dw_reg_read(Accel *a, int addr)
+{
+    int fth = a->reg[LIS_FIFO_CTRL] & 31;
+
+    switch (addr) {
+    case LIS_WHO_AM_I:
+        return 0x44;
+    case LIS_STATUS:
+        return a->fresh;
+    case LIS_OUT:
+        /*
+         * The oldest measurement in the queue, which is taken from it with the first byte
+         * (as the ADXL345's here; the real chip moves on after the last).  From an empty
+         * queue: the last one again.  (The chip's firmware fetches one every time it
+         * looks, then asks how many are left.)
+         */
+        if (a->count) {
+            a->unread = 0;
+            a->fresh = a->lost = false;
+            accel_slow(a, true, "measuring");
+            memcpy(a->cur, a->fifo[a->head], sizeof(a->cur));
+            a->head = (a->head + 1) % ACCEL_FIFO;
+            a->count--;
+        }
+        /* fall through */
+    case LIS_OUT + 1 ... LIS_OUT + 5:
+        return a->cur[(addr - LIS_OUT) / 2] >> (addr & 1 ? 8 : 0);
+    case LIS_FIFO_SAMPLES:
+        return a->count | a->lost << 6 | (fth && a->count >= fth) << 7;
+    default:
+        return addr < ARRAY_SIZE(a->reg) ? a->reg[addr] : 0;
+    }
+}
+
+static void lis2dw_reg_write(Accel *a, int addr, uint8_t value)
+{
+    if (addr >= ARRAY_SIZE(a->reg) || addr == LIS_WHO_AM_I || (addr >= LIS_STATUS && addr <= LIS_OUT + 5) ||
+        addr == LIS_FIFO_SAMPLES) {
+        return;                                 /* not there, or only to be read */
+    }
+    if (addr == LIS_CTRL2 && (value & 0x40)) {
+        lis2dw_reset(a);
+        return;
+    }
+    a->reg[addr] = addr == LIS_CTRL2 ? value & 0x3f : value;    /* "boot" and "reset" read back 0 */
+    lis2dw_run(a);
 }
 
 static uint8_t accel_reg_read(Accel *a, int addr)
 {
+    if (a->d->lis2dw) {
+        return lis2dw_reg_read(a, addr);
+    }
     switch (addr) {
     case 0x00:
         return 0xe5;
@@ -1080,39 +1267,43 @@ static uint8_t accel_reg_read(Accel *a, int addr)
 
 static void accel_reg_write(Accel *a, int addr, uint8_t value)
 {
-    BoardState *s = a->board;
     bool was = a->reg[0x2d] & 8;
 
+    if (a->d->lis2dw) {
+        lis2dw_reg_write(a, addr, value);
+        return;
+    }
     a->reg[addr] = value;
-    if (addr == 0x2d && (value & 8) && !was) {  /* measure: from rest, where the belts hold the head */
-        a->unread = 0;
-        a->x[0] = coordinate(s, AXIS_X);
-        a->x[1] = coordinate(s, AXIS_Y);
-        a->v[0] = a->v[1] = 0;
-        a->head = a->count = 0;
-        timer_mod(a->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + accel_period(a));
+    if (addr == 0x2d && (value & 8) && !was) {  /* measure */
+        accel_start(a);
     } else if (addr == 0x2d && !(value & 8)) {
         timer_del(a->timer);
         accel_slow(a, false, "stopped");
     }
 }
 
-/* SPI, clock high at rest: the chip puts its bit out on the falling edge, takes one in on the rising */
+/*
+ * SPI, clock high at rest: the chip puts its bit out on the falling edge, takes one in on the
+ * rising.  The first byte is the register: its top bit says read; an ADXL345 has six bits of
+ * address and counts it up in a longer transfer if the bit between says so, an LIS2DW has
+ * seven and counts up unless its CTRL2 says not to.
+ */
 static bool accel_pin(Accel *a, int pin, int level)
 {
     BoardState *s = a->board;
-    const BoardDesc *d = s->d;
+    const AccelDesc *d = a->d;
+    int top = d && d->lis2dw ? 0x7f : 0x3f;
 
     if (!a->timer) {
         return false;
     }
-    if (pin == d->accel.mosi) {
+    if (pin == d->mosi) {
         a->mosi = level > 0;
-    } else if (pin == d->accel.cs) {
+    } else if (pin == d->cs) {
         a->selected = level == 0;
         a->nbit = a->nbyte = 0;
         a->out = 0;
-    } else if (pin == d->accel.clk) {
+    } else if (pin == d->clk) {
         bool clk = level != 0;
 
         if (clk == a->clk || !a->selected) {
@@ -1121,7 +1312,7 @@ static bool accel_pin(Accel *a, int pin, int level)
         }
         a->clk = clk;
         if (!clk) {
-            pin_set(s, d->accel.miso, a->out >> 7);
+            pin_set(s, d->miso, a->out >> 7);
             a->out <<= 1;
             return true;
         }
@@ -1131,15 +1322,15 @@ static bool accel_pin(Accel *a, int pin, int level)
         }
         a->nbit = 0;
         if (a->nbyte++ == 0) {
-            a->addr = a->in & 0x3f;
+            a->addr = a->in & top;
             a->read = a->in & 0x80;
-            a->multi = a->in & 0x40;
+            a->multi = d->lis2dw ? a->reg[LIS_CTRL2] & 4 : a->in & 0x40;
         } else {
             if (!a->read) {
                 accel_reg_write(a, a->addr, a->in);
             }
             if (a->multi) {
-                a->addr = (a->addr + 1) & 0x3f;
+                a->addr = (a->addr + 1) & top;
             }
         }
         a->out = a->read ? accel_reg_read(a, a->addr) : 0;
@@ -1302,6 +1493,23 @@ static void axis_stop_update(BoardState *s, int axis)
     pin_set(s, a->stop_pin, (coordinate(s, axis) <= a->stop_at) == a->stop_high);
 }
 
+/*
+ * The filament cutter's lever stands at the end of X.  The Hi finds it with its closed-loop X
+ * motor: the drive says "stalled" on a line of its own (high) when the carriage is held up,
+ * and Creality's MOTOR_CHECK_CUT_POS (~/nocry-work/src/hi-cut-pos.md) goes at it from X 250
+ * a tenth of a millimetre further each time until that line rises.  Only the rise counts; the
+ * line is held for as long as the carriage is against the lever (what a real drive does with
+ * it, held or a pulse, is not known).
+ */
+static void cutter_update(BoardState *s)
+{
+    const BoardDesc *d = s->d;
+
+    if (d->cutter_pin != NOPIN) {
+        pin_set(s, d->cutter_pin, coordinate(s, AXIS_X) >= d->cutter_at);
+    }
+}
+
 static void zlimit_update(BoardState *s)
 {
     const BoardDesc *d = s->d;
@@ -1333,6 +1541,9 @@ static void axis_step(BoardState *s, int axis, int level)
         }
     }
     axis_stop_update(s, axis);
+    if (axis == AXIS_X) {
+        cutter_update(s);
+    }
     if (axis == AXIS_Z) {
         zlimit_update(s);
         touch_check(s);
@@ -1345,7 +1556,7 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
     McuLink *l = opaque;
     BoardState *s = l->board;
     const BoardDesc *d = s->d;
-    int pin = l->index << 8 | chip_pin, i;
+    int pin = l->index << 8 | chip_pin, i, k;
 
     for (i = 0; i < NAXIS; i++) {
         if (pin == s->axis[i].step_pin && level >= 0) {
@@ -1373,7 +1584,14 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
             return;
         }
     }
-    if (accel_pin(&s->accel, pin, level)) {
+    /*
+     * Two accelerometers on one chip may share clock and data lines: each is shown the
+     * edge, the one whose select line is low takes it.
+     */
+    for (i = k = 0; i < NACCEL; i++) {
+        k |= accel_pin(&s->accel[i], pin, level);
+    }
+    if (k) {
         return;
     }
     for (i = 0; i < NLED; i++) {
@@ -1462,6 +1680,7 @@ static void board_init(BoardState *s)
         axis_stop_update(s, i);
     }
     zlimit_update(s);
+    cutter_update(s);
     s->hotend = d->hotend;
     s->bed = d->bed;
     s->hotend.temp = s->bed.temp = s->room;
@@ -1501,11 +1720,21 @@ static void board_init(BoardState *s)
     }
     s->touch_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, touch_pulse_end, s);
     touch_update(s);
-    if (pin_here(s, d->accel.cs)) {
-        s->accel.board = s;
-        s->accel.clk = true;
-        s->accel.reg[0x2c] = 0x0a;
-        s->accel.timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, accel_sample, &s->accel);
+    for (i = 0; i < NACCEL; i++) {
+        Accel *a = &s->accel[i];
+
+        a->board = s;
+        a->d = &d->accel[i];
+        if (!pin_here(s, a->d->cs)) {
+            continue;
+        }
+        a->clk = true;
+        a->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, accel_sample, a);
+        if (a->d->lis2dw) {
+            lis2dw_reset(a);
+        } else {
+            a->reg[0x2c] = 0x0a;
+        }
     }
     for (i = 0; i < d->ngauge; i++) {
         Gauge *g = &s->gauge[i];
@@ -1552,12 +1781,22 @@ static void motion_report(void *opaque)
 static void board_reset(void *opaque)
 {
     BoardState *s = opaque;
+    int i;
 
     gd32_reset(&s->mcu[s->chip]);
-    if (s->accel.timer) {
-        timer_del(s->accel.timer);
-        s->accel.reg[0x2d] = 0;
-        accel_slow(&s->accel, false, "reset");
+    for (i = 0; i < NACCEL; i++) {              /* the chip that reads it starts over: nothing is being measured */
+        Accel *a = &s->accel[i];
+
+        if (!a->timer) {
+            continue;
+        }
+        if (a->d->lis2dw) {
+            lis2dw_reset(a);
+        } else {
+            timer_del(a->timer);
+            a->reg[0x2d] = 0;
+            accel_slow(a, false, "reset");
+        }
     }
     if (pin_here(s, s->d->touch_control)) {     /* a probe loses its orders with its chip: the pin goes in */
         s->w->touch_down = s->w->touch_mode = s->w->touch_hit = 0;
@@ -1589,7 +1828,7 @@ static char *boards_get_description(Object *obj, Error **errp)
 {
     const BoardDesc *d = BOARDS_MACHINE(obj)->d;
     GString *o = g_string_new("{");
-    int i;
+    int i, k;
 
     if (!d) {
         return g_string_free(o, false);
@@ -1660,16 +1899,27 @@ static char *boards_get_description(Object *obj, Error **errp)
     g_string_append(o, "], \"z_limits\": {");
     desc_put_pin(o, "0", d->zlimit_pin[0]);
     desc_put_pin(o, "1", d->zlimit_pin[1]);
-    g_string_append_printf(o, "\"at\": %g, \"high\": %s}, \"wire\": {", d->zlimit_at, d->zlimit_high ? "true" : "false");
+    g_string_append_printf(o, "\"at\": %g, \"high\": %s}, \"cutter\": {", d->zlimit_at, d->zlimit_high ? "true" : "false");
+    desc_put_pin(o, "stalled", d->cutter_pin);
+    g_string_append_printf(o, "\"at\": %g}, \"wire\": {", d->cutter_at);
     desc_put_pin(o, "0", d->wire[0]);
     desc_put_pin(o, "1", d->wire[1]);
-    g_string_append(o, "\"\": 0}, \"accel\": {");
-    desc_put_pin(o, "cs", d->accel.cs);
-    desc_put_pin(o, "clk", d->accel.clk);
-    desc_put_pin(o, "mosi", d->accel.mosi);
-    desc_put_pin(o, "miso", d->accel.miso);
-    g_string_append_printf(o, "\"map\": [%d, %d, %d]}, \"bed_size\": [%g, %g], \"probe\": {",
-                           d->accel.map[0], d->accel.map[1], d->accel.map[2], d->bed_size[0], d->bed_size[1]);
+    g_string_append(o, "\"\": 0}, \"accels\": [");
+    for (i = k = 0; i < NACCEL; i++) {
+        const AccelDesc *a = &d->accel[i];
+
+        if (a->cs == NOPIN) {
+            continue;
+        }
+        g_string_append_printf(o, "%s{\"type\": \"%s\", ", k++ ? ", " : "", a->lis2dw ? "lis2dw" : "adxl345");
+        desc_put_pin(o, "cs", a->cs);
+        desc_put_pin(o, "clk", a->clk);
+        desc_put_pin(o, "mosi", a->mosi);
+        desc_put_pin(o, "miso", a->miso);
+        g_string_append_printf(o, "\"map\": [%d, %d, %d], \"feels\": \"%s%s\"}", a->map[0], a->map[1], a->map[2],
+                               a->feels[0] ? "x" : "", a->feels[1] ? "y" : "");
+    }
+    g_string_append_printf(o, "], \"bed_size\": [%g, %g], \"probe\": {", d->bed_size[0], d->bed_size[1]);
     desc_put_pin(o, "pin", d->probe.pin);
     g_string_append_printf(o, "\"invert\": %s, \"z\": %g}, \"leds\": [", d->probe.invert ? "true" : "false", d->probe.z);
     for (i = 0; i < NLED; i++) {
@@ -1731,6 +1981,25 @@ static void desc_heater(const QDict *o, Heater *h, const Heater *otherwise)
     h->watts = desc_num(o, "watts", otherwise->watts);
     h->k_per_watt = desc_num(o, "k_per_watt", otherwise->k_per_watt);
     h->joule_per_k = desc_num(o, "joule_per_k", otherwise->joule_per_k);
+}
+
+static void desc_accel(const QDict *o, AccelDesc *a)
+{
+    const char *feels = qdict_get_try_str(o, "feels") ?: "xy";
+    int i;
+
+    a->cs = desc_pin(o, "cs");
+    a->clk = desc_pin(o, "clk");
+    a->mosi = desc_pin(o, "mosi");
+    a->miso = desc_pin(o, "miso");
+    a->lis2dw = !g_strcmp0(qdict_get_try_str(o, "type"), "lis2dw");
+    for (i = 0; i < 3; i++) {
+        int m = desc_item(qdict_get_qlist(o, "map"), i, i + 1);
+
+        a->map[i] = abs(m) >= 1 && abs(m) <= 3 ? m : i + 1;
+    }
+    a->feels[0] = strchr(feels, 'x');
+    a->feels[1] = strchr(feels, 'y');
 }
 
 static const BoardDesc *desc_load(const char *path)
@@ -1862,13 +2131,26 @@ static const BoardDesc *desc_load(const char *path)
     d->zlimit_pin[1] = desc_pin(sub, "1");
     d->zlimit_at = desc_num(sub, "at", 1e9);
     d->zlimit_high = sub ? qdict_get_try_bool(sub, "high", true) : true;
+    sub = qdict_get_qdict(o, "cutter");
+    d->cutter_pin = desc_pin(sub, "stalled");
+    d->cutter_at = desc_num(sub, "at", 1e9);
+    /* accelerometers: "accels", a list; "accel" is one ADXL345 on the tool head, as descriptions had it before */
+    for (i = 0; i < NACCEL; i++) {
+        d->accel[i].cs = NOPIN;
+    }
+    i = 0;
     sub = qdict_get_qdict(o, "accel");
-    d->accel.cs = desc_pin(sub, "cs");
-    d->accel.clk = desc_pin(sub, "clk");
-    d->accel.mosi = desc_pin(sub, "mosi");
-    d->accel.miso = desc_pin(sub, "miso");
-    for (i = 0; i < 3; i++) {
-        d->accel.map[i] = desc_item(sub ? qdict_get_qlist(sub, "map") : NULL, i, i + 1);
+    if (sub && desc_pin(sub, "cs") != NOPIN) {
+        desc_accel(sub, &d->accel[i++]);
+    }
+    l = qdict_get_qlist(o, "accels");
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && i < NACCEL && desc_pin(sub, "cs") != NOPIN) {
+                desc_accel(sub, &d->accel[i++]);
+            }
+        }
     }
     for (i = 0; i < 2; i++) {
         d->bed_size[i] = desc_item(qdict_get_qlist(o, "bed_size"), i, 220);
@@ -2114,7 +2396,7 @@ static char *boards_get_status(Object *obj, Error **errp)
                            "\"heating\": [%d, %d], \"slow\": %.2f, \"slow_for\": \"%s%s%s\", \"behind_ms\": [",
                            coordinate(s, AXIS_X), coordinate(s, AXIS_Y), coordinate(s, AXIS_Z), coordinate(s, AXIS_E),
                            s->hotend.temp, s->bed.temp, w->heat_on & 1, w->heat_on >> 1 & 1,
-                           MAX(cpu_clock_slow_pct, 100) / 100.0, w->slow & SLOW_ACCEL ? "accelerometer " : "",
+                           MAX(cpu_clock_slow_pct, 100) / 100.0, w->slow & SLOW_ACCEL_ANY ? "accelerometer " : "",
                            w->slow & SLOW_PROBE ? "probe " : "", w->lag_pct > 100 ? "busy host" : "");
     for (i = 0; i < d->nmcu; i++) {
         g_string_append_printf(o, "%s%.1f", i ? ", " : "", w->lag_us[i] / 1e3);

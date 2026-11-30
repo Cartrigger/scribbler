@@ -1114,3 +1114,14 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   printer against the host's clock. An emulator that holds a deleted file must be restarted.
 - The self-check's "no camera" message is true: no camera is emulated ("take camera state:
   model camer0,nozzle camera0").
+- **Hi self-check, whole run** (fresh image, clocks shared): heating, fans, homing, probing and
+  the 81-point G29 pass. Left: camera (none emulated; not wanted), and the two below, now done.
+- **Filament cutter's lever** ("cutter": {"stalled", "at"}; cfg.rs from [motor_control]
+  motor_x_stall, 1.15 mm before the end of X). Study: ~/nocry-work/src/hi-cut-pos.md.
+  CALIBRATE_CUT_POS: "x:284.0 ... cut_pos:283.6", saved [box] cut_pos_x = 283.60. Before, the
+  line never rose and the search ended at 285.1: key855, the screen's CM2855.
+- **LIS2DW accelerometers** ("accels": [...], up to two, each on its own chip, "feels" x/y;
+  the old "accel" still means one ADXL345). Notes: ~/nocry-work/src/hi-lis2dw.md.
+  ACCELEROMETER_QUERY on both: id 44, z = 9800-9840. INPUTSHAPER: x zv 52.4 Hz, y zv 43.2 Hz
+  (the model's own 52 and 43 Hz - the K1's figures, not a Hi's). Before: "Invalid lis2dw id
+  (got ff vs 44)".

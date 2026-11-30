@@ -432,6 +432,15 @@ pub fn describe(path: &Path, fw: Option<&Path>) -> Result<(Value, Vec<String>)> 
             }
         }
     }
+    // [motor_control] (the Hi): the X motor's "stalled" line, by which the printer finds the
+    // filament cutter's lever. Where the lever stands: Creality's own figure where the
+    // configuration has one ([box] cut_pos_x, less its correction), else 1.15 mm before the end.
+    if let Some(pin) = p.sec("motor_control").and_then(|t| p.pin(t.get("motor_x_stall"))) {
+        let xmax = num(p.sec("stepper_x"), "position_max", 0.0);
+        let at = xmax - 1.15;
+        d.insert("cutter".into(), json!({"stalled": pin, "at": at}));
+        guesses.push(format!("where the filament cutter's lever stands: X {} mm", at));
+    }
     // [z_align] (the Hi): a light barrier for each of the two Z motors at the far end of Z.
     // Where on the way down they switch is not in the configuration: taken as 10 mm before
     // the end of travel, where Klipper then says "real_zmax".
@@ -518,25 +527,63 @@ pub fn describe(path: &Path, fw: Option<&Path>) -> Result<(Value, Vec<String>)> 
     }
     d.insert("fans".into(), Value::Array(fans));
 
-    // accelerometer on a chip's pins (one on the SoC's own SPI is not the simulator's)
+    // accelerometers on a chip's pins (one on the SoC's own SPI is not the simulator's)
+    // axes_map says which of the chip's axes is the printer's x, y, z; the simulator wants it the other way round
+    let axes = |s: &Section| -> [i64; 3] {
+        let mut amap = [0i64; 3];
+        let map = s.get("axes_map").cloned().unwrap_or_else(|| "x,y,z".into());
+        for (printer_axis, m) in map.split(',').map(str::trim).enumerate().take(3) {
+            if let Some(chip_axis) = "xyz".find(m.trim_start_matches('-')) {
+                amap[chip_axis] = if m.starts_with('-') { -(printer_axis as i64 + 1) } else { printer_axis as i64 + 1 };
+            }
+        }
+        amap
+    };
+    let bus = |s: &Section| -> Option<(String, String, String)> {
+        Some((p.pin(s.get("spi_software_sclk_pin"))?, p.pin(s.get("spi_software_mosi_pin"))?, p.pin(s.get("spi_software_miso_pin"))?))
+    };
     for (name, s) in cfg.iter() {
         if name.split_whitespace().next() != Some("adxl345") {
             continue;
         }
         let Some(cs) = p.pin(s.get("cs_pin")) else { continue };
-        // axes_map says which of the chip's axes is the printer's x, y, z; the simulator wants it the other way round
-        let mut amap = [0i64; 3];
-        let map = s.get("axes_map").cloned().unwrap_or_else(|| "x,y,z".into());
-        for (printer_axis, m) in map.split(',').map(str::trim).enumerate() {
-            if let Some(chip_axis) = "xyz".find(m.trim_start_matches('-')) {
-                amap[chip_axis] = if m.starts_with('-') { -(printer_axis as i64 + 1) } else { printer_axis as i64 + 1 };
-            }
-        }
-        let (clk, mosi, miso) = (p.pin(s.get("spi_software_sclk_pin")), p.pin(s.get("spi_software_mosi_pin")), p.pin(s.get("spi_software_miso_pin")));
-        if let (Some(clk), Some(mosi), Some(miso)) = (clk, mosi, miso) {
-            d.insert("accel".into(), json!({"cs": cs, "clk": clk, "mosi": mosi, "miso": miso, "map": amap}));
+        if let Some((clk, mosi, miso)) = bus(s) {
+            d.insert("accel".into(), json!({"cs": cs, "clk": clk, "mosi": mosi, "miso": miso, "map": axes(s)}));
         }
         break; // one on a hardware SPI bus: not simulated
+    }
+    // LIS2DW12s (the Hi: [lis2dw x] on the tool head's chip, [lis2dw y] on a chip under the
+    // bed). What each one rides on is not said in so many words: where [resonance_tester]
+    // names one chip for X and another for Y, the printer moves its bed in Y, and the X one
+    // is on the tool head and feels the travel in X only, the Y one on the bed and feels Y;
+    // one chip for both is on a tool head that goes both ways. One on a chip that is left
+    // out (no firmware for it) is left out with it.
+    let tester = p.sec("resonance_tester");
+    let chip_for = |axis: &str| -> Option<String> {
+        let t = tester?;
+        t.get(&format!("accel_chip_{axis}")).or(t.get("accel_chip")).map(|v| v.split_whitespace().collect::<Vec<_>>().join(" "))
+    };
+    let (chip_x, chip_y) = (chip_for("x"), chip_for("y"));
+    let mut accels = Vec::new();
+    for (name, s) in cfg.iter() {
+        if name.split_whitespace().next() != Some("lis2dw") || accels.len() >= 2 {
+            continue;
+        }
+        let (Some(cs), Some((clk, mosi, miso))) = (p.pin(s.get("cs_pin")), bus(s)) else { continue };
+        let (for_x, for_y) = (chip_x.as_deref() == Some(name.as_str()), chip_y.as_deref() == Some(name.as_str()));
+        let feels = match (for_x, for_y) {
+            (true, false) if chip_y.is_some() => "x",
+            (false, true) if chip_x.is_some() => "y",
+            _ => "xy",
+        };
+        if feels != "xy" {
+            guesses.push(format!("accelerometer [{name}] rides on the {}: it feels the travel in {} only",
+                                 if feels == "x" { "tool head" } else { "bed" }, feels.to_uppercase()));
+        }
+        accels.push(json!({"type": "lis2dw", "cs": cs, "clk": clk, "mosi": mosi, "miso": miso, "map": axes(s), "feels": feels}));
+    }
+    if !accels.is_empty() {
+        d.insert("accels".into(), Value::Array(accels));
     }
     Ok((Value::Object(d), guesses))
 }

@@ -303,7 +303,9 @@ impl Machine {
             Some(cfg::box_coupling(&cfg))
         } else if nano::fitted(&self.model(), &self.meta["settings"]) {
             let mut b = cfg::box_coupling(&cfg);
-            b["paths"] = json!(4);
+            if !nano::one_head(&self.model()) {
+                b["paths"] = json!(4);
+            }
             Some(b)
         } else {
             None

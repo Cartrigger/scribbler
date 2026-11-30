@@ -60,9 +60,31 @@
  *                                  text (4 to 19 characters; without: none, as a blank unit)
  *   inlet LETTER spool|none        what is at an inlet (A to D)
  *   path MM                        from the unit to the tool head's switch
+ *   heads 1                        the printer has one tool head (the SPARKX i7; see below)
  * and, as the unit was left at the last switching off (nano_save() writes them):
  *   at LETTER MM                   where this channel's filament ends
  * Empty lines and those beginning with # say nothing.
+ *
+ * "heads 1" - the unit on a printer with one tool head, as the SPARKX i7 has it on its CAN
+ * bus (answers on identifier 435; t113_rs485.c cuts the frames), with the program cfs4_154.
+ * What is different, from that program read statically (cfs-work/fw-nano-cfs6-ccl-notes.txt 3)
+ * and from the printer's side, which is plain source there (box_cfs_nano.py, extDev.py):
+ * - The four ways join just above the tool head (NANO_MERGE mm before its switch; chosen):
+ *   one filament at a time can be past that place.  The head's switch sees that one, the
+ *   extruder's gears move it, the cutter cuts it.  The machine is told "a filament is in the
+ *   head's switch" as a filament box tells it (CfsLink at_toolhead), and tells only where the
+ *   extruder is and when the cutter has cut.
+ * - A change of filament: the cut, then command 1f (pull back so many mm at a speed, answered
+ *   at once) while the extruder turns back, "mode idle" to end it, 11 02 to let go; then 10
+ *   stage 0 for the new one until the head's switch has it, 10 stage 5 (14 mm slowly) while
+ *   the extruder takes 13 mm, and the extruder alone - the printer watches the odometer.
+ *   Chosen: "mode idle" stops a pull of 1f that still runs (the printer sends it for that).
+ * - The program takes frames to 35, fa and ff, always answers from 35 (a1 too, at once), has
+ *   no a3 and no commands 02, 03, 05 (they are not in its table: nothing is said).
+ * - Pre-loading by itself feeds a filament put in to the "feed" length of command 20 from
+ *   the inlet, at most to "back" mm short of where the ways join, and leaves it there
+ *   (chosen; on the K3 it runs to the hot end and backs off).  The i7 was not seen to send
+ *   command 20: with the program's 580 and 95 that is 95 mm short of the join.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -84,6 +106,7 @@
 #define NANO_MM_S       (40.0 / 220)    /* mm/s for 1 of the motor's speed (chosen: the i7's source speaks of 37 mm/s) */
 #define NANO_CAM_MS     600             /* a turn of the cam (chosen) */
 #define NANO_SLICE      0.002           /* s: motion is reckoned in steps no longer than this */
+#define NANO_MERGE      5.0             /* one tool head: mm from where the four ways join to the head's switch (chosen) */
 #define NANO_ADDR       0x35
 #define NANO_CLASS      0xfa
 
@@ -122,6 +145,7 @@ typedef struct NanoJob {
 
 struct Nano {
     bool there, off, loader;
+    bool single;                /* the printer has one tool head: the four ways join before it */
     uint8_t loader_addr, addr;
     int64_t reset_at, loader_until;
     uint8_t uid[12];
@@ -196,9 +220,19 @@ static double nano_gears(const Nano *n)
     return n->path + NANO_GEARS;
 }
 
-/* where a filament pre-loaded and backed off ends */
+/* one tool head: where the four ways join */
+static double nano_merge(const Nano *n)
+{
+    return n->path - NANO_MERGE;
+}
+
+/* where a filament pre-loaded (and on a nozzle changer backed off) ends */
 static double nano_parked(const Nano *n)
 {
+    if (n->single) {
+        /* by itself the unit never pushes a filament to where the ways join (chosen) */
+        return n->preload < nano_merge(n) - n->back ? n->preload : nano_merge(n) - n->back;
+    }
     return nano_gears(n) - n->back;
 }
 
@@ -234,7 +268,7 @@ bool nano_there(const Nano *n)
 
 bool nano_word(const char *word)
 {
-    return !strcmp(word, "unit") || !strcmp(word, "inlet") || !strcmp(word, "path") || !strcmp(word, "at");
+    return !strcmp(word, "unit") || !strcmp(word, "inlet") || !strcmp(word, "path") || !strcmp(word, "at") || !strcmp(word, "heads");
 }
 
 bool nano_describe(Nano *n, const char *line)
@@ -280,6 +314,10 @@ bool nano_describe(Nano *n, const char *line)
         n->path = v;
         return true;
     }
+    if (!strcmp(word, "heads") && sscanf(line, "%*s %u", &x) == 1 && (x == 1 || x == 4)) {
+        n->single = x == 1;
+        return true;
+    }
     if (!strcmp(word, "at") && sscanf(line, "%*s %15s %lf", a, &v) == 2 && a[0] >= 'A' && a[0] <= 'D' && !a[1]) {
         if (v >= 0 && v <= nano_gears(n) + NANO_NOZZLE) {
             n->ch[a[0] - 'A'].tip = v;
@@ -317,6 +355,37 @@ int nano_loaded(const Nano *n)
     return mask;
 }
 
+int nano_at_toolhead(const Nano *n)
+{
+    int i;
+
+    for (i = 0; n->single && i < 4; i++) {
+        if (n->ch[i].tip >= n->path - 1e-9) {
+            return 1 + i;
+        }
+    }
+    return 0;
+}
+
+uint16_t nano_can_id(const Nano *n)
+{
+    return 0x435;
+}
+
+/* one tool head: the filament that is past the place where the ways join is the one "in the head" */
+static void nano_single(Nano *n)
+{
+    int i;
+
+    n->in_head = -1;
+    for (i = 0; i < 4; i++) {
+        if (n->ch[i].tip > nano_merge(n) + 1e-9 && (n->in_head < 0 || n->ch[i].tip > n->ch[n->in_head].tip)) {
+            n->in_head = i;
+        }
+    }
+    n->gripped = n->in_head >= 0;
+}
+
 void nano_machine(Nano *n, double e_mm, uint32_t cuts, int in_head, bool gripped)
 {
     if (!n->machine) {
@@ -326,6 +395,10 @@ void nano_machine(Nano *n, double e_mm, uint32_t cuts, int in_head, bool gripped
     }
     n->e_mm = e_mm;
     n->cuts = cuts;
+    if (n->single) {
+        nano_single(n);
+        return;
+    }
     n->in_head = in_head >= 0 && in_head < 4 ? in_head : -1;
     n->gripped = gripped && n->in_head >= 0;
 }
@@ -336,6 +409,9 @@ static void nano_move(Nano *n, double dt, double de)
     double gears = nano_gears(n);
     int i;
 
+    if (n->single) {
+        nano_single(n);
+    }
     for (i = 0; i < 4; i++) {
         NanoChannel *c = &n->ch[i];
         bool mounted = n->gripped && n->in_head == i;
@@ -357,7 +433,10 @@ static void nano_move(Nano *n, double dt, double de)
         } else if (push) {
             double to = c->tip + push;
 
-            if (to > gears) {
+            if (n->single && n->in_head >= 0 && n->in_head != i && to > nano_merge(n)) {
+                /* another filament is where the ways join: this one stops against it */
+                to = c->tip > nano_merge(n) ? c->tip : nano_merge(n);
+            } else if (to > gears) {
                 /* the gears take it only while they turn forward */
                 to = e > 0 ? (to < gears + e ? to : gears + e) : gears;
                 if (to < c->tip) {
@@ -551,8 +630,12 @@ static void nano_auto(Nano *n)
         NanoChannel *c = &n->ch[i];
 
         if (c->waiting && c->present && n->now - c->since >= 2000 * MS) {
+            if (n->single && c->tip > nano_parked(n) + 1) {
+                c->waiting = false;     /* it stands further in already (in the tool head): nothing done, nothing told */
+                continue;
+            }
             n->mode = MODE_PRELOADING;
-            nano_job(n, JOB_PRELOAD, i, i, 0, 1, 150, 40 + n->preload);
+            nano_job(n, JOB_PRELOAD, i, i, 0, 1, 150, n->single ? nano_parked(n) - c->tip : 40 + n->preload);
             return;
         }
     }
@@ -800,7 +883,7 @@ static void nano_command(Nano *n, uint8_t to, uint8_t cmd, const uint8_t *data, 
     char text[64];
     int count = 0, i, ch, want = nano_cmd_len(cmd);
 
-    if (!want) {
+    if (!want || (n->single && (cmd == 0x02 || cmd == 0x03 || cmd == 0x05 || cmd == 0x5a))) {
         return;                         /* not in its table: nothing is said */
     }
     if (len + 3 < want) {
@@ -829,7 +912,7 @@ static void nano_command(Nano *n, uint8_t to, uint8_t cmd, const uint8_t *data, 
                 return;
             }
             nano_set_mode(n, MODE_IDLE);
-            if (n->job.kind == JOB_FEED0) {
+            if (n->job.kind == JOB_FEED0 || (n->single && n->job.kind == JOB_MOVE && !n->job.reply)) {
                 n->stop = true;         /* (the firmware lets the feed run to its end first: left out) */
             }
             nano_job(n, JOB_CAM, -1, nano_parking(n), cmd, 0, 0, 0);
@@ -1093,7 +1176,7 @@ static void nano_program(Nano *n, bool crc_ok, uint8_t to, uint8_t cmd, const ui
     uint8_t reply[14] = { 8, 0 };       /* a feed unit; its program runs */
     uint8_t wire = nano_wire(n);
 
-    if (to != wire && to != 0xeb && to != NANO_CLASS && to != 0xff) {
+    if (to != wire && (to != 0xeb || n->single) && to != NANO_CLASS && to != 0xff) {
         return;
     }
     if (!crc_ok) {
@@ -1105,7 +1188,9 @@ static void nano_program(Nano *n, bool crc_ok, uint8_t to, uint8_t cmd, const ui
     memcpy(reply + 2, n->uid, 12);
     switch (cmd) {
     case 0xa1:
-        if (len < 2) {
+        if (n->single) {
+            nano_say(n, wire, 0, cmd, reply, 14, 0);
+        } else if (len < 2) {
             nano_say(n, wire, 1, cmd, NULL, 0, 0);
         } else if (data[0] <= n->addr && n->addr <= data[1]) {
             n->random = n->random * 1103515245u + 12345u;
@@ -1116,6 +1201,13 @@ static void nano_program(Nano *n, bool crc_ok, uint8_t to, uint8_t cmd, const ui
         if (len < 13) {
             nano_say(n, wire, 1, cmd, NULL, 0, 0);
         } else if (!memcmp(data + 1, n->uid, 12)) {
+            if (n->single) {
+                /* the address is fixed; it says "who is there" three times, 20 ms apart */
+                nano_say(n, wire, 0, 0xa1, reply, 14, 0);
+                nano_say(n, wire, 0, 0xa1, reply, 14, 20 * MS);
+                nano_say(n, wire, 0, 0xa1, reply, 14, 40 * MS);
+                return;
+            }
             if (data[0] >= 0x38 && data[0] <= 0x3f) {
                 n->addr = data[0];
             }
@@ -1124,7 +1216,7 @@ static void nano_program(Nano *n, bool crc_ok, uint8_t to, uint8_t cmd, const ui
         return;
     case 0xa2:
     case 0xa3:
-        if (to == wire) {
+        if (to == wire && !(n->single && cmd == 0xa3)) {
             nano_say(n, wire, 0, cmd, reply, 14, 0);
         }
         return;
@@ -1246,9 +1338,9 @@ void nano_status(const Nano *n, char *out, int max)
     static const char *const modes[] = { "idle", "pre-loading", "printing", "feeding", "error", "test" };
     int k = 0, i;
 
-    PUT("{\"connected\": %s, \"state\": \"%s\", \"mode\": \"%s\", \"error\": %d, \"current\": %d, \"cam\": %d, \"in_head\": %d, "
+    PUT("{\"connected\": %s, \"heads\": %d, \"state\": \"%s\", \"mode\": \"%s\", \"error\": %d, \"current\": %d, \"cam\": %d, \"in_head\": %d, "
         "\"gripped\": %s, \"loaded\": %d, \"path\": %g, \"slots\": [",
-        n->off ? "false" : "true", n->off ? "off" : n->loader ? "boot loader" : "running", modes[n->mode % 6], n->err, n->cur, n->cam,
+        n->off ? "false" : "true", n->single ? 1 : 4, n->off ? "off" : n->loader ? "boot loader" : "running", modes[n->mode % 6], n->err, n->cur, n->cam,
         n->in_head, n->gripped ? "true" : "false", nano_loaded(n), n->path);
     for (i = 0; i < 4; i++) {
         const NanoChannel *c = &n->ch[i];

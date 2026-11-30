@@ -703,6 +703,28 @@ int64_t cfs_wake(const Cfs *c)
 
 /* ---- the boot loader ---- */
 
+/*
+ * The box's program starts.  The spools it finds in it are pre-loaded one by one
+ * (box_to_preload()) - unless a filament is out of the box, in the tool head: then nothing
+ * is drawn in and they count as read.  (A box left with a filament loaded, started again:
+ * without this the pre-loading began the moment that filament was back in its slot at the
+ * first change, and the printer's feed of the new one, 2.4 s later, was refused with "busy
+ * pre-loading" - its key840.  The printer does the same at its end: when a box comes online
+ * it asks for a pre-load and the tags only with no filament in the tool head (cfs.md 5.1),
+ * and keeps what it knew of the slots.  What the box's real program does with spools it
+ * finds at its start is not read from it either way.)
+ */
+static void box_starts(CfsBox *b)
+{
+    int i;
+
+    b->loader = false;
+    b->addr = 0xfe;                     /* no address yet */
+    for (i = 0; i < 4 && b->out >= 0; i++) {
+        b->slot[i].read = b->slot[i].present;
+    }
+}
+
 static void box_loader(Cfs *c, CfsBox *b, int nth, uint8_t addr, uint8_t cmd, const uint8_t *data, int len)
 {
     uint8_t reply[14] = { 1, 1 };       /* a filament box; in its boot loader */
@@ -726,14 +748,12 @@ static void box_loader(Cfs *c, CfsBox *b, int nth, uint8_t addr, uint8_t cmd, co
             reply[0] = 0x20;            /* "erase private flash", asked of filament boxes: only logged by the tool */
         } else if (data[0] == 2) {
             reply[0] = 0x75;
-            b->loader = false;          /* its program runs: no address yet */
-            b->addr = 0xfe;
+            box_starts(b);
         }
         cfs_say(c, addr, 0, 0xf0, reply, 1, 0);
     } else if (cmd == 0x0b && addr == 0xff && len && data[0] == 1) {
         /* Klipper's "loader to application", sent when a box says it is in its loader */
-        b->loader = false;
-        b->addr = 0xfe;
+        box_starts(b);
     }
 }
 

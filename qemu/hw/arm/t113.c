@@ -671,6 +671,7 @@ void t113_wifi_init(BusState *sdbus, qemu_irq sdio_irq);
 void rtl8189fs_init(BusState *sdbus, qemu_irq sdio_irq, const char *nic_alias);
 Chardev *t113_rs485_new(const char *boards_file, bool hi_boards, const char *store);
 void t113_rs485_cfs(Chardev *chr, const char *boxes_file, const char *link_file, const char *store_file);
+void t113_rs485_can(Chardev *chr, T113Can *can);
 
 #define TYPE_T113_GT9XX "t113-gt9xx"
 OBJECT_DECLARE_SIMPLE_TYPE(T113TouchState, T113_GT9XX)
@@ -1782,8 +1783,19 @@ static void t113_init(MachineState *machine)
         s->ledc = t113_ledc_new(sysmem, T113_LEDC, qdev_get_gpio_in(s->gic, T113_IRQ_LEDC));
     }
     if (s->can >= 0) {
-        /* one of the chip's CAN controllers (t113_can.c), on a bus with nothing else on it */
+        /* one of the chip's CAN controllers (t113_can.c) */
         s->can_dev = t113_can_new(sysmem, T113_CAN0 + s->can * 0x400, qdev_get_gpio_in(s->gic, T113_IRQ_CAN0 + s->can));
+        if (s->rs485_uart < 0 && s->cfs && *s->cfs) {
+            /*
+             * A board without an RS-485 line has its filament units on the CAN bus: the same
+             * units, described and controlled the same way (t113_rs485.c), their frames cut
+             * into CAN frames.  Without units the bus has nothing else on it.
+             */
+            Chardev *units = t113_rs485_new(NULL, false, NULL);
+
+            t113_rs485_cfs(units, s->cfs, s->cfs_link, s->cfs_store);
+            t113_rs485_can(units, s->can_dev);
+        }
     }
 
     if (s->has_g2d) {

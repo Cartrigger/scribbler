@@ -12,6 +12,10 @@
 //!   name and the unit firmware this printer's firmware ships for it
 //!   (/usr/share/klipper/fw/cfs_nano/version.json), so that the tool finds nothing to write.
 //! - "default": fitted unless the printer's settings say otherwise.
+//! - "heads": 1 for a printer with one tool head, where the unit's four filaments join before
+//!   it (the SPARKX i7, which has the unit on its CAN bus and no board that reads tags);
+//!   without it the unit feeds four hot ends of a nozzle changer (the K3).
+//! - "path": mm of tube from the unit to the tool head's filament switch (without: 500).
 //!
 //! The printer's settings (`nocry-vm set ID ...`):
 //! - feed_unit=on | off        fitted or not. From the next start.
@@ -49,6 +53,11 @@ pub fn fitted(model: &Value, settings: &Value) -> bool {
         Value::Number(n) => n.as_u64() == Some(1),
         _ => model["feed_unit"]["default"].as_bool().unwrap_or(false),
     }
+}
+
+/// The printer has one tool head for the unit's four filaments (the SPARKX i7), not a hot end for each (the K3).
+pub fn one_head(model: &Value) -> bool {
+    model["feed_unit"]["heads"].as_u64() == Some(1)
 }
 
 /// The inlets with filament, as the settings say: a bit each, A the lowest.
@@ -110,6 +119,7 @@ pub fn check_setting(model: &Value, key: &str, value: &Value) -> Result<(), Stri
                 || matches!(value.as_str(), Some("on" | "off" | "true" | "false" | "yes" | "no" | "0" | "1"));
             if ok { Ok(()) } else { Err("feed_unit: on or off".into()) }
         }
+        "feed_unit_tags" if one_head(model) => Err("feed_unit_tags: this printer has no board that reads the spools' tags".into()),
         "feed_unit_tags" => tags(&serde_json::json!({"feed_unit_tags": value})).map(|_| ()),
         _ => spools(&serde_json::json!({"feed_unit_spools": value})).map(|_| ()),
     }
@@ -129,6 +139,15 @@ pub fn description(model: &Value, settings: &Value) -> Option<String> {
     for i in 0..4 {
         out += &format!("inlet {} {}\n", (b'A' + i) as char, if mask >> i & 1 == 1 { "spool" } else { "none" });
     }
+    if one_head(model) {
+        out += "heads 1\n";
+    }
+    if let Some(path) = model["feed_unit"]["path"].as_u64() {
+        out += &format!("path {path}\n");
+    }
+    if one_head(model) {
+        return Some(out);
+    }
     // the board that reads the spools' tags: its boot loader (class fb, kind 4; the chip's number is made up) and its readers
     if let Ok(Some(tags)) = tags(settings) {
         out += &format!("boot fb 04 544147530000000000000001 {}\n", model["feed_unit"]["tag_board"].as_str().unwrap_or(TAG_BOARD));
@@ -141,7 +160,7 @@ pub fn description(model: &Value, settings: &Value) -> Option<String> {
 
 /// The printer's settings give it the board that reads the spools' tags.
 pub fn tag_board(model: &Value, settings: &Value) -> bool {
-    fitted(model, settings) && matches!(tags(settings), Ok(Some(_)))
+    fitted(model, settings) && !one_head(model) && matches!(tags(settings), Ok(Some(_)))
 }
 
 /// What the board's emulator is started with besides, for a printer with the unit: the options
@@ -221,11 +240,27 @@ mod tests {
         assert!(fitted(k3, &json!({})));
         assert!(!fitted(k3, &json!({"feed_unit": "off"})));
         assert!(description(k3, &json!({})).unwrap().contains(" cfs4_300_G31-cfs4_326_000\n"));
-        // no other model has one, and none has both a unit and filament boxes
+        // the SPARKX i7 can have one, and no other model; none has both a unit and filament boxes
         for m in models.as_array().unwrap() {
-            assert!(m["id"] == "k3" || !supported(m));
+            assert!(m["id"] == "k3" || m["id"] == "sparkx-i7" || !supported(m));
             assert!(!(supported(m) && crate::cfs::supported(m)));
         }
+    }
+
+    #[test]
+    fn an_i7s_unit_has_one_tool_head() {
+        let models: Value = serde_json::from_str(include_str!("models.json")).unwrap();
+        let i7 = models.as_array().unwrap().iter().find(|m| m["id"] == "sparkx-i7").unwrap();
+        assert!(supported(i7) && one_head(i7));
+        let d = description(i7, &json!({"feed_unit": "on", "feed_unit_spools": "AB"})).unwrap();
+        let lines: Vec<&str> = d.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(lines, ["unit 4e414e4f0000000000000001 cfs4_015_G31-cfs4_154_000", "inlet A spool", "inlet B spool", "inlet C none", "inlet D none",
+                           "heads 1", "path 550"]);
+        assert!(!tag_board(i7, &json!({"feed_unit": "on"})));
+        assert!(check_setting(i7, "feed_unit_tags", &json!("A=pla")).is_err());
+        assert!(check_setting(i7, "feed_unit", &json!("on")).is_ok());
+        let k3 = models.as_array().unwrap().iter().find(|m| m["id"] == "k3").unwrap();
+        assert!(!one_head(k3) && !description(k3, &json!({})).unwrap().contains("heads"));
     }
 
     #[test]

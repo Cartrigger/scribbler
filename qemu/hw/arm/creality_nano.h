@@ -35,6 +35,10 @@ int64_t nano_wake(const Nano *n);
 void nano_machine(Nano *n, double e_mm, uint32_t cuts, int in_head, bool gripped);
 /* to the machine: a bit for each hot end whose filament reaches the place of the head's switch */
 int nano_loaded(const Nano *n);
+/* ... of a printer with one tool head ("heads 1"): a filament is in the head's switch (0, or 1 + channel), as a filament box says it */
+int nano_at_toolhead(const Nano *n);
+/* the identifier the unit answers with on a CAN bus */
+uint16_t nano_can_id(const Nano *n);
 
 /*
  * What a person does to the unit while it runs, one word: nano_a=out (the filament of inlet A

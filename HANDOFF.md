@@ -1645,3 +1645,15 @@ who saw it work on both printers. Checked here: launcher builds, 21 tests pass.
   `nocry-vm-gui --start ID` a job ran left another launcher with windows of its own on the same
   printers (four at once, two on "K3 work"). Seen: second start exits 0, one launcher left.
   The printers do not depend on the launcher that started them (`nocry-vm run` is reparented).
+- **The K3's development access rests on one hook of this firmware version** (4.0.3.3.17):
+  /usr/bin/udisk_auto_exec.sh, started at S95 and switched on by
+  /etc/uci-defaults/99-udisk-auto-exec, looks every 2 s for a stick mounted at /mnt/exUDISK
+  and runs its `.test/auto_exec.sh` with /bin/sh, as root, once per insertion; no check of any
+  kind. It is in no other firmware we have (looked for "auto_exec" in the Hi, K2, K2 Plus, V4,
+  V3 Mega, i7, i8, mBox, the K1 family's, the Nebula Pad's, the CR-10 SE's, the V3 Neo's; one
+  version each; the K1C 2025 package is not unpacked). The K3's update file has `_D_` in its
+  name where the K2's has `_R_`: perhaps a development build - not established. If a later
+  firmware drops the hook: keep this version for development, or write a UBIFS builder (the
+  Hi's way - a service in the writable overlay - needs one on NAND; it would serve the mBox
+  and i8 too). The SD card's overlay door mounts after the init scripts have run and cannot
+  start a service.

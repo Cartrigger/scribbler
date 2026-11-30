@@ -1562,3 +1562,33 @@ switched off); not re-run here.
   shell kills itself.
 - (The GD32H737 chip model is being written by another job: gd32h737.c is not in this commit,
   and the patch file here leaves it out of the build until it is.)
+
+## The K3's main chip (GD32H737) runs (2026-11-30); first attached to its board the same night
+
+Notes: ~/nocry-work/src/k3-chip-bringup.md. From the job's runs of the chip emulator alone.
+- `qemu/hw/arm/gd32h737.c` is the family's own part; `gd32f303.c` carries it as a third
+  family (shared: SysTick/DWT, the E230-layout ports - eleven here -, the USART with its FIFO
+  register, the boot loader). Creality's `mcu0_110_G41-mcu0_121_000.bin` boots unchanged,
+  identifies (dictionary equal to the file's), keeps its clock (600 MHz), takes Klipper's
+  configuration including `config_mclib`, reads four hot ends, bed and chamber at room
+  temperature, steps the axes on port J (positions equal to Klipper's count), answers the
+  serial boot loader. Check: `tools/chip-check.py SOCKET basics DICT.json` / `run FILE`.
+- The MPU's registers are kept, not enforced: QEMU's MPU with the firmware's 512-byte region
+  costs the TLB the first kilobyte of RAM (the idle chip ran at 0.64 on a whole host CPU).
+  The chip starts from the vector table in flash; address 0 is RAM. RCU_CTL bit 31 too.
+- The motor control's three samples per 50 us come in one event (`NOCRY_H737_SAMPLES=exact`
+  for one each); currents are mid-scale: there is no motor yet, so no stall flag.
+- **Real time is not held with the motors on**: 0.93-0.96 with three holding, 0.68 with two
+  stepping at 16 kHz (the lag mechanism slows the whole printer by that). A virtual timer
+  event costs about 10 us of host time: profile that first (perf was refused in the job's
+  session).
+- `describe` knows `[board_pins]`, port J axes (`in_chip`), `hotends`, `i2c` (PCF8574 on
+  PA8/PD15, reads aa), `levels`; it leaves out the LSM6DSOE, the eddy sensor, the changer's
+  mechanics (clamp switch fixed "closed", rack switches static, hot end 0 in the head).
+- Attached in the launcher: models.json k3 has the chips again (and `fan_signals`),
+  boards.json k3 has `behind` for the tool head (the K2's extruder drive table: there is none
+  of the K3's own). First start of "K3 with chips" 2026-11-30; what it did: not yet read.
+- Next (homing): where the 10 us an event go; the motor model (`h7_motor_currents()` is the
+  hook; in hold CH0CV/CH3CV of TIMER7 read 7134 of 7500 = 1.4 A x 1.18 ohm at 45 degrees, a
+  check point for the decoding); EXTI lines 10-15 in the F303 model for the PB4-PA15 wire;
+  the LSM6DSOE (WHO_AM_I 0x6c) on the tool head's software SPI.

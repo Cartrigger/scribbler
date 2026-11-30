@@ -47,6 +47,7 @@
 #include "system/reset.h"
 #include "system/system.h"
 #include "gd32f303.h"
+#include "gd32h737.h"
 #include <math.h>
 
 #define TYPE_BOARDS_MACHINE MACHINE_TYPE_NAME("printer-boards")
@@ -59,6 +60,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(BoardState, BOARDS_MACHINE)
 #define NLED            2
 #define NACCEL          2           /* the Hi: one on the tool head, one on the bed */
 #define LED_MAX         64          /* lights in a strip, at most */
+#define NHOTEND_MORE    3           /* hot ends besides the first (the K3 has four, one in the head and three in a rack) */
+#define NI2C            2
+#define NLEVEL          16
 #define P(mcu, port, n) ((mcu) << 8 | GD32_PIN(port, n))    /* a pin of one of the printer's chips */
 #define NOPIN           (-1)
 
@@ -117,6 +121,8 @@ typedef struct BoardDesc {
         uint8_t version;            /* 0x20: TMC2208 and the like, 0x21: TMC2209 */
     } driver[NDRIVER];
     Heater hotend, bed;
+    Heater hotend_more[NHOTEND_MORE];   /* further hot ends, each with a heater and a thermistor of its own */
+    int nhotend_more;
     int chamber_mcu, chamber_channel;   /* a third thermistor, or -1 */
     int touch_control, touch_signal;    /* CR-Touch, or NOPIN */
     int ngauge;
@@ -162,6 +168,15 @@ typedef struct BoardDesc {
         int pin, count;
     } led[NLED];
     AccelDesc accel[NACCEL];
+    struct {                        /* a PCF8574 (eight pins behind an I2C address) on two pins of a chip, or scl NOPIN */
+        int scl, sda;
+        uint8_t address;
+        uint8_t pins;               /* what its eight pins are held at from outside */
+    } i2c[NI2C];
+    struct {                        /* pins something on the board holds at a level: switches as they stand */
+        int pin, level;
+    } level[NLEVEL];
+    int nlevel;
 } BoardDesc;
 
 /* what heaters are made of, where the description does not say: 60 W in the hotend that would
@@ -304,12 +319,36 @@ typedef struct World {
     uint32_t lag_seq[NMCU];         /* counts its reports of that: a chip that stops counting is gone */
     int32_t lag_pct;                /* the factor by which time is slowed for the one furthest behind */
     int32_t notify_port[NMCU];      /* where each chip's emulator listens for "look", if they tell each other by UDP */
+    double temp_more[NHOTEND_MORE]; /* the further hot ends; in heat_on, therm_open and heater_dead they are bits 2 and up */
 } World;
 
 /* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
 enum { SLOW_PROBE = 2, SLOW_ACCEL = 4 };
 #define SLOW_ACCEL_ON(chip) (SLOW_ACCEL << (chip))
 #define SLOW_ACCEL_ANY      (SLOW_ACCEL_ON(NMCU) - SLOW_ACCEL)
+
+/*
+ * A PCF8574 on an I2C bus that the chip's firmware makes by hand on two of its pins (the K3's
+ * mainboard: it tells Klipper which nozzle each of the four hot ends has, two bits each).
+ * The bus: both lines are pulled high and only ever pulled low or let go.  A transfer starts
+ * with the data line falling while the clock is high and ends with it rising while the clock
+ * is high; in between a bit is put on the data line while the clock is low and read while it
+ * is high, top bit first, and after every eight the receiver answers with a ninth: low for
+ * "taken".  The first byte is the device's address and, in its lowest bit, "read".
+ * The chip: a byte written is its eight pins' output latch; a byte read is the pins
+ * themselves, which are high where the latch is high and nothing outside pulls them low.
+ */
+typedef struct I2cDev {
+    struct BoardState *board;
+    int scl_pin, sda_pin;
+    uint8_t address, pins, latch;
+    bool present;
+    bool scl, sda;                  /* the lines as the chip drives them (let go: high) */
+    enum { I2C_IDLE, I2C_ADDRESS, I2C_WRITE, I2C_READ } state;
+    int nbit;                       /* clock pulses of this byte so far */
+    uint8_t shift;
+    bool more;                      /* the chip took the byte read and wants another */
+} I2cDev;
 
 typedef struct McuLink {            /* what a chip is given to find its board by */
     struct BoardState *board;
@@ -333,6 +372,8 @@ struct BoardState {
 
     Axis axis[NAXIS];
     Heater hotend, bed;
+    Heater hotend_more[NHOTEND_MORE];
+    I2cDev i2c[NI2C];
     Driver driver[NDRIVER];
     double room;
 
@@ -379,6 +420,7 @@ struct BoardState {
 
 static void board_notify(BoardState *s, int pin);
 static void probe_update(BoardState *s);
+static bool i2c_pin(I2cDev *d, int pin, int level);
 
 static void board_slow(BoardState *s, int reason, bool on, const char *why);
 
@@ -440,20 +482,33 @@ static double nozzle_height(BoardState *s)
     return z;
 }
 
+/* a heater's number: 0 the (first) hot end, 1 the bed, 2 and up the further hot ends */
+static int heater_slot(BoardState *s, Heater *h)
+{
+    return h == &s->hotend ? 0 : h == &s->bed ? 1 : 2 + (int)(h - s->hotend_more);
+}
+
+static Heater *heater_at(BoardState *s, int slot)
+{
+    return slot == 0 ? &s->hotend : slot == 1 ? &s->bed : &s->hotend_more[slot - 2];
+}
+
 static void heater_advance(BoardState *s, Heater *h)
 {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     double dt = (now - h->since) / 1e9;
-    bool heats = h->on && !(s->w->heater_dead >> (h == &s->bed) & 1);
+    int slot = heater_slot(s, h);
+    double *shared = slot < 2 ? &s->w->temp[slot] : &s->w->temp_more[slot - 2];
+    bool heats = h->on && !(s->w->heater_dead >> slot & 1);
     double settle = s->room + (heats ? h->watts * h->k_per_watt : 0);
 
     if (!pin_here(s, h->pin)) {
-        h->temp = s->w->temp[h == &s->bed];     /* another emulator's: as it last said */
+        h->temp = *shared;                      /* another emulator's: as it last said */
         return;
     }
     h->temp = settle + (h->temp - settle) * exp(-dt / (h->k_per_watt * h->joule_per_k));
     h->since = now;
-    s->w->temp[h == &s->bed] = h->temp;
+    *shared = h->temp;
 }
 
 /*
@@ -486,16 +541,17 @@ static unsigned board_adc_read(void *opaque, int channel)
 {
     McuLink *l = opaque;
     BoardState *s = l->board;
-    Heater *h[2] = { &s->hotend, &s->bed };
     int i;
 
-    for (i = 0; i < 2; i++) {
-        if (h[i]->adc_mcu == l->index && h[i]->adc_channel == channel) {
+    for (i = 0; i < 2 + s->d->nhotend_more; i++) {
+        Heater *h = heater_at(s, i);
+
+        if (h->adc_mcu == l->index && h->adc_channel == channel) {
             if (s->w->therm_open >> i & 1) {
                 return 4095;                    /* unplugged: only the pull-up is left */
             }
-            heater_advance(s, h[i]);
-            return thermistor_adc(h[i]->temp);
+            heater_advance(s, h);
+            return thermistor_adc(h->temp);
         }
     }
     for (i = 0; i < 4; i++) {
@@ -521,6 +577,14 @@ static unsigned board_adc_read(void *opaque, int channel)
 
             return height < 0 ? MIN(-height * s->d->gauge_per_mm, 4095) : 0;
         }
+    }
+    if (s->d->family[l->index] == GD32_H737) {
+        /*
+         * An H737's own sensor is input 18 of its third converter (the firmware's table of
+         * analogue pins, "ADC_TEMPERATURE").  What it reads at which temperature is not
+         * known here; the K3's configuration does not ask for it.
+         */
+        return channel == GD32H737_ADC(2, 18) ? 1000 : 0;
     }
     if (channel == 16) {            /* the chip's own sensor: 1.43 V at 25 C, 4.3 mV less per degree */
         return (unsigned)((1.43 - (s->room + 12 - 25) * 0.0043) / 3.3 * 4095);
@@ -1499,6 +1563,81 @@ static void led_pin(BoardState *s, int n, int level)
     }
 }
 
+/* ---- a PCF8574 on a hand-made I2C bus ---- */
+
+static void i2c_sda(I2cDev *d, bool low)
+{
+    pin_set(d->board, d->sda_pin, low ? 0 : -1);
+}
+
+/* an edge of one of the chip's pins; false: not this device's */
+static bool i2c_pin(I2cDev *d, int pin, int level)
+{
+    bool high = level != 0;                     /* let go: the pull-up has it */
+
+    if (!d->present) {
+        return false;
+    }
+    if (pin == d->sda_pin) {
+        bool was = d->sda;
+
+        d->sda = high;
+        if (d->scl && was != high) {            /* the data line moved with the clock high: start, or stop */
+            d->state = high ? I2C_IDLE : I2C_ADDRESS;
+            d->nbit = 0;
+            d->shift = 0;
+            i2c_sda(d, false);
+        }
+        return true;
+    }
+    if (pin != d->scl_pin) {
+        return false;
+    }
+    if (high == d->scl) {
+        return true;
+    }
+    d->scl = high;
+    if (d->state == I2C_IDLE) {
+        return true;
+    }
+    if (high) {
+        /* the clock rose: the bit on the line counts */
+        if (++d->nbit > 8) {
+            d->more = !d->sda;                  /* reading: low, and the chip wants another byte */
+        } else if (d->state != I2C_READ) {
+            d->shift = d->shift << 1 | d->sda;
+        }
+        return true;
+    }
+    /* the clock fell: the next bit may be put out */
+    if (d->nbit == 8) {
+        if (d->state == I2C_ADDRESS && d->shift >> 1 != d->address) {
+            d->state = I2C_IDLE;                /* somebody else is meant */
+        } else if (d->state == I2C_READ) {
+            i2c_sda(d, false);                  /* the chip's turn: has it taken the byte? */
+        } else {
+            if (d->state == I2C_WRITE) {
+                d->latch = d->shift;
+            }
+            i2c_sda(d, true);                   /* taken */
+        }
+    } else if (d->nbit == 9) {
+        if (d->state == I2C_ADDRESS) {
+            d->state = d->shift & 1 ? I2C_READ : I2C_WRITE;
+            d->more = true;
+        }
+        if (d->state == I2C_READ && !d->more) {
+            d->state = I2C_IDLE;
+        }
+        d->nbit = 0;
+        d->shift = d->state == I2C_READ ? d->latch & d->pins : 0;
+        i2c_sda(d, d->state == I2C_READ && !(d->shift & 0x80));
+    } else if (d->state == I2C_READ && d->nbit > 0) {
+        i2c_sda(d, !(d->shift << d->nbit & 0x80));
+    }
+    return true;
+}
+
 /* ---- motion ---- */
 
 static void axis_stop_update(BoardState *s, int axis)
@@ -1558,7 +1697,9 @@ static void axis_step(BoardState *s, int axis, int level)
 
         if (x < d->travel[0][0] || x > d->travel[0][1] || y < d->travel[1][0] || y > d->travel[1][1]) {
             s->w->pos[axis] -= up ? 1 : -1;     /* against the frame: the motor does not turn */
-            driver_stall(&s->driver[a->driver]);
+            if (a->driver >= 0) {               /* (a motor the chip drives itself has no driver to say so) */
+                driver_stall(&s->driver[a->driver]);
+            }
             return;
         }
     }
@@ -1622,15 +1763,23 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
             return;
         }
     }
-    if (pin == s->hotend.pin || pin == s->bed.pin) {
-        Heater *h = pin == s->hotend.pin ? &s->hotend : &s->bed;
+    for (i = 0; i < NI2C; i++) {
+        if (i2c_pin(&s->i2c[i], pin, level)) {
+            return;
+        }
+    }
+    for (i = 0; i < 2 + d->nhotend_more; i++) {
+        Heater *h = heater_at(s, i);
 
+        if (pin != h->pin) {
+            continue;
+        }
         heater_advance(s, h);
         h->on = level > 0;
         if (h->on) {
-            qatomic_or(&s->w->heat_on, 1 << (h == &s->bed));
+            qatomic_or(&s->w->heat_on, 1 << i);
         } else {
-            qatomic_and(&s->w->heat_on, ~(1 << (h == &s->bed)));
+            qatomic_and(&s->w->heat_on, ~(1 << i));
         }
         return;
     }
@@ -1687,6 +1836,9 @@ static void board_init(BoardState *s)
         s->w->pos[AXIS_Z] = d->start[2] * s->axis[AXIS_Z].steps_per_mm;
         s->w->pos[AXIS_E] = 0;
         s->w->temp[0] = s->w->temp[1] = s->room;
+        for (i = 0; i < NHOTEND_MORE; i++) {
+            s->w->temp_more[i] = s->room;
+        }
         s->w->wire[0] = s->w->wire[1] = -1;
         s->w->touch_down = s->w->touch_mode = s->w->touch_hit = 0;
         s->w->slow = 0;
@@ -1707,6 +1859,30 @@ static void board_init(BoardState *s)
     s->bed = d->bed;
     s->hotend.temp = s->bed.temp = s->room;
     s->hotend.since = s->bed.since = now;
+    for (i = 0; i < d->nhotend_more; i++) {
+        s->hotend_more[i] = d->hotend_more[i];
+        s->hotend_more[i].temp = s->room;
+        s->hotend_more[i].since = now;
+    }
+    for (i = 0; i < NI2C; i++) {
+        I2cDev *dev = &s->i2c[i];
+
+        dev->board = s;
+        dev->scl_pin = d->i2c[i].scl;
+        dev->sda_pin = d->i2c[i].sda;
+        dev->address = d->i2c[i].address;
+        dev->pins = d->i2c[i].pins;
+        dev->latch = 0xff;
+        dev->scl = dev->sda = true;
+        dev->present = pin_here(s, dev->scl_pin) && pin_here(s, dev->sda_pin);
+        if (dev->present) {                     /* the bus's pull-up resistors */
+            gd32_set_idle(pin_mcu(s, dev->scl_pin), dev->scl_pin & 0xff, 1);
+            gd32_set_idle(pin_mcu(s, dev->sda_pin), dev->sda_pin & 0xff, 1);
+        }
+    }
+    for (i = 0; i < d->nlevel; i++) {
+        pin_set(s, d->level[i].pin, d->level[i].level);
+    }
     for (i = 0; i < d->ndriver; i++) {
         Driver *dr = &s->driver[i];
 
@@ -1858,7 +2034,7 @@ static char *boards_get_description(Object *obj, Error **errp)
     g_string_append_printf(o, "\"name\": \"%s\", \"mcus\": [", d->desc);
     for (i = 0; i < d->nmcu; i++) {
         g_string_append_printf(o, "%s{\"name\": \"%s\", \"family\": \"%s\"}", i ? ", " : "", d->mcu_name[i],
-                               d->family[i] == GD32_E230 ? "gd32e230" : "gd32f303");
+                               d->family[i] == GD32_E230 ? "gd32e230" : d->family[i] == GD32_H737 ? "gd32h737" : "gd32f303");
     }
     g_string_append_printf(o, "], \"corexy\": %s, \"sensorless\": %s, \"travel\": [[%g, %g], [%g, %g]], \"start\": [%g, %g, %g], \"axes\": [",
                            d->corexy ? "true" : "false", d->sensorless ? "true" : "false", d->travel[0][0], d->travel[0][1],
@@ -1886,6 +2062,38 @@ static char *boards_get_description(Object *obj, Error **errp)
     g_string_append(o, "], ");
     desc_put_heater(o, "hotend", &d->hotend);
     desc_put_heater(o, "bed", &d->bed);
+    if (d->nhotend_more) {
+        g_string_append(o, "\"hotends\": [");
+        for (i = 0; i < d->nhotend_more; i++) {
+            g_string_append_printf(o, "%s{", i ? ", " : "");
+            desc_put_pin(o, "pin", d->hotend_more[i].pin);
+            g_string_append_printf(o, "\"adc_mcu\": %d, \"adc_channel\": %d, \"watts\": %g, \"k_per_watt\": %g, \"joule_per_k\": %g}",
+                                   d->hotend_more[i].adc_mcu, d->hotend_more[i].adc_channel, d->hotend_more[i].watts,
+                                   d->hotend_more[i].k_per_watt, d->hotend_more[i].joule_per_k);
+        }
+        g_string_append(o, "], ");
+    }
+    for (i = k = 0; i < NI2C; i++) {
+        if (d->i2c[i].scl == NOPIN) {
+            continue;
+        }
+        g_string_append_printf(o, "%s{\"type\": \"pcf8574\", ", k++ ? ", " : "\"i2c\": [");
+        desc_put_pin(o, "scl", d->i2c[i].scl);
+        desc_put_pin(o, "sda", d->i2c[i].sda);
+        g_string_append_printf(o, "\"address\": %d, \"pins\": %d}", d->i2c[i].address, d->i2c[i].pins);
+    }
+    if (k) {
+        g_string_append(o, "], ");
+    }
+    if (d->nlevel) {
+        g_string_append(o, "\"levels\": [");
+        for (i = 0; i < d->nlevel; i++) {
+            g_string_append_printf(o, "%s{", i ? ", " : "");
+            desc_put_pin(o, "pin", d->level[i].pin);
+            g_string_append_printf(o, "\"level\": %d}", d->level[i].level);
+        }
+        g_string_append(o, "], ");
+    }
     if (d->chamber_mcu >= 0) {
         g_string_append_printf(o, "\"chamber\": {\"mcu\": %d, \"channel\": %d}, ", d->chamber_mcu, d->chamber_channel);
     }
@@ -1954,6 +2162,9 @@ static char *boards_get_description(Object *obj, Error **errp)
     return g_string_free(o, false);
 }
 
+/* the description being read: a pin's port depends on what its chip is */
+static const BoardDesc *desc_reading;
+
 static int desc_pin(const QDict *o, const char *key)
 {
     const char *v = o ? qdict_get_try_str(o, key) : NULL;
@@ -1963,7 +2174,9 @@ static int desc_pin(const QDict *o, const char *key)
     if (!v) {
         return NOPIN;
     }
-    if (sscanf(v, "%d:P%c%d", &mcu, &port, &n) != 3 || mcu < 0 || mcu >= NMCU || port < 'A' || port > 'G' || n < 0 || n > 15) {
+    /* an H737 has ports to K; its port J is where the K3's firmware has the motors it drives itself */
+    if (sscanf(v, "%d:P%c%d", &mcu, &port, &n) != 3 || mcu < 0 || mcu >= NMCU || port < 'A' ||
+        port > (desc_reading && desc_reading->family[mcu] == GD32_H737 ? 'K' : 'G') || n < 0 || n > 15) {
         error_report("desc: \"%s\" is not a pin (\"<chip>:P<port><number>\")", v);
         exit(1);
     }
@@ -2052,7 +2265,8 @@ static const BoardDesc *desc_load(const char *path)
             if (sub && d->nmcu < NMCU) {
                 d->behind[d->nmcu] = g_strdup(qdict_get_try_str(sub, "behind"));
                 d->mcu_name[d->nmcu] = g_strdup(qdict_get_try_str(sub, "name") ?: "mcu");
-                d->family[d->nmcu++] = g_strcmp0(qdict_get_try_str(sub, "family"), "gd32e230") ? GD32_F303 : GD32_E230;
+                d->family[d->nmcu++] = !g_strcmp0(qdict_get_try_str(sub, "family"), "gd32e230") ? GD32_E230 :
+                                       !g_strcmp0(qdict_get_try_str(sub, "family"), "gd32h737") ? GD32_H737 : GD32_F303;
             }
         }
     }
@@ -2060,6 +2274,7 @@ static const BoardDesc *desc_load(const char *path)
         error_report("desc: %s names no chip (\"mcus\")", path);
         exit(1);
     }
+    desc_reading = d;
     d->corexy = qdict_get_try_bool(o, "corexy", false);
     d->sensorless = qdict_get_try_bool(o, "sensorless", false);
     l = qdict_get_qlist(o, "travel");
@@ -2105,6 +2320,41 @@ static const BoardDesc *desc_load(const char *path)
     }
     desc_heater(qdict_get_qdict(o, "hotend"), &d->hotend, &hotend_default);
     desc_heater(qdict_get_qdict(o, "bed"), &d->bed, &bed_default);
+    l = qdict_get_qlist(o, "hotends");
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && d->nhotend_more < NHOTEND_MORE) {
+                desc_heater(sub, &d->hotend_more[d->nhotend_more++], &hotend_default);
+            }
+        }
+    }
+    for (i = 0; i < NI2C; i++) {
+        d->i2c[i].scl = d->i2c[i].sda = NOPIN;
+    }
+    l = qdict_get_qlist(o, "i2c");
+    i = 0;
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && i < NI2C && !g_strcmp0(qdict_get_try_str(sub, "type"), "pcf8574")) {
+                d->i2c[i].scl = desc_pin(sub, "scl");
+                d->i2c[i].sda = desc_pin(sub, "sda");
+                d->i2c[i].address = desc_num(sub, "address", 0x20);
+                d->i2c[i++].pins = desc_num(sub, "pins", 0xff);
+            }
+        }
+    }
+    l = qdict_get_qlist(o, "levels");
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && d->nlevel < NLEVEL && desc_pin(sub, "pin") != NOPIN) {
+                d->level[d->nlevel].pin = desc_pin(sub, "pin");
+                d->level[d->nlevel++].level = desc_num(sub, "level", 0) != 0;
+            }
+        }
+    }
     sub = qdict_get_qdict(o, "chamber");
     d->chamber_mcu = desc_num(sub, "mcu", -1);
     d->chamber_channel = desc_num(sub, "channel", 0);
@@ -2329,6 +2579,10 @@ static char *boards_get_state(Object *obj, Error **errp)
     g_string_printf(out, "x=%.3f y=%.3f z=%.3f e=%.3f hotend=%.1f bed=%.1f hotend_on=%d bed_on=%d",
                     coordinate(s, AXIS_X), coordinate(s, AXIS_Y), coordinate(s, AXIS_Z), coordinate(s, AXIS_E),
                     s->hotend.temp, s->bed.temp, s->hotend.on, s->bed.on);
+    for (i = 0; i < d->nhotend_more; i++) {
+        heater_advance(s, &s->hotend_more[i]);
+        g_string_append_printf(out, " hotend%d=%.1f hotend%d_on=%d", i + 1, s->hotend_more[i].temp, i + 1, s->hotend_more[i].on);
+    }
     if (pin_here(s, s->axis[AXIS_X].stop_pin)) {
         g_string_append_printf(out, " x_stop=%d y_stop=%d",
                                !!pin_get(s, s->axis[AXIS_X].stop_pin) == s->axis[AXIS_X].stop_high,
@@ -2543,7 +2797,7 @@ static void boards_set_line_rate(Object *obj, bool value, Error **errp)
 
 static void boards_class_init(ObjectClass *oc, const void *data)
 {
-    static const char * const valid_cpu_types[] = { ARM_CPU_TYPE_NAME("cortex-m4"), NULL };
+    static const char * const valid_cpu_types[] = { ARM_CPU_TYPE_NAME("cortex-m4"), ARM_CPU_TYPE_NAME("cortex-m7"), NULL };
     MachineClass *mc = MACHINE_CLASS(oc);
 
     mc->desc = "A Creality printer's chip and the printer on its pins, as described in a file (desc=FILE from tools/printer-desc.py)";

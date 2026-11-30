@@ -4,7 +4,11 @@
 //! From printer.cfg come the chips, which pin steps which motor and how far a step goes, the
 //! stepper drivers and their serial lines, end switches or sensorless homing, heaters and
 //! thermistors, the probe, fans with a speed signal, filament switches, lights, the accelerometer.
-//! What kind of chip each microcontroller is comes from its firmware. Not in any file, so guessed
+//! What kind of chip each microcontroller is comes from its firmware. A printer whose mainboard
+//! chip drives its motors itself (the K3: a GD32H737, [mclib] sections, steps on "pins" of a port
+//! J that has none) is described by those step pins, as if drivers hung on them; its four hot
+//! ends, the PCF8574 that tells their nozzles' sizes and the nozzle changer's switches as they
+//! stand at rest are there, the changer itself is not. Not in any file, so guessed
 //! (and returned as "guesses"): how warm the heaters get how fast, how stiff the bed is, where
 //! under the bed the gauges are, which fan a speed signal belongs to, where the frame stops a
 //! sensorless axis.
@@ -13,7 +17,7 @@ use anyhow::{bail, Result};
 use indexmap::IndexMap;
 use regex::Regex;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -133,19 +137,54 @@ struct Printer<'a> {
     cfg: &'a Config,
     /// the microcontrollers in the order of the file; "rpi" is a program on the SoC itself
     mcus: Vec<String>,
+    /// those that are GD32H737s: ports to K, three converters
+    h737: HashSet<String>,
+    /// [board_pins]: (chip, name) -> the pin it stands for
+    aliases: HashMap<(String, String), String>,
 }
 
-impl Printer<'_> {
+/// The analogue inputs of a GD32H737 as Creality's firmware numbers them (its table of pins,
+/// 0xbbcc in the K3's mcu0 firmware as it runs): pin -> (converter, input).
+const H737_ADC: [(&str, i64, i64); 24] = [
+    ("PC2", 2, 0), ("PC3", 2, 1), ("PF9", 2, 2), ("PF7", 2, 3), ("PF5", 2, 4), ("PF3", 2, 5), ("PF10", 2, 6), ("PF8", 2, 7),
+    ("PF6", 2, 8), ("PF4", 2, 9), ("PC0", 2, 10), ("PC1", 2, 11),
+    ("PA6", 0, 3), ("PC4", 0, 4), ("PB1", 0, 5), ("PA7", 0, 7), ("PC5", 0, 8), ("PB0", 0, 9), ("PA2", 0, 14), ("PA3", 0, 15),
+    ("PA0", 0, 16), ("PA1", 0, 17), ("PA4", 0, 18), ("PA5", 0, 19),
+];
+
+impl<'a> Printer<'a> {
+    fn new(cfg: &'a Config, mcus: Vec<String>, h737: HashSet<String>) -> Printer<'a> {
+        // [board_pins NAME]: "aliases: X_STEP=PJ0, X_DIR=PJ1, ..." for the chips of "mcu:" (the first, unless given)
+        let mut aliases = HashMap::new();
+        for (name, sec) in cfg.iter() {
+            if name != "board_pins" && !name.starts_with("board_pins ") {
+                continue;
+            }
+            let chips: Vec<String> = sec.get("mcu").map(|m| m.split(',').map(|c| c.trim().to_string()).collect()).unwrap_or_else(|| vec!["mcu".to_string()]);
+            for item in sec.get("aliases").map(String::as_str).unwrap_or("").split([',', '\n']) {
+                if let Some((alias, pin)) = item.split_once('=') {
+                    for chip in &chips {
+                        aliases.insert((chip.clone(), alias.trim().to_string()), pin.trim().to_string());
+                    }
+                }
+            }
+        }
+        Printer { cfg, mcus, h737, aliases }
+    }
+
     /// "!nozzle_mcu: PB7" -> "1:PB7"; None for no pin or one that is not a chip's
     fn pin(&self, text: Option<&String>) -> Option<String> {
         static PIN: OnceLock<Regex> = OnceLock::new();
+        static WIDE: OnceLock<Regex> = OnceLock::new();
         let t = text?.trim().trim_start_matches(['!', '^', '~']).trim();
         let (mcu, t) = match t.split_once(':') {
             Some((a, b)) => (a.trim(), b.trim()),
             None => ("mcu", t),
         };
         let i = self.mcus.iter().position(|m| m == mcu)?;
-        re(&PIN, r"^P[A-G]\d+$").is_match(t).then(|| format!("{i}:{t}"))
+        let t = self.aliases.get(&(mcu.to_string(), t.to_string())).map(String::as_str).unwrap_or(t);
+        let ok = if self.h737.contains(mcu) { re(&WIDE, r"^P[A-HJK]\d+$").is_match(t) } else { re(&PIN, r"^P[A-G]\d+$").is_match(t) };
+        ok.then(|| format!("{i}:{t}"))
     }
 
     fn inverted(&self, text: Option<&String>) -> bool {
@@ -155,10 +194,15 @@ impl Printer<'_> {
         first.contains('!') || last.contains('!')
     }
 
-    /// a thermistor's pin -> (chip, channel): PA0-7 are 0-7, PB0-1 8-9, PC0-5 10-15
+    /// a thermistor's pin -> (chip, channel): PA0-7 are 0-7, PB0-1 8-9, PC0-5 10-15; on a
+    /// GD32H737, which has three converters, 32 times the converter's number plus its input
     fn adc(&self, text: Option<&String>) -> Option<(i64, i64)> {
         let p = self.pin(text)?;
         let (mcu, name) = p.split_once(':')?;
+        if self.mcus.get(mcu.parse::<usize>().ok()?).is_some_and(|m| self.h737.contains(m)) {
+            let (_, unit, input) = H737_ADC.iter().find(|(pin, _, _)| *pin == name)?;
+            return Some((mcu.parse().ok()?, unit * 32 + input));
+        }
         let base = match name.as_bytes()[1] {
             b'A' => 0,
             b'B' => 8,
@@ -261,7 +305,7 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             n => n.to_string(),
         })
         .collect();
-    let p = Printer { cfg: &cfg, mcus };
+    let p = Printer::new(&cfg, mcus, HashSet::new());
     let mut guesses: Vec<String> = Vec::new();
     let kin = cfg.get("printer").and_then(|s| s.get("kinematics")).map(String::as_str).unwrap_or("cartesian").to_string();
     if kin != "cartesian" && kin != "corexy" {
@@ -275,6 +319,7 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
 
     let mut chips = Vec::new();
     let mut absent: Vec<String> = Vec::new();
+    let mut h737: HashSet<String> = HashSet::new();
     for name in &p.mcus {
         let (short, prefix) = chip_names(name);
         let section = if name == "mcu" { "mcu".to_string() } else { format!("mcu {name}") };
@@ -284,6 +329,10 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         m.insert("serial".into(), json!(cfg.get(&section).and_then(|s| s.get("serial"))));
         if let Some(fw) = fw {
             let mut found = newest_firmware(fw, prefix);
+            if found.is_none() && prefix.ends_with("0_") {
+                // a later board's files count on: the K3's tool head is "noz1_..."
+                found = newest_firmware(fw, &format!("{}?_", &prefix[..prefix.len() - 2]));
+            }
             if found.is_none() {
                 // nothing for this chip in the package: another chip's firmware in its place, where the model says which
                 let donor = hints.stand_in.get(name).filter(|d| p.mcus.contains(d));
@@ -305,10 +354,13 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             let chip = crate::firmware::dictionary(&f)
                 .and_then(|d| d["config"]["MCU"].as_str().map(str::to_string))
                 .unwrap_or_default();
-            if !chip.starts_with("gd32e23") && !chip.starts_with("gd32f30") {
-                bail!("{file} is for a \"{chip}\": the simulator has GD32F303 and GD32E230 chips only");
+            if !chip.starts_with("gd32e23") && !chip.starts_with("gd32f30") && !chip.starts_with("gd32h737") {
+                bail!("{file} is for a \"{chip}\": the simulator has GD32F303, GD32E230 and GD32H737 chips only");
             }
-            m.insert("family".into(), json!(if chip.starts_with("gd32e23") { "gd32e230" } else { "gd32f303" }));
+            if chip.starts_with("gd32h737") {
+                h737.insert(name.clone());
+            }
+            m.insert("family".into(), json!(if chip.starts_with("gd32e23") { "gd32e230" } else if chip.starts_with("gd32h737") { "gd32h737" } else { "gd32f303" }));
             m.insert("firmware".into(), json!(file));
         }
         chips.push(Value::Object(m));
@@ -322,13 +374,14 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     }
     d.insert("absent".into(), json!(absent));
     // pins are numbered by the chips that are there
-    let p = Printer { cfg: &cfg, mcus: p.mcus.iter().filter(|m| !absent.contains(m)).cloned().collect() };
+    let p = Printer::new(&cfg, p.mcus.iter().filter(|m| !absent.contains(m)).cloned().collect(), h737);
 
     // the axes: X, Y, Z, extruder
     let mut axes = Vec::new();
     let mut drivers: Vec<Value> = Vec::new();
     let mut travel = vec![json!([0, 0]), json!([0, 0])];
     let mut sensorless = false;
+    let mut in_chip_motors = 0;
     for (i, name) in ["stepper_x", "stepper_y", "stepper_z", "extruder"].iter().enumerate() {
         let s = p.sec(name);
         let get = |k: &str| s.and_then(|s| s.get(k));
@@ -344,13 +397,20 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         let end = get("endstop_pin").cloned().unwrap_or_default();
         let is_virtual = end.contains("virtual_endstop");
         let (mut stop, mut stop_at) = (Value::Null, json!(0));
-        if !is_virtual {
+        // A motor the chip drives itself (the K3's GD32H737 with GigaDevice's "mclib"): its
+        // step, direction and enable "pins" are bits of port J, which has no pins - the
+        // firmware takes a rising step bit as a step of the motor's commanded angle - and
+        // its "end switch" is the motor's stall flag, read where a pin would be.
+        let in_chip = p.pin(get("step_pin")).is_some_and(|pin| pin.contains(":PJ")) && p.cfg.keys().any(|k| k.starts_with("mclib "));
+        // (the K3's [extruder] has an "endstop_pin" too: the switch of the nozzle changer's
+        // clamp, which the extruder's motor works - not an end of the filament's travel)
+        if !is_virtual && !in_chip && i < 3 {
             if let Some(pin) = p.pin(Some(&end)) {
                 stop = json!(pin);
                 stop_at = json!(num(s, "position_endstop", 0.0));
             }
         }
-        if i < 2 && is_virtual && end.starts_with("tmc") {
+        if i < 2 && ((is_virtual && end.starts_with("tmc")) || (in_chip && !is_virtual)) {
             // the carriage runs against the frame: a little beyond the position it homes to, and beyond the other end
             sensorless = true;
             let (lo, hi, home) = (num(s, "position_min", 0.0), num(s, "position_max", 220.0), num(s, "position_endstop", 0.0));
@@ -370,6 +430,18 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
                          "dir_low_is_up": p.inverted(get("dir_pin")), "steps_per_mm": steps, "driver": driver, "stop_at": stop_at,
                          // Klipper's "!" before the pin: the switch pulls its line low; without, high (the Hi's Y)
                          "stop_high": !stop.is_null() && !p.inverted(get("endstop_pin"))}));
+        if in_chip {
+            let a = axes.last_mut().unwrap();
+            a["in_chip"] = json!(true);
+            a["enable"] = pin_json(p.pin(get("enable_pin")));
+            a["enable_low"] = json!(p.inverted(get("enable_pin")));
+            a["stall"] = if is_virtual { Value::Null } else { pin_json(p.pin(Some(&end))) };
+            in_chip_motors += 1;
+        }
+    }
+    if in_chip_motors > 0 {
+        guesses.push(format!("{in_chip_motors} motors are driven by the mainboard's chip itself: followed by the steps the firmware counts; \
+                              their coils and currents are not simulated, so no motor stalls and nothing homes against the frame"));
     }
     // A second (third, ...) motor on an axis - the Hi's bed hangs on two - moves nothing of its
     // own in the simulation, but its driver chip is there and is asked: Creality's self-check
@@ -406,6 +478,17 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         if let (Some(pin), Some(adc)) = (p.pin(s.and_then(|s| s.get("heater_pin"))), p.adc(s.and_then(|s| s.get("sensor_pin")))) {
             d.insert(key.into(), json!({"pin": pin, "adc_mcu": adc.0, "adc_channel": adc.1}));
         }
+    }
+    // further hot ends ([extruder1] ...: the K3 has four, each with its heater and thermistor on the mainboard's chip)
+    let mut more = Vec::new();
+    for n in 1..=3 {
+        let s = p.sec(&format!("extruder{n}"));
+        if let (Some(pin), Some(adc)) = (p.pin(s.and_then(|s| s.get("heater_pin"))), p.adc(s.and_then(|s| s.get("sensor_pin")))) {
+            more.push(json!({"pin": pin, "adc_mcu": adc.0, "adc_channel": adc.1}));
+        }
+    }
+    if !more.is_empty() {
+        d.insert("hotends".into(), Value::Array(more));
     }
     guesses.push("heaters: 60 W hotend, 300 W bed".into());
     let mut thermistors = Vec::new();
@@ -693,5 +776,99 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     if !accels.is_empty() {
         d.insert("accels".into(), Value::Array(accels));
     }
+
+    // [pcf8574] (the K3): eight pins behind an I2C address, on a bus the chip's firmware makes
+    // by hand on two pins. It says which nozzle each of the four hot ends has, two bits each;
+    // the firmware shuts down when nothing answers a read.
+    if let Some(t) = p.sec("pcf8574") {
+        if let (Some(scl), Some(sda)) = (p.pin(t.get("i2c_software_scl_pin")), p.pin(t.get("i2c_software_sda_pin"))) {
+            d.insert("i2c".into(), json!([{"type": "pcf8574", "scl": scl, "sda": sda, "address": num(Some(t), "i2c_addr", 32.0) as i64, "pins": 0xaa}]));
+            guesses.push("the PCF8574's pins read 0xaa: four 0.4 mm nozzles".into());
+        }
+    }
+    // [nozzle_check], [nozzle_manager] (the K3's nozzle changer): four hot ends, one in the
+    // head and three in a rack. The changer is not simulated; its switches stand as they do
+    // at rest with hot end 0 in the head - so that nothing asks for a change at the first
+    // homing: rack place 0 empty, 1 to 3 occupied, the head holding a hot end, its clamp
+    // closed, the rack's three calibration buttons not pressed.
+    if let Some(t) = p.sec("nozzle_check") {
+        let mut levels = Vec::new();
+        // the level a switch's line has when what it senses is there (active) or not
+        let mut put = |text: &str, active: bool| {
+            let text = text.trim().to_string();
+            if let Some(pin) = p.pin(Some(&text)) {
+                levels.push(json!({"pin": pin, "level": (active != p.inverted(Some(&text))) as i64}));
+            }
+        };
+        for (i, pin) in t.get("nozzle_pins").map(String::as_str).unwrap_or("").split(',').enumerate() {
+            put(pin, i != 0);
+        }
+        if let Some(pin) = t.get("extruder_pin") {
+            put(pin, true);
+        }
+        if let Some(pin) = p.sec("extruder").and_then(|e| e.get("endstop_pin")) {
+            put(pin, false);
+        }
+        for pin in p.sec("nozzle_manager").and_then(|m| m.get("xy_calib_buttons_pins")).map(String::as_str).unwrap_or("").split(',') {
+            put(pin, false);
+        }
+        d.insert("levels".into(), Value::Array(levels));
+        guesses.push("the nozzle changer is not simulated: its switches stand as with hot end 0 in the head and 1 to 3 in the rack".into());
+    }
+    // parts of the configuration the simulator has nothing for yet: named, so that nobody looks for them
+    for (section, what) in [("lsm6dsoe", "the tool head's LSM6DSOE accelerometer"), ("xyz_offset", "the eddy-current sensor for the nozzles' offsets"),
+                            ("imu_home_collision", "homing refined by the accelerometer")] {
+        if p.sec(section).is_some() {
+            guesses.push(format!("not simulated: {what} ([{section}])"));
+        }
+    }
     Ok((Value::Object(d), guesses))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const K3_LIKE: &str = "
+[board_pins mc_board]
+aliases:
+    X_STEP=PJ0, X_DIR=PJ1, X_EN=PJ2, X_ENDSTOP=PJ3,  # one motor
+    Y_STEP=PJ4, Y_DIR=PJ5, Y_EN=PJ6, Y_ENDSTOP=PJ7,
+[mcu]
+serial: /dev/ttyS2
+[mcu nozzle_mcu]
+serial: /dev/ttyS3
+[extruder]
+heater_pin: PD10
+sensor_pin: PC2
+[extruder2]
+heater_pin: PD12
+sensor_pin: PA0
+";
+
+    #[test]
+    fn board_pins_and_the_h737s_ports() {
+        let cfg = parse(K3_LIKE, Path::new("."));
+        let mcus = vec!["mcu".to_string(), "nozzle_mcu".to_string()];
+        let p = Printer::new(&cfg, mcus.clone(), HashSet::from(["mcu".to_string()]));
+        let s = |t: &str| Some(t.to_string());
+        assert_eq!(p.pin(s("Y_STEP").as_ref()), s("0:PJ4"));
+        assert_eq!(p.pin(s("!X_DIR").as_ref()), s("0:PJ1"));
+        assert_eq!(p.pin(s("PH3").as_ref()), s("0:PH3"));
+        assert_eq!(p.pin(s("PI3").as_ref()), None); // the chip has no port I
+        // an alias is one chip's, and the tool head's chip has ports to G only
+        assert_eq!(p.pin(s("nozzle_mcu:X_STEP").as_ref()), None);
+        assert_eq!(p.pin(s("nozzle_mcu:PJ0").as_ref()), None);
+        assert_eq!(p.pin(s("^!nozzle_mcu:PA8").as_ref()), s("1:PA8"));
+        // three converters: 32 * converter + input
+        assert_eq!(p.adc(s("PC2").as_ref()), Some((0, 64)));
+        assert_eq!(p.adc(s("PC1").as_ref()), Some((0, 75)));
+        assert_eq!(p.adc(s("PA1").as_ref()), Some((0, 17)));
+        assert_eq!(p.adc(s("PD0").as_ref()), None);
+        assert_eq!(p.adc(s("nozzle_mcu:PA1").as_ref()), Some((1, 1)));
+        // without the H737, as before
+        let p = Printer::new(&cfg, mcus, HashSet::new());
+        assert_eq!(p.pin(s("PH3").as_ref()), None);
+        assert_eq!(p.adc(s("PC2").as_ref()), Some((0, 12)));
+    }
 }

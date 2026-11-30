@@ -11,13 +11,18 @@
 #include "chardev/char-fe.h"
 
 #define GD32_HZ         120000000
-#define GD32_NPORT      7
+#define GD32_NPORT      7           /* ports A to G: an F303's and an E230's */
+#define GD32_PORTS      11          /* ports A to K: an H737's (it has no port I) */
 #define GD32_PIN(port, n)   (((port) - 'A') * 16 + (n))     /* as Klipper numbers them */
 
 typedef struct GD32State GD32State;
+typedef struct GD32H7 GD32H7;
 
-/* the families Creality's boards use: F303 (Cortex-M4, 120 MHz) and E230 (Cortex-M23, 72 MHz) */
-typedef enum { GD32_F303, GD32_E230 } GD32Family;
+/*
+ * the families Creality's boards use: F303 (Cortex-M4, 120 MHz), E230 (Cortex-M23, 72 MHz) and
+ * H737 (Cortex-M7, 600 MHz; what only it has is in gd32h737.c)
+ */
+typedef enum { GD32_F303, GD32_E230, GD32_H737 } GD32Family;
 
 typedef struct GD32Port {
     uint64_t ctl;                   /* four mode bits a pin (F303) */
@@ -41,7 +46,8 @@ struct GD32State {
     /* the board */
     void *board;
     void (*pin_out)(void *board, int pin, int level);   /* level -1: the chip stopped driving it */
-    unsigned (*adc_read)(void *board, int channel);     /* 0..4095 */
+    /* 0..4095; an H737 has three converters: channel is 32 * the converter's number + its input */
+    unsigned (*adc_read)(void *board, int channel);
 
     /* SysTick and the cycle counter, from one count of CPU cycles */
     uint32_t st_ctrl, st_load;
@@ -53,7 +59,8 @@ struct GD32State {
     qemu_irq st_irq;
 
     uint32_t rcu[0x40 / 4], pmu[2], fmc[0x10 / 4], afio[0x20 / 4], fwdgt[4];
-    GD32Port port[GD32_NPORT];
+    GD32Port port[GD32_PORTS];
+    int nport;                      /* how many of them this chip has */
     uint32_t adc[0x100 / 4];
 
     /* USART1 */
@@ -63,6 +70,8 @@ struct GD32State {
     QEMUBH *us_tx_bh;
     unsigned us_tx_watch;
     uint32_t us_stat, us_ctl[3], us_baud;
+    uint32_t us_fcs;                /* H737: the FIFO's control and status register */
+    uint32_t us_clk;                /* the clock the baud rate is divided from, Hz; 0: not worked out */
     uint8_t us_rx;
     qemu_irq us_irq;
     bool us_paced;                  /* bytes come in at the line's speed (gd32_line_rate()) */
@@ -90,6 +99,8 @@ struct GD32State {
     uint64_t t2_since;              /* in CPU cycles */
     QEMUTimer *t2_timer;
     qemu_irq t2_irq;
+
+    struct GD32H7 *h7;              /* H737: the rest of the chip (gd32h737.c) */
 };
 
 void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family, Chardev *usart);
@@ -106,5 +117,11 @@ uint64_t gd32_cycles(GD32State *s);                     /* CPU cycles since powe
 void gd32_set_pin(GD32State *s, int pin, int level);    /* the board drives a pin; -1: lets go */
 void gd32_set_idle(GD32State *s, int pin, int level);
 int gd32_get_pin(GD32State *s, int pin);                /* the level on a pin */
+
+/* register layouts the H737 shares with the E230, for gd32h737.c */
+uint32_t gd32_gpio_e230_read(GD32State *s, int n, unsigned reg);
+void gd32_gpio_e230_write(GD32State *s, int n, unsigned reg, uint32_t val);
+uint32_t gd32_usart_e230_read(GD32State *s, unsigned reg);
+void gd32_usart_e230_write(GD32State *s, unsigned reg, uint32_t val);
 
 #endif

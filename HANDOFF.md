@@ -2259,11 +2259,27 @@ machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The priva
   through it did nothing; the test printer was started with `nocry-vm start`.
 - **Descriptions** (`cfg.rs` `sovol_gantry`): z_motors, gantry_points, probe_offset, pad,
   thermistor_tables, fans with ppr, held_high, accel_spi; family "stm32f103"; model key
-  "chip_firmware" (one file for all chips). **printer_boards.c reads none of these yet**
-  (NDRIVER is 8). Other printers' descriptions are unchanged, checked with
+  "chip_firmware" (one file for all chips). printer_boards.c reads them (below), except
+  accel_spi (NDRIVER is 8). Other printers' descriptions are unchanged, checked with
   ~/nocry-work/src/i7-work/regress/describe-all.sh before and after.
-- **Next**: (1) the simulator's side of those keys - per-motor Z and the gantry plane, the
-  probe's offset, the pad, tables, tach by ppr; (2) the STM32F103: USB device controller in the
+- **The simulator's side** (printer_boards.c): four Z motors, the first being the Z axis' own
+  and the other three with places of their own in the shared world (`zpos`), the gantry as
+  high at a point as its corners say bilinearly (`gantry_height`, what Klipper's levelling
+  reckons with too); switched on askew (corners 0, +0.9, -0.6, +0.4 mm); the probe reads the
+  height at its offset beside the nozzle; the pad closes with the nozzle on it within 5 mm of
+  its place; a heater with a table is read through it and its pull-up; a speed signal with
+  one pulse a turn changes at every second tick; a filament switch of `held_high` is high
+  with filament. "status" shows `gantry` (the four corners) and `pad`. **No chip has driven
+  any of it yet.** What was run is the file's own test,
+  `cc -DPRINTER_BOARDS_TEST -o t printer_boards.c -lm && ./t` (14 checks: homing on the probe,
+  a quad gantry levelling by Klipper's arithmetic converging in one round, the Z-offset
+  calibration finding the probe's 2 mm, the table read back within 0.23 degrees, 4800 rpm at
+  both pulse counts): it moves the geometry and tables, not the pins - the glue between them
+  and the chip's pins is untested until the STM32F103 runs. Not done: the ADXL345 on the
+  chip's SPI bus (needs the chip's SPI controller). For other printers nothing changes: their
+  descriptions have none of the keys; the Hi with a filament box reached "Printer is ready"
+  on this build.
+- **Next**: (1) the STM32F103 (2 below was the plan's numbering): (2) the STM32F103: USB device controller in the
   chip model, firmware at 0x08000000 without a loader, chip-ID words, SPI2; a CDC-ACM device
   on the board's side on a named OHCI bus so that the tool head becomes ttyACM0 (stock
   usb-serial needs `always-plugged=on`; devices without a bus land on USB0's pair);

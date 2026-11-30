@@ -27,6 +27,15 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
+#ifdef PRINTER_BOARDS_TEST
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <math.h>
+#define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#else
 #include "qemu/osdep.h"
 #include "qemu/units.h"
 #include "qemu/log.h"
@@ -50,6 +59,268 @@
 #include "gd32h737.h"
 #include "creality_cfs.h"
 #include <math.h>
+#endif
+
+/*
+ * ---- what needs nothing of the emulator: geometry and tables, with a test of their own ----
+ * cc -DPRINTER_BOARDS_TEST -o t printer_boards.c -lm && ./t
+ * The test moves these as a controller chip's firmware would under Klipper - step pulses to
+ * four Z motors, looks at the probe's and the pad's switches, readings of the thermistors -
+ * through a homing, a quad gantry levelling by Klipper's own arithmetic, Sovol's Z-offset
+ * calibration, and a heating with the fan's speed signal.
+ */
+
+/*
+ * A gantry that hangs on four Z motors, one at each corner (the Sovol SV08; Klipper's
+ * [quad_gantry_level]).  The corners in Klipper's order: 0 at the first of gantry_corners,
+ * 1 the same X at the far Y, 2 the far corner, 3 the far X at the near Y.  Each motor lifts
+ * its corner; the gantry between them is taken to twist freely, so a point of it is as high
+ * as the four corners say bilinearly - which is also what Klipper's levelling reckons with.
+ */
+#define NZMOTOR         4
+
+static double gantry_height(const double x[NZMOTOR], const double y[NZMOTOR], const double h[NZMOTOR], double at_x, double at_y)
+{
+    double u = x[2] != x[0] ? (at_x - x[0]) / (x[2] - x[0]) : 0, v = y[1] != y[0] ? (at_y - y[0]) / (y[1] - y[0]) : 0;
+
+    return h[0] * (1 - u) * (1 - v) + h[1] * (1 - u) * v + h[2] * u * v + h[3] * u * (1 - v);
+}
+
+/*
+ * A thermistor by three points (degrees C, ohms), as Klipper's [thermistor] takes them:
+ * the Steinhart-Hart coefficients through them, and the resistance at a temperature.
+ */
+static void thermistor_coefficients(const double t[3], const double r[3], double c[3])
+{
+    double it[3], l[3], l3[3];
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        it[i] = 1 / (t[i] + 273.15);
+        l[i] = log(r[i]);
+        l3[i] = l[i] * l[i] * l[i];
+    }
+    c[2] = ((it[0] - it[1]) - (it[0] - it[2]) * (l[0] - l[1]) / (l[0] - l[2])) /
+           ((l3[0] - l3[1]) - (l3[0] - l3[2]) * (l[0] - l[1]) / (l[0] - l[2]));
+    c[1] = ((it[0] - it[1]) - c[2] * (l3[0] - l3[1])) / (l[0] - l[1]);
+    c[0] = it[0] - c[1] * l[0] - c[2] * l3[0];
+}
+
+static double thermistor_ohms(const double c[3], double temp)
+{
+    double y = (c[0] - 1 / (temp + 273.15)) / (2 * c[2]);
+    double x = sqrt(pow(c[1] / (3 * c[2]), 3) + y * y);
+
+    return exp(cbrt(x - y) - cbrt(x + y));
+}
+
+/* what a 12-bit converter reads of it against a pull-up to the reference */
+static unsigned thermistor_reading(const double c[3], double pullup, double temp)
+{
+    double res = thermistor_ohms(c, temp);
+
+    return (unsigned)(4095 * res / (pullup + res) + 0.5);
+}
+
+/* a switch the nozzle is pressed on (Sovol's "probe_pressure"): closed with the nozzle on it or lower, near its place */
+static bool pad_closed(double pad_x, double pad_y, double reach, double top, double x, double y, double nozzle)
+{
+    return fabs(x - pad_x) <= reach && fabs(y - pad_y) <= reach && nozzle <= top;
+}
+
+/* how many timer ticks (each a quarter of a two-pulse fan's half period) between changes of a speed signal with ppr pulses a turn */
+static int tach_ticks(double ppr)
+{
+    return ppr > 0 && ppr < 2 ? (int)(2 / ppr + 0.5) : 1;
+}
+
+#ifdef PRINTER_BOARDS_TEST
+
+static int checks, failed;
+#define CHECK(ok, ...) do { checks++; if (!(ok)) { failed++; printf("FAILED "); } else { printf("ok     "); } printf(__VA_ARGS__); printf("\n"); } while (0)
+
+/* the SV08 as its configuration describes it */
+static const double CX[4] = { -60, -60, 410, 410 }, CY[4] = { -10, 420, 420, -10 };
+static const double STEPS = 200 * 16 * (80.0 / 12) / 40;       /* 533.33 a millimetre */
+static const double PROBE_OFF[2] = { -17, 10 }, PROBE_Z = 2.0, PAD[2] = { 289, 361 };
+static int64_t zsteps[4];       /* each Z motor's place, in microsteps: what the chip's step pulses add up to */
+static double head[2];          /* the nozzle's X and Y */
+
+static double height(double x, double y)
+{
+    double h[4];
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        h[i] = zsteps[i] / STEPS;
+    }
+    return gantry_height(CX, CY, h, x, y);
+}
+
+static bool probe_pin(void)     /* the inductive probe's switch: beside the nozzle */
+{
+    return height(head[0] + PROBE_OFF[0], head[1] + PROBE_OFF[1]) <= PROBE_Z;
+}
+
+static bool pad_pin(void)
+{
+    return pad_closed(PAD[0], PAD[1], 5, 0, head[0], head[1], height(head[0], head[1]));
+}
+
+static void step_all(int dir, int n)        /* Klipper moving Z: the same pulses to all four */
+{
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        zsteps[i] += (int64_t)dir * n;
+    }
+}
+
+/* a probing move as Klipper's: down a step at a time until the switch closes; how far it went (mm), then back up */
+static double probe_down(bool (*closed)(void), double from)
+{
+    int n = 0;
+
+    while (!closed() && n < 200000) {
+        step_all(-1, 1);
+        n++;
+    }
+    step_all(1, n);
+    return from - n / STEPS;
+}
+
+static void linefit(const double a[2], const double b[2], double out[2])
+{
+    out[0] = (b[1] - a[1]) / (b[0] - a[0]);
+    out[1] = a[1] - out[0] * a[0];
+}
+
+int main(void)
+{
+    static const double points[4][2] = { { 36, 10 }, { 36, 320 }, { 346, 320 }, { 346, 10 } };
+    static const double skew[4] = { 0, 0.9, -0.6, 0.4 };
+    double z[4], range = 0, zpad, zprobe, c[3], lo, hi;
+    int i, round;
+
+    /* the geometry by itself */
+    {
+        double h[4] = { 1, 2, 4, 3 };
+
+        CHECK(gantry_height(CX, CY, h, -60, -10) == 1 && gantry_height(CX, CY, h, -60, 420) == 2 &&
+              gantry_height(CX, CY, h, 410, 420) == 4 && gantry_height(CX, CY, h, 410, -10) == 3, "gantry: each corner is as high as its motor holds it");
+        CHECK(fabs(gantry_height(CX, CY, h, 175, 205) - 2.5) < 1e-9, "gantry: the middle is the corners' mean (%g)", gantry_height(CX, CY, h, 175, 205));
+    }
+
+    /* power-on: the gantry 20 mm up and askew, as the simulator starts it */
+    for (i = 0; i < 4; i++) {
+        zsteps[i] = (int64_t)((20 + skew[i]) * STEPS);
+    }
+    /* G28 Z: Sovol homes with the probe over the bed's middle (nozzle at 191, 165) */
+    head[0] = 191, head[1] = 165;
+    CHECK(!probe_pin(), "homing: the probe is open 20 mm up");
+    z[0] = probe_down(probe_pin, 20);
+    step_all(-1, (int)((20 - z[0]) * STEPS));       /* (leave the gantry where the switch closed) */
+    CHECK(probe_pin() && fabs(height(191 - 17, 165 + 10) - PROBE_Z) < 2 / STEPS, "homing: the probe closes with the gantry %g mm over the bed under it", height(174, 175));
+    step_all(1, (int)(10 * STEPS));                 /* Klipper now calls this height 10 above its zero */
+
+    /* QUAD_GANTRY_LEVEL: probe the four points, reckon as klippy/extras/quad_gantry_level.py does, move each motor */
+    for (round = 0; round < 5; round++) {
+        double ppx[4][2], s03[2], s12[2], a1[2], a2[2], b1[2], b2[2], s01[2], s32[2], zh[4], ave = 0;
+
+        lo = 1e9, hi = -1e9;
+        for (i = 0; i < 4; i++) {
+            head[0] = points[i][0] - PROBE_OFF[0], head[1] = points[i][1] - PROBE_OFF[1];
+            z[i] = probe_down(probe_pin, 10);
+            lo = MIN(lo, z[i]), hi = MAX(hi, z[i]);
+            ppx[i][0] = points[i][0], ppx[i][1] = z[i];
+        }
+        range = hi - lo;
+        printf("       round %d: probed %.4f %.4f %.4f %.4f, range %.4f\n", round, z[0], z[1], z[2], z[3], range);
+        if (range <= 0.05) {
+            break;
+        }
+        linefit(ppx[0], ppx[3], s03);
+        linefit(ppx[1], ppx[2], s12);
+        a1[0] = points[0][1], a1[1] = s03[0] * CX[0] + s03[1];
+        a2[0] = points[1][1], a2[1] = s12[0] * CX[0] + s12[1];
+        linefit(a1, a2, s01);
+        b1[0] = points[0][1], b1[1] = s03[0] * CX[2] + s03[1];
+        b2[0] = points[1][1], b2[1] = s12[0] * CX[2] + s12[1];
+        linefit(b1, b2, s32);
+        zh[0] = s01[0] * CY[0] + s01[1], zh[1] = s01[0] * CY[1] + s01[1];
+        zh[2] = s32[0] * CY[1] + s32[1], zh[3] = s32[0] * CY[0] + s32[1];
+        for (i = 0; i < 4; i++) {
+            ave += zh[i] / 4;
+        }
+        for (i = 0; i < 4; i++) {
+            /* a corner whose probe closed late (a low figure) hangs high: Klipper lets it down by the difference */
+            zsteps[i] += (int64_t)llround((zh[i] - ave) * STEPS);
+        }
+    }
+    CHECK(round > 0 && round < 5 && range <= 0.05, "quad gantry levelling: within 0.05 mm after %d round(s) (%.4f)", round, range);
+    {
+        double h0 = height(CX[0], CY[0]), spread = 0;
+
+        for (i = 1; i < 4; i++) {
+            spread = MAX(spread, fabs(height(CX[i], CY[i]) - h0));
+        }
+        CHECK(spread < 0.02, "quad gantry levelling: the four corners within %.4f mm of each other", spread);
+    }
+
+    /* Z_OFFSET_CALIBRATION: the nozzle on the pressure switch, then the probe over the same spot */
+    head[0] = PAD[0], head[1] = PAD[1];
+    CHECK(!pad_pin(), "pad: open with the nozzle above it");
+    zpad = probe_down(pad_pin, 10);
+    head[0] = PAD[0] - PROBE_OFF[0], head[1] = PAD[1] - PROBE_OFF[1];
+    zprobe = probe_down(probe_pin, 10);
+    CHECK(fabs((zprobe - zpad) - PROBE_Z) < 0.02, "Z offset: the probe closes %.4f mm above where the nozzle touches (its trigger height %g)", zprobe - zpad, PROBE_Z);
+    head[0] = 100, head[1] = 100;
+    step_all(-1, (int)(12 * STEPS));
+    CHECK(!pad_pin(), "pad: open away from its place, however low the nozzle");
+    step_all(1, (int)(12 * STEPS));
+
+    /* heating: what Klipper makes of the readings, with the same three points and pull-up */
+    {
+        static const double t[3] = { 25, 100, 220 }, r[3] = { 110000, 7008, 435 };
+        static const double epcos_t[3] = { 25, 150, 250 }, epcos_r[3] = { 100000, 1641.9, 226.15 };
+        static const double at[5] = { 25, 45, 100, 220, 250 };
+        double worst = 0;
+
+        thermistor_coefficients(t, r, c);
+        for (i = 0; i < 5; i++) {
+            unsigned adc = thermistor_reading(c, 11500, at[i]);
+            double res = 11500.0 * adc / (4095.0 - adc), l = log(res);
+            double back = 1 / (c[0] + c[1] * l + c[2] * l * l * l) - 273.15;
+
+            worst = MAX(worst, fabs(back - at[i]));
+        }
+        CHECK(worst < 0.6, "thermistor table (110 k, 11.5 k pull-up): Klipper reads back within %.2f degrees from 25 to 250", worst);
+        CHECK(fabs(thermistor_ohms(c, 100) - 7008) < 1, "thermistor table: 100 degrees is %.1f ohms", thermistor_ohms(c, 100));
+        thermistor_coefficients(epcos_t, epcos_r, c);
+        CHECK(thermistor_reading(c, 4700, 25) == 3911 && thermistor_reading(c, 4700, 250) == 188,
+              "the built-in thermistor reads as before (%u at 25, %u at 250)", thermistor_reading(c, 4700, 25), thermistor_reading(c, 4700, 250));
+    }
+    /* the fan's speed signal: the timer ticks 4 * 4800 / 60 times a second; Klipper counts rising edges for ppr pulses a turn */
+    {
+        static const double ppr[2] = { 2, 1 };
+
+        for (i = 0; i < 2; i++) {
+            int ticks = 4 * 4800 / 60 * 10, level = 0, rising = 0, n, div = tach_ticks(ppr[i]);
+
+            for (n = 1; n <= ticks; n++) {
+                if (n % div == 0) {
+                    level = !level;
+                    rising += level;
+                }
+            }
+            CHECK(fabs(rising / 10.0 * 60 / ppr[i] - 4800) < 10, "fan with %g pulse(s) a turn: Klipper reckons %.0f rpm", ppr[i], rising / 10.0 * 60 / ppr[i]);
+        }
+    }
+    printf("%d checks, %d failed\n", checks, failed);
+    return failed != 0;
+}
+
+#else   /* the emulator's part: to the end of the file */
 
 #define TYPE_BOARDS_MACHINE MACHINE_TYPE_NAME("printer-boards")
 OBJECT_DECLARE_SIMPLE_TYPE(BoardState, BOARDS_MACHINE)
@@ -99,6 +370,9 @@ typedef struct Heater {
     double temp;
     bool on;
     int64_t since;                  /* virtual time of 'temp' */
+    /* its thermistor, where the description gives one ("thermistor_tables"): Steinhart-Hart
+       coefficients and the pull-up it is read against; pullup 0: the built-in one, thermistor_adc() */
+    double table[3], pullup;
 } Heater;
 
 typedef struct AccelDesc {          /* an accelerometer on four pins of a chip, or cs NOPIN */
@@ -161,10 +435,12 @@ typedef struct BoardDesc {
         double x, y;                /* where under the bed it sits; with one gauge it is the nozzle's own */
     } gauge[NGAUGE];
     int held_low[4];                /* switches that say "filament is there" */
+    int held_high[4];               /* ... and such that say so by a high level (the SV08's); they share held_low's numbers from 0 */
     struct {
         int drive[2];               /* the pins that switch it on (either), NOPIN: none */
         bool drive_low;             /* it runs while its pin is low (the Hi's model fan: "!PA11") */
-        int tach;                   /* its speed signal: two pulses a turn */
+        int tach;                   /* its speed signal: two pulses a turn, */
+        int tach_ticks;             /* or fewer ("ppr"): it changes at every so-many-th tick of the fans' timer */
     } fan[NFAN];
     int wire[2];                    /* two pins joined by a trace (the probe's step/pressure line), or NOPIN */
     /*
@@ -190,7 +466,29 @@ typedef struct BoardDesc {
         int pin;
         bool invert;                /* low when closed */
         double z;
+        double off[2];              /* where it is beside the nozzle ("probe_offset"): it reads the height there */
     } probe;
+    /*
+     * Four Z motors, one at each corner of a gantry (the SV08; "z_motors"): see
+     * gantry_height().  The first is the Z axis' own motor (axis[AXIS_Z], the world's
+     * pos[AXIS_Z]); the others have a place of their own (the world's zpos).  nz 0: one Z
+     * motor, as on every other printer.
+     */
+    int nz;
+    struct {
+        int step_pin, dir_pin;
+        bool dir_low_is_up;
+        double steps_per_mm;
+        int driver;
+    } zmotor[NZMOTOR];
+    double zmotor_x[NZMOTOR], zmotor_y[NZMOTOR];
+    /* a switch the nozzle is pressed on ("pad"; Sovol's probe_pressure): closed with the nozzle
+       at its top or lower within reach of its place; pin NOPIN: none */
+    struct {
+        int pin;
+        bool low;                   /* closed, its line is low */
+        double x, y, reach, top;
+    } pad;
     struct {                        /* strips of WS2812 lights ("NeoPixel"), or pin NOPIN */
         int pin, count;
     } led[NLED];
@@ -450,6 +748,9 @@ typedef struct World {
     /* a nozzle changer: where each hot end is (the place's number, or NPLACE: in the head), whether the clamp is
        open (the tool head's chip knows), whether the head's switch sees a hot end (the mainboard's chip works it out) */
     int32_t hotend_at[NPLACE], clamp_open, head_sees;
+    /* a gantry on four Z motors: where the second, third and fourth are, in microsteps (the first: pos[AXIS_Z]) */
+    int64_t zpos[NZMOTOR];
+    int32_t pad_hit;                /* the nozzle's pressure switch is closed */
 } World;
 
 /* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
@@ -518,6 +819,7 @@ struct BoardState {
     /* fans' speed signals */
     int64_t fan_on_at[NFAN];           /* when its drive was last seen high */
     bool fan_high[NFAN], fan_tach[NFAN];
+    unsigned fan_tick_n[NFAN];
     QEMUTimer *fan_timer;
 
     /* light strips: the bits as they come */
@@ -570,6 +872,7 @@ struct BoardState {
 static void board_notify(BoardState *s, int pin);
 static void axis_stop_update(BoardState *s, int axis);
 static void probe_update(BoardState *s);
+static void pad_update(BoardState *s);
 static bool i2c_pin(I2cDev *d, int pin, int level);
 
 static void board_slow(BoardState *s, int reason, bool on, const char *why);
@@ -621,17 +924,35 @@ static double coordinate(BoardState *s, int axis)
  * printer says otherwise ("control": bed_tilt_x, bed_tilt_y, bed_bow - mm at the edge and in
  * the middle); then probes find it where it is, and a mesh shows its shape.
  */
-static double nozzle_height(BoardState *s)
+/* (the same for something beside the nozzle - a probe - that many millimetres off in X and Y) */
+static double height_beside(BoardState *s, double off_x, double off_y)
 {
     World *w = s->w;
+    const BoardDesc *d = s->d;
     double z = coordinate(s, AXIS_Z);
 
+    if (d->nz) {
+        /* a gantry on four motors: as high here as its corners say */
+        double h[NZMOTOR];
+        int i;
+
+        h[0] = z;
+        for (i = 1; i < NZMOTOR; i++) {
+            h[i] = w->zpos[i] / d->zmotor[i].steps_per_mm;
+        }
+        z = gantry_height(d->zmotor_x, d->zmotor_y, h, coordinate(s, AXIS_X) + off_x, coordinate(s, AXIS_Y) + off_y);
+    }
     if (w->bed_tilt[0] || w->bed_tilt[1] || w->bed_bow) {
-        double u = coordinate(s, AXIS_X) / (s->d->bed_size[0] / 2) - 1, v = coordinate(s, AXIS_Y) / (s->d->bed_size[1] / 2) - 1;
+        double u = (coordinate(s, AXIS_X) + off_x) / (s->d->bed_size[0] / 2) - 1, v = (coordinate(s, AXIS_Y) + off_y) / (s->d->bed_size[1] / 2) - 1;
 
         z -= w->bed_tilt[0] * u + w->bed_tilt[1] * v + w->bed_bow * (1 - (u * u + v * v) / 2);
     }
     return z;
+}
+
+static double nozzle_height(BoardState *s)
+{
+    return height_beside(s, 0, 0);
 }
 
 /* a heater's number: 0 the (first) hot end, 1 the bed, 2 and up the further hot ends */
@@ -671,22 +992,10 @@ static void heater_advance(BoardState *s, Heater *h)
 static unsigned thermistor_adc(double temp)
 {
     static const double t[3] = { 25, 150, 250 }, r[3] = { 100000, 1641.9, 226.15 };
-    double it[3], l[3], l3[3], c1, c2, c3, x, y, res;
-    int i;
+    double c[3];
 
-    for (i = 0; i < 3; i++) {
-        it[i] = 1 / (t[i] + 273.15);
-        l[i] = log(r[i]);
-        l3[i] = l[i] * l[i] * l[i];
-    }
-    c3 = ((it[0] - it[1]) - (it[0] - it[2]) * (l[0] - l[1]) / (l[0] - l[2])) /
-         ((l3[0] - l3[1]) - (l3[0] - l3[2]) * (l[0] - l[1]) / (l[0] - l[2]));
-    c2 = ((it[0] - it[1]) - c3 * (l3[0] - l3[1])) / (l[0] - l[1]);
-    c1 = it[0] - c2 * l[0] - c3 * l3[0];
-    y = (c1 - 1 / (temp + 273.15)) / (2 * c3);
-    x = sqrt(pow(c2 / (3 * c3), 3) + y * y);
-    res = exp(cbrt(x - y) - cbrt(x + y));
-    return (unsigned)(4095 * res / (4700 + res) + 0.5);
+    thermistor_coefficients(t, r, c);
+    return thermistor_reading(c, 4700, temp);
 }
 
 static unsigned board_adc_read(void *opaque, int channel)
@@ -703,7 +1012,7 @@ static unsigned board_adc_read(void *opaque, int channel)
                 return 4095;                    /* unplugged: only the pull-up is left */
             }
             heater_advance(s, h);
-            return thermistor_adc(h->temp);
+            return h->pullup > 0 ? thermistor_reading(h->table, h->pullup, h->temp) : thermistor_adc(h->temp);
         }
     }
     for (i = 0; i < 4; i++) {
@@ -1152,6 +1461,9 @@ static void fan_tick(void *opaque)
             continue;
         }
         if ((s->fan_high[i] || now - s->fan_on_at[i] < 100 * SCALE_MS) && !(s->w->fan_blocked >> i & 1)) {
+            if (s->d->fan[i].tach_ticks > 1 && ++s->fan_tick_n[i] % s->d->fan[i].tach_ticks) {
+                continue;                       /* fewer pulses a turn: not at every tick */
+            }
             s->fan_tach[i] = !s->fan_tach[i];
             pin_set(s, s->d->fan[i].tach, s->fan_tach[i]);
             qatomic_or(&s->w->fan_run, 1 << i);
@@ -1863,11 +2175,13 @@ static void board_look(void *opaque)
         pin_set(s, d->touch_signal, w->touch_mode ? !w->touch_down || w->touch_hit : w->touch_hit);
     }
     probe_update(s);
+    pad_update(s);
     {
         int i;
 
         for (i = 0; i < 4; i++) {               /* a switch is held low by the filament in it */
             pin_set(s, d->held_low[i], w->filament_out >> i & 1);
+            pin_set(s, d->held_high[i], !(w->filament_out >> i & 1));   /* ... or high */
         }
     }
     changer_update(s);
@@ -2034,9 +2348,32 @@ static void probe_update(BoardState *s)
     }
 }
 
+static void pad_update(BoardState *s)
+{
+    if (s->d->pad.pin != NOPIN) {
+        pin_set(s, s->d->pad.pin, !!s->w->pad_hit ^ s->d->pad.low);
+    }
+}
+
+static void pad_check(BoardState *s)
+{
+    const BoardDesc *d = s->d;
+    int hit;
+
+    if (d->pad.pin == NOPIN) {
+        return;
+    }
+    hit = pad_closed(d->pad.x, d->pad.y, d->pad.reach, d->pad.top, coordinate(s, AXIS_X), coordinate(s, AXIS_Y), nozzle_height(s));
+    if (hit != s->w->pad_hit) {
+        s->w->pad_hit = hit;
+        pad_update(s);
+        board_notify(s, d->pad.pin);
+    }
+}
+
 static void probe_check(BoardState *s)
 {
-    int hit = nozzle_height(s) <= s->d->probe.z;
+    int hit = height_beside(s, s->d->probe.off[0], s->d->probe.off[1]) <= s->d->probe.z;
 
     if (s->d->probe.pin != NOPIN && hit != s->w->probe_hit) {
         s->w->probe_hit = hit;
@@ -2518,7 +2855,28 @@ static void axis_step(BoardState *s, int axis, int level)
         zlimit_update(s);
         touch_check(s);
         probe_check(s);
+        pad_check(s);
+    } else if (axis <= AXIS_Y && (d->nz || d->pad.pin != NOPIN)) {
+        /* under a gantry that is not level, and beside a pad, going sideways changes what they read */
+        probe_check(s);
+        pad_check(s);
     }
+}
+
+/* a step of the second, third or fourth motor of a gantry on four */
+static void zmotor_step(BoardState *s, int n, int level)
+{
+    const BoardDesc *d = s->d;
+    bool both = d->zmotor[n].driver >= 0 && d->zmotor[n].driver < NDRIVER && (s->driver[d->zmotor[n].driver].reg[CHOPCONF] & (1u << 29));
+    bool up = pin_get(s, d->zmotor[n].dir_pin) != d->zmotor[n].dir_low_is_up;
+
+    if (!level && !both) {
+        return;
+    }
+    s->w->zpos[n] += up ? 1 : -1;
+    touch_check(s);
+    probe_check(s);
+    pad_check(s);
 }
 
 /*
@@ -2630,6 +2988,12 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
     for (i = 0; i < NAXIS; i++) {
         if (pin == s->axis[i].step_pin && level >= 0) {
             axis_step(s, i, level);
+            return;
+        }
+    }
+    for (i = 1; i < d->nz; i++) {
+        if (pin == d->zmotor[i].step_pin && level >= 0) {
+            zmotor_step(s, i, level);
             return;
         }
     }
@@ -2763,6 +3127,15 @@ static void board_init(BoardState *s)
         }
         s->w->pos[AXIS_Z] = d->start[2] * s->axis[AXIS_Z].steps_per_mm;
         s->w->pos[AXIS_E] = 0;
+        {
+            /* a gantry on four motors is not level when it is switched on: its corners this much (mm) off the first */
+            static const double askew[NZMOTOR] = { 0, 0.9, -0.6, 0.4 };
+
+            for (i = 1; i < d->nz; i++) {
+                s->w->zpos[i] = (d->start[2] + askew[i]) * d->zmotor[i].steps_per_mm;
+            }
+            s->w->pad_hit = 0;
+        }
         s->w->temp[0] = s->w->temp[1] = s->room;
         for (i = 0; i < NHOTEND_MORE; i++) {
             s->w->temp_more[i] = s->room;
@@ -2839,7 +3212,9 @@ static void board_init(BoardState *s)
     }
     for (i = 0; i < 4; i++) {
         pin_set(s, d->held_low[i], 0);
+        pin_set(s, d->held_high[i], 1);
     }
+    pad_update(s);
     for (i = 0; i < NFAN; i++) {
         s->fan_on_at[i] = -NANOSECONDS_PER_SECOND;
         pin_set(s, d->fan[i].tach, 0);
@@ -3449,6 +3824,10 @@ static const BoardDesc *desc_load(const char *path)
     for (i = 0; i < 4; i++) {
         d->held_low[i] = desc_pin(sub, (const char *[]){ "0", "1", "2", "3" }[i]);
     }
+    sub = qdict_get_qdict(o, "held_high");
+    for (i = 0; i < 4; i++) {
+        d->held_high[i] = desc_pin(sub, (const char *[]){ "0", "1", "2", "3" }[i]);
+    }
     for (i = 0; i < NFAN; i++) {
         d->fan[i].drive[0] = d->fan[i].drive[1] = d->fan[i].tach = NOPIN;
     }
@@ -3461,6 +3840,7 @@ static const BoardDesc *desc_load(const char *path)
                 d->fan[i].drive[0] = desc_pin(sub, "drive0");
                 d->fan[i].drive[1] = desc_pin(sub, "drive1");
                 d->fan[i].drive_low = qdict_get_try_bool(sub, "drive_low", false);
+                d->fan[i].tach_ticks = tach_ticks(desc_num(sub, "ppr", 2));
                 d->fan[i++].tach = desc_pin(sub, "tach");
             }
         }
@@ -3529,6 +3909,57 @@ static const BoardDesc *desc_load(const char *path)
     d->probe.pin = desc_pin(sub, "pin");
     d->probe.invert = sub && qdict_get_try_bool(sub, "invert", false);
     d->probe.z = desc_num(sub, "z", 2);
+    d->probe.off[0] = desc_item(qdict_get_qlist(o, "probe_offset"), 0, 0);
+    d->probe.off[1] = desc_item(qdict_get_qlist(o, "probe_offset"), 1, 0);
+    /* a gantry on four Z motors; the nozzle's pressure switch; the heaters' own thermistors */
+    l = qdict_get_qlist(o, "z_motors");
+    i = 0;
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && i < NZMOTOR) {
+                d->zmotor[i].step_pin = desc_pin(sub, "step");
+                d->zmotor[i].dir_pin = desc_pin(sub, "dir");
+                d->zmotor[i].dir_low_is_up = qdict_get_try_bool(sub, "dir_low_is_up", false);
+                d->zmotor[i].steps_per_mm = desc_num(sub, "steps_per_mm", 400);
+                d->zmotor[i].driver = desc_num(sub, "driver", -1);
+                d->zmotor_x[i] = desc_num(sub, "x", 0);
+                d->zmotor_y[i] = desc_num(sub, "y", 0);
+                i++;
+            }
+        }
+    }
+    d->nz = i == NZMOTOR ? NZMOTOR : 0;
+    sub = qdict_get_qdict(o, "pad");
+    d->pad.pin = desc_pin(sub, "pin");
+    d->pad.low = sub && qdict_get_try_bool(sub, "low", false);
+    d->pad.x = desc_num(sub, "x", 0);
+    d->pad.y = desc_num(sub, "y", 0);
+    d->pad.reach = desc_num(sub, "reach", 5);
+    d->pad.top = desc_num(sub, "z", 0);
+    sub = qdict_get_qdict(o, "thermistor_tables");
+    for (i = 0; i < 2; i++) {
+        const QDict *t = sub ? qdict_get_qdict(sub, i ? "bed" : "hotend") : NULL;
+        const QList *points = t ? qdict_get_qlist(t, "points") : NULL;
+        Heater *h = i ? &d->bed : &d->hotend;
+        double at[3], ohms[3];
+        int k = 0;
+
+        if (points) {
+            QLIST_FOREACH_ENTRY(points, e) {
+                const QList *point = qobject_to(QList, qlist_entry_obj(e));
+
+                if (point && k < 3) {
+                    at[k] = desc_item(point, 0, 0);
+                    ohms[k++] = desc_item(point, 1, 0);
+                }
+            }
+        }
+        if (k == 3 && ohms[0] > 0 && ohms[1] > 0 && ohms[2] > 0 && desc_num(t, "pullup", 0) > 0) {
+            thermistor_coefficients(at, ohms, h->table);
+            h->pullup = desc_num(t, "pullup", 4700);
+        }
+    }
     for (i = 0; i < NLED; i++) {
         d->led[i].pin = NOPIN;
     }
@@ -3813,6 +4244,17 @@ static char *boards_get_status(Object *obj, Error **errp)
     if (d->probe.pin != NOPIN) {
         g_string_append_printf(o, ", \"probe\": %s", w->probe_hit ? "true" : "false");
     }
+    if (d->nz) {
+        /* the gantry's four corners, mm over the bed's level, in Klipper's order of the Z motors */
+        g_string_append_printf(o, ", \"gantry\": [%.4f", w->pos[AXIS_Z] / s->axis[AXIS_Z].steps_per_mm);
+        for (i = 1; i < d->nz; i++) {
+            g_string_append_printf(o, ", %.4f", w->zpos[i] / d->zmotor[i].steps_per_mm);
+        }
+        g_string_append(o, "]");
+    }
+    if (d->pad.pin != NOPIN) {
+        g_string_append_printf(o, ", \"pad\": %s", w->pad_hit ? "true" : "false");
+    }
     if (d->changer.nplace) {
         /* the nozzle changer: its places, and where each hot end is (the place's number; the number of places: in the head) */
         g_string_append_printf(o, ", \"changer\": {\"place_y\": %g, \"place_x\": [", d->changer.place_y);
@@ -3945,3 +4387,5 @@ static const TypeInfo boards_types[] = {
 };
 
 DEFINE_TYPES(boards_types)
+
+#endif  /* PRINTER_BOARDS_TEST */

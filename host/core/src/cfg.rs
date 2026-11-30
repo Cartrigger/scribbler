@@ -978,6 +978,8 @@ fn thermistor_table(p: &Printer, heater: &str) -> Option<Value> {
 /// - [probe_pressure] (Sovol's module, a switch the nozzle is pressed on) with
 ///   [z_offset_calibration] endstop_xy_position: "pad";
 /// - heaters read through a [thermistor] table of the configuration's own: "thermistor_tables";
+///   (the simulator reads all of these, qemu/hw/arm/printer_boards.c; the accelerometer on the
+///   SPI bus it does not: that needs the chip's SPI controller)
 /// - a hot-end fan with a tachometer_pin: a "fans" entry, where no other speed signal is given;
 /// - a filament switch that is high when filament is there: "held_high";
 /// - an [adxl345] on a hardware SPI bus: "accel_spi".
@@ -1000,8 +1002,11 @@ fn sovol_gantry(p: &Printer, d: &mut Map<String, Value>, guesses: &mut Vec<Strin
                     .filter_map(|g| { let (a, b) = g.split_once(':')?; Some(a.trim().parse::<f64>().ok()? / b.trim().parse::<f64>().ok()?) }).product();
                 let steps = num(s, "full_steps_per_rotation", num(z, "full_steps_per_rotation", 200.0)) * num(s, "microsteps", num(z, "microsteps", 16.0)) * gear
                     / num(s, "rotation_distance", num(z, "rotation_distance", 40.0));
+                // its driver chip among "drivers" (which says whether it steps on both edges of the pulse): by its serial pin
+                let uart = ["tmc2209", "tmc2208", "tmc2225", "tmc2226"].iter().find_map(|kind| p.pin(p.sec(&format!("{kind} {name}"))?.get("uart_pin")));
+                let driver = uart.and_then(|rx| d.get("drivers")?.as_array()?.iter().position(|dr| dr["rx"] == json!(rx))).map(|n| n as i64).unwrap_or(-1);
                 motors.push(json!({"step": pin_json(p.pin(get("step_pin"))), "dir": pin_json(p.pin(get("dir_pin"))), "dir_low_is_up": p.inverted(get("dir_pin")),
-                                   "steps_per_mm": steps, "x": at[i][0], "y": at[i][1]}));
+                                   "steps_per_mm": steps, "driver": driver, "x": at[i][0], "y": at[i][1]}));
             }
             d.insert("z_motors".into(), Value::Array(motors));
             d.insert("gantry_points".into(), json!(pair(q.get("points"))));
@@ -1202,6 +1207,9 @@ cut_pos_max:-10
         assert_eq!(z.iter().map(|m| (m["step"].as_str().unwrap(), m["x"].as_f64().unwrap(), m["y"].as_f64().unwrap())).collect::<Vec<_>>(),
                    vec![("0:PC0", -60.0, -10.0), ("0:PD3", -60.0, 420.0), ("0:PD7", 410.0, 420.0), ("0:PD11", 410.0, -10.0)]);
         assert!((z[3]["steps_per_mm"].as_f64().unwrap() - 533.3333).abs() < 0.001 && z[1]["dir_low_is_up"] == true && z[2]["dir_low_is_up"] == false);
+        // each with its driver chip: X, Y, Z and the extruder's come first, then those of z1, z2, z3
+        assert_eq!(z.iter().map(|m| m["driver"].as_i64().unwrap()).collect::<Vec<_>>(), vec![2, 4, 5, 6]);
+        assert_eq!(d["axes"][2]["driver"], json!(2));
         assert_eq!(d["gantry_points"], json!([[36.0, 10.0], [36.0, 320.0], [346.0, 320.0], [346.0, 10.0]]));
         assert_eq!((&d["probe"]["pin"], &d["probe_offset"]), (&json!("1:PB6"), &json!([-17.0, 10.0])));
         assert_eq!(d["pad"], json!({"pin": "0:PE12", "low": true, "x": 289.0, "y": 361.0, "reach": 5.0, "z": 0.0}));

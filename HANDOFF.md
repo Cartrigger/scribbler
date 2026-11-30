@@ -1302,3 +1302,11 @@ unpacked in ~/nocry-work/firmware/survey/<internal name>/: swu/, root/, describe
   after the launcher has pulled the plug).
 - To do: screen size as a machine parameter (K2 Plus); a clean power-off from the launcher;
   the same journal guard for the Ingenic boards; `limit_pos_detect` for the V4.
+- **No emulator outlives its printer** (asked for after three chip emulators ran on for hours
+  behind a closed Hi). tools/hi/win.sh now starts the chips itself when none run and stops
+  them (and the console helper) when the Hi's emulator ends, whatever ends it; it gives UART5
+  to tools/hi/bus485.py only while that runs (rs485.sock is there), else the emulator's own
+  motor boards answer. **Not run since the change.** For the launcher: a "lifeline"
+  (NOCRY_LIFELINE=1: the emulator ends when its standard input closes, i.e. when `nocry-vm
+  run` is gone however it went) and "a chip's emulator ends, the printer stops" are being
+  done with the K2 work.

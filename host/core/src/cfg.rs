@@ -312,6 +312,17 @@ pub fn describe(path: &Path, fw: Option<&Path>) -> Result<(Value, Vec<String>)> 
         axes.push(json!({"step": pin_json(p.pin(get("step_pin"))), "dir": pin_json(p.pin(get("dir_pin"))), "stop": stop,
                          "dir_low_is_up": p.inverted(get("dir_pin")), "steps_per_mm": steps, "driver": driver, "stop_at": stop_at}));
     }
+    // A second (third, ...) motor on an axis - the Hi's bed hangs on two - moves nothing of its
+    // own in the simulation, but its driver chip is there and is asked: Creality's self-check
+    // reads each Z motor's driver and shuts Klipper down when one does not answer.
+    for name in ["stepper_z1", "stepper_z2", "stepper_z3", "stepper_x1", "stepper_y1"] {
+        for (kind, version) in [("tmc2209", 0x21), ("tmc2208", 0x20), ("tmc2225", 0x20), ("tmc2226", 0x21)] {
+            let Some(t) = p.sec(&format!("{kind} {name}")) else { continue };
+            let Some(rx) = p.pin(t.get("uart_pin")) else { continue };
+            drivers.push(json!({"tx": p.pin(t.get("tx_pin")).unwrap_or_else(|| rx.clone()), "rx": rx,
+                                "diag": pin_json(p.pin(t.get("diag_pin"))), "version": version}));
+        }
+    }
     d.insert("axes".into(), Value::Array(axes));
     d.insert("drivers".into(), Value::Array(drivers));
     d.insert("travel".into(), Value::Array(travel));

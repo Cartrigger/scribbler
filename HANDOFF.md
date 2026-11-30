@@ -1048,3 +1048,13 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   without them has as well; the tool never ends a wait early. A whole boot: 69 s to the
   drawn interface (72 to 76 before), with Wi-Fi up. Which motor hardware a Hi has
   (mot0_023, mot2_023 or mot2_033) is a guess.
+- **Never restart the chips' emulators under a running Hi without this**: QEMU did not take
+  up the serial lines to them again, and every handshake and Klipper's connection failed
+  until the Hi's emulator itself was restarted (a reset of the guest does not help).
+  tools/hi/win.sh now makes those four lines reconnect by themselves (reconnect-ms).
+- The simulated printer starts with filament in; the Hi's self-check wants none
+  ("Filament detected in extruder"): `qom-set /machine control filament0=out` on a chip's
+  QMP socket. Its first step, CHECK_ZMOTOR_LINE, reads the driver chip of each of the two Z
+  motors; the description had only the first (Klipper: "Unable to read tmc uart 'stepper_z1'
+  register IFCNT", shutdown, the screen's XS2001). host/core/src/cfg.rs now lists the driver
+  chips of second motors (stepper_z1 ...) too.

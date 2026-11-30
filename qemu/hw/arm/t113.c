@@ -828,6 +828,19 @@ static uint8_t clamp8(int v)
     return v < 0 ? 0 : v > 255 ? 255 : v;
 }
 
+static bool t113_row_black(DisplaySurface *surface, int y, int width)
+{
+    const uint32_t *p = (const uint32_t *)((uint8_t *)surface_data(surface) + y * surface_stride(surface));
+    int x;
+
+    for (x = 0; x < width; x++) {
+        if (p[x] & 0xffffff) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool t113_screen_update(void *opaque)
 {
     T113State *s = opaque;
@@ -937,6 +950,18 @@ static bool t113_screen_update(void *opaque)
      * emulator's time and slowed the printer's kernel to a half.
      */
     if (first >= 0) {
+        /*
+         * A desktop that scales windows by a fraction leaves a faint line at the edge of a
+         * part redrawn alone (seen: through the row of buttons, where the graph over them
+         * had changed).  In black nothing can show: the part told of is widened to end in
+         * black rows, or at the picture's edges.
+         */
+        while (first > 0 && !(t113_row_black(surface, first, sw) && t113_row_black(surface, first - 1, sw))) {
+            first--;
+        }
+        while (last < sh - 1 && !(t113_row_black(surface, last, sw) && t113_row_black(surface, last + 1, sw))) {
+            last++;
+        }
         qemu_console_update(s->con, 0, first, sw, last - first + 1);
     }
     return true;

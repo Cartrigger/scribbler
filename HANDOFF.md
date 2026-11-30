@@ -1174,3 +1174,10 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   In /tmp/nocry-hi only what a run needs is left (hi.img, quiet.img, adbd, the scripts, the
   chips' directory); the image without the start-up player and the old "ui" saved state, which
   no longer loads, were deleted.
+- **A faint dark line through the Hi's row of buttons** (in the window only; QMP's screendump
+  was clean) was the edge of a part of the screen redrawn alone, on a desktop that scales
+  windows by a fraction: the graph above the buttons changes, and the rows told of ended
+  among the buttons. t113_screen_update now widens what it tells of until both edges lie in
+  black rows or at the picture's edge. Seen gone by the user. Why exactly the desktop darkens
+  such an edge was not found out; QEMU's ui/gtk.c gd_update is where to look if it shows
+  again on a screen with no black rows.

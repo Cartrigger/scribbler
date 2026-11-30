@@ -139,6 +139,20 @@ mod tests {
     }
 
     #[test]
+    fn a_k3_has_it_unless_switched_off() {
+        let models: Value = serde_json::from_str(include_str!("models.json")).unwrap();
+        let k3 = models.as_array().unwrap().iter().find(|m| m["id"] == "k3").unwrap();
+        assert!(fitted(k3, &json!({})));
+        assert!(!fitted(k3, &json!({"feed_unit": "off"})));
+        assert!(description(k3, &json!({})).unwrap().contains(" cfs4_300_G31-cfs4_326_000\n"));
+        // no other model has one, and none has both a unit and filament boxes
+        for m in models.as_array().unwrap() {
+            assert!(m["id"] == "k3" || !supported(m));
+            assert!(!(supported(m) && crate::cfs::supported(m)));
+        }
+    }
+
+    #[test]
     fn words_for_the_unit() {
         assert_eq!(control_words("filament0=out NANO_A=out fan0=blocked nano=off"), ("nano_a=out nano=off".into(), "filament0=out fan0=blocked".into()));
         assert_eq!(control_words("cfs1a=out"), ("".into(), "cfs1a=out".into()));

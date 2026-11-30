@@ -6,8 +6,8 @@ modelled, each as a QEMU machine:
 
 - **Ingenic X2000E** (MIPS): the Nebula Pad and the K1 mainboards - Ender-3 V3 KE, CR-10 SE,
   K1, K1 Max.
-- **Allwinner T113** (ARM): the Creality Hi, the K2 and the K2 Pro. Seven more Creality
-  printers are built on the same chip (see "Printers").
+- **Allwinner T113** (ARM): the Creality Hi, the K2 and the K2 Pro; the K3 is being brought
+  up. Six more Creality printers are built on the same chip (see "Printers").
 
 A printer is more than its Linux board. Its microcontrollers are emulated too, each running
 **Creality's own firmware binary**, and around them the machine is simulated at the level of
@@ -36,8 +36,8 @@ the firmware is replaced or patched.
 | K2 Plus (F008) | Allwinner T113 | not started; its screen and belt-tension modules are there now; missing are its Wi-Fi chip (Broadcom) on this board and closed-loop Z motors |
 | SPARKX i7 (F022) | Allwinner T113 | not started; its screen kind (MIPI-DSI) is there now; its serial ports and touch chip are wired differently, and it has an LED strip controller and keys |
 | SPARKX i8 (F030) | Allwinner T113 | not started; on the i7's board as the i7; on its own board also NAND storage, and its controller is the T113's RISC-V core |
-| mBox (F038) | Allwinner T113 | not started; needs SPI-NAND storage |
-| K3 (F039) | Allwinner T113 | not started; needs SPI-NAND, a controller chip that is not emulated (GD32H737, which drives the motors itself) and its changer of four nozzles |
+| mBox (F038) | Allwinner T113 | not started; its storage (SPI-NAND) and Wi-Fi chip are there now, from the K3 |
+| K3 (F039) | Allwinner T113 | in progress: boots from its NAND flash to the interface, Wi-Fi, both controller chips run Creality's firmware, Klipper ready, the self-check passes heating and stops at the nozzle changer's calibration (below) |
 | Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | blocked: its update carries no firmware for its controller chips |
 
 Which printers are Allwinner was read from Creality's public firmware catalogue and from the
@@ -191,6 +191,35 @@ Not there: the chamber camera (the firmware looks for it on the USB port every t
 Ethernet (the driver finds no PHY and gives up), the filament box, a print. The resonances
 input shaping finds are the simulator's own, not a K2's.
 
+### The K3 (F039), firmware 4.0.3.3.17 - in progress
+
+    nocry-vm create "My K3" k3
+    nocry-vm set my-k3 wifi=rtl8189fs network=wifi      # its Wi-Fi chip; left out unless asked for
+
+Seen in runs through the launcher (2026-11-30):
+
+- It boots from one SPI-NAND flash chip, as the printer does: U-Boot and the kernel find the
+  chip, attach UBI, mount the system, and the firmware formats its own data volumes on the
+  first start. The flash image - Allwinner's layout, UBI with its volumes - is built by the
+  launcher itself. Its SD card holds G-code and logs, and the launcher reads them from there.
+- The interface (a different program from the K2's) appears about two minutes after
+  power-on; touch works.
+- Wi-Fi: the Realtek RTL8189FS, a chip whose driver does the 802.11 conversation itself, so
+  the model plays the air - beacons, answers to scans, authentication, association. Scan, join
+  and DHCP were seen on the K3; WPA2 with a right and a wrong password on a K2 given the same
+  chip.
+- Its main controller, a GD32H737 (Cortex-M7), runs Creality's Klipper firmware unchanged, and
+  so does the tool head's chip; both pass the printer's update tool at power-on, and Klipper
+  reports ready. This chip drives X, Y and Z itself - coil currents by PWM and ADC, no driver
+  chips - while Klipper still sends it ordinary steps.
+- The first-start self-check passes nozzle heating and goes on; it fails at "Nozzle pick/place
+  calibration" and "Cutter calibration".
+
+Not there yet: the motion sensor on the tool head, a model of the motors' coils (the firmware
+finds the ends of X and Y from the motors' back-EMF), the changer with its rack of four hot
+ends, the filament box. With its motors switched on the emulated main chip runs slower than
+real time, and the whole printer with it.
+
 ## What works on the Ingenic boards (2026-11-28)
 
 Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
@@ -250,9 +279,10 @@ also describes the K1C, K1 Max and K1 Max SE; those have not been run.
 
 Not there yet, in the order planned:
 
-1. The other T113 printers one by one: the Ender-3 V4 (the Hi's mainboard, listed, not run),
-   the K2 Plus, the SPARKX i7; then those on NAND storage (mBox, K3 - the K3 with a controller
-   chip and a nozzle changer of its own). A whole print on the Hi and the K2.
+1. The K3 to the end of its self-check: homing, the nozzle changer, the cutter. The filament
+   boxes (CFS), as a part that can be fitted. Then the other T113 printers one by one: the
+   Ender-3 V4 (the Hi's mainboard, listed, not run), the K2 Plus, the SPARKX i7, the mBox.
+   A whole print on the Hi and the K2.
 2. More Ingenic printers from their descriptions: the K1C, Ender-5 Max; CoreXZ
    (Ender-3 V3) in simulator and view; the bed's size in the view.
 3. Network for the K1 (its Wi-Fi chip), and Creality Print itself against an emulated printer.
@@ -278,7 +308,10 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
 | `qemu/hw/arm/t113.c` | the Allwinner T113 board (Hi, K2): what the first loader does, clock controller, pins, timer, real-time clock, IOMMU, display engine and panel timing with the window, the MIPI-DSI host and a panel that says what it is, Goodix touch, eMMC and SDIO hosts, USB, the video engine's JPEG decoder |
 | `qemu/hw/arm/t113_rs485.c` | the boards on a printer's RS-485 line: closed-loop motor drives, belt-tension modules, the RFID board - their boot loaders and their own protocol, from a description of which the printer has |
+| `qemu/hw/arm/t113_dma.c`, `t113_spi.c` | the T113's DMA controller, and its SPI controller with a SPI-NAND flash chip (the K3's storage) |
 | `qemu/hw/arm/t113_wifi.c` | the Hi's Wi-Fi chip (AIC8800DC on SDIO) at the level its driver talks to it |
+| `qemu/hw/arm/t113_rtl8189fs.c` | the K3's Wi-Fi chip (RTL8189FS on SDIO): registers, firmware download, and the air its driver expects |
+| `qemu/hw/arm/gd32h737.c` | the K3's main controller chip (GD32H737, Cortex-M7), on top of the GD32F303 model |
 | `qemu/hw/misc/nocry_wifi_ap.c` | the access points both Wi-Fi models offer: an open network and a WPA2 one, with the four-way handshake |
 | `qemu/hw/misc/nocry_jpeg.c` | a baseline JPEG decoder for the T113's video engine |
 | `qemu/hw/arm/gd32f303.c` | the printers' microcontrollers: GD32F303 (KE, K1 and Hi mainboards and tool heads) and GD32E230 (K1 bed) - clocks, GPIO, ADC, USART, timers; Creality's boot loader protocol where the printer asks for it |

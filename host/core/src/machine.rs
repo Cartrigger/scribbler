@@ -132,6 +132,29 @@ impl Machine {
         Board::of_model(&self.model()).or_else(|| Board::by_id(&pad)).ok_or_else(|| anyhow!("unknown board \"{pad}\""))
     }
 
+    /// Where printer_data is kept on a board that has it on its SD card (the K3: "/cxsw", the
+    /// card being one file system with no partitions); "" where it is on a partition of the
+    /// printer's own storage.
+    fn data_dir(&self) -> String {
+        self.board().ok().and_then(|b| b.data_card_dir().map(str::to_string)).unwrap_or_default()
+    }
+
+    /// The image file that printer_data is in: the SD card's, or the printer's storage.
+    fn data_image(&self) -> PathBuf {
+        match (self.data_dir().is_empty(), self.board().ok().and_then(|b| b.card().map(str::to_string))) {
+            (false, Some(card)) => self.dir.join(card),
+            _ => self.image(),
+        }
+    }
+
+    fn data_fs<'a>(&self, image: &'a Path) -> Option<disk::Fs<'a>> {
+        if self.data_dir().is_empty() {
+            disk::Fs::open(image, &self.data_partition())
+        } else {
+            image.exists().then_some(disk::Fs { image, offset: 0 })
+        }
+    }
+
     fn data_partition(&self) -> String {
         self.board().map(|b| b.data_partition().to_string()).unwrap_or_else(|_| "userdata".into())
     }
@@ -140,7 +163,7 @@ impl Machine {
     /// switched off, never shut down; where its storage then holds changes only in its journal,
     /// writing into it from outside damages it (seen on the Hi).
     fn may_write(&self, fs: &disk::Fs) -> Result<()> {
-        if self.board().map(|b| b.journal_guard()).unwrap_or(false) && ext4::needs_recovery(fs.image, fs.offset) {
+        if (self.board().map(|b| b.journal_guard()).unwrap_or(false) || !self.data_dir().is_empty()) && ext4::needs_recovery(fs.image, fs.offset) {
             bail!("This printer was switched off with changes to its storage not yet in their place (they are in its journal, and it puts them right at its next start). Nothing can be put into its storage from outside in this state.");
         }
         Ok(())
@@ -189,16 +212,16 @@ impl Machine {
     pub fn read_config(&self) -> (IndexMap<String, String>, bool) {
         let mut files = IndexMap::new();
         let mut own = false;
-        let image = self.image();
-        if let Some(fs) = disk::Fs::open(&image, &self.data_partition()) {
-            let names: Vec<String> = fs.list("/printer_data/config").into_iter().filter(|e| !e.dir).map(|e| e.name).collect();
+        let image = self.data_image();
+        if let Some(fs) = self.data_fs(&image) {
+            let names: Vec<String> = fs.list(&format!("{}/printer_data/config", self.data_dir())).into_iter().filter(|e| !e.dir).map(|e| e.name).collect();
             if names.iter().any(|n| n == "printer.cfg") {
                 own = true;
                 for n in names {
                     // printer-20260101_120000.cfg: Klipper's copies from before each SAVE_CONFIG
                     let backup = n.strip_prefix("printer-").map(|r| r.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(false);
                     if n.ends_with(".cfg") && !backup {
-                        files.insert(n.clone(), String::from_utf8_lossy(&fs.read(&format!("/printer_data/config/{n}"))).to_string());
+                        files.insert(n.clone(), String::from_utf8_lossy(&fs.read(&format!("{}/printer_data/config/{n}", self.data_dir()))).to_string());
                     }
                 }
             }
@@ -213,12 +236,12 @@ impl Machine {
     }
 
     fn write_config(&self, name: &str, text: &str) -> Result<()> {
-        let image = self.image();
-        let fs = disk::Fs::open(&image, &self.data_partition()).ok_or_else(|| anyhow!("the printer's storage has no data partition"))?;
+        let image = self.data_image();
+        let fs = self.data_fs(&image).ok_or_else(|| anyhow!("the printer's storage has no data partition"))?;
         self.may_write(&fs)?;
         let tmp = self.dir.join("cfg-write.tmp");
         std::fs::write(&tmp, text)?;
-        let r = fs.write(&format!("/printer_data/config/{name}"), &tmp);
+        let r = fs.write(&format!("{}/printer_data/config/{name}", self.data_dir()), &tmp);
         let _ = std::fs::remove_file(tmp);
         r
     }
@@ -582,9 +605,9 @@ impl Machine {
             "pad" => run.join("pad.err"),
             "klippy" => {
                 // read from the image: while the printer runs, what it has not yet written out is missing
-                let image = self.image();
-                let Some(fs) = disk::Fs::open(&image, &self.data_partition()) else { return String::new() };
-                let data = fs.read("/printer_data/logs/klippy.log");
+                let image = self.data_image();
+                let Some(fs) = self.data_fs(&image) else { return String::new() };
+                let data = fs.read(&format!("{}/printer_data/logs/klippy.log", self.data_dir()));
                 let text = String::from_utf8_lossy(&data[data.len().saturating_sub(400_000)..]).to_string();
                 let keep: Vec<&str> = text.lines().filter(|l| !l.starts_with("Stats ") && !l.starts_with("Receive: ") && !l.starts_with("Sent ") && !l.get(..90).unwrap_or(l).contains("Stats ") && !l.contains("Resetting prediction variance")).collect();
                 return keep[keep.len().saturating_sub(lines)..].join("\n");
@@ -660,9 +683,9 @@ impl Machine {
 
     /// The G-code files on the printer.
     pub fn files(&self) -> Value {
-        let image = self.image();
-        let Some(fs) = disk::Fs::open(&image, &self.data_partition()) else { return json!([]) };
-        fs.list("/printer_data/gcodes")
+        let image = self.data_image();
+        let Some(fs) = self.data_fs(&image) else { return json!([]) };
+        fs.list(&format!("{}/printer_data/gcodes", self.data_dir()))
             .into_iter()
             .filter(|e| !e.dir && (e.name.to_lowercase().ends_with(".gcode") || e.name.to_lowercase().ends_with(".g")))
             .map(|e| json!({"name": e.name, "bytes": e.bytes}))
@@ -675,14 +698,14 @@ impl Machine {
             bail!("Files can be put on the printer only while it is off.");
         }
         let name: String = file.file_name().unwrap_or_default().to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
-        let image = self.image();
-        let fs = disk::Fs::open(&image, &self.data_partition()).ok_or_else(|| anyhow!("the printer's storage has no data partition"))?;
+        let image = self.data_image();
+        let fs = self.data_fs(&image).ok_or_else(|| anyhow!("the printer's storage has no data partition"))?;
         self.may_write(&fs)?;
-        if fs.list("/printer_data").is_empty() {
+        if fs.list(&format!("{}/printer_data", self.data_dir())).is_empty() {
             bail!("This printer has not been started yet: its storage is still empty. Start it once first.");
         }
-        fs.mkdirs("/printer_data/gcodes")?;
-        fs.write(&format!("/printer_data/gcodes/{name}"), file)?;
+        fs.mkdirs(&format!("{}/printer_data/gcodes", self.data_dir()))?;
+        fs.write(&format!("{}/printer_data/gcodes/{name}", self.data_dir()), file)?;
         Ok(name)
     }
 }

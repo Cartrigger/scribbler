@@ -185,6 +185,11 @@ impl Board {
         self.v["bios"].as_str()
     }
 
+    /// The directory on the SD card that holds printer_data, on a board that keeps it there.
+    pub fn data_card_dir(&self) -> Option<&str> {
+        self.v["data"]["card_dir"].as_str()
+    }
+
     pub fn data_partition(&self) -> &str {
         self.v["data"]["partition"].as_str().unwrap_or("userdata")
     }

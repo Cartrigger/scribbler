@@ -1616,3 +1616,8 @@ who saw it work on both printers. Checked here: launcher builds, 21 tests pass.
   stays on the boot pictures without controllers); window controls for the setting.
 - The driver warns at each power-up "init_reg_0x63c:0x10100a0a != 0x0e0e0a0a": its own table
   writes that value; left.
+- The launcher's Files and Logs for a K3: printer_data is on its SD card (one ext4 file
+  system, /cxsw/printer_data): boards.json "data"."card_dir", machine.rs data_image/data_fs/
+  data_dir. Seen on a switched-off K3: `nocry-vm files` lists the card's G-code (Creality's
+  "4-Color Benchy_PLA.gcode" among it), `nocry-vm log ID klippy` reads the log. Writing is
+  refused while the card's journal is unreplayed, as for the Hi. Upload not tried.

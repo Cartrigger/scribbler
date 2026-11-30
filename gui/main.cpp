@@ -274,10 +274,10 @@ protected:
             e->accept();
             return;
         }
-        QMessageBox box(QMessageBox::Question, windowTitle(), tr("The printer is running."), QMessageBox::NoButton, this);
-        box.setInformativeText(tr("It can go on in the background; open its window again from the list."));
-        auto *keep = box.addButton(tr("Keep it running"), QMessageBox::AcceptRole);
-        auto *off = box.addButton(tr("Power off"), QMessageBox::DestructiveRole);
+        QMessageBox box(QMessageBox::Question, windowTitle(), tr("Close this window? The printer is still running."), QMessageBox::NoButton, this);
+        box.setInformativeText(tr("It can go on running without its window; open the window again from the launcher's list."));
+        auto *keep = box.addButton(tr("Close, keep it running"), QMessageBox::AcceptRole);
+        auto *off = box.addButton(tr("Power off and close"), QMessageBox::DestructiveRole);
         box.addButton(QMessageBox::Cancel);
         box.setDefaultButton(keep);
         box.exec();
@@ -1038,10 +1038,10 @@ protected:
     {
         QSettings().setValue("manager/geometry", saveGeometry());
         if (runningCount > 0 && !quiet) {
-            QMessageBox box(QMessageBox::Question, windowTitle(), runningCount == 1 ? tr("A printer is running.") : tr("%1 printers are running.").arg(runningCount), QMessageBox::NoButton, this);
-            box.setInformativeText(tr("Printers can go on running without this window; they are here again the next time."));
-            auto *keep = box.addButton(tr("Keep running"), QMessageBox::AcceptRole);
-            auto *off = box.addButton(tr("Power all off"), QMessageBox::DestructiveRole);
+            QMessageBox box(QMessageBox::Question, windowTitle(), runningCount == 1 ? tr("Close the launcher? 1 printer is still running.") : tr("Close the launcher? %1 printers are still running.").arg(runningCount), QMessageBox::NoButton, this);
+            box.setInformativeText(tr("Printers can go on running without the launcher; they are in the list again the next time it is opened."));
+            auto *keep = box.addButton(tr("Close, keep them running"), QMessageBox::AcceptRole);
+            auto *off = box.addButton(tr("Power all off and close"), QMessageBox::DestructiveRole);
             box.addButton(QMessageBox::Cancel);
             box.setDefaultButton(keep);
             box.exec();

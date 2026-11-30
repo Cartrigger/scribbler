@@ -53,6 +53,8 @@
 #include "hw/misc/nocry_jpeg.h"
 #include "t113_dma.h"
 #include "t113_spi.h"
+#include "t113_ledc.h"
+#include "t113_can.h"
 
 #define T113_NCPU       2
 #define T113_RAM_BASE   0x40000000u
@@ -64,7 +66,9 @@
 #define T113_RTC        0x07090000u
 #define T113_IOMMU      0x02010000u
 #define T113_TIMER      0x02050000u
-#define T113_TWI1       0x02502400u     /* the I2C bus with the mainboard's small memory chip */
+#define T113_SID        0x03006000u     /* the chip's identity and fuses */
+#define T113_LEDC       0x02008000u     /* the LED strip controller */
+#define T113_CAN0       0x02504000u     /* two CAN controllers, 0x400 apart */
 #define T113_TWI0       0x02502000u     /* four I2C buses, 0x400 apart; the touch chip is on one of them */
 #define T113_DMA        0x03002000u
 #define T113_MMC0       0x04020000u     /* an SD card's, on the boards that have one */
@@ -88,7 +92,8 @@
 
 /* shared interrupts, as the device tree counts them (without the GIC's first 32) */
 #define T113_IRQ_UART0  2
-#define T113_IRQ_TWI1   10
+#define T113_IRQ_LEDC   20
+#define T113_IRQ_CAN0   21              /* the second controller's follows */
 #define T113_IRQ_TWI0   9               /* the four buses' follow one another */
 #define T113_IRQ_SPI0   15
 #define T113_IRQ_MMC0   40
@@ -164,6 +169,13 @@ struct T113State {
     bool wifi_rtl8189fs;                /* a Realtek RTL8189FS there instead of the AIC8800DC */
     uint32_t touch_twi;                 /* which I2C bus the touch chip is on */
     uint32_t touch_pin;                 /* ... and which pin its interrupt line (port * 32 + pin) */
+    uint32_t eeprom_twi;                /* which I2C bus the mainboard's small memory chip is on */
+    uint32_t chip_id;                   /* what the chip says it is (the SID's first word); 0: no SID is made */
+    bool has_ledc;                      /* the board uses the chip's LED strip controller */
+    int32_t can;                        /* which of the chip's two CAN controllers the board uses; -1: none */
+    MemoryRegion sid;
+    T113Ledc *ledc;
+    T113Can *can_dev;
     T113Dma *dma;
     T113Spi *spi;
 
@@ -1319,6 +1331,32 @@ static const MemoryRegionOps t113_ccu_ops = {
 };
 
 /*
+ * The chip's identity (SID): at 0x200 a copy of its fuses, whose first word says in its low
+ * half which chip of the family this is.  Nothing of the Hi's, K2's or K3's firmware minds
+ * what is there; the SPARKX i7's OP-TEE does - it hands the CAN controller to the kernel only
+ * on a chip whose word is one of six (0x6000, 0x3400, 0x6800, 0x6100, 0x7200, 0x7300), and
+ * 0x6800 is what the public boot code takes for a T113-S4.  Everything else here reads 0.
+ */
+static uint64_t t113_sid_read(void *opaque, hwaddr addr, unsigned size)
+{
+    T113State *s = opaque;
+
+    return addr == 0x200 ? s->chip_id : 0;
+}
+
+static void t113_sid_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+{
+}
+
+static const MemoryRegionOps t113_sid_ops = {
+    .read = t113_sid_read,
+    .write = t113_sid_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
+
+/*
  * The boot package: a table of named parts.  Each of U-Boot and OP-TEE begins with a jump,
  * its name, and further on the address it is to run at.
  */
@@ -1379,6 +1417,25 @@ static void t113_load_package(T113State *s, const char *name)
             }
         } else if (!strcmp((const char *)item, "optee")) {
             s->optee_entry = run;
+            if (s->chip_id && size >= 0x100) {
+                /*
+                 * What boot0 leaves in OP-TEE's header on a chip that says what it is.  The
+                 * SPARKX i7's OP-TEE stops ("hardware check error1", a panic in plat_init)
+                 * unless it finds there: at 0xee the mark "AW", at 0xed 0x50 and how many
+                 * bytes follow from 0xf0 (four at most), and among those - each XORed with
+                 * 0xe9, the sixteen bytes of a key in its code XORed together - the two bytes
+                 * of the chip's identity word, high byte first.  With an identity word of 0
+                 * (no SID: the other printers) it asks for none of this.  All of it is read
+                 * out of that OP-TEE's check (check_hardware_info), not out of a boot0.
+                 */
+                uint8_t *head = b + off;
+
+                head[0xed] = 0x50 | 2;
+                head[0xee] = 'A';
+                head[0xef] = 'W';
+                head[0xf0] = ((s->chip_id >> 8) & 0xff) ^ 0xe9;
+                head[0xf1] = (s->chip_id & 0xff) ^ 0xe9;
+            }
         } else {
             continue;
         }
@@ -1431,6 +1488,12 @@ static void t113_reset(void *opaque)
         t113_dma_reset(s->dma);
         t113_spi_reset(s->spi);
     }
+    if (s->ledc) {
+        t113_ledc_reset(s->ledc);
+    }
+    if (s->can_dev) {
+        t113_can_reset(s->can_dev);
+    }
     /* what boot0 leaves switched on: the console's UART (OP-TEE finds its console by this) */
     s->ccu_regs[0x90c / 4] = BIT(16) | BIT(0);
     /*
@@ -1468,6 +1531,11 @@ static void t113_init(MachineState *machine)
 
     if (!s->screen_w || !s->screen_h) {
         error_report("%s: the panel's size is needed (screen=WIDTHxHEIGHT)", MACHINE_GET_CLASS(machine)->name);
+        exit(1);
+    }
+    if (s->touch_twi == s->eeprom_twi) {
+        error_report("%s: the touch chip and the board's memory chip cannot share I2C bus %u (touch-twi, eeprom-twi)",
+                     MACHINE_GET_CLASS(machine)->name, s->touch_twi);
         exit(1);
     }
     MemoryRegion *sysmem = get_system_memory();
@@ -1635,14 +1703,15 @@ static void t113_init(MachineState *machine)
         /*
          * The mainboard's memory chip, a BL24C16F: 2048 bytes, which such a chip offers as
          * eight chips of 256 at the addresses 0x50 to 0x57.  Klipper keeps notes in it
-         * (its [bl24c16f]) and shuts down when it cannot write them.
+         * (its [bl24c16f]) and shuts down when it cannot write them.  On bus 1 on the Hi,
+         * the K2 and the K3; the SPARKX i7 has it on bus 3 (the machine's eeprom-twi).
          */
         DeviceState *twi = qdev_new(TYPE_AW_I2C_SUN6I);
         I2CBus *bus;
 
         sysbus_realize_and_unref(SYS_BUS_DEVICE(twi), &error_fatal);
-        sysbus_mmio_map(SYS_BUS_DEVICE(twi), 0, T113_TWI1);
-        sysbus_connect_irq(SYS_BUS_DEVICE(twi), 0, qdev_get_gpio_in(s->gic, T113_IRQ_TWI1));
+        sysbus_mmio_map(SYS_BUS_DEVICE(twi), 0, T113_TWI0 + s->eeprom_twi * 0x400);
+        sysbus_connect_irq(SYS_BUS_DEVICE(twi), 0, qdev_get_gpio_in(s->gic, T113_IRQ_TWI0 + s->eeprom_twi));
         bus = I2C_BUS(qdev_get_child_bus(twi, "i2c"));
         for (i = 0; i < 8; i++) {
             at24c_eeprom_init(bus, 0x50 + i, 256);
@@ -1690,6 +1759,19 @@ static void t113_init(MachineState *machine)
      */
     sysbus_create_simple(TYPE_AW_H3_EHCI, T113_EHCI1, qdev_get_gpio_in(s->gic, T113_IRQ_EHCI1));
     sysbus_create_simple(TYPE_SYSBUS_OHCI, T113_EHCI1 + 0x400, qdev_get_gpio_in(s->gic, T113_IRQ_OHCI1));
+
+    if (s->chip_id) {
+        memory_region_init_io(&s->sid, OBJECT(machine), &t113_sid_ops, s, "t113.sid", 0x1000);
+        memory_region_add_subregion(sysmem, T113_SID, &s->sid);
+    }
+    if (s->has_ledc) {
+        /* the LED strip controller (t113_ledc.c); what the strip shows is the machine's "leds" */
+        s->ledc = t113_ledc_new(sysmem, T113_LEDC, qdev_get_gpio_in(s->gic, T113_IRQ_LEDC));
+    }
+    if (s->can >= 0) {
+        /* one of the chip's CAN controllers (t113_can.c), on a bus with nothing else on it */
+        s->can_dev = t113_can_new(sysmem, T113_CAN0 + s->can * 0x400, qdev_get_gpio_in(s->gic, T113_IRQ_CAN0 + s->can));
+    }
 
     /* everything not made yet: reads as 0, and "-d unimp" tells who asked for what */
     create_unimplemented_device("t113.io", 0x01000000, 0x0f000000);
@@ -1905,11 +1987,123 @@ static void t113_set_touch_twi(Object *obj, Visitor *v, const char *name, void *
     if (!visit_type_uint32(v, name, &value, errp)) {
         return;
     }
-    if (value == 1 || value > 3) {
-        error_setg(errp, "touch-twi: 0, 2 or 3 (bus 1 has the board's memory chip)");
+    if (value > 3) {
+        error_setg(errp, "touch-twi: 0 to 3 (and not the bus of the board's memory chip, eeprom-twi)");
         return;
     }
     T113_MACHINE(obj)->touch_twi = value;
+}
+
+static void t113_get_eeprom_twi(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &T113_MACHINE(obj)->eeprom_twi, errp);
+}
+
+static void t113_set_eeprom_twi(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    uint32_t value;
+
+    if (!visit_type_uint32(v, name, &value, errp)) {
+        return;
+    }
+    if (value > 3) {
+        error_setg(errp, "eeprom-twi: 0 to 3");
+        return;
+    }
+    T113_MACHINE(obj)->eeprom_twi = value;
+}
+
+static char *t113_get_chip_id(Object *obj, Error **errp)
+{
+    return g_strdup_printf("%x", T113_MACHINE(obj)->chip_id);
+}
+
+static void t113_set_chip_id(Object *obj, const char *value, Error **errp)
+{
+    unsigned id;
+    char end;
+
+    if (sscanf(value, "%x%c", &id, &end) != 1) {
+        error_setg(errp, "chip-id: the SID's first word in hex, as in 6800");
+        return;
+    }
+    T113_MACHINE(obj)->chip_id = id;
+}
+
+static bool t113_get_ledc(Object *obj, Error **errp)
+{
+    return T113_MACHINE(obj)->has_ledc;
+}
+
+static void t113_set_ledc(Object *obj, bool value, Error **errp)
+{
+    T113_MACHINE(obj)->has_ledc = value;
+}
+
+static void t113_get_can(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_int32(v, name, &T113_MACHINE(obj)->can, errp);
+}
+
+static void t113_set_can(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    int32_t value;
+
+    if (!visit_type_int32(v, name, &value, errp)) {
+        return;
+    }
+    if (value < -1 || value > 1) {
+        error_setg(errp, "can: 0 or 1, or -1 for none");
+        return;
+    }
+    T113_MACHINE(obj)->can = value;
+}
+
+/* for looking while it runs: "can=1,ledc=2" - frames (1) or every register access (2) to the emulator's stderr */
+static char *t113_get_trace(Object *obj, Error **errp)
+{
+    return g_strdup("");
+}
+
+static void t113_set_trace(Object *obj, const char *value, Error **errp)
+{
+    T113State *s = T113_MACHINE(obj);
+    g_auto(GStrv) words = g_strsplit(value, ",", -1);
+    int i;
+
+    for (i = 0; words[i]; i++) {
+        int level = 1;
+        char *eq = strchr(words[i], '=');
+
+        if (eq) {
+            *eq = 0;
+            level = atoi(eq + 1);
+        }
+        if (!strcmp(words[i], "can") && s->can_dev) {
+            t113_can_trace(s->can_dev, level);
+        } else if (!strcmp(words[i], "ledc") && s->ledc) {
+            t113_ledc_trace(s->ledc, level);
+        } else {
+            error_setg(errp, "trace: can=LEVEL, ledc=LEVEL (0 off, 1 frames, 2 register accesses), on a board that has them");
+            return;
+        }
+    }
+}
+
+/* what the LED strip shows, for the launcher: {"count": 20, "rgb": ["rrggbb", ...]} */
+static char *t113_get_leds(Object *obj, Error **errp)
+{
+    T113State *s = T113_MACHINE(obj);
+
+    return s->ledc ? t113_ledc_status(s->ledc) : g_strdup("null");
+}
+
+/* what passed on the CAN bus, for the launcher and for looking: counts and the last frames */
+static char *t113_get_can_status(Object *obj, Error **errp)
+{
+    T113State *s = T113_MACHINE(obj);
+
+    return s->can_dev ? t113_can_status(s->can_dev) : g_strdup("null");
 }
 
 static char *t113_get_touch_pin(Object *obj, Error **errp)
@@ -1936,6 +2130,8 @@ static void t113_instance_init(Object *obj)
     T113_MACHINE(obj)->rs485_uart = -1;
     T113_MACHINE(obj)->touch_twi = 3;
     T113_MACHINE(obj)->touch_pin = 4 * 32 + 15;     /* PE15 */
+    T113_MACHINE(obj)->eeprom_twi = 1;
+    T113_MACHINE(obj)->can = -1;
 }
 
 /*
@@ -2003,7 +2199,23 @@ static void t113_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "wifi", t113_get_wifi, t113_set_wifi);
     object_class_property_set_description(oc, "wifi", "The Wi-Fi chip on the second SD controller: aic8800dc (the default), rtl8189fs or none");
     object_class_property_add(oc, "touch-twi", "uint32", t113_get_touch_twi, t113_set_touch_twi, NULL, NULL);
-    object_class_property_set_description(oc, "touch-twi", "Which I2C bus the touch chip is on (3, the default; 2; 0)");
+    object_class_property_set_description(oc, "touch-twi", "Which I2C bus the touch chip is on (3, the default; 0 to 3)");
+    object_class_property_add(oc, "eeprom-twi", "uint32", t113_get_eeprom_twi, t113_set_eeprom_twi, NULL, NULL);
+    object_class_property_set_description(oc, "eeprom-twi", "Which I2C bus the mainboard's small memory chip is on (1, the default)");
+    object_class_property_add_str(oc, "chip-id", t113_get_chip_id, t113_set_chip_id);
+    object_class_property_set_description(oc, "chip-id", "What the chip says it is: the first word of its fuses in hex "
+                                          "(6800: a T113-S4); without it the chip has no SID and the word reads 0");
+    object_class_property_add_bool(oc, "ledc", t113_get_ledc, t113_set_ledc);
+    object_class_property_set_description(oc, "ledc", "The board has an LED strip on the chip's LED controller (off by default)");
+    object_class_property_add(oc, "can", "int32", t113_get_can, t113_set_can, NULL, NULL);
+    object_class_property_set_description(oc, "can", "Which of the chip's CAN controllers the board uses: 0 or 1 (-1: none, the default)");
+    object_class_property_add_str(oc, "trace", t113_get_trace, t113_set_trace);
+    object_class_property_set_description(oc, "trace", "While the machine runs: can=1,ledc=1 prints the CAN bus's frames and the LED "
+                                          "strip's to the emulator's standard error (2: every register access; 0: off)");
+    object_class_property_add_str(oc, "leds", t113_get_leds, NULL);
+    object_class_property_set_description(oc, "leds", "What the LED strip shows now, as JSON (read while the machine runs)");
+    object_class_property_add_str(oc, "can-status", t113_get_can_status, NULL);
+    object_class_property_set_description(oc, "can-status", "What passed on the CAN bus, as JSON (read while the machine runs)");
     object_class_property_add_str(oc, "touch-pin", t113_get_touch_pin, t113_set_touch_pin);
     object_class_property_set_description(oc, "touch-pin", "The pin with the touch chip's interrupt line (PE15, the default)");
     object_class_property_set_description(oc, "rotate", "The window shows the picture turned clockwise by this many "

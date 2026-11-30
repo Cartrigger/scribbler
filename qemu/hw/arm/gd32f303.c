@@ -604,6 +604,20 @@ static void usart_receive(void *opaque, const uint8_t *buf, int size)
             return;
         }
         /* the firmware's time: where do Klipper's messages begin? */
+        if (s->boot_frame && s->boot_first) {
+            /*
+             * The byte after a message's length is its sequence number, 0x10 to 0x1f.  Anything
+             * else and that was no message's start: stray bytes come down the line before the
+             * printer's first "are you there" (seen on the SPARKX i7's UART1: 5e 40 - a "^@"
+             * echoed by the port while it was still in its line mode - and the 0x40 taken for a
+             * message of 64 bytes hid the 0x75 after it).
+             */
+            s->boot_first = false;
+            if ((buf[0] & 0xf0) != 0x10) {
+                s->boot_frame = false;
+                s->boot_left = 0;
+            }
+        }
         if (!s->boot_frame || !s->boot_left) {
             if (buf[0] == 0x75) {
                 s->boot = true;
@@ -613,6 +627,7 @@ static void usart_receive(void *opaque, const uint8_t *buf, int size)
             }
             s->boot_frame = buf[0] >= 5 && buf[0] <= 64;
             s->boot_left = s->boot_frame ? buf[0] - 1 : 0;
+            s->boot_first = s->boot_frame;
         } else {
             s->boot_left--;
         }

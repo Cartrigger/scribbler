@@ -103,6 +103,7 @@ struct GD32State {
     bool boot_frame;                /* in the firmware's time: inside one of Klipper's messages */
     int boot_cmd;                   /* a command's first byte, waiting for its complement; -1 none */
     unsigned boot_left;             /* bytes still to come of Klipper's message */
+    bool boot_first;                /* ... the next byte is its second, the sequence number */
     char boot_version[25];
 
     /* E230: TIMER2, the 16-bit counter Klipper keeps time with */

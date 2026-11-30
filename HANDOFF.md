@@ -1236,5 +1236,31 @@ CR4SU200382C..) are Ingenic X2600; the K1 family, K2 SE (F016, the K1's board na
 a 7z archive, not looked into), Ender-3 V3 / Plus, V3 KE, CR-10 SE, Ender-5 Max are the Ingenic
 X2000 already known. The letters after "CR4" do not tell the processor by themselves (NU and CN
 and CU and SU all occur on T113 boards).
-A survey of what each T113 printer has that the Hi's emulation lacks is in
-~/nocry-work/src/allwinner-printers.md (pending at the time of writing).
+**What each needs** (survey: ~/nocry-work/src/allwinner-printers.md, with every package
+unpacked in ~/nocry-work/firmware/survey/<internal name>/: swu/, root/, describe-*.txt):
+
+| Printer | Beyond the Hi's machine | Verdict |
+| --- | --- | --- |
+| Ender-3 V4 (F009) | nothing on the Linux side (device tree byte-identical); TMC2209 on X/Y instead of closed-loop motors; `limit_pos_detect` | a manifest |
+| Ender-3 V3 Mega (F027) | two Y motors, CFS nano | **blocked**: its update has no controller firmware (`fw/F027` is empty) |
+| K2, K2 Pro (F021, F012) | 480x800 MIPI-DSI screen; closed-loop X/Y/E, belt-tension modules, chamber fan or heater, CFS; CoreXY | needs the MIPI-DSI path |
+| K2 Plus (F008) | 480x800 screen driven the Hi's way; Broadcom Wi-Fi (not modelled on ARM); closed-loop X/Y/Z/Z1/E, belt modules, chamber heater | a manifest, plus another way to the network |
+| SPARKX i7 (F022) | MIPI-DSI (480x640 or 480x800, ten panels listed); T113-S4; CAN to the filament boxes, LED strip controller, ADC keys | needs MIPI-DSI |
+| SPARKX i8 (F030) | on the i7's board: as the i7 (the i7's package has that variant). On its own board: NAND storage, and its "mainboard chip" is the T113's own RISC-V core running Klipper | easy by the i7's board; major work on its own |
+| mBox (F038) | SPI-NAND with UBI, MIPI-DSI, an SD card on the first host; Realtek Wi-Fi; small CoreXY (150 mm), no heated bed | needs NAND, MIPI-DSI, SD |
+| K3 (F039) | SPI-NAND, MIPI-DSI, SD; mainboard chip GD32H737 (not emulated) driving the motors itself, without step pins; a nozzle changer | major new work, more than the Hi took |
+
+- The K3's "tool changer" is `[nozzle_manager]` (nozzle_manager_wrapper...so, with
+  `[nozzle_check]`, `[xyz_offset]`, `[cut]`): one tool head that takes one of four hot ends
+  from a rack at the back - four heaters and thermistors on the main chip, four rack switches
+  and one in the head, an eddy-current sensor for the offsets. "klitek" occurs nowhere in the
+  firmware.
+- None of the nine has a sound card (codec disabled in every device tree; a PWM buzzer).
+- New hardware by how many printers it opens: MIPI-DSI screen with a panel that answers its
+  identity (5), SPI-NAND + our own UBI builder (3), further SD hosts (3), a network path other
+  than the AIC8800DC - a USB adapter works on all (4), the LED strip controller (3), closed-loop
+  E and Z motors on RS-485 (4), belt-tension modules (3), chamber fan/heater (4), CAN (2).
+- Order proposed: Ender-3 V4; K2 Plus; MIPI-DSI then K2 / K2 Pro; i7 and the i8 on its board;
+  NAND and SD then the mBox; K3; the i8 on its own board; the V3 Mega when firmware for its
+  chips turns up.
+- F016 (K2 SE) is a password-protected 7z: not looked into.

@@ -6,8 +6,9 @@ modelled, each as a QEMU machine:
 
 - **Ingenic X2000E** (MIPS): the Nebula Pad and the K1 mainboards - Ender-3 V3 KE, CR-10 SE,
   K1, K1 Max.
-- **Allwinner T113** (ARM): the Creality Hi, the K2, the K2 Pro and the K3 with its
-  nozzle changer. Six more Creality printers are built on the same chip (see "Printers").
+- **Allwinner T113** (ARM): the Creality Hi, the K2, the K2 Pro, the K3 with its
+  nozzle changer, and the SPARKX i7. Five more Creality printers are built on the same chip
+  (see "Printers").
 
 A printer is more than its Linux board. Its microcontrollers are emulated too, each running
 **Creality's own firmware binary**, and around them the machine is simulated at the level of
@@ -30,12 +31,12 @@ the firmware is replaced or patched.
 | K1 Max | Ingenic X2000E | starts, homes; web page and LAN protocol over Ethernet; no print yet |
 | K1C | Ingenic X2000E | listed, not tried |
 | **Creality Hi (F018)** | **Allwinner T113** | first start, Wi-Fi, and the whole self-check except the camera (below) |
-| Ender-3 V4 (F009) | Allwinner T113 (the Hi's mainboard) | not started; needs nothing new on the Linux side (its device tree is the Hi's, byte for byte) |
+| Ender-3 V4 (F009) | Allwinner T113 (the Hi's mainboard) | not started; needs nothing new on the Linux side (its device tree is the Hi's, byte for byte); its X switch on the tool head and its cutter search are described now, by the i7's rules |
 | **K2 (F021)** | **Allwinner T113** | boots to its 480 x 800 interface, Wi-Fi list, Klipper ready, and the whole first-start self-check (below) |
 | K2 Pro (F012) | Allwinner T113 (the K2's firmware) | boots, Klipper ready, the self-check to its end in one run with the cutter's lever misplaced; the cutter item passed after that was put right |
 | K2 Plus (F008) | Allwinner T113 | not started; its screen and belt-tension modules are there now; missing are its Wi-Fi chip (Broadcom) on this board and closed-loop Z motors |
-| SPARKX i7 (F022) | Allwinner T113 | not started; its screen kind (MIPI-DSI) is there now; its serial ports and touch chip are wired differently, and it has an LED strip controller and keys |
-| SPARKX i8 (F030) | Allwinner T113 | not started; on the i7's board as the i7; on its own board also NAND storage, and its controller is the T113's RISC-V core |
+| **SPARKX i7 (F022)** | **Allwinner T113-S4** | boots to its 640 x 480 interface, Wi-Fi, LED strip and CAN controllers, three controller chips with Creality's firmware, Klipper ready, the first-start pages and the whole self-check from the screen; no filament unit on its CAN bus yet (below) |
+| SPARKX i8 (F030) | Allwinner T113 | not started; on the i7's board it lacks the filament selector on its tool head in the simulator; on its own board also writable NAND data, and its controller is the T113's RISC-V core |
 | mBox (F038) | Allwinner T113 | not started; its storage (SPI-NAND) and Wi-Fi chip are there now, from the K3 |
 | **K3 (F039)** | **Allwinner T113** | boots from its NAND flash to the interface, Wi-Fi, both controller chips run Creality's firmware, homing, nozzle changes, the first-start self-check through to the home screen (not every item read), its feed unit (CFS nano) with load and unload, a four-colour print with nozzle changes to its end (below) |
 | Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | blocked: its update carries no firmware for its controller chips |
@@ -245,6 +246,46 @@ the sensors, not how they are built. So is the feed unit's geometry (how far a f
 go, where the head's switch and the gears are) and its timing. Not emulated: the board that
 reads the spools' tags (the unit connects a good minute late for want of it), the camera.
 
+### The SPARKX i7 (F022), firmware 1.1.5.10
+
+    nocry-vm create "My i7" sparkx-i7
+    nocry-vm start my-i7
+
+The K2's kind of mainboard with a T113-S4 (256 MiB in the chip's package) and four things of
+its own: the touch chip and the board's small memory chip on each other's I2C buses, an LED
+strip of 20 on the chip's LED controller, a CAN bus for its filament units, and a secure
+firmware that asks which chip it runs on before it hands the CAN controller to Linux.
+Seen in runs through the launcher:
+
+- Boot pictures and Creality's interface, upright at 640 x 480 (the panel is 480 x 640 on its
+  side; U-Boot finds it among ten candidates by asking for its identity), in about 65 seconds;
+  touch; the Wi-Fi list, joining, DHCP.
+- The LED strip is driven without errors (it breathes white while the printer starts); what
+  it shows can be read from the emulator (`qom-get /machine leds`), not yet in the window.
+- `can0` comes up at 500 kbit/s; the printer's power-on tool looks for filament units (three
+  frames, nobody answers) and is done in under four seconds; Klipper then polls the bus once
+  a second. The bus acknowledges every frame, which a real bus with no unit on it would not.
+- All three controller chips (two GD32F303, one GD32E230 under the bed, each with the
+  firmware Creality ships) pass the printer's update tool; Klipper is ready after about a
+  minute and a half.
+- The first-start pages (language, transport bracket, obstructions, privacy, Wi-Fi, account)
+  and the self-check from the screen, with no filament loaded: nozzle heating, hot-end fan,
+  model fan, bed heating, homing, cutter calibration, input shaping - "Self-Check Completed",
+  and the home screen. By G-code afterwards: Creality's `G29` (nozzle wipe, 9 x 9 mesh). No
+  print yet.
+
+Two things in the simulated machine are new with it: the X end switch sits on the tool head,
+and the tool head's chip copies it to the mainboard while X is homed (the chip's own firmware
+does that; the simulator only puts the switch where it is); and the filament cutter's place is
+found by the mainboard's chip stepping X against it until the X driver says "stalled".
+
+Not emulated: the filament units on the CAN bus (CFS nano, CFS lite, CFS mini - the printer
+runs without one), the camera, and the chip's 2D accelerator, which the screen program asks
+for at every redraw: it draws without it, but slowly, and the kernel log fills with
+"G2D irq pending flag timeout". Assumed: the chip's identity word (0x6800) and what the first
+loader tells the secure firmware about it (worked out from that firmware's own checks), where
+the cutter's lever stands, and that the X switch gives a high level when pressed.
+
 ### The CFS filament box
 
     nocry-vm set my-hi cfs=on                    # a box with four PLA colours; cfs=2: two boxes
@@ -321,7 +362,8 @@ Not there yet, in the order planned:
 
 1. The board that reads the K3's spool tags. The
    filament box's own firmware in an emulated chip. Then the other T113 printers one by one: the
-   Ender-3 V4 (the Hi's mainboard, listed, not run), the K2 Plus, the SPARKX i7, the mBox.
+   Ender-3 V4 (the Hi's mainboard, listed, not run), the K2 Plus, the mBox; the SPARKX i7's
+   filament units on its CAN bus, and the i8 on the i7's board.
    A whole print on the Hi and the K2.
 2. More Ingenic printers from their descriptions: the K1C, Ender-5 Max; CoreXZ
    (Ender-3 V3) in simulator and view; the bed's size in the view.
@@ -351,6 +393,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/arm/creality_nano.c` | the K3's filament feed unit (CFS nano) as the printer's bus sees it: four filaments, each to its own hot end |
 | `qemu/hw/arm/t113_rs485.c` | the boards on a printer's RS-485 line: closed-loop motor drives, belt-tension modules, the RFID board - their boot loaders and their own protocol, from a description of which the printer has |
 | `qemu/hw/arm/t113_dma.c`, `t113_spi.c` | the T113's DMA controller, and its SPI controller with a SPI-NAND flash chip (the K3's storage) |
+| `qemu/hw/arm/t113_ledc.c`, `t113_can.c` | the T113's LED strip controller and its CAN controller (the SPARKX i7's light strip, and the bus its filament units hang on) |
 | `qemu/hw/arm/t113_wifi.c` | the Hi's Wi-Fi chip (AIC8800DC on SDIO) at the level its driver talks to it |
 | `qemu/hw/arm/t113_rtl8189fs.c` | the K3's Wi-Fi chip (RTL8189FS on SDIO): registers, firmware download, and the air its driver expects |
 | `qemu/hw/arm/gd32h737.c` | the K3's main controller chip (GD32H737, Cortex-M7), on top of the GD32F303 model |

@@ -1971,3 +1971,64 @@ frames seen: ~/nocry-work/src/cfs-nano-bringup.md; traces, logs and pictures in
 - Order: variant and settings; EEPROM bus, identity word; LEDC; CAN with an empty acknowledging
   bus; chips; the two simulator rules; self-check; CAN bus hook; nano on CAN; CFS lite; the i8
   on this board.
+
+## The SPARKX i7 (F022) runs: board, LED strip, CAN, three chips, self-check (2026-11-30)
+
+Notes: ~/nocry-work/src/i7-bringup.md (what was seen, corrections to the study i7-board.md,
+the kernel log's error lines one by one); runs, logs and screen pictures in
+~/nocry-work/src/i7-work/runs/run1..run5, helper scripts in ~/nocry-work/src/i7-work/tools
+(pad.py: screen picture, tap, machine properties over QMP; a, g, gl, q: adb, G-code and
+Klipper's API; start.sh: start through the launcher with traces on). Printer "i7 work".
+- **`nocry-vm create NAME sparkx-i7`** (models.json state "works"). The same machine,
+  `creality-t113`, with new properties, all defaulting to what the other boards have:
+  `eeprom-twi=3` (the BL24C16F's bus; `touch-twi` may now be 1), `chip-id=6800`, `ledc=on`,
+  `can=1`; boards.json variant "i7" adds `"memory": 256` (`-m 256`; a new key) and puts the
+  development shell on ttyS2 (a UART that printer's tree has on and nothing uses; ttyS1 is
+  its mainboard chip's - the shell's UART is the board's, `allwinner::shell_uart`).
+- **New QEMU files** `t113_ledc.c` (LED strip controller 0x02008000, SPI 20) and `t113_can.c`
+  (CAN controller, sun4i-can in the D1 layout, 0x02504000/0x02504400, SPI 21/22), linked into
+  ~/nocry-work/vm/qemu/hw/arm and named in hw/arm/meson.build there beside t113_dma.c - **the
+  patch file does not have that line yet**. Read while running: `qom-get /machine leds`,
+  `can-status` (both also in `nocry-vm status`: "leds", "can"); `qom-set /machine trace
+  can=1,ledc=2` prints frames (1) or every register access (2) into run/pad.err.
+- **The chip identity is checked twice.** OP-TEE hands the CAN controller to the kernel only
+  on six identity words (study), and at its own start (`check_hardware_info`) it panics
+  ("hardware check error1") when the word is not 0 and its header lacks what boot0 puts
+  there: "AW" at 0xee, 0x50 | 2 at 0xed, the word's two bytes XORed with 0xe9 from 0xf0.
+  t113.c writes those with `chip-id` (read out of that OP-TEE's check, not out of a boot0).
+- **CAN**: the bus is in the emulator and empty; every frame is acknowledged a frame time
+  after the request (a real empty bus acknowledges nothing: bus errors are not reproduced).
+  Seen: can0 at 500 kbit/s, the power-on tool's three frames and its end in 3.7 s, Klipper's
+  `a1` to f9 and fa and a heartbeat to 35 once a second. Without can0 Klipper never becomes
+  ready ("Unable to connect serial_485": it falls back to a /dev/ttyS5 this board lacks).
+  **Where a bus hook joins**: `t113_can_listen()` (frames sent), `t113_can_receive()`,
+  `t113_can_room()`; the receive side is built and has not carried a frame yet.
+- **Chips' boot loader model** (gd32f303.c): a stray byte arrives on the first chip's line
+  just before the printer's first "are you there" (5e 40 once, ff otherwise; the K2 shows an
+  ff too; origin not found). 0x40 was taken for a 64-byte Klipper message and hid the 0x75:
+  handshake failed. Now the byte after a message's length must be a sequence number.
+- **Simulator** (cfg.rs, printer_boards.c): `[io_remap]` - the X switch is described on the
+  tool head's pin and the tool head's own firmware copies it to the mainboard (it copies the
+  level; the i7's switch reads high when pressed); an end switch on another chip than the one
+  stepping the axis is told to that chip's emulator when it changes; `"stop_above"` for a
+  switch at the high end; `[limit_pos_detect]` gives "cutter" on the X driver's DIAG pin.
+  The Hi keeps its X switch on the mainboard's pin by models.json `"x_stop": "direct"` (not
+  re-run); KE, CR-10 SE, K1s, K2, K2 Pro, K3 descriptions are byte for byte as before
+  (~/nocry-work/src/i7-work/regress/describe-all.sh BINARY OUTDIR makes them all).
+- **`nocry-vm run` makes the description itself once more** before it starts the emulators: a
+  launcher window opened before a rebuild prepares starts with its older rules and models
+  (it also assigns no adb port to a model it does not know: set by hand for "i7 work").
+- **Seen from the screen** (fresh image, filament taken out first with `control ID
+  filament0=out`): Language, Remove the Transport Bracket, Remove Obstructions, Privacy
+  Policy (Skip), WLAN (tap the network, then "Connect"; then Next), Account (Skip),
+  Self-Check: nozzle heating, hot-end fan, model fan, bed heating, homing, cutter calibration,
+  input shaping - "Self-Check Completed" in 9 min 40 s, home screen. `G29` by `nocry-vm
+  gcode` afterwards: 9 x 9 mesh. Interface 65 s after power-on, Klipper ready at 92-130 s.
+- **Open**: (1) the chip's 2D accelerator (G2D, 0x05410000) is not emulated; the screen
+  program asks for it at every redraw, waits out a time-out (about 0.1 s) and draws without
+  it: the interface is slow in animations and the kernel log fills with "G2D irq pending
+  flag timeout". (2) the CAN bus hook and the units on it (nano, lite, mini). (3) the i8 on
+  this board: its selector. (4) the Ender-3 V4 has its two rules now and was not started.
+  (5) the bed chip's clock reads 36 MHz against its dictionary's 72 (its firmware sets the
+  timer's prescaler so; Klipper here warns and re-syncs every 30 s; a real one probably too).
+  Not seen: the shell on ttyS2, a print, a filament load, the strip in the launcher's window.

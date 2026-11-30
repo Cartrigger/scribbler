@@ -1800,3 +1800,18 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
 - While the LSM measures the printer's time runs at a third (NOCRY_IMU_SLOW): input shaping is
   slow to watch. Regression checks on the other printers' chips: not run again since the rack
   walls and the fall-back changes (those paths need "frame_give" in the description).
+- **A copy of a running printer** (2026-11-30, "K3 after self-check" from "K3 work" at its home
+  screen, past the first-start pages and the self-check): `sync` in the printer through adb,
+  `nocry-vm pause ID`, copy disk.img, sdcard.img, dev-stick.img, uboot, printer.json,
+  machine.json, cfg, cfg-now, fw (not run/) into a new folder under machines/, give
+  machine.json a new name and a free adb_port, `nocry-vm resume ID`. It is the printer's
+  storage, not its running state: started, it boots as after a pulled plug. The copy was not
+  started (a start writes to it). The launcher has no command for this yet.
+- `NOZZLE_LOAD NOZZLE=1` by G-code on "K3 work" with an empty head: "[nozzle_manager.
+  load_nozzle] success io_num=1", status "at": [0, 4, 2, 3], head_sees true. G-code goes in
+  with ~/nocry-work/src/k3-work/homing/k3/g "GCODE" (adb, the printer's python3, Klipper's
+  socket /tmp/klippy_uds; the adb port is written into the script).
+- `nocry-vm-gui --view ID` opens only that printer's window beside an open launcher;
+  NOCRY_VM_VIEW=0|1|2 with --selftest-window takes the machine's picture from the corner,
+  front or top (the 3D panel is only drawn on a real display, not with QT_QPA_PLATFORM=
+  offscreen).

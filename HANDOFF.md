@@ -2147,6 +2147,37 @@ units.py ID trace on | get PROP | set PROP VALUE; liteload.sh).
   seven items ticked, no key8xx.
 - **The i7's light strip is in the window** (gui/main.cpp: status "leds" under the machine's
   picture). An open launcher window from before the build does not have it.
-- Stand-alone test: 506 checks (`cc -DT113_RS485_TEST ... && ./t`): the kept box, CAN cutting,
+- Stand-alone test (`cc -DT113_RS485_TEST ... && ./t`; 560 checks with the next point's): the kept box, CAN cutting,
   the one-head unit, the K3 unit's pre-load with its hot end mounted, the lite.
-- "i7 work" is left off with `feed_unit=on`; "hi-with-cfs" off with 1B loaded.
+- **The feed unit's error cases on a running K3** (notes ~/nocry-work/src/k3-nano-errors.md,
+  files ~/nocry-work/src/k3-work/nano-errors/): run-out idle and in a print (status 50, then
+  key839 / key1239 "[FR3239] 1A filament runs out" once the rest has passed the head's switch;
+  put in again and "Try Again" resumes), a jam at a load (error 9, one retry by the printer,
+  key847 / key1247 "[FB3247] Filament may tangled"), in a print (error 52, the same key), at
+  an unload (key863 / key1263 and still "ok"), the cable pulled idle / at a load / in a print
+  (key831 / key1231 "[FS3231] CFS Nano communication error"; `nano=on` and play resume), the
+  tag board silent (no key; 30 s at a load, 6 minutes at a print's start), a blocked hot end
+  (new word `nano_a=clog`: key1280 "[FP3280] Possible air printing"). Model changes for it: a
+  spool that runs out leaves a rest with a rear end that travels on (state line `at LETTER MM
+  TAIL`); a jammed filament moves in neither direction and gives error 52 while printed
+  from. The re-inserted filament ends 95 mm back (417) with its hot end in the head or in the
+  rack, its tag is read, and a load then runs all stages. Twice Klipper shut down with key353
+  "Stepper too far in past" on a host at load 5-9 (not the unit's; not looked into). Slots
+  that came from a tag turn to "?" at every start of the unit (the model's inferred
+  "inserted" at program start makes Klipper drop the tag data). Stand-alone test: 560 checks.
+- **Other units on a K3's line** (an experiment; notes ~/nocry-work/src/k3-other-units.md,
+  files ~/nocry-work/src/k3-work/other-units/): a file `machines/ID/units-test.txt`, while
+  present, is used as the units' description at a start (runner.rs; development only, no
+  setting). Stock firmware 4.0.3.3.17: the original CFS is found and listed by mcu_util_485
+  only (Klipper never addresses it, the screen says "not connected"); a lite's answer to the
+  class-fa question is not taken by the tool and stops Klipper's addressing loop ("list index
+  out of range": auto_addr_wrapper.py indexes a one-entry table by kind - 1); a mini (class
+  f9) is never asked. The package has `[box] type` and a commented-out box table as switches,
+  and box_wrapper besides box_nano_wrapper; with both switched on a test printer the second
+  module asks a fixed address 0x32 and speaks neither the box's dialect (key834 / key839) nor
+  got through a lite's feed (IndexError at the odometer answer, Klipper down). So: present in
+  names, not usable. On RS-485 with two boards of class fa only the box side answers a1 (the
+  line asks the boxes first and stops at the first answer): a model limit.
+- "i7 work" is left off with `feed_unit=on`; "hi-with-cfs" off with 1B loaded; "K3 work"
+  running with all four filaments loaded; "K3 units test" off (it can be deleted).
+- Not run again on the i7 after the feed unit's run-out / jam changes (stand-alone test only).

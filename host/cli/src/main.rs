@@ -20,8 +20,8 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=-0.2 ...
                                      and to its filament boxes: cfs1a=out (box 1, slot A: the spool taken out), =in,
                                      =empty (it runs out), =jam, =ok; cfs1=off (the box's cable pulled), =on
-                                     and to a K3's feed unit: nano_a=out (inlet A: the filament pulled out), =in, =empty,
-                                     =jam, =ok; nano=off (its cable pulled), =on; and to its spools' tags: tag_a=off (not
+                                     and to a feed unit (CFS nano): nano_a=out (inlet A: the filament pulled out), =in, =empty,
+                                     =jam, =clog (blocked beyond the unit), =ok; nano=off (its cable pulled), =on; a K3's spool tags: tag_a=off (not
                                      read), =on, tag_a=pla/FF0000/80 (another spool), tags=off (the readers' cable pulled), =on
   mods ID                            the parts that can be fitted, and the free pins
   mod ID MOD [key=value ...]         fit a part;  unmod ID MOD  takes it off

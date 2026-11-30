@@ -1041,3 +1041,10 @@ identity's - what a real chip answers is not known). Not tried yet: Creality's o
 programs and the screen's Wi-Fi page, the state of a saved machine (the chip is not saved).
 The driver study: ~/nocry-work/src/aic8800-protocol.md and aic8800dc-protocol.md.
 RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not yet used.
+- **RS-485 boot loaders** (tools/hi/bus485.py): the two motors mcu_util_485 looks for and the
+  RFID board answer discovery, take their addresses (0x85, 0x86, 0x11), say the versions of
+  the firmware's own files and start; /tmp/.485_mcu_version lists them, "update: done".
+  No belt board, no filament box (left out on purpose): 2 s and 6 s of waiting that a printer
+  without them has as well; the tool never ends a wait early. A whole boot: 69 s to the
+  drawn interface (72 to 76 before), with Wi-Fi up. Which motor hardware a Hi has
+  (mot0_023, mot2_023 or mot2_033) is a guess.

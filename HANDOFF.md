@@ -1943,3 +1943,31 @@ frames seen: ~/nocry-work/src/cfs-nano-bringup.md; traces, logs and pictures in
   lines) was written by the emulator in every run and seen taken at a start once - from a
   file put back by hand with the emulator's own numbers; switching the unit off and on no
   longer forgets it (only `feed_unit_spools` does).
+
+## SPARKX i7 (F022) - board study (2026-11-30/12-01; static, nothing run)
+
+~/nocry-work/src/i7-board.md (about 880 lines; work in ~/nocry-work/src/i7-work/).
+- The K2's Linux board with four things that need code: a **CAN controller** (CAN1 at
+  0x02504400, SPI 22, PB4/PB5; a sun4i-can design in its D1 variant - Linux
+  drivers/net/can/sun4i_can.c - about 400 lines and a bus hook), the **LED strip controller**
+  (LEDC 0x02008000, SPI 20, 20 LEDs GRB on PE5; about 200 lines), the **chip identity word**
+  (SID 0x03006200: OP-TEE refuses CAN unless its low 16 bits are one of 0x6000, 0x3400,
+  0x6800, 0x6100, 0x7200, 0x7300; 0x6800 is the S4's by community boot code), and a property
+  for the EEPROM's bus (touch on TWI1 / PD19, EEPROM on TWI3 - swapped against the K2).
+  Settings otherwise: 256 MiB (reference, not firmware), `screen=480x640,panel=dsi,
+  panel-id=540284` rotate 90 (inferred), chips on UARTs 1, 3, 4, no RS-485. The CAN driver
+  gets address, interrupt, clock and pins from OP-TEE by SMC 0xb2000064, not the device tree.
+- **CAN**: 500 kbit/s, raw SocketCAN, standard identifiers; the payload is the RS-485 box
+  protocol byte for byte cut into frames of up to 8 bytes; the printer sends on 0x3a1, units
+  answer on 0x431 / 0x435. Only filament units on it: CFS mini (class f9, addresses 1..4),
+  CFS lite (fa, 0x31), CFS nano (0x35). Two traps from the power-on tool mcu_util_can: never
+  echo 0x3a1 frames, and deliver a reply's frames back to back. creality_cfs.c's transport
+  carries over, its CFS application does not (that product has no CAN).
+- Three controllers, all families emulated: mcu gd32f303xc on ttyS1, nozzle_mcu gd32f303xb on
+  ttyS3, bed_mcu gd32e230x8 on ttyS4 (its real firmware ships). Cartesian 260 x 260 x 260,
+  TMC2209/2208, prtouch_v3 with CS1237, LIS2DW x 2. Two simulator gaps shared with the
+  Ender-3 V4: the X switch on the tool head reaching the mainboard through `[io_remap]`, and
+  the cutter position found by the X driver's DIAG (`[limit_pos_detect]`).
+- Order: variant and settings; EEPROM bus, identity word; LEDC; CAN with an empty acknowledging
+  bus; chips; the two simulator rules; self-check; CAN bus hook; nano on CAN; CFS lite; the i8
+  on this board.

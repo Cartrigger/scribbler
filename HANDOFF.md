@@ -1769,3 +1769,15 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
   The page "Install nozzle" draws each hot end with a lead of its own out of the rack: so
   connected wherever it is, as assumed. The wizard: Next x4, Skip (privacy), Skip (network),
   Next (time zone), Cancel then Skip (cloud). The job's scripts: ~/nocry-work/src/k3-work/homing/.
+- **K3: BACKBOARD_XY_CALC completes by G-code** (2026-11-30, "K3 work", filament out, rack
+  walls in): all nine touches found - Y at the left 306.79, 306.78, 306.76, at the right
+  306.78, 306.75, 306.77, X at place 0's opening 40.86, 41.67, 41.66 - "RESULT Y=True X=True",
+  `backboard_xy_calc_status: 0`, places saved at X 33.95 + 58 i, Y 311.88 (nominal 34 + 58 i,
+  312). After every touch the command runs to the front corner and homes X and Y again: that
+  is Creality's, and why the head goes round the outside for minutes. So give_bounds() (rack
+  front and place openings for a carried hot end; "front", "slot" in the changer's
+  description), the belt give by motor current ("amps") and the fall-back of a stalled rotor
+  after one full step are seen working. Known: the wall is 0.12 mm too near ("front": 312 -
+  5.1 - 0.6 should be - 0.5); the first sideways touch read 0.8 mm early (the median hides
+  it). Not done: a nozzle change at the saved places, XYZ_OFFSET_CALC after it, the cutter
+  with its moved stop (265.8), where `keybox -w` puts the result, the item from the screen.

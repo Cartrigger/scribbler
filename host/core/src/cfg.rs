@@ -448,7 +448,7 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             if let Some(m) = ["stepper_x", "stepper_y", "stepper_z", "stepper_z1"].get(number).and_then(|n| p.sec(&format!("mclib {n}"))) {
                 a["motor"] = json!({"ohm": num(Some(m), "motor_rs", 0.0), "henry": num(Some(m), "motor_ls", 0.0),
                                     "volt_per_rad_s": num(Some(m), "motor_km", 0.0), "full_steps": num(s, "full_steps_per_rotation", 200.0),
-                                    "microsteps": num(s, "microsteps", 16.0),
+                                    "microsteps": num(s, "microsteps", 16.0), "amps": num(Some(m), "run_current", 0.0),
                                     "sense_volt_per_amp": round3(num(Some(m), "sample_resitor", 0.05) * num(Some(m), "operational_amplifier_gain", 7.5))});
             }
             in_chip_motors += 1;
@@ -837,7 +837,15 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
                            "head": pin_json(p.pin(t.get("extruder_pin"))), "head_on": on(t.get("extruder_pin")),
                            "clamp": pin_json(p.pin(ex.and_then(|e| e.get("endstop_pin")))), "clamp_on": on(ex.and_then(|e| e.get("endstop_pin"))),
                            "clamp_motor": pin_json(p.pin(ex.and_then(|e| e.get("enable_pin")))), "clamp_motor_on": on(ex.and_then(|e| e.get("enable_pin"))),
-                           "clamp_travel": 3.0, "in_head": -1});
+                           "clamp_travel": 3.0, "in_head": -1,
+                           // What a carried hot end runs into: Creality's BACKBOARD_XY_CALC finds the rack by
+                           // driving one against its front beside the places and against the side of a
+                           // place's opening, and takes the places to be 5.1 mm behind the first
+                           // (backboard_y_pos_offs) and 7.71 mm left of the second
+                           // (backboard_x_pos_offs_imu; defaults of the compiled module). Each a little
+                           // nearer here - 0.6 and 0.5 mm, what the search is late by (the belts' give at
+                           // its 1.2 A, and a full step) - so that it finds the places where they are.
+                           "front": 312.0 - 5.1 - 0.6, "slot": [-1.0, 7.71 - 0.5]});
         // xy_calib_buttons_pos: x0, y0 of the button the head presses going down in X; x1, y1 and x2, y2 of the two it presses going up in Y
         let at: Vec<f64> = m.get("xy_calib_buttons_pos").map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()).unwrap_or_default();
         let bpins: Vec<String> = m.get("xy_calib_buttons_pins").map(|v| v.split(',').map(one).collect()).unwrap_or_default();
@@ -857,13 +865,13 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     // [cut] with [nozzle_manager] (the K3): the filament cutter is pressed in by the head going
     // right at cut_pos_y, until it can go no further; Creality's CUT_XPOS_CALC looks for that
     // place with the accelerometer and wants it between 264 and 267 (cut_x_limit, a default of
-    // its compiled module). Where it is: not in any file - taken 0.4 mm short of
-    // default_cut_pos_x: the search finds the motor's first jolt, some 0.7 mm past the stop
-    // (the belts' give and a full step), and takes 0.3 off - which then lies about there, and
-    // within the give, so that a cut presses the cutter home without losing steps.
+    // its compiled module). Where it is: not in any file - taken 0.2 mm short of
+    // default_cut_pos_x: the search (at 1.2 A) finds the motor's first jolt, some 0.5 mm past
+    // the stop (the belts' give at that current and a full step), and takes 0.3 off - which
+    // then lies about there.
     if let (Some(t), true) = (p.sec("cut"), in_chip_motors > 0 && p.sec("nozzle_manager").is_some()) {
         if t.contains_key("default_cut_pos_x") && t.contains_key("cut_pos_y") {
-            let (x, y) = (num(Some(t), "default_cut_pos_x", 0.0) - 0.4, num(Some(t), "cut_pos_y", 0.0));
+            let (x, y) = (num(Some(t), "default_cut_pos_x", 0.0) - 0.2, num(Some(t), "cut_pos_y", 0.0));
             d.insert("x_stop".into(), json!({"x": round3(x), "y0": y - 8.0, "y1": y + 8.0}));
             guesses.push(format!("where the filament cutter stops the head: X {} mm at Y {} mm", round3(x), y));
         }

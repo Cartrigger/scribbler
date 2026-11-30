@@ -88,6 +88,7 @@ typedef struct Axis {
     double motor_r, motor_l, motor_km, motor_sense;
     int motor_steps;
     int motor_microsteps;           /* microsteps in one of its full steps */
+    double motor_amps;              /* the current it is run with ordinarily: frame_give is for that */
 } Axis;
 
 typedef struct Heater {
@@ -217,6 +218,12 @@ typedef struct BoardDesc {
         bool clamp_enable_on;
         double clamp_travel;                /* mm of filament the extruder runs backwards to open it */
         int in_head;                        /* the hot end in the head at power-on; -1: none */
+        /*
+         * What a hot end carried by the head runs into (the empty head goes past all of it): the
+         * rack's front, at Y = front, but for the places' openings - from slot[0] to slot[1] in X
+         * about each place's middle - through which it goes on to the place.  front 0: nothing.
+         */
+        double front, slot[2];
         struct {                            /* buttons on the rack that the head presses: by going to x and below (toward -1), */
             int pin;                        /* or to y and beyond (toward 1), near the other coordinate */
             bool on;
@@ -2274,12 +2281,53 @@ static void changer_head(BoardState *s)
  * stretches, and comes back when the steps do); a step that asks for more is lost - the
  * motor stalls (axis_blocked: no back-EMF, board_motor_sense()).
  */
+/*
+ * How far the carriage can go, asked to be at at[]: the frame; the filament cutter's stop
+ * (xstop); and, with a hot end in the head, a nozzle changer's rack - its front, and inside a
+ * place's opening the opening's sides.  Where it is now decides which of those it is up against.
+ */
+static void give_bounds(BoardState *s, const double at[2], double lo[2], double hi[2])
+{
+    const BoardDesc *d = s->d;
+    const typeof(d->changer) *c = &d->changer;
+    double x = coordinate(s, AXIS_X), y = coordinate(s, AXIS_Y);
+    bool carries = false;
+    int i, in = -1, toward = -1;
+
+    for (i = 0; i < 2; i++) {
+        lo[i] = d->travel[i][0];
+        hi[i] = d->travel[i][1];
+    }
+    if (at[1] > d->xstop_y[0] && at[1] < d->xstop_y[1]) {
+        hi[0] = MIN(hi[0], d->xstop);
+    }
+    for (i = 0; i < c->nplace && c->front > 0; i++) {
+        carries |= s->w->hotend_at[i] == NPLACE;
+        if (x >= c->place_x[i] + c->slot[0] - 1e-6 && x <= c->place_x[i] + c->slot[1] + 1e-6) {
+            in = i;
+        }
+        if (at[0] >= c->place_x[i] + c->slot[0] && at[0] <= c->place_x[i] + c->slot[1]) {
+            toward = i;
+        }
+    }
+    if (!carries) {
+        return;
+    }
+    if (y > c->front + 1e-6 && in >= 0) {
+        /* in a place's opening: its sides */
+        lo[0] = MAX(lo[0], c->place_x[in] + c->slot[0]);
+        hi[0] = MIN(hi[0], c->place_x[in] + c->slot[1]);
+    } else if (toward < 0 || in != toward) {
+        hi[1] = MIN(hi[1], c->front);           /* before the rack's front, not at an opening */
+    }
+}
+
 /* the carriage where the steps ask it to be (s->asked), but no further than the frame and what else stops it */
 static void axis_give_place(BoardState *s)
 {
     const BoardDesc *d = s->d;
     Axis *a = s->axis;
-    double at[2], held[2];
+    double at[2], held[2], lo[2], hi[2];
     int i;
 
     if (d->corexy) {
@@ -2291,10 +2339,9 @@ static void axis_give_place(BoardState *s)
         at[0] = s->asked[0] / a[AXIS_X].steps_per_mm;
         at[1] = s->asked[1] / a[AXIS_Y].steps_per_mm;
     }
+    give_bounds(s, at, lo, hi);
     for (i = 0; i < 2; i++) {
-        double end = i == 0 && at[1] > d->xstop_y[0] && at[1] < d->xstop_y[1] ? MIN(d->xstop, d->travel[0][1]) : d->travel[i][1];
-
-        held[i] = MAX(d->travel[i][0], MIN(end, at[i]));
+        held[i] = MAX(lo[i], MIN(hi[i], at[i]));
     }
     if (d->corexy) {
         s->w->pos[AXIS_X] = llrint((held[0] + held[1]) * a[AXIS_X].steps_per_mm);
@@ -2312,7 +2359,7 @@ static void axis_step_give(BoardState *s, int axis, bool up)
     const BoardDesc *d = s->d;
     Axis *a = s->axis;
     int64_t asked[2];
-    double at[2], held[2];
+    double at[2], held[2], lo[2], hi[2];
     int i;
 
     if (!s->asked_known) {
@@ -2331,11 +2378,17 @@ static void axis_step_give(BoardState *s, int axis, bool up)
         at[0] = asked[0] / a[AXIS_X].steps_per_mm;
         at[1] = asked[1] / a[AXIS_Y].steps_per_mm;
     }
+    give_bounds(s, at, lo, hi);
     for (i = 0; i < 2; i++) {
-        double end = i == 0 && at[1] > d->xstop_y[0] && at[1] < d->xstop_y[1] ? MIN(d->xstop, d->travel[0][1]) : d->travel[i][1];
+        /*
+         * (how far the belt gives goes with how hard the motor pulls: with the current it is
+         * run at just now - Creality's searches for the rack and the cutter turn it down)
+         */
+        int m = (a[axis].step_pin & 0xff) % 16 / 4;
+        double pull = a[axis].motor_amps > 0 && m < 3 ? hypot(s->motor[m].i[0], s->motor[m].i[1]) / a[axis].motor_amps : 1;
 
-        held[i] = MAX(d->travel[i][0], MIN(end, at[i]));
-        if (fabs(at[i] - held[i]) > d->frame_give[i]) {
+        held[i] = MAX(lo[i], MIN(hi[i], at[i]));
+        if (fabs(at[i] - held[i]) > d->frame_give[i] * MAX(0.2, MIN(2, pull))) {
             /*
              * The belt gives no more: the motor does not turn.  A stepper that is driven on
              * regardless does not stand for long: when the field has gone a full step and
@@ -2887,8 +2940,8 @@ static char *boards_get_description(Object *obj, Error **errp)
                                a->stop_high ? "true" : "false");
         if (a->motor_r > 0) {
             g_string_append_printf(o, ", \"motor\": {\"ohm\": %g, \"henry\": %g, \"volt_per_rad_s\": %g, \"full_steps\": %d, "
-                                   "\"microsteps\": %d, \"sense_volt_per_amp\": %g}", a->motor_r, a->motor_l, a->motor_km, a->motor_steps,
-                                   a->motor_microsteps, a->motor_sense);
+                                   "\"microsteps\": %d, \"amps\": %g, \"sense_volt_per_amp\": %g}", a->motor_r, a->motor_l, a->motor_km, a->motor_steps,
+                                   a->motor_microsteps, a->motor_amps, a->motor_sense);
         }
         g_string_append(o, "}");
     }
@@ -2958,9 +3011,9 @@ static char *boards_get_description(Object *obj, Error **errp)
         desc_put_pin(o, "head", c->head_pin);
         desc_put_pin(o, "clamp", c->clamp_pin);
         desc_put_pin(o, "clamp_motor", c->clamp_enable);
-        g_string_append_printf(o, "\"head_on\": %s, \"clamp_on\": %s, \"clamp_motor_on\": %s, \"clamp_travel\": %g, \"in_head\": %d, \"buttons\": [",
+        g_string_append_printf(o, "\"head_on\": %s, \"clamp_on\": %s, \"clamp_motor_on\": %s, \"clamp_travel\": %g, \"in_head\": %d, \"front\": %g, \"slot\": [%g, %g], \"buttons\": [",
                                c->head_on ? "true" : "false", c->clamp_on ? "true" : "false", c->clamp_enable_on ? "true" : "false",
-                               c->clamp_travel, c->in_head);
+                               c->clamp_travel, c->in_head, c->front, c->slot[0], c->slot[1]);
         for (i = k = 0; i < NBUTTON; i++) {
             if (c->button[i].pin == NOPIN) {
                 continue;
@@ -3194,6 +3247,7 @@ static const BoardDesc *desc_load(const char *path)
                     d->axis[i].motor_km = desc_num(motor, "volt_per_rad_s", 0);
                     d->axis[i].motor_steps = MAX(4, desc_num(motor, "full_steps", 200));
                     d->axis[i].motor_microsteps = MAX(0, desc_num(motor, "microsteps", 0));
+                    d->axis[i].motor_amps = MAX(0, desc_num(motor, "amps", 0));
                     d->axis[i].motor_sense = desc_num(motor, "sense_volt_per_amp", 0.375);
                 }
                 i++;
@@ -3275,6 +3329,9 @@ static const BoardDesc *desc_load(const char *path)
         c->clamp_enable_on = qdict_get_try_bool(sub, "clamp_motor_on", false);
         c->clamp_travel = desc_num(sub, "clamp_travel", 3);
         c->in_head = desc_num(sub, "in_head", -1);
+        c->front = desc_num(sub, "front", 0);
+        c->slot[0] = desc_item(qdict_get_qlist(sub, "slot"), 0, 0);
+        c->slot[1] = desc_item(qdict_get_qlist(sub, "slot"), 1, 0);
         for (i = 0; i < NBUTTON; i++) {
             c->button[i].pin = NOPIN;
         }

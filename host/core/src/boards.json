@@ -26,7 +26,7 @@
            "networks": {"wifi": {"nic": "user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15"}}},
   "chips": {"bootloader": true, "reconnect_ms": 500, "line_rate": true},
   "options": {"rs485-store": "drives.txt"},
-  "shell": {"uart": 1, "option": "debug-uart=on"},
+  "shell": {"uart": 1, "option": "debug-uart=on", "bare_lf": true},
   "adb": {"device": "usb-net", "guest_port": 5555},
   "variants": {
    "hi": {"name": "Hi mainboard", "machine": "creality-hi"},
@@ -43,7 +43,7 @@
           "data": {"partition": "", "overlay": "", "card_dir": "/cxsw"}},
    "i7": {"name": "SPARKX i7 mainboard", "soc": "Allwinner T113-S4", "rotate": 90, "memory": 256,
           "machine_options": "screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on",
-          "options": {}, "shell": {"uart": 2, "option": ""}}
+          "options": {}, "shell": {"uart": 2, "option": "", "bare_lf": true}}
   }
  },
  "h616": {

@@ -16,6 +16,8 @@ ureq = "2"
 # the firmware's Klipper files, read straight out of its squashfs
 backhand = { version = "0.25", default-features = false, features = ["gzip", "lzo"] }
 # firmware packages and the factory's way of writing an eMMC
+# the terminal on a board's serial port: what escape sequences do to a grid of cells (MIT)
+vt100 = "0.18"
 nocry-core = { git = "https://github.com/destinal/nocry", rev = "894ac64bc2b4aec2a3f439e9d2267b118acb353d" }
 
 [target.'cfg(unix)'.dependencies]

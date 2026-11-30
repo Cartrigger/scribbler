@@ -58,6 +58,9 @@
 //!   stick of that file name, plugged in at each start (`nand::development`).
 //!   "shell" with an empty "option": the UART is one the printer's device tree has switched
 //!   on and nothing uses (the SPARKX i7's ttyS2), so the machine needs no telling.
+//!   "shell" with "bare_lf": the shell's service on the printer sets its serial line raw (the
+//!   Creality boards': `allwinner::SHELL_SERVICE`), so a terminal on it has to treat a line
+//!   feed as the start of a new line.
 //!   (The K3 has no "shell": its U-Boot hands the kernel the device tree that is inside the
 //!   kernel's boot image, in the flash chip, not the boot package's that the emulator's
 //!   debug-uart switches the second UART on in. Its way in is adb.)
@@ -288,6 +291,12 @@ impl Board {
     pub fn shell(&self) -> Option<(u32, &str)> {
         let s = self.v.get("shell")?;
         Some((s["uart"].as_u64()? as u32, s["option"].as_str().unwrap_or("")))
+    }
+
+    /// The development shell's service leaves its serial line raw: a new line comes as a line
+    /// feed alone, and a terminal on it must go back to the first column itself (`term`).
+    pub fn shell_bare_lf(&self) -> bool {
+        self.v["shell"]["bare_lf"] == true
     }
 
     /// The development adb: (the network adapter plugged in for it, the port it listens on in the printer).

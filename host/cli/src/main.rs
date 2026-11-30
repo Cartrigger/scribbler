@@ -5,6 +5,8 @@ use anyhow::{bail, Result};
 use nocry_vm_core::machine::{self, Machine};
 use std::path::Path;
 
+mod console;
+
 const USAGE: &str = "usage: nocry-vm <command>
   list                               the printers
   models [--all]                     the printers that can be made and have been seen to work; --all: also the
@@ -38,6 +40,10 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      feed_unit_program (package|blank: blank lets the printer write the program)
   log ID [WHICH [LINES]]             klippy, console, launch, pad, a chip's name, wire-<chip>; unit-console (the feed
                                      unit's own program's log) and unit, where it runs its own program
+  console ID [shell]                 a terminal on the running printer's serial console - or, with \"shell\", on our root shell
+                                     on the board's spare UART (a printer made with shell=on) - here, in this terminal.
+                                     Ctrl-] leaves. One terminal at a time on a port: the launcher's Console / Shell tab
+                                     or this, whichever came first
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
   gcode ID COMMAND                   a G-code command to the running printer's Klipper (over its network), and its answer
   lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N
@@ -168,6 +174,7 @@ fn go(args: &[String]) -> Result<()> {
             }
             show(&d);
         }
+        "console" => console::run(&id()?, args.get(2).map(String::as_str).unwrap_or("console"))?,
         "delete" => id()?.delete()?,
         "run" => nocry_vm_core::runner::run(&id()?)?,
         _ => {

@@ -23,3 +23,4 @@ pub mod qmp;
 pub mod rfb;
 pub mod runner;
 pub mod sovol;
+pub mod term;

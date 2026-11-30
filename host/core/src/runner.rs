@@ -375,8 +375,11 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
         Endpoint::Tcp(p) => format!("127.0.0.1:{}", p.saturating_sub(5900)),
     });
     // The SoC's serial ports as its emulator takes them: the console first, then the other UARTs in order.
+    // The console is a socket a terminal can be attached to (`term`), and all it says goes to console.log.
+    add("-chardev");
+    add(&ends.get("console").qemu_logged_server("console", "console.log"));
     add("-serial");
-    add("file:console.log");
+    add("chardev:console");
     let uarts = board.uarts().max(s.unwired.iter().map(|u| u + 1).max().unwrap_or(0));
     for u in 0..uarts {
         if u == board.console() {
@@ -400,8 +403,10 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
                 }
             }
             None if shell.map(|(uart, _)| uart) == Some(u) => {
+                add("-chardev");
+                add(&ends.get("shell").qemu_logged_server("shell", "shell.log"));
                 add("-serial");
-                add(&ends.get("shell").qemu_server());
+                add("chardev:shell");
             }
             None => {
                 add("-serial");
@@ -642,7 +647,7 @@ mod tests {
         assert_eq!(machine, "nebula,rotate=90");
         assert_eq!(line(&args),
                    "-M nebula,rotate=90 -accel tcg,tb-size=1024 -name nocry-vm: My KE  the first -drive file=/m/disk,,1.img,format=raw,if=sd,cache=writeback \
-                    -display none -vnc unix:vnc.sock -serial file:console.log -serial null -serial unix:pad-mcu.sock -serial null -serial null \
+                    -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial unix:pad-mcu.sock -serial null -serial null \
                     -serial null -serial null -serial null -serial null -serial null \
                     -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off \
                     -nic user,hostfwd=tcp:127.0.0.1:8401-:80,hostfwd=tcp:127.0.0.1:8402-:9999,hostfwd=tcp:127.0.0.1:8403-:4408,hostfwd=tcp:127.0.0.1:8404-:7125");
@@ -659,7 +664,7 @@ mod tests {
         assert_eq!(machine, "k1");
         assert_eq!(line(&args),
                    "-M k1 -accel tcg,tb-size=512 -name nocry-vm: K1 -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
-                    -display none -vnc unix:vnc.sock -serial file:console.log -serial null -serial unix:pad-mcu.sock -serial unix:pad-nozzle.sock \
+                    -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial unix:pad-mcu.sock -serial unix:pad-nozzle.sock \
                     -serial unix:pad-bed.sock -serial null -serial null -serial null -serial null -serial unix:pad-spare.sock \
                     -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none");
         // Ethernet and a turned screen, as the settings have them
@@ -718,7 +723,7 @@ mod tests {
         assert_eq!(line(&args),
                    "-M creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt \
                     -bios /m/uboot -name nocry-vm: K3 -drive file=/m/disk.img,format=raw,if=mtd,cache=writeback -drive file=/m/sdcard.img,format=raw,if=sd,cache=writeback \
-                    -display none -vnc unix:vnc.sock -serial file:console.log -serial null -serial null -serial null -serial null \
+                    -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial null -serial null -serial null \
                     -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none");
         assert!(k3.nand() && k3.networks() == ["wifi"] && k3.shell().is_none());
         // development: adb on a network adapter, the daemon on a USB stick the firmware runs a script from
@@ -755,9 +760,9 @@ mod tests {
         assert_eq!(line(&args),
                    "-M creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on,rotate=90 \
                     -bios /m/uboot -m 256 -name nocry-vm: i7 -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
-                    -display none -vnc unix:vnc.sock -serial file:console.log \
+                    -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console \
                     -chardev socket,id=uart1,path=pad-mcu.sock,reconnect-ms=500 -serial chardev:uart1 \
-                    -serial unix:shell.sock,server=on,wait=off \
+                    -chardev socket,id=shell,path=shell.sock,server=on,wait=off,logfile=shell.log -serial chardev:shell \
                     -chardev socket,id=uart3,path=pad-nozzle.sock,reconnect-ms=500 -serial chardev:uart3 \
                     -chardev socket,id=uart4,path=pad-bed.sock,reconnect-ms=500 -serial chardev:uart4 \
                     -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none");
@@ -781,7 +786,7 @@ mod tests {
         // no -serial for ttyS5: the RS-485 line's far end is in the emulator
         assert_eq!(line(&args),
                    "-M creality-hi,rs485-store=/m/drives.txt -bios /m/uboot -name nocry-vm: Hi -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
-                    -display none -vnc unix:vnc.sock -serial file:console.log -serial null \
+                    -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null \
                     -chardev socket,id=uart2,path=pad-mcu.sock,reconnect-ms=500 -serial chardev:uart2 \
                     -chardev socket,id=uart3,path=pad-nozzle.sock,reconnect-ms=500 -serial chardev:uart3 \
                     -chardev socket,id=uart4,path=pad-bed.sock,reconnect-ms=500 -serial chardev:uart4 \
@@ -797,7 +802,7 @@ mod tests {
                                                             net_port: None, adb_port: Some(5556), chips: &chips, unwired: &[] }, &mut ends);
         assert_eq!(machine, "creality-hi,rotate=90,debug-uart=on,rs485-store=/m/drives.txt");
         let l = line(&args);
-        assert!(l.contains("-serial file:console.log -serial unix:shell.sock,server=on,wait=off -chardev socket,id=uart2"), "{l}");
+        assert!(l.contains("-chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -chardev socket,id=shell,path=shell.sock,server=on,wait=off,logfile=shell.log -serial chardev:shell -chardev socket,id=uart2"), "{l}");
         assert!(l.ends_with("-nic none -netdev user,id=adb,hostfwd=tcp:127.0.0.1:5556-:5555 -device usb-net,netdev=adb,id=adbnet"), "{l}");
     }
 
@@ -822,7 +827,7 @@ mod tests {
         assert_eq!(machine, "sovol-sv08");
         let d = dir.display();
         assert_eq!(line(&args), format!("-M sovol-sv08 -accel tcg,tb-size=1024 -name nocry-vm: SV08 -drive file={d}/disk.img,format=raw,if=sd,cache=writeback \
-                   -display none -vnc unix:vnc.sock -serial file:console.log -serial null -serial null -serial null \
+                   -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial null -serial null \
                    -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off \
                    -nic user,model=sv08-wifi,hostfwd=tcp:127.0.0.1:8401-:80,hostfwd=tcp:127.0.0.1:8402-:9999,hostfwd=tcp:127.0.0.1:8403-:4408,hostfwd=tcp:127.0.0.1:8404-:7125"));
         assert!(!line(&args).contains("-icount") && !line(&args).contains("-bios") && !line(&args).contains("-kernel"));
@@ -832,7 +837,7 @@ mod tests {
         assert!(line(&args).ends_with(&format!("-:7125 -drive file={d}/wifi-stick.img,format=raw,if=none,id=netstick,cache=writeback")), "{}", line(&args));
         // without a network: no adapter and no stick; with the development shell: the spare serial port
         let (_, args) = start(r#"{"network": "none", "shell": true}"#, &mut ends);
-        assert!(line(&args).ends_with("-serial file:console.log -serial null -serial null -serial unix:shell.sock,server=on,wait=off \
+        assert!(line(&args).ends_with("-chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial null -chardev socket,id=shell,path=shell.sock,server=on,wait=off,logfile=shell.log -serial chardev:shell \
                    -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none"), "{}", line(&args));
         // its two controller chips are on USB: each chip's port a device on the first host's full-speed
         // controller, the tool head's in the first port (the system must find it first: ttyACM0)
@@ -842,7 +847,7 @@ mod tests {
         assert!(c.iter().all(|c| c.usb && c.uart == NO_UART));
         let settings = json!({"network": "none"});
         let (_, args) = board_args(&sv08, &BoardStart { name: "SV08", dir: &dir, image: &image, settings: &settings, net_port: None, adb_port: None, chips: &c, unwired: &[] }, &mut ends);
-        assert!(line(&args).contains("-serial file:console.log -serial null -serial null -serial null \
+        assert!(line(&args).contains("-chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial null -serial null \
                    -chardev socket,id=usb-extra_mcu,path=pad-extra_mcu.sock,reconnect-ms=500 -device nocry-usb-chip,chardev=usb-extra_mcu,bus=usb-bus.5,port=1 \
                    -chardev socket,id=usb-mcu,path=pad-mcu.sock,reconnect-ms=500 -device nocry-usb-chip,chardev=usb-mcu,bus=usb-bus.5,port=2 -monitor"), "{}", line(&args));
         assert_eq!(line(&chip_args(&sv08, &c[1], Path::new("/m/fw/Sv08_klipper_7.22.bin"), &mut ends)),

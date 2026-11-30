@@ -110,6 +110,61 @@ uint64_t nvm_motion_strands(const nvm_motion *m, uint64_t from, uint64_t count, 
 /* Forgets the plastic laid so far. */
 void nvm_motion_clear(nvm_motion *m);
 
+/* The terminals on the serial ports of a printer's board: "console" (its Linux console) always,
+ * "shell" where the printer was made with our shell on the board's spare UART.
+ * {"ok":true,"terminals":[{"id":"console","name":"Console"},...]} */
+char *nvm_terminals_json(const char *id);
+
+/* One terminal, kept on its port until closed: connected whenever the printer runs and nobody
+ * else has the port (the emulator serves one client on it), showing the port's log when not.
+ * The terminal itself - escape sequences, the grid, the scrollback - is in the library; a
+ * window paints the cells and sends keys. */
+typedef struct nvm_term nvm_term;
+nvm_term *nvm_term_open(const char *id, const char *which);
+void nvm_term_close(nvm_term *t);
+/* Goes up with every change of what there is to show (cells, cursor, state, scrolling). */
+uint64_t nvm_term_generation(const nvm_term *t);
+/* 0: not connected (the printer is off; the log's end is shown), 1: connected, 2: another
+ * program has the port; who: {"ok":true,"state":2,"holder":"..."} */
+int nvm_term_state(const nvm_term *t);
+char *nvm_term_state_json(const nvm_term *t);
+
+/* A cell: ch a Unicode code point (0 in the second half of a wide character), fg and bg
+ * 0xRRGGBB unless the attribute says the terminal's own colour is meant. */
+typedef struct nvm_cell { uint32_t ch, fg, bg, attrs; } nvm_cell;
+enum { NVM_BOLD = 1, NVM_DIM = 2, NVM_ITALIC = 4, NVM_UNDERLINE = 8, NVM_INVERSE = 16, NVM_WIDE = 32, NVM_WIDE_REST = 64,
+       NVM_FG_DEFAULT = 0x100, NVM_BG_DEFAULT = 0x200 };
+/* scrollback: lines above the screen; offset: by how many of them the view is scrolled back.
+ * alternate: a full-screen program has the screen. */
+typedef struct nvm_term_view {
+    uint16_t rows, cols, cursor_row, cursor_col;
+    uint8_t cursor_visible, alternate, application_cursor, bracketed_paste;
+    uint32_t scrollback, offset;
+} nvm_term_view;
+/* The grid's size is the window's to choose (the far end is a serial line and is not told). */
+void nvm_term_resize(const nvm_term *t, int rows, int cols);
+void nvm_term_view(const nvm_term *t, nvm_term_view *view);
+/* The view and its rows*cols cells, row after row. Returns 0 (and only the view) if cap is too small. */
+int nvm_term_snapshot(const nvm_term *t, nvm_term_view *view, nvm_cell *cells, uint64_t cap);
+void nvm_term_scroll_to(const nvm_term *t, uint32_t offset);
+/* The text from (line0, col0) to (line1, col1), both included; lines are counted from the top
+ * of the scrollback (the view's first row is line scrollback - offset): {"ok":true,"text":"..."} */
+char *nvm_term_text_json(const nvm_term *t, uint32_t line0, uint32_t col0, uint32_t line1, uint32_t col1);
+/* To the port; each returns 0 when the terminal is not connected. A key is one of NVM_KEY_...
+ * (or 0 and the character ch) with NVM_SHIFT | NVM_ALT | NVM_CTRL held, sent as xterm sends it. */
+enum { NVM_KEY_ENTER = 1, NVM_KEY_TAB, NVM_KEY_BACKSPACE, NVM_KEY_ESCAPE, NVM_KEY_UP, NVM_KEY_DOWN, NVM_KEY_RIGHT, NVM_KEY_LEFT,
+       NVM_KEY_HOME, NVM_KEY_END, NVM_KEY_PAGE_UP, NVM_KEY_PAGE_DOWN, NVM_KEY_INSERT, NVM_KEY_DELETE, NVM_KEY_BACKTAB,
+       NVM_KEY_F0 = 100 /* F1 is NVM_KEY_F0 + 1 ... F12 */ };
+enum { NVM_SHIFT = 1, NVM_ALT = 2, NVM_CTRL = 4 };
+int nvm_term_write(const nvm_term *t, const uint8_t *bytes, uint64_t len);
+int nvm_term_key(const nvm_term *t, uint32_t key, uint32_t ch, uint32_t mods);
+int nvm_term_paste(const nvm_term *t, const char *utf8);
+/* Whether a line feed alone starts a new line on this port. It does on the shell of the boards
+ * whose shell service leaves its serial line raw (set from the board when the terminal is
+ * opened); setting it shows what the port said so far anew that way. */
+int nvm_term_bare_lf(const nvm_term *t);
+void nvm_term_set_bare_lf(const nvm_term *t, int on);
+
 #ifdef __cplusplus
 }
 #endif

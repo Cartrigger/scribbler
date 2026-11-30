@@ -6,6 +6,8 @@ use serde_json::{json, Value};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
 
+mod term;
+
 fn out(v: Value) -> *mut c_char {
     CString::new(v.to_string().replace('\0', "")).unwrap_or_default().into_raw()
 }

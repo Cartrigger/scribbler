@@ -1606,14 +1606,32 @@ who saw it work on both printers. Checked here: launcher builds, 21 tests pass.
 - Machine property `wifi=aic8800dc|rtl8189fs|none`; in the launcher a printer's setting
   `wifi` (`nocry-vm set ID wifi=rtl8189fs network=wifi`), boards.json "wifi" for the T113.
   Every printer's default is unchanged (the K3 still has no network unless asked).
-- Seen on a K2 (the card's identity makes its firmware pick the Realtek driver; its 450 ms
-  probe deadline was met): scan lists both networks; open join, DHCP 10.0.3.15, ping; the link
+- Seen on a K2 (the card's identity makes its firmware pick the Realtek driver): scan lists
+  both networks; open join, DHCP 10.0.3.15, ping; the link
   kept over minutes of idle and power save; "nocry-vm-pass" with the password typed on the
   screen: WPA2-PSK CCMP, the screen shows the network with its address and the tick; a wrong
   password refused. On a K3 (board only): wlan0 in 0.7 s, scan, open join, DHCP, ping.
-- Not done: the last check that a K2 on its own chip (AIC8800DC) still scans and joins after
-  the changes to the shared access points; WPA2 on the K3; the K3's Wi-Fi page (its screen
-  stays on the boot pictures without controllers); window controls for the setting.
+- From the job's hand-back, after this was first written: a K2 with the setting taken away
+  again runs its own chip as before (8189fs gives up, AIC8800DC loads, scan, open join, ping).
+  WPA2 on the K3: the owner joined nocry-vm-pass from the K3's screen; still up after six
+  minutes idle. The driver's first frames after a handshake are its own CCMP (3-4 of them),
+  decrypted by the model; then the chip's.
+- **The K2's 450 ms deadline is exceeded five times over (2.17 s of printer time, mostly the
+  5378 firmware writes) and does not matter**: the card is on the bus from boot, so the probe
+  ends inside sdio_register_driver, before the wait starts. Model the slot's power pin so that
+  the card appears only at module load, and the K2 fails.
+- On the K2 8189fs loads before the AIC modules. wlan0's address is the NIC's without the
+  locally-administered bit (the driver refuses such an efuse address and invents one).
+  Different from the study and now right: 0x63a reads 0x100a after power-on; the channel-load
+  "done" bits stay set (else "[ACS] get_rst failed" 13 times a scan); frames for a station
+  nobody has joined are taken and dropped (QEMU queued 324 ARP frames otherwise).
+- The K2's screen will not join an open network (a tap on it does nothing): done through
+  wpa_supplicant's control socket with ~/nocry-work/src/rtl8189fs-work/tools/wpa.py. List rows
+  on the K2's screen want a short tap (0.08 s; 0.3 s does nothing). The K2 has ttyS1, so its
+  kernel does get the device tree the machine patches (the doubt raised by the K3 is settled).
+- Not done: a chooser in the window; the Hi was not re-run; qemu-system-mipsel was compiled
+  with the access points' changed link structure but not linked again or run; LINKSPEED stays
+  1 Mbit/s (no rate reports); the chip's state is not in saved states.
 - The driver warns at each power-up "init_reg_0x63c:0x10100a0a != 0x0e0e0a0a": its own table
   writes that value; left.
 - The launcher's Files and Logs for a K3: printer_data is on its SD card (one ext4 file

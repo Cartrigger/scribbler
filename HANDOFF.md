@@ -2279,12 +2279,12 @@ machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The priva
   chip's SPI bus (needs the chip's SPI controller). For other printers nothing changes: their
   descriptions have none of the keys; the Hi with a filament box reached "Printer is ready"
   on this build.
-- **Next**: (1) the STM32F103 (2 below was the plan's numbering): (2) the STM32F103: USB device controller in the
+- **Next**: (1) the STM32F103: USB device controller in the
   chip model, firmware at 0x08000000 without a loader, chip-ID words, SPI2; a CDC-ACM device
   on the board's side on a named OHCI bus so that the tool head becomes ttyACM0 (stock
   usb-serial needs `always-plugged=on`; devices without a bus land on USB0's pair);
   `runner::chips` takes chips on ttyS only; the chip firmware comes from Sovol's Drive folder
-  too (`Sv08_klipper_7.22.bin`), not from the image; (3) the knob LCD in the window.
+  too (`Sv08_klipper_7.22.bin`), not from the image; (2) the knob LCD in the window.
 - Found in the image, left alone: rc.local's `make flash` cannot compile (out/board links to a
   path on the build computer) and its failure ends connect_wifi.sh with it, so system.cfg is
   not a way to give the network; hostapd loops without a configuration; janus took a whole

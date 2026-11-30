@@ -585,7 +585,7 @@ index d9902d9..68f89d1 100644
              }
              gmac->phy_regs[pa][gr] = data;
 diff --git a/hw/sd/allwinner-sdhost.c b/hw/sd/allwinner-sdhost.c
-index 87bb7df..4a6e97f 100644
+index 87bb7df..ad8d23d 100644
 --- a/hw/sd/allwinner-sdhost.c
 +++ b/hw/sd/allwinner-sdhost.c
 @@ -111,6 +111,7 @@ enum {
@@ -606,17 +606,79 @@ index 87bb7df..4a6e97f 100644
      if (s->global_ctl & SD_GCTL_INT_ENB) {
          irq = s->irq_status & s->irq_mask;
      } else {
-@@ -270,7 +274,8 @@ static void allwinner_sdhost_send_command(AwSdHostState *s)
+@@ -270,7 +274,17 @@ static void allwinner_sdhost_send_command(AwSdHostState *s)
      return;
  
  error:
 -    s->irq_status |= SD_RISR_NO_RESPONSE;
 +    /* no answer at all is a timeout (bit 8), which loaders tell from a bad answer (bit 1) */
 +    s->irq_status |= SD_RISR_NO_RESPONSE | SD_RISR_RESP_TIMEOUT;
++    /*
++     * Mainline Linux (drivers/mmc/host/sunxi-mmc.c, sunxi_mmc_irq) waits for "command done"
++     * after a response timeout before it ends the request; the hardware raises both.  Done
++     * for the a100 kinds only so far: the T113 boards' loaders and kernel have not been run
++     * with it.
++     */
++    if (AW_SDHOST_GET_CLASS(s)->cmd_done_on_timeout) {
++        s->irq_status |= SD_RISR_CMD_COMPLETE;
++    }
  }
  
  static void allwinner_sdhost_auto_stop(AwSdHostState *s)
-@@ -423,7 +428,8 @@ static void allwinner_sdhost_dma(AwSdHostState *s)
+@@ -334,6 +348,7 @@ static uint32_t allwinner_sdhost_process_desc(AwSdHostState *s,
+     uint32_t num_done = 0;
+     uint32_t num_bytes = max_bytes;
+     uint8_t buf[1024];
++    hwaddr buf_addr;
+ 
+     read_descriptor(s, desc_addr, desc);
+     if (desc->size == 0) {
+@@ -348,6 +363,10 @@ static uint32_t allwinner_sdhost_process_desc(AwSdHostState *s,
+         num_bytes = desc->size;
+     }
+ 
++    /* sun50i-a100 and later: the address is kept in words, so that 32 bits reach 16 GiB */
++    buf_addr = klass->des_shift ? (hwaddr)desc->addr << klass->des_shift
++                                : (desc->addr & DESC_SIZE_MASK);
++
+     trace_allwinner_sdhost_process_desc(desc_addr, desc->size,
+                                         is_write, max_bytes);
+ 
+@@ -361,7 +380,7 @@ static uint32_t allwinner_sdhost_process_desc(AwSdHostState *s,
+         /* Write to SD bus */
+         if (is_write) {
+             dma_memory_read(&s->dma_as,
+-                            (desc->addr & DESC_SIZE_MASK) + num_done, buf,
++                            buf_addr + num_done, buf,
+                             buf_bytes, MEMTXATTRS_UNSPECIFIED);
+             sdbus_write_data(&s->sdbus, buf, buf_bytes);
+ 
+@@ -369,7 +388,7 @@ static uint32_t allwinner_sdhost_process_desc(AwSdHostState *s,
+         } else {
+             sdbus_read_data(&s->sdbus, buf, buf_bytes);
+             dma_memory_write(&s->dma_as,
+-                             (desc->addr & DESC_SIZE_MASK) + num_done, buf,
++                             buf_addr + num_done, buf,
+                              buf_bytes, MEMTXATTRS_UNSPECIFIED);
+         }
+         num_done += buf_bytes;
+@@ -385,7 +404,8 @@ static uint32_t allwinner_sdhost_process_desc(AwSdHostState *s,
+ static void allwinner_sdhost_dma(AwSdHostState *s)
+ {
+     TransferDescriptor desc;
+-    hwaddr desc_addr = s->desc_base;
++    unsigned des_shift = AW_SDHOST_GET_CLASS(s)->des_shift;
++    hwaddr desc_addr = (hwaddr)s->desc_base << des_shift;
+     bool is_write = (s->command & SD_CMDR_WRITE);
+     uint32_t bytes_done = 0;
+ 
+@@ -418,12 +438,13 @@ static void allwinner_sdhost_dma(AwSdHostState *s)
+         if (desc.status & DESC_STATUS_LAST) {
+             break;
+         } else {
+-            desc_addr = desc.next;
++            desc_addr = (hwaddr)desc.next << des_shift;
+         }
      }
  
      /* Raise IRQ to signal DMA is completed */
@@ -626,7 +688,7 @@ index 87bb7df..4a6e97f 100644
  
      /* Update DMAC bits */
      s->dmac_status |= SD_IDST_INT_SUMMARY;
-@@ -699,7 +705,7 @@ static void allwinner_sdhost_write(void *opaque, hwaddr offset,
+@@ -699,7 +720,7 @@ static void allwinner_sdhost_write(void *opaque, hwaddr offset,
          s->hardware_rst = value;
          break;
      case REG_SD_DMAC:      /* Internal DMA Controller Control */
@@ -635,7 +697,7 @@ index 87bb7df..4a6e97f 100644
          allwinner_sdhost_update_irq(s);
          break;
      case REG_SD_DLBA:      /* Descriptor List Base Address */
-@@ -810,6 +816,14 @@ static const Property allwinner_sdhost_properties[] = {
+@@ -810,6 +831,14 @@ static const Property allwinner_sdhost_properties[] = {
                       TYPE_MEMORY_REGION, MemoryRegion *),
  };
  
@@ -650,7 +712,7 @@ index 87bb7df..4a6e97f 100644
  static void allwinner_sdhost_init(Object *obj)
  {
      AwSdHostState *s = AW_SDHOST(obj);
-@@ -821,6 +835,7 @@ static void allwinner_sdhost_init(Object *obj)
+@@ -821,6 +850,7 @@ static void allwinner_sdhost_init(Object *obj)
                             TYPE_AW_SDHOST, 4 * KiB);
      sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->iomem);
      sysbus_init_irq(SYS_BUS_DEVICE(s), &s->irq);
@@ -658,6 +720,63 @@ index 87bb7df..4a6e97f 100644
  }
  
  static void allwinner_sdhost_realize(DeviceState *dev, Error **errp)
+@@ -939,6 +969,28 @@ static void allwinner_sdhost_sun50i_a64_emmc_class_init(ObjectClass *klass,
+     sc->can_calibrate = true;
+ }
+ 
++static void allwinner_sdhost_sun50i_a100_class_init(ObjectClass *klass,
++                                                    const void *data)
++{
++    AwSdHostClass *sc = AW_SDHOST_CLASS(klass);
++    sc->max_desc_size = 64 * KiB;
++    sc->is_sun4i = false;
++    sc->can_calibrate = true;
++    sc->des_shift = 2;
++    sc->cmd_done_on_timeout = true;
++}
++
++static void allwinner_sdhost_sun50i_a100_emmc_class_init(ObjectClass *klass,
++                                                         const void *data)
++{
++    AwSdHostClass *sc = AW_SDHOST_CLASS(klass);
++    sc->max_desc_size = 8 * KiB;
++    sc->is_sun4i = false;
++    sc->can_calibrate = true;
++    sc->des_shift = 2;
++    sc->cmd_done_on_timeout = true;
++}
++
+ static const TypeInfo allwinner_sdhost_info = {
+     .name          = TYPE_AW_SDHOST,
+     .parent        = TYPE_SYS_BUS_DEVICE,
+@@ -973,6 +1025,18 @@ static const TypeInfo allwinner_sdhost_sun50i_a64_emmc_info = {
+     .class_init    = allwinner_sdhost_sun50i_a64_emmc_class_init,
+ };
+ 
++static const TypeInfo allwinner_sdhost_sun50i_a100_info = {
++    .name          = TYPE_AW_SDHOST_SUN50I_A100,
++    .parent        = TYPE_AW_SDHOST,
++    .class_init    = allwinner_sdhost_sun50i_a100_class_init,
++};
++
++static const TypeInfo allwinner_sdhost_sun50i_a100_emmc_info = {
++    .name          = TYPE_AW_SDHOST_SUN50I_A100_EMMC,
++    .parent        = TYPE_AW_SDHOST,
++    .class_init    = allwinner_sdhost_sun50i_a100_emmc_class_init,
++};
++
+ static const TypeInfo allwinner_sdhost_bus_info = {
+     .name = TYPE_AW_SDHOST_BUS,
+     .parent = TYPE_SD_BUS,
+@@ -987,6 +1051,8 @@ static void allwinner_sdhost_register_types(void)
+     type_register_static(&allwinner_sdhost_sun5i_info);
+     type_register_static(&allwinner_sdhost_sun50i_a64_info);
+     type_register_static(&allwinner_sdhost_sun50i_a64_emmc_info);
++    type_register_static(&allwinner_sdhost_sun50i_a100_info);
++    type_register_static(&allwinner_sdhost_sun50i_a100_emmc_info);
+     type_register_static(&allwinner_sdhost_bus_info);
+ }
+ 
 diff --git a/hw/sd/sd.c b/hw/sd/sd.c
 index 780e9f6..78bd4ec 100644
 --- a/hw/sd/sd.c
@@ -779,10 +898,21 @@ index f7f7020..d8b9c50 100644
  /**
   * tlb_flush_by_mmuidx_all_cpus_synced:
 diff --git a/include/hw/sd/allwinner-sdhost.h b/include/hw/sd/allwinner-sdhost.h
-index d154d81..dad8099 100644
+index d154d81..5a36c82 100644
 --- a/include/hw/sd/allwinner-sdhost.h
 +++ b/include/hw/sd/allwinner-sdhost.h
-@@ -72,6 +72,9 @@ struct AwSdHostState {
+@@ -44,6 +44,10 @@
+ /** Allwinner sun50i-a64 emmc */
+ #define TYPE_AW_SDHOST_SUN50I_A64_EMMC  TYPE_AW_SDHOST "-sun50i-a64-emmc"
+ 
++/** Allwinner sun50i-a100 (also H616): descriptor addresses in words (shifted right by 2) */
++#define TYPE_AW_SDHOST_SUN50I_A100 TYPE_AW_SDHOST "-sun50i-a100"
++#define TYPE_AW_SDHOST_SUN50I_A100_EMMC TYPE_AW_SDHOST "-sun50i-a100-emmc"
++
+ /** @} */
+ 
+ /**
+@@ -72,6 +76,9 @@ struct AwSdHostState {
      /** Interrupt output signal to notify CPU */
      qemu_irq irq;
  
@@ -792,6 +922,19 @@ index d154d81..dad8099 100644
      /** Memory region where DMA transfers are done */
      MemoryRegion *dma_mr;
  
+@@ -141,6 +148,12 @@ struct AwSdHostClass {
+ 
+     /** does the IP block support autocalibration? */
+     bool can_calibrate;
++
++    /** DMA descriptor addresses (list base, buffer, next) are stored shifted right by this */
++    unsigned des_shift;
++
++    /** a command without an answer raises "command done" together with the timeout */
++    bool cmd_done_on_timeout;
+ };
+ 
+ #endif /* HW_SD_ALLWINNER_SDHOST_H */
 diff --git a/include/qemu/qht.h b/include/qemu/qht.h
 index 758c7ac..c04f627 100644
 --- a/include/qemu/qht.h

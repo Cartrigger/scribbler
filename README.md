@@ -55,7 +55,7 @@ The Ingenic printers are in the launcher (below). The Hi is started by scripts f
     ./build.sh                                   # the emulators: fetches QEMU 11.1.3, adds the machines, builds
     (cd host && cargo build --release)           # the library and the command line
     cmake -S gui -B gui/build -DCMAKE_BUILD_TYPE=Release && cmake --build gui/build -j
-    gui/build/nocry-vm-gui
+    gui/build/nocry-vm-gui                       # --show PRINTER: with that printer's window; --start PRINTER: switched on, too
 
 There is no release to download yet. `.github/workflows/release.yml` builds an AppImage, a
 Windows folder and a macOS disk image when it is run; until one is published, build as above.

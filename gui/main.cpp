@@ -1015,6 +1015,7 @@ public:
 
     void selectId(const QString &id) { wanted = id; refreshList(); }
     void showTab(int i) { tabs->setCurrentIndex(i); }
+    void startSelected() { start(); }
     PrinterWindow *windowOf(const QString &id) { return windows.value(id); }
 
     PrinterWindow *openWindow(const QString &id)
@@ -1777,10 +1778,18 @@ int main(int argc, char **argv)
     Manager m;
     m.show();
 
+    // --show PRINTER: with that printer's window open (a printer started from the command line
+    // has no window of its own);  --start PRINTER: switch it on first, as the Start button does
     // --selftest OUT.png [PRINTER [TAB]]: the manager's picture
     // --selftest-window PRINTER OUT.png [SECONDS [X Y]]: a printer's window (the printer is not started)
     const QStringList args = app.arguments();
-    if (args.value(1) == "--selftest" && args.size() >= 3) {
+    if ((args.value(1) == "--show" || args.value(1) == "--start") && args.size() >= 3) {
+        m.selectId(args[2]);
+        if (args[1] == "--start")
+            QTimer::singleShot(900, [&] { m.startSelected(); });
+        else
+            QTimer::singleShot(900, [&] { m.openWindow(args[2]); });
+    } else if (args.value(1) == "--selftest" && args.size() >= 3) {
         m.quiet = true;
         if (args.size() >= 4)
             m.selectId(args[3]);

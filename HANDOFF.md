@@ -1364,3 +1364,7 @@ the patch file matches the QEMU tree. Not re-run here: any printer.
 - Left: the job's test printers in ~/nocry-work/vm-k2 (hi, k2, k2pro); a K2 print; the K2's
   chamber camera; whether real K2s have belt modules; the tools/hi scripts still carry the
   Hi's name and are superseded by the launcher.
+- `nocry-vm-gui --show ID` opens the launcher with that printer's window, `--start ID` switches
+  it on first (a printer started with `nocry-vm start` has no window of its own). For jobs
+  that run a printer: the owner wants every emulated printer visible on the desktop, in the
+  normal work directory, never headless in a private one. Built; run only without a display.

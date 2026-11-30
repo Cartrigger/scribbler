@@ -39,36 +39,20 @@ Which printers are Allwinner was read from Creality's public firmware catalogue 
 packages themselves (2026-11-29). Not Allwinner, and not Ingenic X2000E either: the Ender-3 V3
 Neo and the "2025" K1 Max and K1C are Ingenic X2600, which is not modelled.
 
-The Ingenic printers are in the manager (below). The Hi is started by scripts for now
-(`tools/hi`); bringing the Allwinner family into the manager is in progress.
+The Ingenic printers are in the launcher (below). The Hi is started by scripts for now
+(`tools/hi`); bringing the Allwinner family into the launcher is in progress.
 
-## Use
+## The launcher
 
-The Ingenic boards (for the Hi see its own section):
+![The launcher: the printers on the left, the chosen one's pages on the right](docs/launcher.png)
 
-    ./build.sh                                   # fetches QEMU 11.1.3, adds the machine, builds
-    ./run.sh nebula <eMMC image>                 # a window with the screen; serial console in the terminal
-    ./run.sh k1 <eMMC image>                     # a K1's mainboard: its 480 x 800 panel lies on its side, the
-                                                 # window shows it upright (rotate=270 unless told otherwise)
-    ./run.sh nebula,rotate=90 <eMMC image>       # the picture turned clockwise (90, 180, 270): the
-                                                 # KE's screen is mounted on its side; the mouse follows
-    ./run-machine.sh <eMMC image> <printer.cfg> <firmware folder>   # the board and the printer's chips together (see below)
-    SCALE=2 ./run.sh nebula,rotate=90 <image>    # the same picture in a window twice the size
-
-An eMMC image is a full-disk image of a board: a backup made with `nocry backup`, or a new one
-made from a firmware file with nocry (7457 MiB is the size of the boards' eMMC; the file is sparse):
-
-    truncate -s 7457M board.img
-    nocry restore --target board.img --os Ender-3_V3_KE_1.1.0.12.ingenic --yes
-
-`-bios FILE` starts a first-stage loader from a file instead of the one on the image (like
-`nocry run-spl` on a board). `-d unimp` logs every access to a register that has no model.
-
-## The manager
-
-    (cd host && cargo build --release)
+    ./build.sh                                   # the emulators: fetches QEMU 11.1.3, adds the machines, builds
+    (cd host && cargo build --release)           # the library and the command line
     cmake -S gui -B gui/build -DCMAKE_BUILD_TYPE=Release && cmake --build gui/build -j
     gui/build/nocry-vm-gui
+
+There is no release to download yet. `.github/workflows/release.yml` builds an AppImage, a
+Windows folder and a macOS disk image when it is run; until one is published, build as above.
 
 A program for the printers, as VirtualBox has for its machines: make one from its firmware
 (Ender-3 V3 KE, CR-10 SE, K1, K1 Max; the K1C is listed and not yet tried; the Allwinner
@@ -106,6 +90,28 @@ the window is closed.
   macOS disk image. Beyond that workflow's smoke test nothing has been run there; on Windows
   there is no `debugfs`, so no mods and no reading of a printer's storage.
 
+## By hand
+
+Without the launcher - the Ingenic boards (for the Hi see its own section):
+
+    ./build.sh                                   # fetches QEMU 11.1.3, adds the machine, builds
+    ./run.sh nebula <eMMC image>                 # a window with the screen; serial console in the terminal
+    ./run.sh k1 <eMMC image>                     # a K1's mainboard: its 480 x 800 panel lies on its side, the
+                                                 # window shows it upright (rotate=270 unless told otherwise)
+    ./run.sh nebula,rotate=90 <eMMC image>       # the picture turned clockwise (90, 180, 270): the
+                                                 # KE's screen is mounted on its side; the mouse follows
+    ./run-machine.sh <eMMC image> <printer.cfg> <firmware folder>   # the board and the printer's chips together (see below)
+    SCALE=2 ./run.sh nebula,rotate=90 <image>    # the same picture in a window twice the size
+
+An eMMC image is a full-disk image of a board: a backup made with `nocry backup`, or a new one
+made from a firmware file with nocry (7457 MiB is the size of the boards' eMMC; the file is sparse):
+
+    truncate -s 7457M board.img
+    nocry restore --target board.img --os Ender-3_V3_KE_1.1.0.12.ingenic --yes
+
+`-bios FILE` starts a first-stage loader from a file instead of the one on the image (like
+`nocry run-spl` on a board). `-d unimp` logs every access to a register that has no model.
+
 ## The Creality Hi (Allwinner T113)
 
 `-M creality-hi` in `qemu-system-arm`; firmware 1.1.0.79 as Creality offers it for download.
@@ -142,7 +148,7 @@ What works (2026-11-29):
 
 Not there: a camera, the filament box (CFS), sound (the printer's device tree switches its
 sound card off; it has a buzzer), a print from start to end (not tried yet), and the Hi in
-the manager. Measured on one computer the emulated T113 runs at about a quarter of a real
+the launcher. Measured on one computer the emulated T113 runs at about a quarter of a real
 one's speed.
 
 ## What works on the Ingenic boards (2026-11-28)
@@ -179,7 +185,7 @@ signal), Z homes on the four load cells under the bed, and input shaping runs to
 against a simulated accelerometer (it finds the simulated tool head's resonance). On a slower
 computer, where Klipper on the emulated pad cannot keep up with that test, time can pass
 slower for the whole printer while the accelerometer measures (`BUSY_SLOW=2`, or the
-printer's settings in the manager; off unless asked for). Bed
+printer's settings in the launcher; off unless asked for). Bed
 levelling probes its 5 x 5 points and saves the mesh, and Creality's own sample Benchy from
 the K1's image prints to its end at full speed (27 minutes with heating and calibration;
 `VIEW=1` shows it in the K1's box, the bed going down). Not yet: Wi-Fi (the K1's chip is
@@ -204,7 +210,7 @@ also describes the K1C, K1 Max and K1 Max SE; those have not been run.
 
 Not there yet, in the order planned:
 
-1. The Allwinner family in the manager, then the other T113 printers one by one (the Ender-3
+1. The Allwinner family in the launcher, then the other T113 printers one by one (the Ender-3
    V4 and V3 Mega share the Hi's mainboard; the K2s, K3, SPARKX and mBox have hardware of
    their own).
 2. More Ingenic printers from their descriptions: the K1C, Ender-5 Max; CoreXZ

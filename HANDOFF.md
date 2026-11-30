@@ -2041,3 +2041,64 @@ Klipper's API; start.sh: start through the launcher with traces on). Printer "i7
   and with it (a fresh image again: 8 min 53 s, no time-out).
   The shell on ttyS2 answers (run/shell.sock). Not seen: a print, a filament load, the
   strip in the launcher's window.
+
+## The K3's tag board (RFID reader at 0x11 on the RS-485 line) is emulated (2026-11-30)
+
+A K3 with the feed unit has it; `nocry-vm set ID feed_unit_tags=A=petg/00FF00/40,B=none`
+says what is on the spools (default: tagged Creality Hyper PLA at each inlet with filament, in
+red, blue, yellow, white; `none`: no tag anywhere; `off`: no board, the address silent as
+before). `nocry-vm control ID tag_a=off|on|MATERIAL/COLOUR/PERCENT`, `tags=off|on` are the
+person at the spools; `status` has "tags"; the window's "Filament feed unit" block has a
+"Tag not read" box an inlet (built, not looked at). Notes with the protocol, the frames seen
+and the regression runs: ~/nocry-work/src/k3-rfid.md; scripts, traces, logs, pictures:
+~/nocry-work/src/cfs-work/rfid-build/ (runs/).
+- **It answers the bus as its own program does** (no emulated chip): the board's firmware is in
+  the K3's package (fw/F039/rfid/rfd0_010_G21-rfd0_000_014.bin, Cortex-M at 0x08003000, built
+  without optimisation) and was decompiled; `rs485_tags_answer()` in t113_rs485.c has the
+  table. Frames to 11 or ff **with flag ff only**; commands 02 (the tags as text,
+  "A:<40 characters>;" or "A:unknown;"), 03 (percent left, ff = unknown), 04 (mask, mode: 1
+  idle, 0 print for one reader), 0a (state: mode, a bit a reader with a tag, a bit a used-up
+  tag), 0f, 14, 30 (used length to write: only in print mode for that reader, else status 3),
+  31 (forget), 55, 5b; anything else gets no answer. Reader A..D = inlet A..D = T1A..T1D.
+- Description: `tag LETTER TEXT [PERCENT]` / `tag LETTER none` lines in the feed unit's file
+  (cfs.txt, written by nano.rs), the boot loader as an ordinary `boot fb 04 ...` line; what the
+  tags say is used is kept in cfs-state.txt (`tagused`). QMP: `qom-set /chardevs/rs485
+  tags-control`, `qom-get ... tags-status`. Test: the stand-alone RS-485 test (372 checks).
+- **Klipper never polls it.** It is asked when the feed unit reports an event: "inserted" ->
+  mode idle and forget; "pre-load done" -> state, tags, what is left -> the slot gets material
+  and colour. So **tags come up on the Filament page when a filament is pushed into the
+  unit, not at power-on**; a printer whose filaments already stand in their hot ends keeps
+  what its slots were set to until then.
+- **Seen** ("K3 work", 4.0.3.3.17):
+  - the power-on tool finds it ("addr: [11], dev: rfid, mode: boot", "update: done", "RFIDs"
+    in /tmp/.485_mcu_version);
+  - the feed unit connects 2.5 s after its first state answer (before: 41 s with "inserted"
+    events, 76 s with "pre-load done" events);
+  - each slot, after Unload and the filament pulled out and pushed in again at the unit
+    (`control nano_a=out`, `nano_a=in`): "update rfid valid ... color:0E53935,
+    material_type:101001", the slot in the tag's colour with an eye in place of the pencil;
+    all four: rfid-build/runs/filament-page-four-tags.png; details "Creality / PLA / Hyper
+    PLA", "RFID filament information cannot be modified". With `tag_d=off`: "Channel 4 tag not
+    read", the slot a "?" to be set by hand (filament-page-slot4-no-tag.png);
+  - a load from the screen: 7 frames to the board, all answered at once (before: 30 s of
+    unanswered frames), the flushed 122 mm written to the tag ("RFID remain write done");
+  - a print (the four-colour Benchy): "RFID remain track" at its start took 0.8 s (before:
+    288 s); during the print the used length is written to the printing spool's tag about
+    every 200 mm (30 writes; at its end "RFID remain keep local" / "RFID remain error ok" for the four spools, no error; the print ran to "complete" with its three nozzle changes, no key8xx / key12xx).
+- **Assumed or chosen**: a tag is read at once (a real board reads a reader a turn of its
+  task); percent left worked out from the tag's length field; a write is on the tag when its
+  frame is answered; no used-up ("scrap") tags and no read errors; the boot loader is the
+  line's generic one and keeps answering while the program runs; the chip numbers are made up.
+- **Regression check of the boxes' shared code** (a Hi and a K2 with a CFS, this build):
+  both came to "All motors are normal" with the box found and its four spools on the screen.
+  K2: load and unload of 1A from the screen ran through, no key8xx. Hi: started with a
+  filament left loaded (kept state), **the first change failed with key840** ("[FS2840]
+  Command failed ..."): creality_cfs.c pre-loads the spools found at start only once nothing
+  is out of the box, i.e. the moment the old filament is back in its slot - 2.4 s before the
+  printer's feed, which the pre-loading box refuses with status 3. Not from the feed unit
+  job's changes; not fixed. The second load ran through as in the earlier runs (stage 6 came
+  7.85 s after stage 4: the coupling to the head's switch works).
+- Not done: the Hi's and K2's spool holder reader (the same address, an older program
+  rfd0_000_010: their `[filament_rack]` asks `f7 11 03 ff 02 64` five times at start,
+  unanswered); used-up tags and read errors (key1251..1253, key890); the window's new column
+  looked at; a real board to compare with.

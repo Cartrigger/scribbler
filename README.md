@@ -1,16 +1,50 @@
 # nocry-vm
 
-An emulator for Creality's Ingenic X2000E boards (Nebula Pad, K1 mainboards), for trying firmware
-without a board: Creality's own, NebulaOS, SimpleAF, nocryboot and nocry-rescue. With it comes an
-emulated Ender-3 V3 KE mainboard, so that the pad's Klipper has a printer to drive.
+An emulator for Creality's Linux-based 3D printers, for trying firmware without a printer:
+Creality's own, NebulaOS, SimpleAF, nocryboot and nocry-rescue. Two families of boards are
+modelled, each as a QEMU machine:
 
-It is QEMU with a machine model for these boards. The board starts the way the hardware does:
-the first-stage loader is read from the eMMC image, it starts the boot-logo program on the second
-core and then the kernel. Nothing in the firmware is replaced or patched.
+- **Ingenic X2000E** (MIPS): the Nebula Pad and the K1 mainboards - Ender-3 V3 KE, CR-10 SE,
+  K1, K1 Max.
+- **Allwinner T113** (ARM): the Creality Hi. Nine more Creality printers are built on the same
+  chip (see "Printers") and are next.
 
-**State: early.** See "What works" below; much of a printer is not there yet.
+A printer is more than its Linux board. Its microcontrollers are emulated too, each running
+**Creality's own firmware binary**, and around them the machine is simulated at the level of
+their pins: motors, end switches, heaters, fans, probes, accelerometers. So the firmware's
+Klipper has a printer to drive: it homes, levels the bed, runs its self-check and prints.
+
+The boards start the way the hardware does (the factory loader from the eMMC image on the
+Ingenic boards; U-Boot and OP-TEE from Creality's update on the Allwinner one), and nothing in
+the firmware is replaced or patched.
+
+**State: early, and moving.** See "Printers" and "What works" below.
+
+## Printers
+
+| Printer | Board | State |
+| --- | --- | --- |
+| Ender-3 V3 KE (F005) | Ingenic X2000E, Nebula Pad | self-check, bed levelling, a whole Benchy print, Creality's LAN protocol |
+| CR-10 SE (F003) | Ingenic X2000E, Nebula Pad | the whole first-start self-check |
+| K1 | Ingenic X2000E | self-check, levelling, input shaping, Creality's sample Benchy to the end |
+| K1 Max | Ingenic X2000E | starts, homes; web page and LAN protocol over Ethernet; no print yet |
+| K1C | Ingenic X2000E | listed, not tried |
+| **Creality Hi (F018)** | **Allwinner T113** | first start, Wi-Fi, and the whole self-check except the camera (below) |
+| Ender-3 V4 (F009), Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | not started |
+| K2, K2 Pro, K2 Plus | Allwinner T113 | not started |
+| K3 | Allwinner T113 | not started (it has a tool changer) |
+| SPARKX i7, SPARKX i8, mBox | Allwinner T113 | not started |
+
+Which printers are Allwinner was read from Creality's public firmware catalogue and from the
+packages themselves (2026-11-29). Not Allwinner, and not Ingenic X2000E either: the Ender-3 V3
+Neo and the "2025" K1 Max and K1C are Ingenic X2600, which is not modelled.
+
+The Ingenic printers are in the manager (below). The Hi is started by scripts for now
+(`tools/hi`); bringing the Allwinner family into the manager is in progress.
 
 ## Use
+
+The Ingenic boards (for the Hi see its own section):
 
     ./build.sh                                   # fetches QEMU 11.1.3, adds the machine, builds
     ./run.sh nebula <eMMC image>                 # a window with the screen; serial console in the terminal
@@ -37,7 +71,8 @@ made from a firmware file with nocry (7457 MiB is the size of the boards' eMMC; 
     gui/build/nocry-vm-gui
 
 A program for the printers, as VirtualBox has for its machines: make one from its firmware
-(Ender-3 V3 KE, CR-10 SE, K1; K1 Max and K1C are listed and not yet tried), start it, and it
+(Ender-3 V3 KE, CR-10 SE, K1, K1 Max; the K1C is listed and not yet tried; the Allwinner
+printers are not in it yet), start it, and it
 gets a window of its own with its screen (the mouse is the finger), a picture of the machine
 from above with the plastic it lays, and what one can do to it while it runs. Qt Widgets on
 a Rust library, as [nocry](https://github.com/destinal/nocry)'s window is built: `host/core`
@@ -65,11 +100,52 @@ the window is closed.
 - **Network:** Ethernet on the boards that have the socket (K1 Max, the default there), and
   as a choice on the K1, whose firmware loads the same driver; Wi-Fi on the Nebula Pad. The
   printer's own web page is put on a port of this computer.
-- **Windows and macOS:** the window and the library are written for them (sockets as local
-  ports on Windows), but nothing has been built or run there yet, and the emulators' shared
-  files (`world`, the clock) still use Unix calls.
+- **Windows and macOS:** the window, the library and the emulators are written for them
+  (sockets as local ports on Windows, the emulators' shared files through one portable
+  helper), and `.github/workflows/release.yml` builds an AppImage, a Windows folder and a
+  macOS disk image. Beyond that workflow's smoke test nothing has been run there; on Windows
+  there is no `debugfs`, so no mods and no reading of a printer's storage.
 
-## What works (2026-11-28)
+## The Creality Hi (Allwinner T113)
+
+`-M creality-hi` in `qemu-system-arm`; firmware 1.1.0.79 as Creality offers it for download.
+
+    tools/hi-image.py CR4NU200360C20_ota_img_V1.1.0.79.img hi.img    # an eMMC image from the update
+    tools/hi/chips.sh                                                 # the controller chips on one simulated machine
+    tools/hi/win.sh                                                   # the printer, in a window
+
+(The scripts expect their files in `/tmp/nocry-hi`; `HANDOFF.md` has the details. An update
+does not carry the first loader, the partition table or U-Boot's environment: the image
+builder makes those up, and they have not been compared with a real printer.)
+
+What works (2026-11-29):
+
+- OP-TEE and U-Boot from the update start, U-Boot loads the kernel from the image, Creality's
+  Linux 5.4 comes up on both cores without warnings about missing hardware, and the interface
+  appears about 70 seconds after power-on.
+- The start-up picture: the firmware decodes its JPEGs with the chip's video engine, which is
+  modelled for that.
+- Screen (240 x 320, mounted on its side) and touch (Goodix GT9xx): the mouse is the finger.
+- Wi-Fi: Creality's driver for the AIC8800DC chip finds the emulated chip, loads its firmware
+  and scans. Two networks are on the air: "nocry-vm" (open) and "nocry-vm-pass" (WPA2,
+  password `nocry111`), for trying what a program does with a right and a wrong password. The
+  first-start pages were gone through on Wi-Fi.
+- USB (OHCI/EHCI), the real-time clock, the IOMMU, the clock controller.
+- Three controller chips (mainboard, tool head, bed) run Creality's Klipper firmware; at power-on
+  the printer's update tool talks to their boot loaders as on the machine.
+- The X and Y motors are closed-loop drives on an RS-485 line: their boot loaders and their
+  own protocol are answered (parameters, faults, stall modes).
+- The first-start self-check runs to its end: heating, both fans, homing (X and Y on end
+  switches, both Z motors against their limit switches), probing the bed through the nozzle's
+  pressure sensor (a CS1237), filament cutter calibration, input shaping with the two LIS2DW
+  accelerometers, and an 81-point bed mesh. The camera check fails: there is no camera.
+
+Not there: a camera, the filament box (CFS), sound (the printer's device tree switches its
+sound card off; it has a buzzer), a print from start to end (not tried yet), and the Hi in
+the manager. Measured on one computer the emulated T113 runs at about a quarter of a real
+one's speed.
+
+## What works on the Ingenic boards (2026-11-28)
 
 Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
 
@@ -128,10 +204,13 @@ also describes the K1C, K1 Max and K1 Max SE; those have not been run.
 
 Not there yet, in the order planned:
 
-1. More printers from their descriptions: the K1C, K1 Max, Ender-5 Max; CoreXZ
+1. The Allwinner family in the manager, then the other T113 printers one by one (the Ender-3
+   V4 and V3 Mega share the Hi's mainboard; the K2s, K3, SPARKX and mBox have hardware of
+   their own).
+2. More Ingenic printers from their descriptions: the K1C, Ender-5 Max; CoreXZ
    (Ender-3 V3) in simulator and view; the bed's size in the view.
-2. Network for the K1 (its Wi-Fi chip), and Creality Print itself against an emulated printer.
-3. Wi-Fi with a password (WPA), more than one network, losing the connection.
+3. Network for the K1 (its Wi-Fi chip), and Creality Print itself against an emulated printer.
+   The secured network is built for the Ingenic boards' Wi-Fi chip too, but not tried there.
 4. nocryboot, nocry-rtos and the rescue kernel (not run yet).
 5. Backlight, sound; the video unit's H.264 encoder and the H.264 decoder next to it (camera, time-lapse).
 6. USB (the controller is not modelled: no adb, no flash drives), and USB boot mode for `nocry` itself.
@@ -151,8 +230,12 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_vpu.c` | the video unit's JPEG decoder (baseline, 4:2:0), which the boot animation is played with |
 | `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
-| `qemu/hw/arm/gd32f303.c` | the printers' microcontrollers: GD32F303 (KE and K1 mainboards, K1 tool head) and GD32E230 (K1 bed) - clocks, GPIO, ADC, USART, timers |
-| `qemu/hw/arm/printer_boards.c` | the simulated printer on a chip's pins, from a description file (`tools/printer-desc.py`): axes and end switches, stepper drivers' serial lines, heaters and thermistors, CR-Touch, the nozzle's strain gauge |
+| `qemu/hw/arm/t113.c` | the Allwinner T113 board (Creality Hi): what the first loader does, clock controller, pins, timer, real-time clock, IOMMU, display engine and panel timing with the window, Goodix touch, eMMC and SDIO hosts, USB, the video engine's JPEG decoder |
+| `qemu/hw/arm/t113_wifi.c` | the Hi's Wi-Fi chip (AIC8800DC on SDIO) at the level its driver talks to it |
+| `qemu/hw/misc/nocry_wifi_ap.c` | the access points both Wi-Fi models offer: an open network and a WPA2 one, with the four-way handshake |
+| `qemu/hw/misc/nocry_jpeg.c` | a baseline JPEG decoder for the T113's video engine |
+| `qemu/hw/arm/gd32f303.c` | the printers' microcontrollers: GD32F303 (KE, K1 and Hi mainboards and tool heads) and GD32E230 (K1 bed) - clocks, GPIO, ADC, USART, timers; Creality's boot loader protocol where the printer asks for it |
+| `qemu/hw/arm/printer_boards.c` | the simulated printer on the chips' pins, from a description file made from the printer's own Klipper configuration: axes, end and limit switches, stepper drivers' serial lines, heaters and thermistors, fans with their speed signals, CR-Touch, strain gauges and load cells (HX711, CS1237), accelerometers (ADXL345, LIS2DW), the filament cutter's lever |
 | `patches/` | the changes to QEMU's own files: build entries, the `XBurst2` CPU, position-independent translation for MIPS32, a translation-cache flush that does not stop the CPUs for 100 ms |
 
 The `XBurst2` CPU is QEMU's MIPS32 release 5 core with a 64-bit FPU and MSA, plus what this

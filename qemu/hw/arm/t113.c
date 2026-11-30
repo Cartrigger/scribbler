@@ -63,6 +63,7 @@
 #define T113_TWI1       0x02502400u     /* the I2C bus with the mainboard's small memory chip */
 #define T113_TWI3       0x02502c00u     /* the I2C bus the touch chip is on */
 #define T113_UART0      0x02500000u     /* six of them, 0x400 apart */
+#define T113_MMC1       0x04021000u     /* the Wi-Fi chip's (SDIO) */
 #define T113_MMC2       0x04022000u     /* the eMMC's controller */
 #define T113_DE         0x05000000u     /* display engine: 4 MiB of registers */
 #define T113_TCON       0x05460000u     /* its timing controllers */
@@ -80,6 +81,7 @@
 #define T113_IRQ_TWI3   12
 #define T113_IRQ_EHCI1  33
 #define T113_IRQ_OHCI1  34
+#define T113_IRQ_MMC1   41
 #define T113_IRQ_MMC2   42
 #define T113_IRQ_PB     69              /* the pins of port B; each further port two on */
 #define T113_IRQ_TIMER0 59
@@ -384,6 +386,8 @@ static const MemoryRegionOps t113_pio_ops = {
  * finger.  The driver reads the status when the line pulses and writes 0 to it; while a
  * finger is down the chip reports about a hundred times a second, and once more when it lifts.
  */
+void t113_wifi_init(BusState *sdbus, qemu_irq sdio_irq);
+
 #define TYPE_T113_GT9XX "t113-gt9xx"
 OBJECT_DECLARE_SIMPLE_TYPE(T113TouchState, T113_GT9XX)
 
@@ -1062,6 +1066,17 @@ static void t113_init(MachineState *machine)
             qdev_prop_set_drive_err(card, "drive", blk_by_legacy_dinfo(dinfo), &error_fatal);
             qdev_realize_and_unref(card, qdev_get_child_bus(mmc, "sd-bus"), &error_fatal);
         }
+    }
+
+    {
+        /* the Wi-Fi chip, an SDIO card on the second controller (t113_wifi.c) */
+        DeviceState *mmc = qdev_new(TYPE_AW_SDHOST_SUN50I_A64);
+
+        object_property_set_link(OBJECT(mmc), "dma-memory", OBJECT(sysmem), &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(mmc), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(mmc), 0, T113_MMC1);
+        sysbus_connect_irq(SYS_BUS_DEVICE(mmc), 0, qdev_get_gpio_in(s->gic, T113_IRQ_MMC1));
+        t113_wifi_init(qdev_get_child_bus(mmc, "sd-bus"), qdev_get_gpio_in_named(mmc, "sdio-irq", 0));
     }
 
     memory_region_init_io(&s->cpucfg, OBJECT(machine), &t113_cpucfg_ops, s, "t113.cpucfg", sizeof(s->cpucfg_regs));

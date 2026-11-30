@@ -24,6 +24,6 @@ exec $HI_WRAP ~/nocry-work/vm/build/qemu-system-arm -M creality-hi,debug-uart=on
   -serial unix:shell.sock,server=on,wait=off \
   $([ -S chips/mcu.sock ] && echo "-serial unix:chips/mcu.sock -serial unix:chips/nozzle.sock -serial unix:chips/bed.sock -serial unix:rs485.sock") \
   -monitor unix:mon.sock,server,nowait -qmp unix:qmp.sock,server,nowait \
-  -nic none -netdev user,id=n0,hostfwd=tcp:127.0.0.1:8425-:7125,hostfwd=tcp:127.0.0.1:8480-:80,hostfwd=tcp:127.0.0.1:8499-:9999,hostfwd=tcp:127.0.0.1:5555-:5555 \
+  -nic user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15 -netdev user,id=n0,hostfwd=tcp:127.0.0.1:8425-:7125,hostfwd=tcp:127.0.0.1:8480-:80,hostfwd=tcp:127.0.0.1:8499-:9999,hostfwd=tcp:127.0.0.1:5555-:5555 \
   $([ ${#IN[@]} -eq 0 ] && echo "-device usb-net,netdev=n0,id=net0") \
   -drive file=/tmp/nocry-hi/${IMG:-hi.img},format=raw,if=sd $HI_DEBUG "${IN[@]}" "$@"

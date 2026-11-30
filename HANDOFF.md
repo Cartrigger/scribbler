@@ -1014,3 +1014,30 @@ network adapter unplugged.
   sdmmc1; what its driver sends and expects is written down in
   ~/nocry-work/src/aic8800-protocol.md (from the open driver source,
   github.com/radxa-pkg/aic8800, a newer release than the printer's 2024_0929).
+
+**Hi: Wi-Fi works (2026-11-30).** qemu/hw/arm/t113_wifi.c models the printer's chip, an
+AIC8800DC (the driver looks for its files in /lib/firmware/aic8800dc only), as an SDIO card
+on the second SD controller (0x04021000, interrupt 41). With the printer's own modules
+(aic8800_bsp.ko, aic8800_fdrv.ko, release 2024_0929) and its wpa_supplicant:
+- the bring-up runs through: chip words, Bluetooth and Wi-Fi patches, tables, "calibrated
+  already" (no calibration program), start; wlan0 appears;
+- a scan (`iw dev wlan0 scan trigger`, then `scan dump`; the printer's old iw hangs in plain
+  `scan`, not knowing the kernel's events) shows nocry-vm and nocry-vm-pass (RSN, CCMP, PSK);
+- nocry-vm-pass with "nocry111": "WPA: Key negotiation completed [PTK=CCMP GTK=CCMP]", a DHCP
+  lease (10.0.3.15), ping to the gateway 3 of 3;
+- with a wrong password: "4-Way Handshake failed - pre-shared key may be incorrect",
+  reason=WRONG_KEY; the open network joins and carries traffic too.
+Things learnt the hard way: every request is confirmed with the next number (not only the
+even ones); **the sizes of answers must come from the printer's module, not from the later
+driver source** - it copies an answer into a slot on its stack unchecked: "key added" is 2
+bytes here (4 in the source: a kernel panic, stack-protector, in rwnx_cfg80211_add_key),
+station info 12 (32 in the source). Found by disassembling the function's stack frame
+(readelf -sW for the address, capstone on .text at file offset 0x38). Other answers with a
+slot that have run without a panic: 0x007c (2), 0x0081 (64), 0x006a (16), 0x0074 (6),
+0x0005 (28), 0x0007 (2), 0x1801 (1), 0x0401 (8). Not yet exercised: anything else.
+win.sh gives the chip a network of its own (`-nic user,model=t113-wifi,net=10.0.3.0/24`);
+NOCRY_WIFI_DEBUG=1 prints every message. The chip gives the driver its MAC (QEMU's, not the
+identity's - what a real chip answers is not known). Not tried yet: Creality's own Wi-Fi
+programs and the screen's Wi-Fi page, the state of a saved machine (the chip is not saved).
+The driver study: ~/nocry-work/src/aic8800-protocol.md and aic8800dc-protocol.md.
+RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not yet used.

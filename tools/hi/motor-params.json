@@ -1,0 +1,1577 @@
+{
+"00": {
+"default": 518.0,
+"name": "param_flash_param_version",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"01": {
+"default": 17030.0,
+"name": "param_boot_key",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"02": {
+"default": 5.0,
+"name": "param_flash_key_write_retries_num",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"03": {
+"default": 100.0,
+"name": "param_system_startup_delay_ms",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"04": {
+"default": 3.5e-05,
+"name": "param_pwm_period_s",
+"type": "float",
+"x": null,
+"y": null
+},
+"05": {
+"default": null,
+"name": "param_task_period_s",
+"type": "float",
+"x": null,
+"y": null
+},
+"06": {
+"default": 0.0,
+"name": "param_use_default_param",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"07": {
+"default": 1.0,
+"name": "param_singleturn_control_mode",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"08": {
+"default": 15.0,
+"name": "param_elec_angle_calibration_standar_deg",
+"type": "float",
+"x": null,
+"y": null
+},
+"09": {
+"default": 282.4,
+"name": "param_elec_offset",
+"type": "float",
+"x": null,
+"y": null
+},
+"0a": {
+"default": 0.0,
+"name": "param_phase_order_invert",
+"type": "int16_t",
+"x": null,
+"y": null
+},
+"0b": {
+"default": 1.0,
+"name": "param_emergency_pin_mode",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"0c": {
+"default": 2.0,
+"name": "param_stall_mode",
+"type": "uint16_t",
+"x": 2.0,
+"y": 2.0
+},
+"0d": {
+"default": 0.7,
+"name": "param_stall_cur_A",
+"type": "float",
+"x": 0.7,
+"y": 0.7
+},
+"0e": {
+"default": 0.015,
+"name": "param_stall_pos_err_rad",
+"type": "float",
+"x": 0.015,
+"y": 0.015
+},
+"0f": {
+"default": -1.0,
+"name": "param_calibration_dir",
+"type": "int16_t",
+"x": null,
+"y": null
+},
+"10": {
+"default": 200.0,
+"name": "param_encoder_cal_count_max",
+"type": "int32_t",
+"x": null,
+"y": null
+},
+"11": {
+"default": 10.0,
+"name": "param_encoder_read_count",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"12": {
+"default": 10.0,
+"name": "param_delay_ms_per_step",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"13": {
+"default": 1.0,
+"name": "param_delay_ms_per_read",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"14": {
+"default": 0.15,
+"name": "param_ud_cal_set",
+"type": "float",
+"x": 0.15,
+"y": 0.15
+},
+"15": {
+"default": 1.0,
+"name": "param_motion_dir",
+"type": "float",
+"x": 1.0,
+"y": 1.0
+},
+"16": {
+"default": 6400.0,
+"name": "param_encoder_calibtate_official_cal_count_max",
+"type": "uint32_t",
+"x": null,
+"y": null
+},
+"17": {
+"default": 0.15,
+"name": "param_encoder_calibtate_official_ud_cal_set",
+"type": "float",
+"x": 0.15,
+"y": 0.15
+},
+"18": {
+"default": 40.0,
+"name": "param_encoder_calibration_round_count",
+"type": "uint32_t",
+"x": null,
+"y": null
+},
+"19": {
+"default": 3.8,
+"name": "param_elec_offset_err_deg",
+"type": "float",
+"x": null,
+"y": null
+},
+"1a": {
+"default": 24.0,
+"name": "driver_board_param_power_supply_V",
+"type": "float",
+"x": null,
+"y": null
+},
+"1b": {
+"default": 3.3,
+"name": "driver_board_param_adc_ref_V",
+"type": "float",
+"x": null,
+"y": null
+},
+"1c": {
+"default": 20.0,
+"name": "driver_board_param_amp_gain",
+"type": "float",
+"x": null,
+"y": null
+},
+"1d": {
+"default": 11.234,
+"name": "driver_board_param_power_voltage_sample_gain",
+"type": "float",
+"x": null,
+"y": null
+},
+"1e": {
+"default": 0.05,
+"name": "driver_board_param_R_of_current_sample_ohm",
+"type": "float",
+"x": null,
+"y": null
+},
+"1f": {
+"default": 100.0,
+"name": "driver_board_param_adc_calibration_start_index",
+"type": "int16_t",
+"x": null,
+"y": null
+},
+"20": {
+"default": 3000.0,
+"name": "driver_board_param_adc_calibration_buffer_size",
+"type": "int16_t",
+"x": null,
+"y": null
+},
+"21": {
+"default": 0.5,
+"name": "driver_board_param_led_toggle_period_s",
+"type": "float",
+"x": null,
+"y": null
+},
+"22": {
+"default": -1.0,
+"name": "driver_board_param_current_dir",
+"type": "float",
+"x": null,
+"y": null
+},
+"23": {
+"default": 0.0,
+"name": "driver_board_param_pwm_output_en",
+"type": "float",
+"x": null,
+"y": null
+},
+"24": {
+"default": 0.2,
+"name": "driver_board_param_mos_Ron",
+"type": "float",
+"x": null,
+"y": null
+},
+"25": {
+"default": 2.5e-07,
+"name": "driver_board_param_mos_deadtime",
+"type": "float",
+"x": null,
+"y": null
+},
+"26": {
+"default": 1.5e-07,
+"name": "driver_board_param_mos_rise_fall_time",
+"type": "float",
+"x": null,
+"y": null
+},
+"27": {
+"default": 6.0,
+"name": "driver_board_param_mos_max_peak_current",
+"type": "float",
+"x": null,
+"y": null
+},
+"28": {
+"default": 4.0,
+"name": "driver_board_param_mos_max_continuous_current",
+"type": "float",
+"x": null,
+"y": null
+},
+"29": {
+"default": 0.6,
+"name": "motor_param_R",
+"type": "float",
+"x": 0.6,
+"y": 0.78
+},
+"2a": {
+"default": 0.001,
+"name": "motor_param_L",
+"type": "float",
+"x": 0.001,
+"y": 0.0014
+},
+"2b": {
+"default": 0.101859,
+"name": "motor_param_Ke",
+"type": "float",
+"x": 0.101859,
+"y": 0.098676
+},
+"2c": {
+"default": 0.32,
+"name": "motor_param_Kt",
+"type": "float",
+"x": null,
+"y": null
+},
+"2d": {
+"default": 0.06,
+"name": "motor_param_mass",
+"type": "float",
+"x": null,
+"y": null
+},
+"2e": {
+"default": 0.01,
+"name": "motor_param_J",
+"type": "float",
+"x": null,
+"y": null
+},
+"2f": {
+"default": 0.01,
+"name": "motor_param_B",
+"type": "float",
+"x": null,
+"y": null
+},
+"30": {
+"default": 1.8,
+"name": "motor_param_stepping_angle_degree",
+"type": "float",
+"x": null,
+"y": null
+},
+"31": {
+"default": 2.0,
+"name": "motor_param_phase_nums",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"32": {
+"default": 50.0,
+"name": "motor_param_pole_pair",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"33": {
+"default": 24.0,
+"name": "motor_param_power_supply",
+"type": "float",
+"x": null,
+"y": null
+},
+"34": {
+"default": 2.5,
+"name": "motor_param_rated_voltage",
+"type": "float",
+"x": null,
+"y": null
+},
+"35": {
+"default": 1.5,
+"name": "motor_param_rated_current",
+"type": "float",
+"x": null,
+"y": null
+},
+"36": {
+"default": 70.0,
+"name": "motor_param_maximum_holding_torque",
+"type": "float",
+"x": null,
+"y": null
+},
+"37": {
+"default": 1.0,
+"name": "encoder_param_direction",
+"type": "int32_t",
+"x": null,
+"y": null
+},
+"38": {
+"default": 15.0,
+"name": "encoder_param_encoder_bit",
+"type": "uint32_t",
+"x": null,
+"y": null
+},
+"3a": {
+"default": 0.0,
+"name": "encoder_param_fake_encoder_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"3b": {
+"default": -1.0,
+"name": "encoder_param_fake_encoder_step",
+"type": "float",
+"x": null,
+"y": null
+},
+"3c": {
+"default": 144000000.0,
+"name": "mcu_param_sysclk_hz",
+"type": "uint32_t",
+"x": null,
+"y": null
+},
+"3d": {
+"default": 12000000.0,
+"name": "mcu_param_HSE_hz",
+"type": "uint32_t",
+"x": null,
+"y": null
+},
+"3e": {
+"default": 230400.0,
+"name": "mcu_param_uart_baudrate",
+"type": "uint32_t",
+"x": null,
+"y": null
+},
+"3f": {
+"default": 1.0,
+"name": "mcu_param_input_pulse_counter_trigger_mode",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"40": {
+"default": 4.0,
+"name": "mcu_param_input_pulse_counter_filter_level",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"41": {
+"default": 1.0,
+"name": "controller_param_control_algorithm",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"42": {
+"default": 1.0,
+"name": "controller_param_en_feedforward_idiq",
+"type": "uint16_t",
+"x": 1.0,
+"y": 1.0
+},
+"43": {
+"default": 1.0,
+"name": "controller_param_en_feedforward_uduq",
+"type": "uint16_t",
+"x": 1.0,
+"y": 1.0
+},
+"44": {
+"default": 1.0,
+"name": "controller_pos_loop_pid_param_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"45": {
+"default": 0.0,
+"name": "controller_pos_loop_pid_param_bypass",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"46": {
+"default": 300.0,
+"name": "controller_pos_loop_pid_param_kp",
+"type": "float",
+"x": 100.0,
+"y": 100.0
+},
+"47": {
+"default": 0.0,
+"name": "controller_pos_loop_pid_param_ki",
+"type": "float",
+"x": null,
+"y": null
+},
+"48": {
+"default": 0.0,
+"name": "controller_pos_loop_pid_param_kd",
+"type": "float",
+"x": null,
+"y": null
+},
+"49": {
+"default": 0.0,
+"name": "controller_pos_loop_pid_param_kc",
+"type": "float",
+"x": null,
+"y": null
+},
+"4a": {
+"default": 0.0,
+"name": "controller_pos_loop_pid_ud_filter_param_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"4b": {
+"default": 1000.0,
+"name": "controller_pos_loop_pid_ud_filter_param_fc",
+"type": "float",
+"x": null,
+"y": null
+},
+"4c": {
+"default": 0.0,
+"name": "controller_pos_loop_pid_param_limit_ui",
+"type": "float",
+"x": null,
+"y": null
+},
+"4d": {
+"default": 314.1592653589,
+"name": "controller_pos_loop_pid_parma_limit_out",
+"type": "float",
+"x": null,
+"y": null
+},
+"4e": {
+"default": 0.0,
+"name": "controller_pos_loop_pid_fal_param_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"4f": {
+"default": 1.0,
+"name": "controller_pos_loop_pid_fal_param_a",
+"type": "float",
+"x": null,
+"y": null
+},
+"50": {
+"default": 1.0,
+"name": "controller_pos_loop_pid_fal_param_d",
+"type": "float",
+"x": null,
+"y": null
+},
+"51": {
+"default": 0.01,
+"name": "controller_pos_loop_pid_fal_param_zoom",
+"type": "float",
+"x": null,
+"y": null
+},
+"52": {
+"default": 5.0,
+"name": "controller_pos_loop_pid_fal_param_section_nums",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"53": {
+"default": 3.0,
+"name": "controller_pos_loop_pid_fal_param_inteval_gain",
+"type": "float",
+"x": null,
+"y": null
+},
+"54": {
+"default": 1.0,
+"name": "controller_spd_loop_pid_param_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"55": {
+"default": 0.0,
+"name": "controller_spd_loop_pid_param_bypass",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"56": {
+"default": 0.025,
+"name": "controller_spd_loop_pid_param_kp",
+"type": "float",
+"x": 0.085,
+"y": 0.065
+},
+"57": {
+"default": 8.0,
+"name": "controller_spd_loop_pid_param_ki",
+"type": "float",
+"x": 50.0,
+"y": 50.0
+},
+"58": {
+"default": 0.0,
+"name": "controller_spd_loop_pid_param_kd",
+"type": "float",
+"x": null,
+"y": null
+},
+"59": {
+"default": 0.5,
+"name": "controller_spd_loop_pid_param_kc",
+"type": "float",
+"x": 0.5,
+"y": 0.5
+},
+"5a": {
+"default": 0.0,
+"name": "controller_spd_loop_pid_ud_filter_param_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"5b": {
+"default": 1000.0,
+"name": "controller_spd_loop_pid_ud_filter_param_fc",
+"type": "float",
+"x": null,
+"y": null
+},
+"5c": {
+"default": 5.5,
+"name": "controller_spd_loop_pid_param_limit_ui",
+"type": "float",
+"x": null,
+"y": null
+},
+"5d": {
+"default": 5.5,
+"name": "controller_spd_loop_pid_parma_limit_out",
+"type": "float",
+"x": null,
+"y": null
+},
+"5e": {
+"default": 0.0,
+"name": "controller_spd_loop_pid_fal_param_en",
+"type": "uint16_t",
+"x": 0.0,
+"y": 0.0
+},
+"5f": {
+"default": 0.7,
+"name": "controller_spd_loop_pid_fal_param_a",
+"type": "float",
+"x": 0.7,
+"y": 0.7
+},
+"60": {
+"default": 1.0,
+"name": "controller_spd_loop_pid_fal_param_d",
+"type": "float",
+"x": null,
+"y": null
+},
+"61": {
+"default": 0.1,
+"name": "controller_spd_loop_pid_fal_param_zoom",
+"type": "float",
+"x": 0.1,
+"y": 0.1
+},
+"62": {
+"default": 6.0,
+"name": "controller_spd_loop_pid_fal_param_section_nums",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"63": {
+"default": 4.0,
+"name": "controller_spd_loop_pid_fal_param_inteval_gain",
+"type": "float",
+"x": null,
+"y": null
+},
+"64": {
+"default": 1.0,
+"name": "controller_cur_loop_pid_param_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"65": {
+"default": 0.0,
+"name": "controller_cur_loop_pid_param_bypass",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"66": {
+"default": 2.5,
+"name": "controller_cur_loop_pid_param_kp",
+"type": "float",
+"x": 2.0,
+"y": 2.0
+},
+"67": {
+"default": 200.0,
+"name": "controller_cur_loop_pid_param_ki",
+"type": "float",
+"x": 200.0,
+"y": 200.0
+},
+"68": {
+"default": 0.0,
+"name": "controller_cur_loop_pid_param_kd",
+"type": "float",
+"x": null,
+"y": null
+},
+"69": {
+"default": 0.5,
+"name": "controller_cur_loop_pid_param_kc",
+"type": "float",
+"x": 0.5,
+"y": 0.5
+},
+"6a": {
+"default": 0.0,
+"name": "controller_cur_loop_pid_ud_filter_param_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"6b": {
+"default": 1000.0,
+"name": "controller_cur_loop_pid_ud_filter_param_fc",
+"type": "float",
+"x": null,
+"y": null
+},
+"6c": {
+"default": 1.0,
+"name": "controller_cur_loop_pid_param_limit_ui",
+"type": "float",
+"x": null,
+"y": null
+},
+"6d": {
+"default": 1.0,
+"name": "controller_cur_loop_pid_parma_limit_out",
+"type": "float",
+"x": null,
+"y": null
+},
+"6e": {
+"default": 0.0,
+"name": "controller_cur_loop_pid_fal_param_en",
+"type": "uint16_t",
+"x": 0.0,
+"y": 0.0
+},
+"6f": {
+"default": 1.3,
+"name": "controller_cur_loop_pid_fal_param_a",
+"type": "float",
+"x": 1.2,
+"y": 1.2
+},
+"70": {
+"default": 1.0,
+"name": "controller_cur_loop_pid_fal_param_d",
+"type": "float",
+"x": null,
+"y": null
+},
+"71": {
+"default": 0.25,
+"name": "controller_cur_loop_pid_fal_param_zoom",
+"type": "float",
+"x": 0.25,
+"y": 0.25
+},
+"72": {
+"default": 5.0,
+"name": "controller_cur_loop_pid_fal_param_section_nums",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"73": {
+"default": 3.0,
+"name": "controller_cur_loop_pid_fal_param_inteval_gain",
+"type": "float",
+"x": null,
+"y": null
+},
+"74": {
+"default": 1.0,
+"name": "controller_leso_param_b0k",
+"type": "float",
+"x": 10.0,
+"y": 10.0
+},
+"75": {
+"default": 6000.0,
+"name": "controller_leso_param_b0",
+"type": "float",
+"x": null,
+"y": null
+},
+"76": {
+"default": 0.0,
+"name": "controller_leso_param_z3k",
+"type": "float",
+"x": 0.0,
+"y": 0.0
+},
+"77": {
+"default": 4000.0,
+"name": "controller_leso_param_wp",
+"type": "float",
+"x": 4000.0,
+"y": 4000.0
+},
+"78": {
+"default": 4000.0,
+"name": "controller_leso_param_ws",
+"type": "float",
+"x": 4000.0,
+"y": 4000.0
+},
+"79": {
+"default": 400.0,
+"name": "controller_leso_param_wd",
+"type": "float",
+"x": 400.0,
+"y": 400.0
+},
+"7a": {
+"default": 1.0,
+"name": "controller_fwc_param_en",
+"type": "uint16_t",
+"x": 1.0,
+"y": 1.0
+},
+"7b": {
+"default": 5.5,
+"name": "controller_fwc_param_I_max",
+"type": "float",
+"x": 5.5,
+"y": 5.5
+},
+"7c": {
+"default": 0.001,
+"name": "controller_fwc_param_L",
+"type": "float",
+"x": null,
+"y": null
+},
+"7d": {
+"default": 0.00203718,
+"name": "controller_fwc_param_phi_e",
+"type": "float",
+"x": null,
+"y": null
+},
+"7e": {
+"default": 50.0,
+"name": "controller_fwc_param_pole_pair",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"7f": {
+"default": 100.0,
+"name": "controller_fwc_param_wm_base",
+"type": "float",
+"x": 100.0,
+"y": 100.0
+},
+"80": {
+"default": 0.0,
+"name": "controller_cur_filter_param_en",
+"type": "uint16_t",
+"x": 0.0,
+"y": 0.0
+},
+"81": {
+"default": 0.0,
+"name": "controller_cur_filter_param_Ts",
+"type": "float",
+"x": null,
+"y": null
+},
+"82": {
+"default": 6000.0,
+"name": "controller_cur_filter_param_fc",
+"type": "float",
+"x": 6000.0,
+"y": 6000.0
+},
+"83": {
+"default": 1.0,
+"name": "controller_z3_filter_binary_second_order_param_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"84": {
+"default": 2000.0,
+"name": "controller_z3_filter_binary_second_order_param_fc",
+"type": "float",
+"x": null,
+"y": null
+},
+"85": {
+"default": 0.5,
+"name": "controller_z3_filter_binary_second_order_param_depth",
+"type": "float",
+"x": null,
+"y": null
+},
+"86": {
+"default": 0.2,
+"name": "controller_z3_filter_binary_second_order_param_zeta_0N",
+"type": "float",
+"x": null,
+"y": null
+},
+"87": {
+"default": 0.5,
+"name": "controller_z3_filter_binary_second_order_param_zeta_0D",
+"type": "float",
+"x": null,
+"y": null
+},
+"88": {
+"default": 0.0,
+"name": "controller_spd_out_filter_binary_second_order_param_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"89": {
+"default": 10000.0,
+"name": "controller_spd_out_filter_binary_second_order_param_fc",
+"type": "float",
+"x": null,
+"y": null
+},
+"8a": {
+"default": null,
+"name": "controller_spd_out_filter_binary_second_order_param_depth",
+"type": "float",
+"x": null,
+"y": null
+},
+"8b": {
+"default": 0.3,
+"name": "controller_spd_out_filter_binary_second_order_param_zeta_0N",
+"type": "float",
+"x": null,
+"y": null
+},
+"8c": {
+"default": 0.5,
+"name": "controller_spd_out_filter_binary_second_order_param_zeta_0D",
+"type": "float",
+"x": null,
+"y": null
+},
+"8d": {
+"default": 1.0,
+"name": "controller_td_param_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"8e": {
+"default": 20.0,
+"name": "controller_td_param_h0_gain_h",
+"type": "float",
+"x": null,
+"y": null
+},
+"8f": {
+"default": 1000.0,
+"name": "controller_td_fhan_param_f0",
+"type": "float",
+"x": null,
+"y": null
+},
+"90": {
+"default": 1.0,
+"name": "controller_td_param_d_gain",
+"type": "float",
+"x": null,
+"y": null
+},
+"91": {
+"default": 0.0,
+"name": "controller_td_param_dd_gain",
+"type": "float",
+"x": null,
+"y": null
+},
+"92": {
+"default": 0.0,
+"name": "controller_spd_out_filter_notch_0_param_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"93": {
+"default": 10000.0,
+"name": "controller_spd_out_filter_notch_0_param_f0",
+"type": "float",
+"x": null,
+"y": null
+},
+"94": {
+"default": 30.0,
+"name": "controller_spd_out_filter_notch_0_param_f_width",
+"type": "float",
+"x": null,
+"y": null
+},
+"95": {
+"default": 0.5,
+"name": "controller_spd_out_filter_notch_0_param_depth",
+"type": "float",
+"x": null,
+"y": null
+},
+"96": {
+"default": 0.0,
+"name": "controller_spd_out_filter_notch_1_param_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"97": {
+"default": 120.0,
+"name": "controller_spd_out_filter_notch_1_param_f0",
+"type": "float",
+"x": null,
+"y": null
+},
+"98": {
+"default": 20.0,
+"name": "controller_spd_out_filter_notch_1_param_f_width",
+"type": "float",
+"x": null,
+"y": null
+},
+"99": {
+"default": 0.5,
+"name": "controller_spd_out_filter_notch_1_param_depth",
+"type": "float",
+"x": null,
+"y": null
+},
+"9a": {
+"default": 0.0,
+"name": "controller_spd_out_filter_notch_2_param_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"9b": {
+"default": 30.0,
+"name": "controller_spd_out_filter_notch_2_param_f0",
+"type": "float",
+"x": null,
+"y": null
+},
+"9c": {
+"default": 10.0,
+"name": "controller_spd_out_filter_notch_2_param_f_width",
+"type": "float",
+"x": null,
+"y": null
+},
+"9d": {
+"default": 0.5,
+"name": "controller_spd_out_filter_notch_2_param_depth",
+"type": "float",
+"x": null,
+"y": null
+},
+"9e": {
+"default": 0.0,
+"name": "controller_motor_ripple_compensator_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"9f": {
+"default": 0.0,
+"name": "controller_motor_ripple_compensator_sin_coeffs_0_term_A",
+"type": "float",
+"x": null,
+"y": null
+},
+"a0": {
+"default": 0.0,
+"name": "controller_motor_ripple_compensator_sin_coeffs_0_term_n",
+"type": "float",
+"x": null,
+"y": null
+},
+"a1": {
+"default": 0.0,
+"name": "controller_motor_ripple_compensator_sin_coeffs_0_term_phi",
+"type": "float",
+"x": null,
+"y": null
+},
+"a2": {
+"default": 0.0,
+"name": "controller_motor_ripple_compensator_sin_coeffs_1_term_A",
+"type": "float",
+"x": null,
+"y": null
+},
+"a3": {
+"default": 0.0,
+"name": "controller_motor_ripple_compensator_sin_coeffs_1_term_n",
+"type": "float",
+"x": null,
+"y": null
+},
+"a4": {
+"default": 0.0,
+"name": "controller_motor_ripple_compensator_sin_coeffs_1_term_phi",
+"type": "float",
+"x": null,
+"y": null
+},
+"a5": {
+"default": 0.0,
+"name": "controller_motor_ripple_compensator_sin_coeffs_2_term_A",
+"type": "float",
+"x": null,
+"y": null
+},
+"a6": {
+"default": 0.0,
+"name": "controller_motor_ripple_compensator_sin_coeffs_2_term_n",
+"type": "float",
+"x": null,
+"y": null
+},
+"a7": {
+"default": 0.0,
+"name": "controller_motor_ripple_compensator_sin_coeffs_2_term_phi",
+"type": "float",
+"x": null,
+"y": null
+},
+"a8": {
+"default": 0.0,
+"name": "flash_manager_param_checksum_restore_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"a9": {
+"default": 0.0,
+"name": "logger_param_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"aa": {
+"default": 0.0,
+"name": "logger_param_continuous_send",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"ab": {
+"default": 0.0,
+"name": "logger_param_sample_interval_n",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"ac": {
+"default": 0.0,
+"name": "logger_param_n_pack_to_send",
+"type": "uint32_t",
+"x": null,
+"y": null
+},
+"ad": {
+"default": 1.0,
+"name": "protection_param_protect_en",
+"type": "uint16_t",
+"x": 1.0,
+"y": 1.0
+},
+"ae": {
+"default": 0.0,
+"name": "protection_param_protect_report",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"af": {
+"default": null,
+"name": "protection_param_err_code_mask",
+"type": "uint32_t",
+"x": null,
+"y": null
+},
+"b0": {
+"default": 4294967295.0,
+"name": "protection_param_warning_code_mask",
+"type": "uint32_t",
+"x": null,
+"y": null
+},
+"b1": {
+"default": 0.5,
+"name": "protection_param_encoder_mutation_coefficient_upper",
+"type": "float",
+"x": null,
+"y": null
+},
+"b2": {
+"default": 0.1,
+"name": "protection_param_encoder_mutation_coefficient_lower",
+"type": "float",
+"x": null,
+"y": null
+},
+"b3": {
+"default": 999.0,
+"name": "protection_param_prt_peak_cur_A",
+"type": "float",
+"x": 999.0,
+"y": 999.0
+},
+"b4": {
+"default": 4.0,
+"name": "protection_param_prt_continuous_cur_A",
+"type": "float",
+"x": 4.0,
+"y": 4.0
+},
+"b5": {
+"default": 1.0,
+"name": "protection_param_prt_continuous_time_s",
+"type": "float",
+"x": 1.0,
+"y": 1.0
+},
+"b6": {
+"default": null,
+"name": "protection_param_prt_over_speed_rad_s",
+"type": "float",
+"x": 314.159271,
+"y": 314.159271
+},
+"b7": {
+"default": 0.1,
+"name": "protection_param_prt_over_speed_time_s",
+"type": "float",
+"x": 0.1,
+"y": 0.1
+},
+"b8": {
+"default": 999.0,
+"name": "protection_param_pos_over_limit_max_rad",
+"type": "float",
+"x": null,
+"y": null
+},
+"b9": {
+"default": -999.0,
+"name": "protection_param_pos_over_limit_min_rad",
+"type": "float",
+"x": null,
+"y": null
+},
+"ba": {
+"default": 0.1,
+"name": "protection_param_prt_cmd_mutation_turn",
+"type": "float",
+"x": null,
+"y": null
+},
+"bb": {
+"default": 0.1,
+"name": "protection_param_prt_track_max_err",
+"type": "float",
+"x": 0.3,
+"y": 0.3
+},
+"bc": {
+"default": 0.1,
+"name": "protection_param_prt_track_err_time",
+"type": "float",
+"x": 0.1,
+"y": 0.1
+},
+"bd": {
+"default": 20.0,
+"name": "protection_param_power_voltage_min",
+"type": "float",
+"x": 20.0,
+"y": 20.0
+},
+"be": {
+"default": 115.0,
+"name": "protection_param_mcu_temp_max",
+"type": "float",
+"x": 115.0,
+"y": 115.0
+},
+"bf": {
+"default": 0.0,
+"name": "protection_err_code_backup",
+"type": "uint32_t",
+"x": null,
+"y": null
+},
+"c0": {
+"default": 0.0,
+"name": "protection_warning_code_backup",
+"type": "uint32_t",
+"x": null,
+"y": null
+},
+"c1": {
+"default": 1.0,
+"name": "chopper_param_chopper_mode",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"c2": {
+"default": 1.0,
+"name": "chopper_param_svpwm_mode",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"c3": {
+"default": 0.0,
+"name": "chopper_param_base_pwm",
+"type": "float",
+"x": null,
+"y": null
+},
+"c4": {
+"default": 0.0,
+"name": "chopper_param_offset_pwm_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"c5": {
+"default": 0.02,
+"name": "chopper_param_offset_pwm",
+"type": "float",
+"x": null,
+"y": null
+},
+"c6": {
+"default": null,
+"name": "chopper_param_hybrid_decay_ratio",
+"type": "float",
+"x": null,
+"y": null
+},
+"c7": {
+"default": 65000.0,
+"name": "step_controller_param_pulse_count_max",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"c8": {
+"default": 16.0,
+"name": "step_controller_param_subdivision",
+"type": "uint16_t",
+"x": 16.0,
+"y": 16.0
+},
+"c9": {
+"default": 0.0,
+"name": "step_controller_param_pulse_trim_en",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"ca": {
+"default": 10.0,
+"name": "step_controller_param_trim_action_period",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"cb": {
+"default": 10.0,
+"name": "step_controller_param_extra_trim_pulse",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"cc": {
+"default": 1.0,
+"name": "cmd_int_param_char_cmd_support",
+"type": "uint16_t",
+"x": 1.0,
+"y": null
+},
+"cd": {
+"default": 0.06,
+"name": "system_id_RL_param_param_uin_startup",
+"type": "float",
+"x": null,
+"y": null
+},
+"ce": {
+"default": 0.15,
+"name": "system_id_RL_param_param_uin_calibrate",
+"type": "float",
+"x": null,
+"y": null
+},
+"cf": {
+"default": 0.005,
+"name": "system_id_RL_param_param_current_stable_err_condition",
+"type": "float",
+"x": null,
+"y": null
+},
+"d0": {
+"default": 500.0,
+"name": "system_id_RL_param_param_current_buff_size",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"d1": {
+"default": 20.0,
+"name": "system_id_RL_param_param_current_err_size",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"d2": {
+"default": 5000.0,
+"name": "system_id_RL_param_param_prepare_time",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"d3": {
+"default": 0.1,
+"name": "system_id_RL_param_param_normal_R_range_min",
+"type": "float",
+"x": null,
+"y": null
+},
+"d4": {
+"default": 100.0,
+"name": "system_id_RL_param_param_normal_R_range_max",
+"type": "float",
+"x": null,
+"y": null
+},
+"d5": {
+"default": 1e-06,
+"name": "system_id_RL_param_param_normal_L_range_min",
+"type": "float",
+"x": null,
+"y": null
+},
+"d6": {
+"default": 1.0,
+"name": "system_id_RL_param_normal_L_range_max",
+"type": "float",
+"x": null,
+"y": null
+},
+"d7": {
+"default": 1.0,
+"name": "motor_phase_check_param_run_on_startup",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"d8": {
+"default": 30.0,
+"name": "motor_phase_check_param_motor_resistance_tolerance_standar_percent",
+"type": "float",
+"x": null,
+"y": null
+},
+"d9": {
+"default": 1.0,
+"name": "zazen_param_zazen_en",
+"type": "uint16_t",
+"x": 1.0,
+"y": 1.0
+},
+"da": {
+"default": 1.0,
+"name": "zazen_param_zazen_trigger_time_s",
+"type": "float",
+"x": 1.0,
+"y": 1.0
+},
+"db": {
+"default": 1.0,
+"name": "zazen_param_zazen_gain_pos_kp",
+"type": "float",
+"x": null,
+"y": null
+},
+"dc": {
+"default": 0.5,
+"name": "zazen_param_zazen_gain_spd_kp",
+"type": "float",
+"x": 0.5,
+"y": 0.5
+},
+"dd": {
+"default": 0.5,
+"name": "zazen_param_zazen_gain_spd_ki",
+"type": "float",
+"x": 0.5,
+"y": 0.5
+},
+"de": {
+"default": 1.0,
+"name": "zazen_param_zazen_gain_cur_kp",
+"type": "float",
+"x": 1.0,
+"y": 1.0
+},
+"df": {
+"default": 1.0,
+"name": "zazen_param_zazen_gain_cur_ki",
+"type": "float",
+"x": 1.0,
+"y": 1.0
+},
+"e0": {
+"default": null,
+"name": "param_flash_key",
+"type": "uint16_t",
+"x": null,
+"y": null
+},
+"e1": {
+"default": 0.0,
+"name": "param_flash_checksum",
+"type": "uint16_t",
+"x": null,
+"y": null
+}
+}

@@ -490,7 +490,7 @@ pub fn describe(path: &Path, fw: Option<&Path>) -> Result<(Value, Vec<String>)> 
     // Where there are more speed signals than hot-end fans (the Hi: one hot-end fan, then
     // the model fan), the next signal is the model fan's: [output_pin fan0], else [fan].
     let model = cfg.get("output_pin fan0").or(cfg.get("fan")).and_then(|s| s.get("pin"));
-    for (i, (_, tach)) in tachs.iter().take(2).enumerate() {
+    for (i, (_, tach)) in tachs.iter().take(3).enumerate() {
         let (mut drive, mut low) = (drives.get(i).cloned(), false);
         if drive.is_none() {
             if let Some(pin) = model.and_then(|m| pins_of(Some(m)).into_iter().next()) {

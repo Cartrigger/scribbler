@@ -54,6 +54,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(BoardState, BOARDS_MACHINE)
 
 #define NMCU            3
 #define NDRIVER         4
+#define NFAN            3           /* the hot end's, the model's, and (the Hi) a second on the model fan's drive */
 #define NGAUGE          4
 #define NLED            2
 #define LED_MAX         64          /* lights in a strip, at most */
@@ -116,7 +117,7 @@ typedef struct BoardDesc {
         int drive[2];               /* the pins that switch it on (either), NOPIN: none */
         bool drive_low;             /* it runs while its pin is low (the Hi's model fan: "!PA11") */
         int tach;                   /* its speed signal: two pulses a turn */
-    } fan[2];
+    } fan[NFAN];
     int wire[2];                    /* two pins joined by a trace (the probe's step/pressure line), or NOPIN */
     /*
      * Switches at the far end of Z, one for each of two Z motors (the Hi: light barriers the
@@ -282,8 +283,8 @@ struct BoardState {
     unsigned gauge_noise;
 
     /* fans' speed signals */
-    int64_t fan_on_at[2];           /* when its drive was last seen high */
-    bool fan_high[2], fan_tach[2];
+    int64_t fan_on_at[NFAN];           /* when its drive was last seen high */
+    bool fan_high[NFAN], fan_tach[NFAN];
     QEMUTimer *fan_timer;
 
     /* light strips: the bits as they come */
@@ -789,7 +790,7 @@ static void fan_tick(void *opaque)
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     int i;
 
-    for (i = 0; i < 2; i++) {
+    for (i = 0; i < NFAN; i++) {
         if (s->d->fan[i].tach == NOPIN) {
             continue;
         }
@@ -1315,14 +1316,21 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
         }
         return;
     }
-    for (i = 0; i < 4; i++) {
-        if (pin == d->fan[i / 2].drive[i % 2]) {
-            bool on = (level > 0) != d->fan[i / 2].drive_low;
+    {
+        bool a_fan = false;
 
-            s->fan_high[i / 2] = on;
-            if (on) {
-                s->fan_on_at[i / 2] = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        for (i = 0; i < NFAN * 2; i++) {        /* two fans may hang on one pin: no early way out */
+            if (pin == d->fan[i / 2].drive[i % 2]) {
+                bool on = (level > 0) != d->fan[i / 2].drive_low;
+
+                s->fan_high[i / 2] = on;
+                if (on) {
+                    s->fan_on_at[i / 2] = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+                }
+                a_fan = true;
             }
+        }
+        if (a_fan) {
             return;
         }
     }
@@ -1403,8 +1411,8 @@ static void board_init(BoardState *s)
     for (i = 0; i < 4; i++) {
         pin_set(s, d->held_low[i], 0);
     }
-    s->fan_on_at[0] = s->fan_on_at[1] = -NANOSECONDS_PER_SECOND;
-    for (i = 0; i < 2; i++) {
+    for (i = 0; i < NFAN; i++) {
+        s->fan_on_at[i] = -NANOSECONDS_PER_SECOND;
         pin_set(s, d->fan[i].tach, 0);
     }
     s->fan_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, fan_tick, s);
@@ -1563,7 +1571,7 @@ static char *boards_get_description(Object *obj, Error **errp)
         desc_put_pin(o, (const char *[]){ "0", "1", "2", "3" }[i], d->held_low[i]);
     }
     g_string_append(o, "\"\": 0}, \"fans\": [");
-    for (i = 0; i < 2; i++) {
+    for (i = 0; i < NFAN; i++) {
         g_string_append_printf(o, "%s{", i ? ", " : "");
         desc_put_pin(o, "drive0", d->fan[i].drive[0]);
         desc_put_pin(o, "drive1", d->fan[i].drive[1]);
@@ -1750,7 +1758,7 @@ static const BoardDesc *desc_load(const char *path)
     for (i = 0; i < 4; i++) {
         d->held_low[i] = desc_pin(sub, (const char *[]){ "0", "1", "2", "3" }[i]);
     }
-    for (i = 0; i < 2; i++) {
+    for (i = 0; i < NFAN; i++) {
         d->fan[i].drive[0] = d->fan[i].drive[1] = d->fan[i].tach = NOPIN;
     }
     l = qdict_get_qlist(o, "fans");
@@ -1758,7 +1766,7 @@ static const BoardDesc *desc_load(const char *path)
     if (l) {
         QLIST_FOREACH_ENTRY(l, e) {
             sub = qobject_to(QDict, qlist_entry_obj(e));
-            if (sub && i < 2) {
+            if (sub && i < NFAN) {
                 d->fan[i].drive[0] = desc_pin(sub, "drive0");
                 d->fan[i].drive[1] = desc_pin(sub, "drive1");
                 d->fan[i].drive_low = qdict_get_try_bool(sub, "drive_low", false);
@@ -2032,7 +2040,7 @@ static char *boards_get_status(Object *obj, Error **errp)
         g_string_append_printf(o, "%s%.1f", i ? ", " : "", w->lag_us[i] / 1e3);
     }
     g_string_append(o, "], \"fans\": [");
-    for (i = n = 0; i < 2; i++) {
+    for (i = n = 0; i < NFAN; i++) {
         if (d->fan[i].tach != NOPIN) {
             g_string_append_printf(o, "%s{\"turning\": %s, \"blocked\": %s}", n++ ? ", " : "",
                                    w->fan_run >> i & 1 ? "true" : "false", w->fan_blocked >> i & 1 ? "true" : "false");

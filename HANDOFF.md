@@ -1081,3 +1081,20 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   low (`drive_low`). Checked: SET_PIN PIN=fan0 VALUE=64 -> fan1_speed 4800, VALUE=0 -> 0.
   The simulated fan has one speed (4800 turns a minute) whatever the setting; a third fan
   (fan2_pin, PB9, "model 2") is not simulated - two fans is what the simulator has.
+- **Hi motors answer truthfully** (tools/hi/bus485.py, motor-params.json; from
+  ~/nocry-work/src/hi-motor-protocol.md, Creality's motor_control_wrapper decompiled). The old
+  stand-in said the question back; Klipper takes the first frame with the request's address
+  and command for the answer, so an echo was read as the answer: parameter reads of the wrong
+  length, and "0c 0b" back as three faults. Now: parameters with their kinds and the values
+  the printer's configuration wants, no faults, the stall-line mode kept. At connect: both
+  found, "All motors are normal", nothing written.
+  tools/hi/swap-bus.sh restarts the bus's far end under a running Hi. (Do not name that
+  program on the command line that kills it by name: the shell kills itself.)
+- Three fans (NFAN): the Hi's second model fan (fan2_pin PB9) hangs on the model fan's drive.
+  The screen's log (/mnt/UDISK/creality/userdata/log/display-server.log, "throat fan speed,
+  model fan speed, model2 fan speed") showed model2 at 0: "Model fan speed detected to be too
+  low" (TF0526).
+- Creality's CHECK_ZMOTOR_LINE can crash Klipper (KeyError tmcuart_response -> shutdown):
+  it reads a driver chip past Klipper's lock half a second after switching the motors on,
+  while Klipper is still setting that chip up. Seen once on a first boot; whether the emulated
+  driver chips answer slower than real ones has not been measured.

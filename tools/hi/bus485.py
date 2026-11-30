@@ -15,7 +15,7 @@ def frame(addr, flag, cmd, data=b''):
     body = bytes([len(data) + 3, flag, cmd]) + data
     return bytes([0xf7, addr]) + body + bytes([crc8(body)])
 
-MOTORS = (0x81, 0x82, 0x83)
+MOTORS = (0x81, 0x82)
 
 STORE = '/tmp/nocry-hi/drives.json'          # what each drive keeps: {address: {parameter: hex}}
 try:
@@ -62,26 +62,64 @@ def boot(addr, cmd, data):
         return [frame(addr, 0, 0xf0, b'\x21')]     # a new program: not taken
     return None
 
+# The closed-loop motors' own program, which Klipper speaks to (addresses 0x81 x, 0x82 y).
+# From ~/nocry-work/src/hi-motor-protocol.md (Creality's motor_control_wrapper, decompiled): an
+# answer has the same address and command and carries the answer only - never the question
+# again: Klipper takes the first frame with that address and command for the answer, and an
+# echo was read as faults (0c 0b back = "encoder jump, encoder read error, over-current").
+#   06 02 NN        read parameter NN: its value, 2 or 4 bytes by its kind
+#   06 01 NN value  write: the value now kept      06 03  save: 01
+#   0c 0b           faults and warnings, 4 bytes each: none      0c 05  clear them
+#   11 DD           what the "stall" line says (1 end of travel, 2 protection): taken, said back
+#   0e 02           its address      0f DD  versions      05 04  enable state      08 DD  a value
+# The parameters and their kinds are the file motor-params.json (from that description; the
+# values a drive starts with are those the printer's configuration wants, so nothing is written).
+import struct
+PARAMS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'motor-params.json')))
+FORMAT = {'uint16_t': '<H', 'int16_t': '<h', 'float': '<f', 'uint32_t': '>I', 'int32_t': '>I'}
+stall_mode = {}
+
+def param_bytes(addr, number):
+    mine = kept.setdefault('%02x' % addr, {})
+    if '%02x' % number in mine:
+        return bytes.fromhex(mine['%02x' % number])
+    d = PARAMS.get('%02x' % number)
+    if not d:
+        return bytes(2)
+    v = d['x' if addr == 0x81 else 'y']
+    if v is None:
+        v = d['default'] or 0
+    f = FORMAT[d['type']]
+    return struct.pack(f, v if f == '<f' else int(v) & (0xffffffff if f == '>I' else 0xffff) if f != '<h' else int(v))
+
 def answer(addr, flag, cmd, data):
     """what a drive at this address says to a command; None: nothing"""
-    if addr not in MOTORS:
+    if addr not in MOTORS or not data:
         return None
-    if cmd == 0x06 and len(data) >= 2:      # a parameter: 01 number value = keep it, 02 number = what is it
-        mine = kept.setdefault('%02x' % addr, {})
-        if data[0] == 1:
-            mine['%02x' % data[1]] = data[2:].hex()
+    reply = b'\x00'
+    if cmd == 0x06:
+        if data[0] == 2 and len(data) >= 2:
+            reply = param_bytes(addr, data[1])
+        elif data[0] == 1 and len(data) >= 3:
+            kept.setdefault('%02x' % addr, {})['%02x' % data[1]] = data[2:].hex()
+            reply = data[2:]
+        elif data[0] == 3:
             json.dump(kept, open(STORE, 'w'), indent=1, sort_keys=True)
-        elif data[0] == 2:
-            value = mine.get('%02x' % data[1])
-            if value is None:
-                # not known yet: answered as the file "unknown" says, to find out what Klipper takes
-                # ("" nothing, "0000" two bytes, "00000000" four ...)
-                try:
-                    value = open('/tmp/nocry-hi/unknown').read().strip()
-                except OSError:
-                    value = ''
-            return frame(addr, 0, cmd, data[:2] + bytes.fromhex(value))
-    return frame(addr, 0, cmd, data)        # everything else: the command back, flag 0
+            reply = b'\x01'
+    elif cmd == 0x0c:
+        reply = bytes(8) if data[0] == 0x0b else b'\x00'
+    elif cmd == 0x11:
+        stall_mode[addr] = data[0]
+        reply = data[:1]
+    elif cmd == 0x0e:
+        reply = bytes([addr])
+    elif cmd == 0x0f:
+        reply = bytes([1, 0, 0, 0, 1, 0, 1, 0, 2, 6, 1, 0])
+    elif cmd == 0x05 and data[0] == 4:
+        reply = bytes([0, 1, 1])
+    elif cmd == 0x08:
+        reply = bytes(4)
+    return frame(addr, 0, cmd, reply)
 
 p = '/tmp/nocry-hi/rs485.sock'
 if os.path.exists(p):

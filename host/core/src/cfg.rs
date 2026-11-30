@@ -843,9 +843,9 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
                            // place's opening, and takes the places to be 5.1 mm behind the first
                            // (backboard_y_pos_offs) and 7.71 mm left of the second
                            // (backboard_x_pos_offs_imu; defaults of the compiled module). Each a little
-                           // nearer here - 0.6 and 0.5 mm, what the search is late by (the belts' give at
-                           // its 1.2 A, and a full step) - so that it finds the places where they are.
-                           "front": 312.0 - 5.1 - 0.6, "slot": [-1.0, 7.71 - 0.5]});
+                           // nearer here - 0.7 mm, what the search is late by (the belts' give at
+                           // its 1.2 A, and two full steps) - so that it finds the places where they are.
+                           "front": round3(312.0 - 5.1 - 0.7), "slot": [-1.0, round3(7.71 - 0.7)]});
         // xy_calib_buttons_pos: x0, y0 of the button the head presses going down in X; x1, y1 and x2, y2 of the two it presses going up in Y
         let at: Vec<f64> = m.get("xy_calib_buttons_pos").map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()).unwrap_or_default();
         let bpins: Vec<String> = m.get("xy_calib_buttons_pins").map(|v| v.split(',').map(one).collect()).unwrap_or_default();
@@ -865,13 +865,13 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     // [cut] with [nozzle_manager] (the K3): the filament cutter is pressed in by the head going
     // right at cut_pos_y, until it can go no further; Creality's CUT_XPOS_CALC looks for that
     // place with the accelerometer and wants it between 264 and 267 (cut_x_limit, a default of
-    // its compiled module). Where it is: not in any file - taken 0.2 mm short of
-    // default_cut_pos_x: the search (at 1.2 A) finds the motor's first jolt, some 0.5 mm past
-    // the stop (the belts' give at that current and a full step), and takes 0.3 off - which
+    // its compiled module). Where it is: not in any file - taken 0.4 mm short of
+    // default_cut_pos_x: the search (at 1.2 A) finds the motor's first jolt, some 0.7 mm past
+    // the stop (the belts' give at that current and two full steps), and takes 0.3 off - which
     // then lies about there.
     if let (Some(t), true) = (p.sec("cut"), in_chip_motors > 0 && p.sec("nozzle_manager").is_some()) {
         if t.contains_key("default_cut_pos_x") && t.contains_key("cut_pos_y") {
-            let (x, y) = (num(Some(t), "default_cut_pos_x", 0.0) - 0.2, num(Some(t), "cut_pos_y", 0.0));
+            let (x, y) = (num(Some(t), "default_cut_pos_x", 0.0) - 0.4, num(Some(t), "cut_pos_y", 0.0));
             d.insert("x_stop".into(), json!({"x": round3(x), "y0": y - 8.0, "y1": y + 8.0}));
             guesses.push(format!("where the filament cutter stops the head: X {} mm at Y {} mm", round3(x), y));
         }

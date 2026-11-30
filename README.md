@@ -220,9 +220,12 @@ Seen in runs through the launcher (2026-11-30):
   fetches every nozzle and saves four offsets. The launcher's 3D view shows the rack and where
   each hot end is.
 
-These were run by G-code given to Klipper directly. Not there yet: the first-start self-check
-from the screen to its end (it passed heating before homing existed), the cutter calibration's
-result, a print, the filament box on this printer. The changer's mechanics are partly
+- The first-start self-check from the screen, with no filament loaded: nozzle and bed heating,
+  both fans, "Nozzle pick/place calibration" - the firmware finds the rack by creeping a
+  carried hot end against it and feeling the jolt - and "Cutter calibration" pass.
+
+Not there yet: the rest of that self-check (input shaping was running, the nozzle offset item
+and what follows were not seen), a print, the filament box on this printer. The changer's mechanics are partly
 assumed: the firmware shows what it expects of the clamp and the sensors, not how they are
 built.
 

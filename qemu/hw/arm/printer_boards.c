@@ -2391,17 +2391,23 @@ static void axis_step_give(BoardState *s, int axis, bool up)
         if (fabs(at[i] - held[i]) > d->frame_give[i] * MAX(0.2, MIN(2, pull))) {
             /*
              * The belt gives no more: the motor does not turn.  A stepper that is driven on
-             * regardless does not stand for long: when the field has gone a full step and
-             * more past the rotor, the rotor falls back into step - four full steps behind
+             * regardless does not stand for long: when the field has gone two full steps
+             * more (half of its four-step round past where the rotor pulls hardest; with one
+             * full step the homing at 50 mm/s lost steps before the firmware saw the stall,
+             * and a Y homing then left X 0.4 mm off), the rotor falls back into step - four full steps behind
              * where it was asked to be, the belt slack again by as much - with a jolt, and
              * is carried along anew.  (Homing never gets there: the stall is noticed within
              * a few milliseconds.  A slow search for an obstacle does, and Creality's
              * looks for exactly these jolts with the accelerometer.)
              */
             s->axis_blocked[axis] = true;
-            if (a[axis].motor_microsteps && ++s->refused[axis] >= a[axis].motor_microsteps) {
+            if (a[axis].motor_microsteps && ++s->refused[axis] >= 2 * a[axis].motor_microsteps) {
                 s->refused[axis] = 0;
                 s->asked[axis] -= (up ? 1 : -1) * 4 * a[axis].motor_microsteps;
+                if (getenv("NOCRY_WIRE_DEBUG")) {
+                    fprintf(stderr, "motor at %.6f s: %s's falls back four full steps at x %.3f y %.3f\n",
+                            qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, axis == AXIS_X ? "stepper_x" : "stepper_y", held[0], held[1]);
+                }
                 axis_give_place(s);
             }
             return;

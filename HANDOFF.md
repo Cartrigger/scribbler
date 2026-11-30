@@ -1781,3 +1781,22 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
   5.1 - 0.6 should be - 0.5); the first sideways touch read 0.8 mm early (the median hides
   it). Not done: a nozzle change at the saved places, XYZ_OFFSET_CALC after it, the cutter
   with its moved stop (265.8), where `keybox -w` puts the result, the item from the screen.
+- **K3: both calibration items pass from the screen** (2026-11-30, "K3 work", fresh image,
+  filament out; the job's sixth hand-back; screenshots ~/nocry-work/src/k3-work/homing/k3/
+  d1.png, d2.png). Ticked: nozzle heating, bed heating, hot-end fan, model fan, "Nozzle
+  pick/place calibration" (BACKBOARD_XY_CALC followed directly by the cutter search;
+  XYZ_OFFSET_CALC is not part of it; places saved at X 33.55 + 58 i, Y 311.96), "Cutter
+  calibration" (three rounds 3/3, touches 266.14-266.20 for a stop at 265.6, saved 265.85).
+  Input shaping was running when the job was stopped (X: zv 55.2 Hz); the "nozzle offset" item
+  below it - very likely XYZ_OFFSET_CALC, which passes by G-code - and anything further down:
+  not seen.
+- **Homing had been losing steps**: with a stalled rotor falling back one full step past the
+  belt give, every homing approach at 50 mm/s fell back, and a Y homing left X 0.33-0.48 mm
+  off. Two full steps: commanded X100 Y100 gives 100.06-100.08 / 100.06, no fall-back. The odd
+  lags seen earlier (the cutter "before" its stop, a sideways touch 0.8 mm early) were this.
+  Rack front now 306.2, cutter stop 265.6, slot's right side 7.01. Known and not yet put in:
+  the rack comes out 0.45 mm left of nominal in X (the sideways lag is 0.25 mm, not 0.7:
+  slot right side 7.71 - 0.25); nozzle changes work as it is.
+- While the LSM measures the printer's time runs at a third (NOCRY_IMU_SLOW): input shaping is
+  slow to watch. Regression checks on the other printers' chips: not run again since the rack
+  walls and the fall-back changes (those paths need "frame_give" in the description).

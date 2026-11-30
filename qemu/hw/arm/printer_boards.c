@@ -109,6 +109,7 @@ typedef struct BoardDesc {
     double gauge_per_mm;            /* how much the readings rise, together, per mm the nozzle is pushed into the bed */
     struct {
         int clock_pin, data_pin;    /* an HX711's, or NOPIN: */
+        bool cs1237;                /* a CS1237 instead (the Hi): see gauge_clock_cs1237() */
         int adc_mcu, adc_channel;   /* the gauge's amplifier on an analogue input */
         double x, y;                /* where under the bed it sits; with one gauge it is the nozzle's own */
     } gauge[NGAUGE];
@@ -188,6 +189,11 @@ typedef struct Gauge {
     uint32_t value;                 /* the conversion being clocked out */
     int bit;                        /* clock pulses of this read so far */
     QEMUTimer *timer;
+    /* a CS1237's: */
+    bool ready;                     /* a conversion waits to be read */
+    int64_t last_clock;
+    int from_chip;                  /* what the chip drives the data line to while it is its output */
+    uint8_t command, shift, config; /* the register access under way; the configuration register */
     double z[2];                    /* the bed's height at the last two conversions */
     int64_t z_at;
 } Gauge;
@@ -752,9 +758,73 @@ static void gauge_ready(void *opaque)
         g->z[0] = height;
         g->z_at = now;
     }
+    if (d->gauge[g->index].cs1237) {
+        if (g->bit && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - g->last_clock < 300 * SCALE_US) {
+            /* in the middle of being read: this conversion is ready a moment later */
+            timer_mod(g->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 100 * SCALE_US);
+            return;
+        }
+        g->ready = true;
+    }
     g->value = v & 0xffffff;
     g->bit = 0;
     pin_set(s, d->gauge[g->index].data_pin, 0);
+}
+
+/*
+ * A CS1237 (the Hi's nozzle sensor, read by the tool head's chip for Creality's prtouch_v3;
+ * ~/nocry-work/src/hi-prtouch-v3.md has what the firmware does with it, pulse by pulse).
+ * As the HX711: "ready" is the data line low; 24 bits on rising clock edges, top bit first.
+ * Three more pulses end the read: the line is high until the next conversion, 1/1280 s on -
+ * the chip's firmware has no clock of its own for this, the line is its sample clock.
+ * If pulses go on, it is an access to the configuration register: pulses 30 to 36 take a
+ * command from the chip, a bit at each falling edge (0x65 write, 0x56 read), 37 turns the
+ * line round, 38 to 45 are the register's 8 bits - written, or read (set at the rising edge
+ * and held: the firmware looks after the falling one) - and the 46th ends it.  The firmware
+ * writes its setting and reads it until it comes back the same, at every start of a probing.
+ */
+#define CS1237_HZ   1280
+
+static void gauge_clock_cs1237(Gauge *g, int level)
+{
+    BoardState *s = g->board;
+    int data = s->d->gauge[g->index].data_pin;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (level <= 0) {
+        /* falling: the chip's bits are taken */
+        if (g->bit >= 30 && g->bit <= 36) {
+            g->command = g->command << 1 | (g->from_chip > 0);
+        } else if (g->bit >= 38 && g->bit <= 45 && g->command == 0x65) {
+            g->shift = g->shift << 1 | (g->from_chip > 0);
+        }
+        return;
+    }
+    if (g->bit && now - g->last_clock > SCALE_MS) {
+        g->bit = 0;                             /* a read given up half way */
+    }
+    g->last_clock = now;
+    g->bit++;
+    if (g->bit <= 24) {
+        pin_set(s, data, g->value >> (24 - g->bit) & 1);
+    } else if (g->bit <= 27) {
+        pin_set(s, data, 1);
+        if (g->bit == 27) {
+            g->ready = false;
+            g->command = g->shift = 0;
+            if (!timer_pending(g->timer)) {
+                timer_mod(g->timer, now + NANOSECONDS_PER_SECOND / CS1237_HZ);
+            }
+        }
+    } else if (g->bit >= 38 && g->bit <= 45 && g->command == 0x56) {
+        pin_set(s, data, g->config >> (45 - g->bit) & 1);
+    } else if (g->bit >= 46) {
+        if (g->command == 0x65) {
+            g->config = g->shift;
+        }
+        pin_set(s, data, 1);
+        g->bit = 0;
+    }
 }
 
 static void gauge_clock(Gauge *g, int level)
@@ -762,6 +832,10 @@ static void gauge_clock(Gauge *g, int level)
     BoardState *s = g->board;
     int data = s->d->gauge[g->index].data_pin;
 
+    if (s->d->gauge[g->index].cs1237) {
+        gauge_clock_cs1237(g, level);
+        return;
+    }
     if (level <= 0) {
         return;
     }
@@ -1294,6 +1368,10 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
             gauge_clock(&s->gauge[i], level);
             return;
         }
+        if (pin == d->gauge[i].data_pin && d->gauge[i].cs1237) {
+            s->gauge[i].from_chip = level;      /* the chip's turn on the data line */
+            return;
+        }
     }
     if (accel_pin(&s->accel, pin, level)) {
         return;
@@ -1564,7 +1642,8 @@ static char *boards_get_description(Object *obj, Error **errp)
         if (d->gauge[i].clock_pin == NOPIN) {
             g_string_append_printf(o, "\"adc_mcu\": %d, \"adc_channel\": %d, ", d->gauge[i].adc_mcu, d->gauge[i].adc_channel);
         }
-        g_string_append_printf(o, "\"x\": %g, \"y\": %g}", d->gauge[i].x, d->gauge[i].y);
+        g_string_append_printf(o, "\"cs1237\": %s, \"x\": %g, \"y\": %g}", d->gauge[i].cs1237 ? "true" : "false",
+                               d->gauge[i].x, d->gauge[i].y);
     }
     g_string_append(o, "], \"held_low\": {");
     for (i = 0; i < 4; i++) {
@@ -1745,6 +1824,7 @@ static const BoardDesc *desc_load(const char *path)
         QLIST_FOREACH_ENTRY(l, e) {
             sub = qobject_to(QDict, qlist_entry_obj(e));
             if (sub && d->ngauge < NGAUGE) {
+                d->gauge[d->ngauge].cs1237 = qdict_get_try_bool(sub, "cs1237", false);
                 d->gauge[d->ngauge].clock_pin = desc_pin(sub, "clock");
                 d->gauge[d->ngauge].data_pin = desc_pin(sub, "data");
                 d->gauge[d->ngauge].adc_mcu = desc_num(sub, "adc_mcu", -1);

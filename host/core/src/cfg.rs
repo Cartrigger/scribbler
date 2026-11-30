@@ -410,6 +410,19 @@ pub fn describe(path: &Path, fw: Option<&Path>) -> Result<(Value, Vec<String>)> 
     }
     // The Hi's newer probe ([prtouch_v3]): its pressure sensor is not simulated yet, but the
     // trace between the two chips that it tests before every use is the same.
+    if gauges.is_empty() {
+        if let Some(t) = p.sec("prtouch_v3") {
+            // one CS1237 in the tool head, clock and data in this order (pres_cs0_pin); the
+            // chip's firmware wants the reading to rise by 4000, 4500 and 5000 on three samples
+            // in a row, 1280 of them a second, at 5 mm/s: a stiff nozzle
+            let pins: Vec<String> = t.get("pres_cs0_pin").map(|v| v.split(',').filter_map(|x| p.pin(Some(&x.trim().to_string()))).collect()).unwrap_or_default();
+            if pins.len() == 2 {
+                gauges.push(json!({"clock": pins[0], "data": pins[1], "cs1237": true, "x": 0.0, "y": 0.0}));
+                d.insert("gauge_per_mm".into(), json!(450000));
+                guesses.push("how stiff the nozzle's pressure sensor is: 450000 per mm".into());
+            }
+        }
+    }
     if d.get("wire").is_none() {
         if let Some(t) = p.sec("prtouch_v3") {
             if let (Some(a), Some(b)) = (p.pin(t.get("step_swap_pin")), p.pin(t.get("pres_swap_pin"))) {

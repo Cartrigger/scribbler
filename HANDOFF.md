@@ -1098,3 +1098,19 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   it reads a driver chip past Klipper's lock half a second after switching the motors on,
   while Klipper is still setting that chip up. Seen once on a first boot; whether the emulated
   driver chips answer slower than real ones has not been measured.
+- **Hi nozzle sensor: a CS1237** (printer_boards.c gauge_clock_cs1237, "cs1237" in a gauge's
+  description; cfg.rs makes it from [prtouch_v3] pres_cs0_pin, 450000 counts per mm). Study:
+  ~/nocry-work/src/hi-prtouch-v3.md. With it G28 completed for the first time: TEST_SWAP passes,
+  two touches agree to 1.3 um, best_indx=58 of 64.
+- **Never replace the shared clock file under a running printer.** chips.sh deleted and remade
+  chips/clock; the Hi's emulator kept the deleted one with the factor of that moment, so its
+  time ran at 0.608 of real time while the chips ran at full speed. Klipper's Stats showed it:
+  "freq=" 175-197 MHz for 120 MHz chips (the rpi process, inside the printer, stayed 50 MHz).
+  Results: "Timer too close" on mcu and nozzle_mcu every few seconds, and in the self-check's
+  CALIBRATE_CUT_POS "MCU 'mcu' shutdown: Stepper too far in past" (screen: error 2000) - and
+  very likely the earlier "Communication timeout during homing z" (its 0.25 s on the
+  mainboard's clock was 0.15 s of the printer's). chips.sh now keeps the file and writes 100
+  into it. Check with: /proc/<hi pid>/maps must not say "clock (deleted)"; and uptime in the
+  printer against the host's clock. An emulator that holds a deleted file must be restarted.
+- The self-check's "no camera" message is true: no camera is emulated ("take camera state:
+  model camer0,nozzle camera0").

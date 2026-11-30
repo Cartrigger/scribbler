@@ -1753,3 +1753,19 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
 - Not done: several boxes on a running printer, run-out mid-print, the spool-holder reader at
   0x11, the saved state read back on a real restart, the K2 Pro, the window's block looked at,
   the box's real firmware (level B).
+- **K3, later the same night** (the job's second hand-back; its files after this are not
+  committed yet: rack walls, belt give by motor current, a moved cutter stop - built, not seen
+  working). The first-start self-check from the screen, fresh image, all four hot ends in the
+  rack: the first G28 opens the clamp and fetches hot end 0 by itself; nozzle heating, bed
+  heating, hot-end fan and model fan pass. **"Nozzle pick/place calibration" is more than
+  XYZ_OFFSET_CALC**: it first runs BACKBOARD_XY_CALC, which finds the rack by creeping a
+  carried hot end against it (3 mm/s, 1.2 A) while the LSM listens for jolts of 5 m/s2 -
+  "IMU_FEATURE_NOT_FOUND axis=Y T0" while the simulated rack had nothing to run into. "Cutter
+  calibration" not reached from the screen; by G-code CUT_XPOS_CALC found the stop 1.16 mm
+  late (266.46 for a stop at 265.3).
+  **Take the filament out first** (`control ID filament0=out`): with filament in, Creality's
+  box_nano_wrapper move_to_cut raises "TypeError: unsupported operand type(s) for -: 'str'
+  and 'str'" and Klipper shuts down (key60); whether a real K3 does is not known.
+  The page "Install nozzle" draws each hot end with a lead of its own out of the rack: so
+  connected wherever it is, as assumed. The wizard: Next x4, Skip (privacy), Skip (network),
+  Next (time zone), Cancel then Skip (cloud). The job's scripts: ~/nocry-work/src/k3-work/homing/.

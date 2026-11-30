@@ -31,8 +31,13 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      in them: 1A=pla/FF0000/80,1B=unknown,1C=none ...)
                                      feed_unit (the K3's filament feed unit, CFS nano: on|off), feed_unit_spools (the
                                      inlets with filament: ABCD, or fewer, or none), feed_unit_tags (the spools' tags:
-                                     A=pla/FF0000/80,B=none ...; none; off: no board that reads them)
-  log ID [WHICH [LINES]]             klippy, console, launch, pad, a chip's name, wire-<chip>
+                                     A=pla/FF0000/80,B=none ...; none; off: no board that reads them),
+                                     feed_unit_emulation (model: the unit answers as its program would; firmware: the
+                                     unit's own program from the printer's firmware, in an emulated chip),
+                                     feed_unit_hardware (300|200: which board and program, with firmware),
+                                     feed_unit_program (package|blank: blank lets the printer write the program)
+  log ID [WHICH [LINES]]             klippy, console, launch, pad, a chip's name, wire-<chip>; unit-console (the feed
+                                     unit's own program's log) and unit, where it runs its own program
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
   gcode ID COMMAND                   a G-code command to the running printer's Klipper (over its network), and its answer
   lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N

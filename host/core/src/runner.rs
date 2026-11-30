@@ -516,6 +516,28 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
             args[1] = machine.clone().into();
         }
     }
+    // ... whose own program runs in an emulated chip (`nano`: feed_unit_emulation=firmware): an
+    // emulator for it, started before the board's, which has the line to it on a socket
+    if crate::nano::firmware(&m.model(), &m.meta["settings"]) && units_test(&m.dir).is_none() {
+        let settings = &m.meta["settings"];
+        let program = m.unit_program(crate::nano::hardware(settings))?;
+        let version: String = program.file_name().unwrap_or_default().to_string_lossy().chars().take(25).collect();
+        std::fs::write(m.dir.join(crate::nano::UNIT_FILE), crate::nano::unit_description(&m.model(), settings, &version)).context("writing the feed unit's description")?;
+        std::fs::write(run.join("nano-boot.bin"), crate::nano::LOADER)?;
+        let mut cmd = emulator("qemu-system-arm", run)?;
+        cmd.args(crate::nano::unit_args(&m.dir, run, (!crate::nano::blank(settings)).then_some(program.as_path()), ends))
+            .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
+            .env("NOCRY_CLOCK_FILE", run.join("clock"))
+            .stdout(Stdio::null())
+            .stderr(File::create(run.join("unit.err"))?);
+        ends.save()?;
+        children.push(cmd.spawn().context("starting the emulator of the feed unit")?);
+        let qmp = ends.get("unit-qmp");
+        wait_for("the feed unit", 30, children.last_mut().unwrap(), || Qmp::connect(&qmp, Duration::from_secs(1)).is_ok())?;
+        let at = args.iter().position(|a| a == "-monitor").unwrap_or(args.len());
+        args.insert(at, ends.get("unit").qemu_chardev("unit", 500).into());
+        args.insert(at, "-chardev".into());
+    }
     let board = machine;
     let mut cmd = emulator(m.board()?.emulator(), run)?;
     cmd.args(args);

@@ -27,6 +27,21 @@
 //!       without a tag, or no spool). "none" alone: no tag anywhere. "off": the printer
 //!       has no board that reads tags (nothing answers at its address).
 //!
+//! - feed_unit_emulation=model | firmware
+//!       how the unit is emulated. "model" (the default): the unit in the emulator that answers
+//!       the bus as the unit's program would. "firmware": the unit's own program - the file
+//!       the printer's firmware package ships for it, never one of ours - in an emulated chip
+//!       of its own behind a boot loader of ours (firmware/nano-boot), with the unit's board
+//!       simulated on the chip's pins (qemu/hw/arm/nano_unit.c). Only for a unit with a hot
+//!       end a filament (the K3). From the next start.
+//! - feed_unit_hardware=300 | 200
+//!       with "firmware": which board the unit is, and so which program: cfs4_300 (with a
+//!       buffer a channel; the default) or cfs4_200. The chip's flash is made anew.
+//! - feed_unit_program=package | blank
+//!       with "firmware": what the chip's flash is made with - the program of the printer's
+//!       firmware package (the default), or nothing but the boot loader, so that the printer's
+//!       power-on tool writes the program. The chip's flash is made anew.
+//!
 //! The tags are read by a board of their own on the same line (address 0x11, in the emulator
 //! in t113_rs485.c), not by the unit; a printer has it when it has the unit.
 //!
@@ -63,6 +78,80 @@ pub fn fitted(model: &Value, settings: &Value) -> bool {
 /// The printer has one tool head for the unit's four filaments (the SPARKX i7), not a hot end for each (the K3).
 pub fn one_head(model: &Value) -> bool {
     model["feed_unit"]["heads"].as_u64() == Some(1)
+}
+
+/// The settings run the unit's own program in an emulated chip (and the printer has such a unit).
+pub fn firmware(model: &Value, settings: &Value) -> bool {
+    fitted(model, settings) && !one_head(model) && settings["feed_unit_emulation"].as_str() == Some("firmware")
+}
+
+/// Which board the unit is, with its own program: "300" or "200".
+pub fn hardware(settings: &Value) -> &'static str {
+    match &settings["feed_unit_hardware"] {
+        Value::String(s) if s == "200" => "200",
+        Value::Number(n) if n.as_u64() == Some(200) => "200",
+        _ => "300",
+    }
+}
+
+/// The chip's flash is made with the boot loader only: the printer's tool writes the program.
+pub fn blank(settings: &Value) -> bool {
+    settings["feed_unit_program"].as_str() == Some("blank")
+}
+
+/// Files of a printer whose unit runs its own program: the unit's description, the chip's
+/// flash, where its filaments were left; in the run directory its console (the program's log).
+pub const UNIT_FILE: &str = "unit.txt";
+pub const UNIT_FLASH: &str = "unit-flash.bin";
+pub const UNIT_STORE: &str = "unit-state.txt";
+pub const UNIT_CONSOLE: &str = "unit-console.log";
+/// Where the unit's programs of the printer's firmware package are kept in its directory.
+pub const UNIT_PROGRAMS: &str = "fw-units/cfs_nano";
+
+/// Our boot loader for the unit's chip (firmware/nano-boot).
+pub const LOADER: &[u8] = include_bytes!("../../../firmware/nano-boot/nano-boot.bin");
+
+/// mm from the unit to the tool head's filament switch, where the model does not say: more than
+/// the 620 mm the unit's program feeds a filament by itself when it is put in.
+pub const PATH: u64 = 700;
+
+/// The program for this board among the files of a firmware package's fw/cfs_nano: its name.
+pub fn program_in(dir: &Path, hardware: &str) -> Option<String> {
+    let prefix = format!("cfs4_{hardware}_");
+    let mut names: Vec<String> = std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.starts_with(&prefix) && n.ends_with(".bin") && n.len() == 29).collect();
+    names.sort();
+    names.pop()
+}
+
+/// The description of a unit that runs its own program, for its emulator (nano_unit.c):
+/// `version` is the 25 characters of the program's file name - the board and the program.
+pub fn unit_description(model: &Value, settings: &Value, version: &str) -> String {
+    let mask = spools(settings).unwrap_or(0x0f);
+    let mut out = String::from("# Filament feed unit (CFS nano) running its own program. Made by the launcher at each start: do not edit.\n");
+    out += &format!("unit 4e414e4f0000000000000001 {version}\n");
+    for i in 0..4 {
+        out += &format!("inlet {} {}\n", (b'A' + i) as char, if mask >> i & 1 == 1 { "spool" } else { "none" });
+    }
+    out += &format!("path {}\norder reversed\n", model["feed_unit"]["path"].as_u64().unwrap_or(PATH));
+    out
+}
+
+/// The command line of the unit's emulator, after the program's name: the chip counts its
+/// instructions as the printer's other chips do; its RS-485 line and the program's console.
+pub fn unit_args(dir: &Path, run: &Path, program: Option<&Path>, ends: &mut crate::qmp::Endpoints) -> Vec<std::ffi::OsString> {
+    let comma = |p: &Path| p.display().to_string().replace(',', ",,");
+    let mut machine = format!("cfs-nano-unit,desc={},flash={},loader={},link={},store={}", comma(&dir.join(UNIT_FILE)), comma(&dir.join(UNIT_FLASH)),
+                              comma(&run.join("nano-boot.bin")), comma(&run.join(crate::cfs::LINK)), comma(&dir.join(UNIT_STORE)));
+    if let Some(p) = program {
+        machine += &format!(",program={}", comma(p));
+    }
+    let mut a: Vec<std::ffi::OsString> = Vec::new();
+    for s in ["-display", "none", "-icount", "shift=3,sleep=on,align=on", "-M", &machine, "-serial", &ends.get("unit").qemu_server(),
+              "-serial", &format!("file:{UNIT_CONSOLE}"), "-monitor", &ends.get("unit-mon").qemu_server(), "-qmp", &ends.get("unit-qmp").qemu_server()] {
+        a.push(s.into());
+    }
+    a
 }
 
 /// The inlets with filament, as the settings say: a bit each, A the lowest.
@@ -124,6 +213,18 @@ pub fn check_setting(model: &Value, key: &str, value: &Value) -> Result<(), Stri
                 || matches!(value.as_str(), Some("on" | "off" | "true" | "false" | "yes" | "no" | "0" | "1"));
             if ok { Ok(()) } else { Err("feed_unit: on or off".into()) }
         }
+        "feed_unit_emulation" => match value.as_str() {
+            Some("model") => Ok(()),
+            Some("firmware") if !one_head(model) => Ok(()),
+            Some("firmware") => Err("feed_unit_emulation: this printer's unit (one tool head, on a CAN bus) is emulated as a model only".into()),
+            _ => Err("feed_unit_emulation: model (the unit answers as its program would) or firmware (the unit's own program in an emulated chip)".into()),
+        },
+        "feed_unit_hardware" => if matches!(value.as_str(), Some("300" | "200")) || matches!(value.as_u64(), Some(300 | 200)) { Ok(()) } else {
+            Err("feed_unit_hardware: 300 (with buffers) or 200".into())
+        },
+        "feed_unit_program" => if matches!(value.as_str(), Some("package" | "blank")) { Ok(()) } else {
+            Err("feed_unit_program: package (the program of the printer's firmware) or blank (the boot loader only: the printer writes the program)".into())
+        },
         "feed_unit_tags" if one_head(model) => Err("feed_unit_tags: this printer has no board that reads the spools' tags".into()),
         "feed_unit_tags" => tags(&serde_json::json!({"feed_unit_tags": value})).map(|_| ()),
         _ => spools(&serde_json::json!({"feed_unit_spools": value})).map(|_| ()),
@@ -139,15 +240,20 @@ pub fn description(model: &Value, settings: &Value) -> Option<String> {
     let version = model["feed_unit"]["version"].as_str()?;
     let mask = spools(settings).unwrap_or(0x0f);
     let mut out = String::from("# Filament feed unit (CFS nano). Made by the launcher from the printer's settings at each start: do not edit.\n");
-    // the chip's number is made up; no serial number, as a unit that was never given one
-    out += &format!("unit 4e414e4f0000000000000001 {version}\n");
-    for i in 0..4 {
-        out += &format!("inlet {} {}\n", (b'A' + i) as char, if mask >> i & 1 == 1 { "spool" } else { "none" });
+    if firmware(model, settings) {
+        // the unit is an emulator of its own (`unit_description`): here only what else is on the line
+        out += "# (the unit itself runs its own program in an emulator of its own: unit.txt)\n";
+    } else {
+        // the chip's number is made up; no serial number, as a unit that was never given one
+        out += &format!("unit 4e414e4f0000000000000001 {version}\n");
+        for i in 0..4 {
+            out += &format!("inlet {} {}\n", (b'A' + i) as char, if mask >> i & 1 == 1 { "spool" } else { "none" });
+        }
     }
     if one_head(model) {
         out += "heads 1\n";
     }
-    if let Some(path) = model["feed_unit"]["path"].as_u64() {
+    if let Some(path) = model["feed_unit"]["path"].as_u64().filter(|_| !firmware(model, settings)) {
         out += &format!("path {path}\n");
     }
     if one_head(model) {
@@ -175,7 +281,8 @@ pub fn machine_options(model: &Value, settings: &Value, dir: &Path, run: &Path) 
         return String::new();
     }
     let comma = |p: &Path| p.display().to_string().replace(',', ",,");
-    format!(",cfs={},cfs-link={},cfs-store={}", comma(&dir.join(crate::cfs::FILE)), comma(&run.join(crate::cfs::LINK)), comma(&dir.join(crate::cfs::STORE)))
+    let unit = if firmware(model, settings) { ",rs485-unit=unit" } else { "" };
+    format!(",cfs={},cfs-link={},cfs-store={}{unit}", comma(&dir.join(crate::cfs::FILE)), comma(&run.join(crate::cfs::LINK)), comma(&dir.join(crate::cfs::STORE)))
 }
 
 /// Of what a person does to the running printer ("filament0=out nano_a=out"), the words that
@@ -236,6 +343,42 @@ mod tests {
         assert!(check_setting(&off, "feed_unit_spools", &json!("ABE")).is_err());
         assert!(check_setting(&off, "feed_unit_spools", &json!("dcba")).is_ok());
         assert!(check_setting(&none, "feed_unit", &json!("on")).is_err());
+    }
+
+    #[test]
+    fn the_unit_with_its_own_program() {
+        let k3 = json!({"feed_unit": {"version": "cfs4_300_G31-cfs4_326_000", "default": true}});
+        let i7 = json!({"feed_unit": {"version": "cfs4_015_G31-cfs4_154_000", "heads": 1}});
+        let fw = json!({"feed_unit_emulation": "firmware", "feed_unit_spools": "AC"});
+        assert!(!firmware(&k3, &json!({})) && !firmware(&k3, &json!({"feed_unit_emulation": "model"})));
+        assert!(firmware(&k3, &fw) && !firmware(&k3, &json!({"feed_unit_emulation": "firmware", "feed_unit": "off"})));
+        assert!(!firmware(&i7, &json!({"feed_unit": "on", "feed_unit_emulation": "firmware"})));
+        // the board's line then has the tag board only, and goes on to the unit's emulator
+        let d = description(&k3, &fw).unwrap();
+        assert!(!d.lines().any(|l| l.starts_with("unit ") || l.starts_with("inlet ") || l.starts_with("path ")), "{d}");
+        assert!(d.contains("boot fb 04 ") && d.contains("tag A ") && d.contains("tag B none"));
+        assert_eq!(machine_options(&k3, &fw, Path::new("/m"), Path::new("/m/run")), ",cfs=/m/cfs.txt,cfs-link=/m/run/world.cfs,cfs-store=/m/cfs-state.txt,rs485-unit=unit");
+        assert!(tag_board(&k3, &fw));
+        let u = unit_description(&k3, &fw, "cfs4_300_G31-cfs4_326_000");
+        let lines: Vec<&str> = u.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(lines, ["unit 4e414e4f0000000000000001 cfs4_300_G31-cfs4_326_000", "inlet A spool", "inlet B none", "inlet C spool", "inlet D none", "path 700", "order reversed"]);
+        assert_eq!((hardware(&json!({})), hardware(&json!({"feed_unit_hardware": "200"})), hardware(&json!({"feed_unit_hardware": 200}))), ("300", "200", "200"));
+        assert!(blank(&json!({"feed_unit_program": "blank"})) && !blank(&json!({})));
+        assert!(check_setting(&k3, "feed_unit_emulation", &json!("firmware")).is_ok() && check_setting(&k3, "feed_unit_emulation", &json!("real")).is_err());
+        assert!(check_setting(&i7, "feed_unit_emulation", &json!("firmware")).is_err() && check_setting(&i7, "feed_unit_emulation", &json!("model")).is_ok());
+        assert!(check_setting(&k3, "feed_unit_hardware", &json!("200")).is_ok() && check_setting(&k3, "feed_unit_hardware", &json!("015")).is_err());
+        assert!(check_setting(&k3, "feed_unit_program", &json!("blank")).is_ok() && check_setting(&k3, "feed_unit_program", &json!("mine")).is_err());
+        // the loader is ours and small: below the page a sibling unit's program writes to
+        assert!(LOADER.len() > 1000 && LOADER.len() < 0x3800 && &LOADER[0x100..0x10c] == b"cfs4_300_G31");
+        // the emulator's command line
+        let mut ends = crate::qmp::Endpoints::new(Path::new("/m/run"));
+        let line: Vec<String> = unit_args(Path::new("/m"), Path::new("/m/run"), Some(Path::new("/m/fw-units/cfs_nano/cfs4_300_G31-cfs4_326_000.bin")), &mut ends)
+            .iter().map(|a| a.to_string_lossy().to_string()).collect();
+        if cfg!(unix) {
+            assert_eq!(line.join(" "), "-display none -icount shift=3,sleep=on,align=on -M cfs-nano-unit,desc=/m/unit.txt,flash=/m/unit-flash.bin,loader=/m/run/nano-boot.bin,\
+link=/m/run/world.cfs,store=/m/unit-state.txt,program=/m/fw-units/cfs_nano/cfs4_300_G31-cfs4_326_000.bin -serial unix:unit.sock,server=on,wait=off \
+-serial file:unit-console.log -monitor unix:unit-mon.sock,server=on,wait=off -qmp unix:unit-qmp.sock,server=on,wait=off");
+        }
     }
 
     #[test]

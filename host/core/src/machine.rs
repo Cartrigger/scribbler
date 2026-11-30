@@ -323,6 +323,31 @@ impl Machine {
         }
     }
 
+    /// The feed unit's own program for this board ("300", "200"), of the firmware package this
+    /// printer was made from: in the printer's directory, taken there from the package's
+    /// unpacked files when it is not (a printer made before the launcher kept them).
+    pub fn unit_program(&self, hardware: &str) -> Result<PathBuf> {
+        let dir = self.dir.join(nano::UNIT_PROGRAMS);
+        if let Some(name) = nano::program_in(&dir, hardware) {
+            return Ok(dir.join(name));
+        }
+        let package = self.meta["firmware"].as_str().unwrap_or("");
+        let mut from = paths::cache().join(package).join("root/usr/share/klipper/fw/cfs_nano");
+        if nano::program_in(&from, hardware).is_none() {
+            // the package itself, if it is still where firmware is kept
+            if let Some(file) = paths::firmware_dirs().into_iter().map(|d| d.join(package)).find(|f| !package.is_empty() && f.is_file()) {
+                from = firmware::unpacked(&file, &|_| {})?.join("usr/share/klipper/fw/cfs_nano");
+            }
+        }
+        let Some(name) = nano::program_in(&from, hardware) else {
+            bail!("the feed unit's own program (cfs4_{hardware}_...bin) was not found: this printer's firmware package \"{package}\" is no longer at hand. \
+                   Put the files of its usr/share/klipper/fw/cfs_nano into {}", dir.display());
+        };
+        std::fs::create_dir_all(&dir)?;
+        std::fs::copy(from.join(&name), dir.join(&name))?;
+        Ok(dir.join(name))
+    }
+
     /// Before a start: the configuration with its mods, into the printer if it changed; the
     /// description. Returns something the user should know, if anything.
     pub fn prepare(&self) -> Result<Option<String>> {
@@ -530,7 +555,13 @@ impl Machine {
                     .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
                     .unwrap_or(Value::Null);
             }
-            if nano::fitted(&model, &self.meta["settings"]) {
+            if nano::firmware(&model, &self.meta["settings"]) {
+                // the unit runs its own program in an emulator of its own: the same words from there
+                s["feed_unit"] = self.endpoints().find("unit-qmp")
+                    .and_then(|e| ask(&e, "qom-get", json!({"path": "/machine", "property": "status"})).ok())
+                    .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
+                    .unwrap_or(Value::Null);
+            } else if nano::fitted(&model, &self.meta["settings"]) {
                 s["feed_unit"] = self.endpoints().find("pad-qmp")
                     .and_then(|e| ask(&e, "qom-get", json!({"path": "/chardevs/rs485", "property": "nano-status"})).ok())
                     .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
@@ -563,8 +594,13 @@ impl Machine {
         }
         if !unit.is_empty() {
             // the feed unit (CFS nano): "nano_a=out", "=in", "=empty", "=jam", "=ok", "nano=off"
-            let pad = self.endpoints().find("pad-qmp").ok_or_else(|| anyhow!("the printer is not running"))?;
-            ask(&pad, "qom-set", json!({"path": "/chardevs/rs485", "property": "nano-control", "value": unit}))?;
+            if nano::firmware(&self.model(), &self.meta["settings"]) {
+                let own = self.endpoints().find("unit-qmp").ok_or_else(|| anyhow!("the printer is not running"))?;
+                ask(&own, "qom-set", json!({"path": "/machine", "property": "control", "value": unit}))?;
+            } else {
+                let pad = self.endpoints().find("pad-qmp").ok_or_else(|| anyhow!("the printer is not running"))?;
+                ask(&pad, "qom-set", json!({"path": "/chardevs/rs485", "property": "nano-control", "value": unit}))?;
+            }
             if words.is_empty() && boxes.is_empty() {
                 return Ok(());
             }
@@ -661,6 +697,26 @@ impl Machine {
                     let kept: String = text.lines().filter(|l| !l.starts_with("tagused ")).map(|l| format!("{l}\n")).collect();
                     let _ = std::fs::write(&store, kept);
                 }
+            } else if matches!(k.as_str(), "feed_unit_emulation" | "feed_unit_hardware" | "feed_unit_program") {
+                // the feed unit as its own program in an emulated chip (`nano`)
+                nano::check_setting(&self.model(), k, v).map_err(|e| anyhow!(e))?;
+                let was = nano::firmware(&self.model(), &self.meta["settings"]);
+                self.meta["settings"][k] = v.clone();
+                let now = nano::firmware(&self.model(), &self.meta["settings"]);
+                if now {
+                    self.unit_program(nano::hardware(&self.meta["settings"]))?;     // it must be there: said now, not at the start
+                }
+                if k != "feed_unit_emulation" {
+                    let _ = std::fs::remove_file(self.dir.join(nano::UNIT_FLASH));  // another board, another program: the chip anew
+                } else if was != now {
+                    // the filaments stay where they were left: their "at" lines go over to the other kind's file
+                    let (from, to) = if now { (cfs::STORE, nano::UNIT_STORE) } else { (nano::UNIT_STORE, cfs::STORE) };
+                    let at: String = std::fs::read_to_string(self.dir.join(from)).unwrap_or_default().lines().filter(|l| l.starts_with("at ")).map(|l| format!("{l}\n")).collect();
+                    let rest: String = std::fs::read_to_string(self.dir.join(to)).unwrap_or_default().lines().filter(|l| !l.starts_with("at ")).map(|l| format!("{l}\n")).collect();
+                    if !at.is_empty() {
+                        let _ = std::fs::write(self.dir.join(to), rest + &at);
+                    }
+                }
             } else if k == "feed_unit" || k == "feed_unit_spools" {
                 // the filament feed unit (CFS nano): only on a printer that has one
                 nano::check_setting(&self.model(), k, v).map_err(|e| anyhow!(e))?;
@@ -669,6 +725,7 @@ impl Machine {
                     // other filaments: not where the old ones were left (taking the unit off and
                     // putting it back leaves them where they are, as the printer remembers them)
                     let _ = std::fs::remove_file(self.dir.join(cfs::STORE));
+                    let _ = std::fs::remove_file(self.dir.join(nano::UNIT_STORE));
                 }
             } else if k == "screen" && self.board().map(|b| b.image_kind() == crate::sovol::KIND).unwrap_or(false) {
                 // what is connected to an SV08: a change to this printer's copy of the image
@@ -715,6 +772,10 @@ impl Machine {
         for c in self.chip_names() {
             out.push(json!({"id": c, "name": format!("Emulator of the chip \"{c}\"")}));
         }
+        if nano::firmware(&self.model(), &self.meta["settings"]) {
+            out.push(json!({"id": "unit-console", "name": "Feed unit's own program: its log"}));
+            out.push(json!({"id": "unit", "name": "Emulator of the feed unit"}));
+        }
         out.push(json!({"id": "pad", "name": "Emulator of the board"}));
         out.push(json!({"id": "launch", "name": "Start"}));
         Value::Array(out)
@@ -727,6 +788,25 @@ impl Machine {
             "console" => run.join("console.log"),
             "launch" => self.dir.join("launch.log"),
             "pad" => run.join("pad.err"),
+            "unit" => run.join("unit.err"),
+            "unit-console" => {
+                // as the program writes it for a terminal: without the colours
+                let text = String::from_utf8_lossy(&tail(&run.join(nano::UNIT_CONSOLE), 400_000)).replace('\r', "");
+                let mut plain = String::new();
+                let mut chars = text.chars();
+                while let Some(c) = chars.next() {
+                    if c == '\u{1b}' {
+                        for d in chars.by_ref() {
+                            if d.is_ascii_alphabetic() {
+                                break;
+                            }
+                        }
+                    } else {
+                        plain.push(c);
+                    }
+                }
+                return last_lines(&plain, lines);
+            }
             "klippy" => {
                 // read from the image: while the printer runs, what it has not yet written out is missing
                 let image = self.data_image();
@@ -1029,6 +1109,11 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         }
         copy_dir(&cfg, &dir.join("cfg"))?;
         copy_dir(&fw, &dir.join("fw"))?;
+        let units = root.join("usr/share/klipper/fw/cfs_nano");
+        if nano::supported(&m) && units.is_dir() {
+            // the feed unit's own programs, for feed_unit_emulation=firmware
+            copy_dir(&units, &dir.join(nano::UNIT_PROGRAMS))?;
+        }
         }
         if let Some(bios) = board.bios() {
             // what the emulator loads in boot0's place: the update's boot package

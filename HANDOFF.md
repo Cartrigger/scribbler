@@ -1819,3 +1819,42 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
   network; models.json k3: network "wifi"). Before, a K3 was made with no network and its
   Network page showed only "Other". A printer made earlier keeps "network": "none" until
   `nocry-vm set ID network=wifi` and a restart; `wifi=none` in its settings takes the chip out.
+
+## The CFS nano - the K3's "Filament Feed System" (study, 2026-11-30; nothing built yet)
+
+~/nocry-work/src/cfs-nano.md (807 lines; work in ~/nocry-work/src/cfs-work/nano/).
+- **A feeder for four separate paths**, not a merging hub: four inlets, one feed motor, one
+  selector motor (a cam) that couples the feed motor to one inlet at a time, an odometer and an
+  analogue inlet sensor a channel, four lights. No RFID reader, heater, fan or humidity
+  sensor. Slot A feeds nozzle 0, B 1, C 2, D 3 - a constant table in Klipper's module. At a
+  nozzle change (T0..T3) nothing is cut, pulled back or fed: mode idle, the hot end swapped,
+  mode print with the new slot - the unit only turns its cam. It feeds at load and pulls back
+  at unload; the cut is at unload only. In print: hardware 200 (firmware 231) has no buffer and
+  only watches for run-out; hardware 300 (firmware 326) has a buffer sensor a channel and
+  refills by itself. Which a real K3 has: not established (box.cfg's 580 mm pre-load equals
+  the 326 default).
+- Its chip is of the GD32F30x kind, Creality's own program at 0x08004000 (not Klipper); the
+  16 KiB boot loader below it is in no package.
+- **Protocol**: Klipper uses the fixed address 0x35 (START_ADDR = 53; auto_addr plays no
+  part). The power-on tool finds it on class **0xfa** (cfs.md had inferred 0xf6), type 8, mode
+  1; its lines "send ADDR_CFS_NANO" / "send msg timeout" are printed whether a unit is there
+  or not. Heartbeat `f7 35 03 ff 0a 5c`; a healthy answer has 30 data bytes (byte 3 mode,
+  13..28 four odometer floats, 29 the cam mask). About 20 commands written down with example
+  frames. Tags are read by Klipper's [rfid] from a separate four-channel board at 0x11.
+- **The TypeError with filament in** (move_to_cut: 'str' - 'str'): the two strings are two
+  readings of Tn_data[...]['measuring_wheel'], whose first value is the string 'None' until
+  the unit has answered once. Before a cut the routine reads the odometer around a +4 and a
+  -6 mm extruder move and subtracts. A real K3 hits it only with filament at the tool head's
+  switch and the unit silent since Klipper started - which is the emulated K3 with "filament
+  in" and no unit. It goes when a unit answers.
+- Screen: "Filament Feed System not connected" while printer.box.T1.state is not "connect".
+  Connected: four slots with colour, material, RFID flag, remaining length; a "nano channel"
+  page from heartbeat byte 29. No self-check item names the unit; no refusal to print without
+  it was found ("box is not ready/connected, skip box_start_print").
+- Plan: `creality_nano.c` beside creality_cfs.c (about 800 lines), hardware 300 first. The
+  coupling is new in kind: a "loaded" bit a hot end, which hot end is in the head and whether
+  gripped; the tool head's one switch reads the mounted hot end's path; the mounted channel's
+  odometer must follow the extruder, or every print stops with key1280 "cfs nano empty print"
+  and every purge with key845. Order: boot record on class 0xfa; connected (heartbeat and the
+  first commands); four filaments on the screen; coupling with load, unload and the cut; a
+  print with nozzle changes; errors; the RFID board at 0x11.

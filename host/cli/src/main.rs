@@ -20,7 +20,8 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=-0.2 ...
   mods ID                            the parts that can be fitted, and the free pins
   mod ID MOD [key=value ...]         fit a part;  unmod ID MOD  takes it off
-  set ID key=value ...               settings: name, network (none|wifi|ethernet), rotate, slow, busy_slow, probe_slow, lag_slow
+  set ID key=value ...               settings: name, network (none|wifi|ethernet), rotate, slow, busy_slow, probe_slow, lag_slow,
+                                     wifi (the Wi-Fi chip, on boards with a choice: aic8800dc|rtl8189fs|none)
   log ID [WHICH [LINES]]             klippy, console, launch, pad, a chip's name, wire-<chip>
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
   lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N

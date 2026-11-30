@@ -1592,3 +1592,27 @@ Notes: ~/nocry-work/src/k3-chip-bringup.md. From the job's runs of the chip emul
   hook; in hold CH0CV/CH3CV of TIMER7 read 7134 of 7500 = 1.4 A x 1.18 ohm at 45 degrees, a
   check point for the decoding); EXTI lines 10-15 in the F303 model for the PB4-PA15 wire;
   the LSM6DSOE (WHO_AM_I 0x6c) on the tool head's software SPI.
+
+## The RTL8189FS Wi-Fi chip is emulated (2026-11-30); K2 and K3 join both networks
+
+Notes: ~/nocry-work/src/rtl8189fs-bringup.md (runs under ~/nocry-work/src/rtl8189fs-work/runs).
+The job was stopped before its hand-back: what follows is from its notes and from the owner,
+who saw it work on both printers. Checked here: launcher builds, 21 tests pass.
+- `qemu/hw/arm/t113_rtl8189fs.c` (1033 lines): the SDIO card 024c:f179 the printers' own
+  8189fs.ko binds to, its firmware download, registers to "interface up", and the air: beacons,
+  probe responses, authentication and association, 802.11 data to and from Ethernet, the
+  first software-encrypted frames after a WPA2 handshake decrypted (AES-CCM). The shared
+  access points (`qemu/hw/misc/nocry_wifi_ap.c`) gained what a soft-MAC chip needs.
+- Machine property `wifi=aic8800dc|rtl8189fs|none`; in the launcher a printer's setting
+  `wifi` (`nocry-vm set ID wifi=rtl8189fs network=wifi`), boards.json "wifi" for the T113.
+  Every printer's default is unchanged (the K3 still has no network unless asked).
+- Seen on a K2 (the card's identity makes its firmware pick the Realtek driver; its 450 ms
+  probe deadline was met): scan lists both networks; open join, DHCP 10.0.3.15, ping; the link
+  kept over minutes of idle and power save; "nocry-vm-pass" with the password typed on the
+  screen: WPA2-PSK CCMP, the screen shows the network with its address and the tick; a wrong
+  password refused. On a K3 (board only): wlan0 in 0.7 s, scan, open join, DHCP, ping.
+- Not done: the last check that a K2 on its own chip (AIC8800DC) still scans and joins after
+  the changes to the shared access points; WPA2 on the K3; the K3's Wi-Fi page (its screen
+  stays on the boot pictures without controllers); window controls for the setting.
+- The driver warns at each power-up "init_reg_0x63c:0x10100a0a != 0x0e0e0a0a": its own table
+  writes that value; left.

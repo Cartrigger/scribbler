@@ -159,6 +159,7 @@ struct T113State {
     char *rs485_store;                  /* a file for what the motor drives are told to keep (t113_rs485.c) */
     bool storage_nand;                  /* it starts from a SPI-NAND chip (and has an SD card), not from an eMMC */
     bool no_wifi;                       /* no Wi-Fi chip that is modelled here on the second SD controller */
+    bool wifi_rtl8189fs;                /* a Realtek RTL8189FS there instead of the AIC8800DC */
     uint32_t touch_twi;                 /* which I2C bus the touch chip is on */
     uint32_t touch_pin;                 /* ... and which pin its interrupt line (port * 32 + pin) */
     T113Dma *dma;
@@ -648,6 +649,7 @@ static const MemoryRegionOps t113_pio_ops = {
  * finger is down the chip reports about a hundred times a second, and once more when it lifts.
  */
 void t113_wifi_init(BusState *sdbus, qemu_irq sdio_irq);
+void rtl8189fs_init(BusState *sdbus, qemu_irq sdio_irq, const char *nic_alias);
 Chardev *t113_rs485_new(const char *boards_file, bool hi_boards, const char *store);
 
 #define TYPE_T113_GT9XX "t113-gt9xx"
@@ -1589,9 +1591,10 @@ static void t113_init(MachineState *machine)
 
     {
         /*
-         * The Wi-Fi chip, an SDIO card on the second controller (t113_wifi.c) - where the
-         * printer has that chip (the Hi and the K2: an AIC8800DC).  The K3 has a Realtek
-         * RTL8189FS there, which is not modelled: wifi=none leaves the controller without a card.
+         * The Wi-Fi chip, an SDIO card on the second controller: an AIC8800DC (t113_wifi.c;
+         * the Hi and the K2) or a Realtek RTL8189FS (t113_rtl8189fs.c; the K3, the mBox, and
+         * K2s too: their firmware has both drivers and lets the card say which).  wifi=none
+         * leaves the controller without a card.  Either is the -nic "t113-wifi".
          */
         DeviceState *mmc = qdev_new(TYPE_AW_SDHOST_SUN50I_A64);
 
@@ -1599,7 +1602,9 @@ static void t113_init(MachineState *machine)
         sysbus_realize_and_unref(SYS_BUS_DEVICE(mmc), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(mmc), 0, T113_MMC1);
         sysbus_connect_irq(SYS_BUS_DEVICE(mmc), 0, qdev_get_gpio_in(s->gic, T113_IRQ_MMC1));
-        if (!s->no_wifi) {
+        if (s->wifi_rtl8189fs) {
+            rtl8189fs_init(qdev_get_child_bus(mmc, "sd-bus"), qdev_get_gpio_in_named(mmc, "sdio-irq", 0), "t113-wifi");
+        } else if (!s->no_wifi) {
             t113_wifi_init(qdev_get_child_bus(mmc, "sd-bus"), qdev_get_gpio_in_named(mmc, "sdio-irq", 0));
         }
     }
@@ -1835,16 +1840,19 @@ static void t113_set_storage(Object *obj, const char *value, Error **errp)
 
 static char *t113_get_wifi(Object *obj, Error **errp)
 {
-    return g_strdup(T113_MACHINE(obj)->no_wifi ? "none" : "aic8800dc");
+    T113State *s = T113_MACHINE(obj);
+
+    return g_strdup(s->wifi_rtl8189fs ? "rtl8189fs" : s->no_wifi ? "none" : "aic8800dc");
 }
 
 static void t113_set_wifi(Object *obj, const char *value, Error **errp)
 {
-    if (strcmp(value, "aic8800dc") && strcmp(value, "none")) {
-        error_setg(errp, "wifi: aic8800dc or none");
+    if (strcmp(value, "aic8800dc") && strcmp(value, "rtl8189fs") && strcmp(value, "none")) {
+        error_setg(errp, "wifi: aic8800dc, rtl8189fs or none");
         return;
     }
     T113_MACHINE(obj)->no_wifi = !strcmp(value, "none");
+    T113_MACHINE(obj)->wifi_rtl8189fs = !strcmp(value, "rtl8189fs");
 }
 
 static void t113_get_touch_twi(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
@@ -1946,7 +1954,7 @@ static void t113_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "storage", "What the board starts from: emmc (the default; -drive if=sd) or "
                                           "nand (a SPI-NAND chip, -drive if=mtd, and an SD card, -drive if=sd)");
     object_class_property_add_str(oc, "wifi", t113_get_wifi, t113_set_wifi);
-    object_class_property_set_description(oc, "wifi", "The Wi-Fi chip on the second SD controller: aic8800dc (the default) or none");
+    object_class_property_set_description(oc, "wifi", "The Wi-Fi chip on the second SD controller: aic8800dc (the default), rtl8189fs or none");
     object_class_property_add(oc, "touch-twi", "uint32", t113_get_touch_twi, t113_set_touch_twi, NULL, NULL);
     object_class_property_set_description(oc, "touch-twi", "Which I2C bus the touch chip is on (3, the default; 2; 0)");
     object_class_property_add_str(oc, "touch-pin", t113_get_touch_pin, t113_set_touch_pin);

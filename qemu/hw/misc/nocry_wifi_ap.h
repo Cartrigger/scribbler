@@ -28,6 +28,7 @@ typedef struct NocryAPLink {
     int state;                      /* 0 none, 1 first message sent, 2 third sent, 3 done, -1 refused */
     void (*send)(void *opaque, const uint8_t *eapol, size_t len);
     void *opaque;
+    uint64_t pn[2];                 /* packet numbers of protected frames sent: to the client alone, to all */
 } NocryAPLink;
 
 const NocryAP *nocry_ap(int n);
@@ -49,5 +50,34 @@ size_t nocry_ap_beacon(const NocryAP *ap, uint8_t *out);
 void nocry_ap_link_start(NocryAPLink *l, const NocryAP *ap, const uint8_t *sta,
                          void (*send)(void *opaque, const uint8_t *eapol, size_t len), void *opaque);
 int nocry_ap_eapol(NocryAPLink *l, const uint8_t *eapol, size_t len);
+
+/*
+ * For chips that leave the 802.11 frames to the system ("soft MAC"): the access point's frames
+ * as they are on the air, without the check sum at the end.  Each returns the frame's length;
+ * the sequence number in bytes 22, 23 is left 0 for the sender to count.
+ */
+#define NOCRY_AP_MGMT_MAX   160     /* room for any of the management frames, the beacon too */
+size_t nocry_ap_probe_response(const NocryAP *ap, const uint8_t *sta, uint8_t *out);
+size_t nocry_ap_auth_response(const NocryAP *ap, const uint8_t *sta, uint16_t algorithm, uint16_t status, uint8_t *out);
+size_t nocry_ap_assoc_response(const NocryAP *ap, const uint8_t *sta, bool reassoc, uint16_t status, uint8_t *out);
+size_t nocry_ap_deauth(const NocryAP *ap, const uint8_t *sta, uint16_t reason, uint8_t *out);
+
+/*
+ * A network packet (Ethernet: to, from, type, payload) as a data frame from the access point:
+ * header, LLC/SNAP, payload.  PROTECT: with a CCMP header and the 8 bytes of its check sum
+ * (the pairwise key for a packet to the client alone, the group key - number 1 - for one to
+ * all); CLEAR: the payload between them is left unencrypted, as a chip that decrypts by itself
+ * hands a frame on.  OUT needs SIZE + NOCRY_AP_DATA_ROOM bytes.
+ */
+#define NOCRY_AP_DATA_ROOM  40
+size_t nocry_ap_data_frame(NocryAPLink *l, const uint8_t *eth, size_t size, bool protect, bool clear, uint8_t *out);
+/*
+ * A data frame from the client to the access point, made a network packet: the length, or 0
+ * (not a data frame with a payload, not for this access point, or its check sum is wrong).
+ * A protected frame is decrypted with the pairwise key when ENCRYPTED; otherwise its payload
+ * is taken to be in clear with no check sum after it (a chip that was to encrypt it itself).
+ * ETH needs LEN bytes.
+ */
+size_t nocry_ap_data_to_eth(const NocryAPLink *l, const uint8_t *frame, size_t len, bool encrypted, uint8_t *eth);
 
 #endif

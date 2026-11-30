@@ -37,6 +37,10 @@
 //!   system; "journal_guard": nothing is written into a file system that was not unmounted.
 //! - "networks": for each kind the board can have, the -nic it is ("nic") and a machine
 //!   option it needs ("option").
+//! - "wifi": the Wi-Fi chips the emulator can put on this board, for a printer whose setting
+//!   "wifi" names one in the place of the board's own ("chips"; "none": no chip): given to the
+//!   machine as "option"=chip. "networks": the kinds of network a printer then has, where the
+//!   board's own "networks" has none of that kind (the K3, whose chip is left out unless asked for).
 //! - "chips": "bootloader" - the microcontrollers start in Creality's boot loader, which the
 //!   printer talks to before Klipper does; "reconnect_ms" - the board takes up a chip's serial
 //!   line again by itself (a chip's emulator can then be started anew under a running board).
@@ -202,6 +206,28 @@ impl Board {
     pub fn network(&self, kind: &str) -> Option<(&str, Option<&str>)> {
         let n = self.v["networks"].get(kind)?;
         Some((n["nic"].as_str().unwrap_or("user"), n["option"].as_str()))
+    }
+
+    /// The Wi-Fi chips a printer's setting "wifi" can choose between on this board.
+    pub fn wifi_chips(&self) -> Vec<String> {
+        self.v["wifi"]["chips"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(str::to_string)).collect()
+    }
+
+    /// The Wi-Fi chip the printer's settings choose in the place of the board's own:
+    /// (the machine's option, the chip). None: the setting is not there, or names no chip of this board.
+    pub fn wifi_chip<'a>(&'a self, settings: &'a Value) -> Option<(&'a str, &'a str)> {
+        let chip = settings["wifi"].as_str()?;
+        let known = self.v["wifi"]["chips"].as_array()?.iter().any(|c| c.as_str() == Some(chip));
+        Some((self.v["wifi"]["option"].as_str()?, chip)).filter(|_| known)
+    }
+
+    /// `network` for a printer with these settings: a board without a Wi-Fi chip of its own
+    /// has the Wi-Fi network once the settings give it one.
+    pub fn network_with(&self, kind: &str, settings: &Value) -> Option<(&str, Option<&str>)> {
+        self.network(kind).or_else(|| {
+            let n = self.v["wifi"]["networks"].get(kind).filter(|_| matches!(self.wifi_chip(settings), Some((_, chip)) if chip != "none"))?;
+            Some((n["nic"].as_str().unwrap_or("user"), n["option"].as_str()))
+        })
     }
 
     pub fn chips_bootloader(&self) -> bool {

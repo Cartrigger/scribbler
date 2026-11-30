@@ -442,6 +442,12 @@ impl Machine {
                            "net_port": self.meta["net_port"], "adb_port": self.meta["adb_port"], "dir": self.dir.display().to_string(),
                            "board": self.board().map(|b| b.summary()).unwrap_or(Value::Null),
                            "disk_bytes": disk_usage(&self.image())});
+        // a board that was given a Wi-Fi chip by the printer's settings has that network too
+        if let (Ok(b), Some(kinds)) = (self.board(), s["networks"].as_array_mut()) {
+            if !kinds.iter().any(|k| k == "wifi") && b.network_with("wifi", &self.meta["settings"]).is_some() {
+                kinds.push(json!("wifi"));
+            }
+        }
         if running {
             s["paused"] = json!(self.paused());
             s["printer"] = self
@@ -510,7 +516,8 @@ impl Machine {
         self.save()
     }
 
-    /// Changes settings ("name", "network", "slow", "busy_slow", "probe_slow", "lag_slow", "rotate"); null removes one.
+    /// Changes settings ("name", "network", "slow", "busy_slow", "probe_slow", "lag_slow", "rotate",
+    /// "wifi": the Wi-Fi chip, one of the board's `wifi_chips`); null removes one.
     pub fn set_settings(&mut self, update: &Value) -> Result<()> {
         if !self.meta["settings"].is_object() {
             self.meta["settings"] = json!({});
@@ -525,6 +532,12 @@ impl Machine {
                 bail!("\"{k}\" is chosen when a printer is made (create NAME MODEL {k}=...): its storage is not changed afterwards");
             } else if v.is_null() {
                 self.meta["settings"].as_object_mut().unwrap().remove(k);
+            } else if k == "wifi" {
+                let chips = self.board().map(|b| b.wifi_chips()).unwrap_or_default();
+                if !chips.iter().any(|c| Some(c.as_str()) == v.as_str()) {
+                    bail!("wifi: this printer's board can have {}", if chips.is_empty() { "no other Wi-Fi chip than its own".to_string() } else { chips.join(", ") });
+                }
+                self.meta["settings"][k] = v.clone();
             } else {
                 self.meta["settings"][k] = v.clone();
             }

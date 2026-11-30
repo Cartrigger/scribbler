@@ -2,12 +2,13 @@
  * The access points the emulated Wi-Fi chips find.
  *
  * Two networks: "nocry-vm", open, and "nocry-vm-pass" with the password "nocry111" (WPA2 with
- * AES: RSN, pairwise and group cipher CCMP, key management PSK).  The chips modelled here do
- * the radio's work themselves and hand the system plain network packets, so nothing is ever
+ * AES: RSN, pairwise and group cipher CCMP, key management PSK).  Most chips modelled here do
+ * the radio's work themselves and hand the system plain network packets, so nothing is
  * encrypted; but the key agreement runs between the printer's wpa_supplicant and the access
  * point, as EAPOL packets, and a program that asks for a Wi-Fi password gets a true answer:
  * the right one joins, a wrong one fails in the second message's check sum and the access
- * point lets the client go, as a real one does.
+ * point lets the client go, as a real one does.  For a chip that leaves the 802.11 frames to
+ * the system (the RTL8189FS) the end of this file has the access point's frames, and CCMP.
  *
  * IEEE 802.11-2016, 12.7 (the 4-way handshake, the key hierarchy) and RFC 3394 (the wrapping
  * of the group key).  HMAC-SHA1 from GLib, AES from QEMU's own.
@@ -318,4 +319,200 @@ int nocry_ap_eapol(NocryAPLink *l, const uint8_t *eapol, size_t len)
     }
     l->state = 3;
     return 1;
+}
+
+/* ---- 802.11 frames, for the chips that leave them to the system ---- */
+
+static const uint8_t llc_snap[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00 };
+
+static uint8_t *mgmt_header(uint8_t *p, uint16_t fc, const NocryAP *ap, const uint8_t *sta)
+{
+    stw_le_p(p, fc);
+    stw_le_p(p + 2, 0);
+    memcpy(p + 4, sta, 6);
+    memcpy(p + 10, ap->bssid, 6);
+    memcpy(p + 16, ap->bssid, 6);
+    stw_le_p(p + 22, 0);
+    return p + 24;
+}
+
+size_t nocry_ap_probe_response(const NocryAP *ap, const uint8_t *sta, uint8_t *out)
+{
+    size_t n = nocry_ap_beacon(ap, out);        /* what a beacon says, said to one station */
+
+    stw_le_p(out, 0x0050);
+    memcpy(out + 4, sta, 6);
+    return n;
+}
+
+size_t nocry_ap_auth_response(const NocryAP *ap, const uint8_t *sta, uint16_t algorithm, uint16_t status, uint8_t *out)
+{
+    uint8_t *p = mgmt_header(out, 0x00b0, ap, sta);
+
+    stw_le_p(p, algorithm);
+    stw_le_p(p + 2, 2);                         /* the second frame of the exchange */
+    stw_le_p(p + 4, status);
+    return p + 6 - out;
+}
+
+size_t nocry_ap_assoc_response(const NocryAP *ap, const uint8_t *sta, bool reassoc, uint16_t status, uint8_t *out)
+{
+    uint8_t *p = mgmt_header(out, reassoc ? 0x0030 : 0x0010, ap, sta), ies[64];
+    const uint8_t *rates;
+
+    nocry_ap_ies(ap, ies);
+    rates = ies + 2 + ies[1];                   /* the element after the network's name */
+    stw_le_p(p, nocry_ap_capability(ap));
+    stw_le_p(p + 2, status);
+    stw_le_p(p + 4, 0xc001);                    /* the client's number here: 1 */
+    p += 6;
+    memcpy(p, rates, 2 + rates[1]);
+    return p + 2 + rates[1] - out;
+}
+
+size_t nocry_ap_deauth(const NocryAP *ap, const uint8_t *sta, uint16_t reason, uint8_t *out)
+{
+    uint8_t *p = mgmt_header(out, 0x00c0, ap, sta);
+
+    stw_le_p(p, reason);
+    return p + 2 - out;
+}
+
+/*
+ * CCMP (IEEE 802.11-2016, 12.5.3; CCM is RFC 3610 with an 8-byte check sum and a 2-byte
+ * length): LEN bytes of DATA in place, either way; HDR is the frame's 802.11 header (24 bytes,
+ * 26 with a QoS field), CH the 8 bytes of CCMP header after it.  MIC: the check sum as it
+ * follows the encrypted payload on the air.
+ */
+static void ccmp(const uint8_t *tk, const uint8_t *hdr, size_t hdrlen, const uint8_t *ch,
+                 uint8_t *data, size_t len, bool decrypt, uint8_t mic[8])
+{
+    bool qos = (hdr[0] & 0x80) && hdrlen >= 26;
+    uint8_t aad[32] = { 0 }, b[16], x[16], s[16];
+    AES_KEY key;
+    size_t i, at;
+
+    AES_set_encrypt_key(tk, 128, &key);
+    /* what of the header is protected with the payload: not what a repeat of the frame changes */
+    aad[1] = qos ? 24 : 22;
+    aad[2] = hdr[0] & 0x8f;
+    aad[3] = (hdr[1] & (qos ? 0x47 : 0xc7)) | 0x40;
+    memcpy(aad + 4, hdr + 4, 18);
+    aad[22] = hdr[22] & 0x0f;
+    if (qos) {
+        aad[24] = hdr[24] & 0x0f;
+    }
+    /* first block: flags, the nonce (priority, the sender, the packet number), the length */
+    b[0] = 0x59;
+    b[1] = qos ? hdr[24] & 0x0f : 0;
+    memcpy(b + 2, hdr + 10, 6);
+    b[8] = ch[7]; b[9] = ch[6]; b[10] = ch[5]; b[11] = ch[4]; b[12] = ch[1]; b[13] = ch[0];
+    stw_be_p(b + 14, len);
+    AES_encrypt(b, x, &key);
+    for (at = 0; at < 32; at += 16) {
+        for (i = 0; i < 16; i++) {
+            x[i] ^= aad[at + i];
+        }
+        AES_encrypt(x, x, &key);
+    }
+    b[0] = 0x01;
+    for (at = 0; at < len; at += 16) {
+        size_t n = MIN(16, len - at);
+
+        stw_be_p(b + 14, at / 16 + 1);
+        AES_encrypt(b, s, &key);
+        for (i = 0; i < n; i++) {
+            if (decrypt) {
+                data[at + i] ^= s[i];
+                x[i] ^= data[at + i];
+            } else {
+                x[i] ^= data[at + i];
+                data[at + i] ^= s[i];
+            }
+        }
+        AES_encrypt(x, x, &key);
+    }
+    stw_be_p(b + 14, 0);
+    AES_encrypt(b, s, &key);
+    for (i = 0; i < 8; i++) {
+        mic[i] = x[i] ^ s[i];
+    }
+}
+
+size_t nocry_ap_data_frame(NocryAPLink *l, const uint8_t *eth, size_t size, bool protect, bool clear, uint8_t *out)
+{
+    uint8_t *p = out, *ch = NULL, *body;
+    bool group = eth[0] & 1;
+
+    if (size < 14) {
+        return 0;
+    }
+    stw_le_p(p, 0x0208 | (protect ? 0x4000 : 0));       /* data, from the access point */
+    stw_le_p(p + 2, 0);
+    memcpy(p + 4, eth, 6);
+    memcpy(p + 10, l->ap->bssid, 6);
+    memcpy(p + 16, eth + 6, 6);
+    stw_le_p(p + 22, 0);
+    p += 24;
+    if (protect) {
+        uint64_t pn = ++l->pn[group];                   /* never one twice with a key */
+
+        ch = p;
+        p[0] = pn; p[1] = pn >> 8; p[2] = 0;
+        p[3] = 0x20 | (group ? 1 << 6 : 0);             /* long packet number; the key's number */
+        p[4] = pn >> 16; p[5] = pn >> 24; p[6] = pn >> 32; p[7] = pn >> 40;
+        p += 8;
+    }
+    body = p;
+    memcpy(p, llc_snap, 6);
+    memcpy(p + 6, eth + 12, 2);
+    memcpy(p + 8, eth + 14, size - 14);
+    p += 8 + size - 14;
+    if (protect) {
+        ccmp(group ? l->gtk : l->ptk + 32, out, 24, ch, body, p - body, false, p);
+        if (clear) {
+            /* as it was before: the same key stream once more */
+            uint8_t mic[8];
+
+            ccmp(group ? l->gtk : l->ptk + 32, out, 24, ch, body, p - body, true, mic);
+        }
+        p += 8;
+    }
+    return p - out;
+}
+
+size_t nocry_ap_data_to_eth(const NocryAPLink *l, const uint8_t *frame, size_t len, bool encrypted, uint8_t *eth)
+{
+    size_t hdr = 24 + (frame[0] & 0x80 ? 2 : 0), n;
+    g_autofree uint8_t *body = NULL;
+
+    /* data with a payload, to the access point and not on to another one */
+    if (len < hdr || (frame[0] & 0x4c) != 0x08 || (frame[1] & 3) != 1 || !l->ap || memcmp(frame + 4, l->ap->bssid, 6)) {
+        return 0;
+    }
+    n = len - hdr;
+    body = g_memdup2(frame + hdr, n);
+    if (frame[1] & 0x40) {
+        if (n < 8 + (encrypted ? 8 : 0) || !(body[3] & 0x20) || l->state < 2) {
+            return 0;
+        }
+        n -= 8;
+        if (encrypted) {
+            uint8_t mic[8];
+
+            n -= 8;
+            ccmp(l->ptk + 32, frame, hdr, body, body + 8, n, true, mic);
+            if (memcmp(mic, body + 8 + n, 8)) {
+                return 0;
+            }
+        }
+        memmove(body, body + 8, n);
+    }
+    if (n < 8 || memcmp(body, llc_snap, 6)) {
+        return 0;
+    }
+    memcpy(eth, frame + 16, 6);
+    memcpy(eth + 6, frame + 10, 6);
+    memcpy(eth + 12, body + 6, n - 6);
+    return 6 + n;
 }

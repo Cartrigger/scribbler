@@ -266,14 +266,21 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
     let network = setting(s.settings, "network", "none");
     let shell = board.shell().filter(|_| on(s.settings, "shell"));
     let mut machine = board.machine().to_string();
-    if !board.machine_options().is_empty() {
-        machine += &format!(",{}", board.machine_options());
+    // the Wi-Fi chip of the printer's settings takes the place of the board's own
+    let wifi = board.wifi_chip(s.settings);
+    for o in board.machine_options().split(',').filter(|o| !o.is_empty()) {
+        if !matches!(wifi, Some((option, _)) if o.split('=').next() == Some(option)) {
+            machine += &format!(",{o}");
+        }
+    }
+    if let Some((option, chip)) = wifi {
+        machine += &format!(",{option}={chip}");
     }
     match s.settings["rotate"].as_i64().or(board.rotate()) {
         Some(r) => machine += &format!(",rotate={r}"),
         None => {}
     }
-    if let Some((_, Some(option))) = board.network(&network) {
+    if let Some((_, Some(option))) = board.network_with(&network, s.settings) {
         machine += &format!(",{option}");
     }
     if let Some((_, option)) = shell.filter(|(_, o)| !o.is_empty()) {
@@ -364,7 +371,7 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
     } else if let Some(p) = s.net_port {
         // the emulator's own little network; the printer's servers on ports of this computer
         let fwd: Vec<String> = crate::machine::GUEST_PORTS.iter().enumerate().map(|(i, g)| format!("hostfwd=tcp:127.0.0.1:{}-:{g}", p + i as u64)).collect();
-        let nic = board.network(&network).map(|(nic, _)| nic).unwrap_or("user");
+        let nic = board.network_with(&network, s.settings).map(|(nic, _)| nic).unwrap_or("user");
         add("-nic");
         add(&format!("{nic},{}", fwd.join(",")));
     }
@@ -561,6 +568,15 @@ mod tests {
                                                          net_port: None, adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
         assert!(machine.ends_with(",rs485-boards=/m/rs485-k2-belts.txt"), "{machine}");
         assert!(k2.data_options(&fitted).iter().all(|(_, _, text)| text.contains("belt 21 ")));
+        // a K2 with the other Wi-Fi chip its firmware has a driver for; a chip the board does not know changes nothing
+        let realtek = json!({"network": "wifi", "wifi": "rtl8189fs"});
+        let (machine, args) = board_args(&k2, &BoardStart { name: "K2", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &realtek,
+                                                            net_port: Some(8401), adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+        assert!(machine.starts_with("creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,wifi=rtl8189fs,rotate=270,"), "{machine}");
+        assert!(line(&args).contains("-nic user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15,hostfwd="), "{}", line(&args));
+        let (machine, _) = board_args(&k2, &BoardStart { name: "K2", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &json!({"network": "wifi", "wifi": "bcm"}),
+                                                         net_port: Some(8401), adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+        assert!(!machine.contains("wifi="), "{machine}");
         // the Hi by its model, and by the name its board entry had
         let hi = Board::of_model(&json!({"pad": "t113", "variant": "hi"})).unwrap();
         assert_eq!((hi.machine(), hi.machine_options()), ("creality-hi", ""));
@@ -589,6 +605,12 @@ mod tests {
                                                       net_port: None, adb_port: Some(5555), chips: &[], unwired: &[] }, &mut ends);
         assert!(line(&args).ends_with("-nic none -netdev user,id=adb,hostfwd=tcp:127.0.0.1:5555-:5555 -device usb-net,netdev=adb,id=adbnet \
                                        -drive file=/m/dev-stick.img,format=raw,if=none,id=devstick,cache=writeback -device usb-storage,drive=devstick,id=devstickdev"), "{}", line(&args));
+        // with its Wi-Fi chip, chosen in the printer's settings: the chip in the place of "none", and its network
+        let settings = json!({"network": "wifi", "wifi": "rtl8189fs"});
+        let (machine, args) = board_args(&k3, &BoardStart { name: "K3", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                            net_port: Some(8401), adb_port: None, chips: &[], unwired: &[] }, &mut ends);
+        assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,touch-twi=2,touch-pin=PD15,wifi=rtl8189fs,rotate=270,rs485-store=/m/drives.txt");
+        assert!(line(&args).contains("-nic user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15,hostfwd=tcp:127.0.0.1:8401-:80,"), "{}", line(&args));
         // without its controllers (not emulated yet) the board runs alone
         assert!(chips(&json!({"mcus": [], "controllers": "absent"})).unwrap().is_empty());
     }

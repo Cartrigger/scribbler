@@ -74,6 +74,19 @@ public:
             applyView(view);
         update();
     }
+    // A nozzle changer (the K3): a rack of places along the back, each for one hot end, and
+    // where each hot end is now - the number of its place, or the number of places when the
+    // head carries it.  No places: the machine has none, and the head is drawn with its own.
+    void setChanger(double y, const QVector<double> &x, const QVector<int> &at, bool clampOpen)
+    {
+        if (y == rackY && x == rackX && at == hotendAt && clampOpen == clamp)
+            return;
+        rackY = y;
+        rackX = x;
+        hotendAt = at;
+        clamp = clampOpen;
+        update();
+    }
     void clearPlastic()
     {
         nvm_motion_clear(motion);
@@ -275,11 +288,44 @@ protected:
             put({-42, YF + 30, high}, {BX + 42, YF + 30, high}, 20, 20, steel);                 // the bar on top
             put({-42, YF + 22, z + 62}, {BX + 42, YF + 22, z + 62}, 16, 22, alu);               // the X gantry, riding up and down
         }
-        // the head: block, heater, nozzle
+        // a hot end: heater block and nozzle, its tip at (hx, hy, hz); the block in its own colour
+        auto hotend = [&](float hx, float hy, float hz, std::initializer_list<float> c) {
+            put({hx - 7, hy, hz + 18}, {hx + 7, hy, hz + 18}, 12, 12, c);
+            put({hx, hy, hz + 6}, {hx, hy, hz}, 1.2f, 1.2f, {0.85f, 0.68f, 0.3f});
+            put({hx, hy, hz + 6.5f}, {hx, hy, hz + 6}, 5, 5, {0.85f, 0.68f, 0.3f});
+        };
+        static const std::initializer_list<float> tints[] = {{0.80f, 0.25f, 0.22f}, {0.85f, 0.85f, 0.85f}, {0.25f, 0.42f, 0.85f},
+                                                             {0.20f, 0.20f, 0.22f}, {0.30f, 0.70f, 0.40f}, {0.80f, 0.65f, 0.20f}};
+        const int places = int(rackX.size());
+        bool carried = places == 0;                 // a head of the ordinary kind always has its hot end
+        if (places) {
+            // The rack: a bar along the back at the height the head travels at, a fork for each
+            // place, and the hot ends that sit in it.  The head stands at a place's X and the
+            // rack's Y to take one out or put one back.
+            const float ry = float(rackY), rz = nz;
+            const float lo = float(*std::min_element(rackX.begin(), rackX.end())) - 26, hi = float(*std::max_element(rackX.begin(), rackX.end())) + 26;
+            put({lo, ry + 24, rz + 34}, {hi, ry + 24, rz + 34}, 10, 10, steel);
+            for (int i = 0; i < places; i++) {
+                const float px = float(rackX[i]);
+                for (float side : {-11.f, 11.f})
+                    put({px + side, ry + 24, rz + 26}, {px + side, ry - 4, rz + 26}, 3, 4, alu);
+            }
+            for (int n = 0; n < hotendAt.size(); n++) {
+                const auto &tint = tints[n % 6];
+                if (hotendAt[n] >= 0 && hotendAt[n] < places)
+                    hotend(float(rackX[hotendAt[n]]), ry, rz, tint);
+                else if (hotendAt[n] == places) {
+                    hotend(nx, ny, nz, tint);
+                    carried = true;
+                }
+            }
+        }
+        // the head: block, and under it the hot end it has; the clamp of a changer shows open as a light strip
         put({nx - 21, ny + 4, nz + 70}, {nx + 21, ny + 4, nz + 70}, 40, 52, {0.20f, 0.22f, 0.26f});
-        put({nx - 7, ny, nz + 18}, {nx + 7, ny, nz + 18}, 12, 12, {0.62f, 0.45f, 0.25f});
-        put({nx, ny, nz + 6}, {nx, ny, nz}, 1.2f, 1.2f, {0.85f, 0.68f, 0.3f});
-        put({nx, ny, nz + 6.5f}, {nx, ny, nz + 6}, 5, 5, {0.85f, 0.68f, 0.3f});
+        if (places && clamp)
+            put({nx - 21, ny - 17, nz + 30}, {nx + 21, ny - 17, nz + 30}, 2, 6, {0.95f, 0.75f, 0.2f});
+        if (carried && !places)
+            hotend(nx, ny, nz, {0.62f, 0.45f, 0.25f});
     }
 
     // ---- the camera: turns about a point ----
@@ -540,6 +586,10 @@ private:
     bool hasTail = false;
     double bedX = 220, bedY = 220, tall = 250;
     bool box = false, showMachine = true, byHeight = false;
+    double rackY = 0;                   // a nozzle changer's rack: see setChanger()
+    QVector<double> rackX;
+    QVector<int> hotendAt;
+    bool clamp = false;
     float cutAt = 1e9f;             // layers above this one are not drawn
     float plasticColour[3] = {0.91f, 0.49f, 0.14f};
 

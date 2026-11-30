@@ -587,6 +587,17 @@ private:
                 sl.first->setValue(qRound(shape[sl.second].toDouble() * 20));
         settingBed = false;
 
+        {   // a nozzle changer's rack and hot ends, for the picture of the machine
+            const QJsonObject ch = p["changer"].toObject();
+            QVector<double> px;
+            QVector<int> at;
+            for (const auto &v : ch["place_x"].toArray())
+                px.append(v.toDouble());
+            for (const auto &v : ch["at"].toArray())
+                at.append(v.toInt());
+            solid->setChanger(ch["place_y"].toDouble(), px, at, ch["clamp_open"].toBool());
+        }
+
         const QJsonArray heating = p["heating"].toArray();
         auto temp = [&](double v, int i) { return tr("%1 °C%2").arg(v, 0, 'f', 1).arg(heating[i].toInt() ? tr("  (heating)") : QString()); };
         nozzle->setText(temp(p["hotend"].toDouble(), 0));

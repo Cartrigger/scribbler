@@ -1671,3 +1671,9 @@ who saw it work on both printers. Checked here: launcher builds, 21 tests pass.
   Hi's way - a service in the writable overlay - needs one on NAND; it would serve the mBox
   and i8 too). The SD card's overlay door mounts after the init scripts have run and cannot
   start a service.
+- **The 3D view shows a nozzle changer** (gui/view3d.h setChanger, fed in gui/main.cpp from the
+  machine's status member "changer": {place_y, place_x[], at[] - a hot end's place, or the
+  number of places when the head has it -, clamp_open, head_sees}): a bar along the back with
+  a fork for each place, each hot end in its own colour where it is, the head without one when
+  it carries none, a light strip on the head while the clamp is open. Built; **not seen**: the
+  status member is being added to printer_boards.c by the K3 job.

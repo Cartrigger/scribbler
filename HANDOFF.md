@@ -1210,6 +1210,20 @@ Open items that have a cause to find or a piece to build; the sections above hav
 - No camera on the Hi (the self-check's camera item fails; not wanted for now).
 - The old commit ce2835c still holds nocry-identities.log: rewriting history waits on the
   owner's word.
+- **A UBIFS writer (and reader) of our own**, portable like nand.rs and ext4.rs (no mkfs.ubifs:
+  Linux, macOS and Windows). The NAND printers keep their writable data in UBIFS volumes
+  (rootfs_data, UDISK). The K3 gets by without: its firmware formats them itself, its
+  printer_data is on the SD card, and development access comes in by the USB-stick hook of
+  this one firmware version. Wanted for: development services (shell, adb, start-up links
+  switched off) on the **mBox** and the **SPARKX i8**, which have the K3's storage and not
+  its hook - the Hi's way, a service in the writable overlay, needs the overlay written; the
+  launcher's mods, configuration editing, Files and Logs wherever a printer keeps
+  printer_data in UBIFS (where the mBox and the i8 keep theirs: not looked at); the K3 itself
+  once a firmware drops the hook; any later NAND printer. Whether those two format their own
+  volumes on first start as the K3 does (lib/preinit/79_format_partition) is to be checked
+  first: if they do, booting needs no writer, only the things above. The board study sized a
+  writer as large (index tree, compressed nodes, checksums, the journal); a reader alone is
+  less.
 
 ## Creality's Allwinner printers (surveyed 2026-11-29)
 

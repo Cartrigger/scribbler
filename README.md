@@ -37,7 +37,7 @@ the firmware is replaced or patched.
 | SPARKX i7 (F022) | Allwinner T113 | not started; its screen kind (MIPI-DSI) is there now; its serial ports and touch chip are wired differently, and it has an LED strip controller and keys |
 | SPARKX i8 (F030) | Allwinner T113 | not started; on the i7's board as the i7; on its own board also NAND storage, and its controller is the T113's RISC-V core |
 | mBox (F038) | Allwinner T113 | not started; its storage (SPI-NAND) and Wi-Fi chip are there now, from the K3 |
-| **K3 (F039)** | **Allwinner T113** | boots from its NAND flash to the interface, Wi-Fi, both controller chips run Creality's firmware, homing, nozzle changes, the first-start self-check through to the home screen (not every item read); no print yet, its feed unit (CFS nano) is not emulated (below) |
+| **K3 (F039)** | **Allwinner T113** | boots from its NAND flash to the interface, Wi-Fi, both controller chips run Creality's firmware, homing, nozzle changes, the first-start self-check through to the home screen (not every item read), its feed unit (CFS nano) with load and unload, a four-colour print with nozzle changes to its end (below) |
 | Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | blocked: its update carries no firmware for its controller chips |
 
 Which printers are Allwinner was read from Creality's public firmware catalogue and from the
@@ -226,12 +226,24 @@ Seen in runs through the launcher (2026-11-30):
 
   The printer then came to its home screen; the items after those two were not read.
 
-Not there yet: a print, and the K3's feed unit, the CFS nano (one motor and a selector for four
-separate filament paths, one to each hot end): its screen says "Filament Feed System not
-connected", and with filament in the head Creality's cut routine fails for want of the unit's
-odometer - take the filament out (`nocry-vm control my-k3 filament0=out`). The changer's mechanics are partly
-assumed: the firmware shows what it expects of the clamp and the sensors, not how they are
-built.
+- Its feed unit, the CFS nano (the screen's "Filament Feed System": one motor and a selector
+  for four separate filament paths, one to each hot end), is fitted unless switched off
+  (`nocry-vm set my-k3 feed_unit=off`). It is a model of the unit on the printer's RS-485 line -
+  what it answers, four filaments each on its own way to a hot end, their odometers - not the
+  unit's own processor. The printer finds it at power-on and the Filament page shows four
+  spools; what is on them is set on the screen (the unit has no tag reader). Loading and
+  unloading a slot from the screen ran to "completed", the cut included.
+  `nocry-vm control my-k3 nano_a=out` (in, empty, jam, ok; `nano=off`) is the person at the unit.
+
+- A print with nozzle changes: Creality's "4-Color Benchy_PLA.gcode" from the K3's SD card,
+  started from the screen, ran to "Print completed" (42 minutes of the printer's time). The
+  printer loaded all four filaments itself before it began, changed nozzle three times in the
+  job, each filament's odometer following the extruder, and put the last hot end back.
+
+The changer's mechanics are partly assumed: the firmware shows what it expects of the clamp and
+the sensors, not how they are built. So is the feed unit's geometry (how far a filament has to
+go, where the head's switch and the gears are) and its timing. Not emulated: the board that
+reads the spools' tags (the unit connects a good minute late for want of it), the camera.
 
 ### The CFS filament box
 
@@ -245,8 +257,8 @@ running the box's firmware. Seen on a Hi and a K2 with one box: the printer find
 power-on, the screen shows its four colours, loading, changing and unloading from the screen
 work, the K2 shows Creality's errors for a slot that runs out and for a jam, and a two-colour
 job on the Hi changed slot in mid-print and finished. Not tried: several boxes, running out
-during a print. The other boxes (CFS lite and mini on CAN, the CFS nano, the K1's CFS-C kit)
-are not there.
+during a print. The other boxes (CFS lite and mini on CAN, the K1's CFS-C kit) are not there; the K3's CFS
+nano is described with the K3.
 
 ## What works on the Ingenic boards (2026-11-28)
 
@@ -307,7 +319,7 @@ also describes the K1C, K1 Max and K1 Max SE; those have not been run.
 
 Not there yet, in the order planned:
 
-1. The K3's feed unit (CFS nano), then a print with nozzle changes. The
+1. The board that reads the K3's spool tags. The
    filament box's own firmware in an emulated chip. Then the other T113 printers one by one: the
    Ender-3 V4 (the Hi's mainboard, listed, not run), the K2 Plus, the SPARKX i7, the mBox.
    A whole print on the Hi and the K2.
@@ -336,6 +348,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
 | `qemu/hw/arm/t113.c` | the Allwinner T113 board (Hi, K2): what the first loader does, clock controller, pins, timer, real-time clock, IOMMU, display engine and panel timing with the window, the MIPI-DSI host and a panel that says what it is, Goodix touch, eMMC and SDIO hosts, USB, the video engine's JPEG decoder |
 | `qemu/hw/arm/creality_cfs.c` | Creality's CFS filament box as the printer's bus sees it, with the filament's way to the tool head |
+| `qemu/hw/arm/creality_nano.c` | the K3's filament feed unit (CFS nano) as the printer's bus sees it: four filaments, each to its own hot end |
 | `qemu/hw/arm/t113_rs485.c` | the boards on a printer's RS-485 line: closed-loop motor drives, belt-tension modules, the RFID board - their boot loaders and their own protocol, from a description of which the printer has |
 | `qemu/hw/arm/t113_dma.c`, `t113_spi.c` | the T113's DMA controller, and its SPI controller with a SPI-NAND flash chip (the K3's storage) |
 | `qemu/hw/arm/t113_wifi.c` | the Hi's Wi-Fi chip (AIC8800DC on SDIO) at the level its driver talks to it |

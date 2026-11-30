@@ -1820,7 +1820,7 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
   Network page showed only "Other". A printer made earlier keeps "network": "none" until
   `nocry-vm set ID network=wifi` and a restart; `wifi=none` in its settings takes the chip out.
 
-## The CFS nano - the K3's "Filament Feed System" (study, 2026-11-30; nothing built yet)
+## The CFS nano - the K3's "Filament Feed System" (study, 2026-11-30; built since: see the section at the end)
 
 ~/nocry-work/src/cfs-nano.md (807 lines; work in ~/nocry-work/src/cfs-work/nano/).
 - **A feeder for four separate paths**, not a merging hub: four inlets, one feed motor, one
@@ -1866,3 +1866,80 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
   own lines in answer to a command do not come back this way; a command Creality's Klipper
   does not know is answered "ok" too (it only writes key61 to its log). The line in the window
   was seen drawn, not typed into.
+
+## The K3's filament feed unit (CFS nano) is emulated as a fitted part (2026-11-30)
+
+A K3 has it unless `nocry-vm set ID feed_unit=off`; `feed_unit_spools=ABD` says which inlets
+have filament (default all four). `nocry-vm control ID nano_a=out|in|empty|jam|ok`, `nano=off|on`
+are the person at the unit; `status` has it under "feed_unit" (mode, cam, which hot end is in
+the head, for each channel where its filament ends and what its odometer shows); the window
+has a "Filament feed unit" block in "At the printer" (built, not looked at). Notes with the
+frames seen: ~/nocry-work/src/cfs-nano-bringup.md; traces, logs and pictures in
+~/nocry-work/src/cfs-work/nano-build/runs/.
+- **It is a unit that answers the bus** (no emulated processor, none of the unit's firmware):
+  `qemu/hw/arm/creality_nano.c` beside creality_cfs.c - boot loader for the update tool on
+  class fa, the program at 35 with the commands the firmware's dispatcher has (replies at once
+  or when a motor job ends), four channels each with a filament on its own way to one hot end,
+  an odometer and an inlet; a cam that couples the one feed motor to a channel; pre-loading by
+  itself. t113_rs485.c asks it after the filament boxes; it is described in the same file
+  (machine options `cfs=FILE,cfs-link=FILE,cfs-store=FILE` as for the boxes; lines "unit",
+  "inlet", "path", "at"); QMP `qom-set /chardevs/rs485 nano-control`, `qom-get ... nano-status`.
+  Test: `cc -DT113_RS485_TEST -o t t113_rs485.c creality_cfs.c creality_nano.c -lm && ./t`
+  (321 checks).
+- **`qom-set /chardevs/rs485 trace on`** prints the line's frames into run/pad.err from then on,
+  for a printer started by an open launcher (whose environment has no NOCRY_RS485_DEBUG).
+- **Coupling** (the boxes' file `world.cfs`, CfsLink, three new fields): the unit says which
+  hot ends have filament up to the head's switch; the machine says which hot end is in the
+  head and whether the extruder has its filament to move. In printer_boards.c box_tick(), with
+  "paths": 4 in the description's "box": the head's one filament switch reads the path of the
+  mounted hot end and nothing with the head empty; the extruder moves the mounted channel's
+  filament and its odometer - not while the head stands in the rack (within 8 mm of the
+  places' Y), where the same motor works the clamp; the cutter stop ("x_stop") counts cuts and
+  works the cutter's switch. With the unit fitted the switch is the unit's: `filament0=out` by
+  hand does not hold.
+- **The description's "box" is put in by the runner too** (Machine::box_member): `prepare`
+  runs in the launcher that is open, which after a rebuild is older than `nocry-vm run`.
+- **Seen** (K3 4.0.3.3.17, "K3 work"; all from the screen):
+  - found by mcu_util_485 at power-on ("set slave address [35] success!", "addr [35] dev
+    [cfs_nano], update: done", /tmp/.485_mcu_version "CFS_nanos"), connected in Klipper
+    ("CFS_TYPE:8,CFS-Nano"); the Filament page shows four spools with a lead each to nozzles
+    1 to 4 instead of "Filament Feed System not connected"; the four set to red, blue, yellow,
+    white PLA with the page's Edit;
+  - Load of slot 1: all five steps ticked, "Load completed" ("BOX_LOAD_MATERIAL ok state=100");
+    Unload: "[box] cut to return OK" with filament in the head (no TypeError), "retrude 14mm >
+    13", "retrude 100mm > 98", "Unloading complete" ("BOX_QUIT_MATERIAL ok state=100");
+  - **a print**: "4-Color Benchy_PLA.gcode" from the SD card with "Print Now": the printer
+    fetched each hot end and loaded its filament (four loads), printed, changed nozzle three
+    times in the job (to slots D, B, C; at a change only 08 and "04 print" with the new slot go
+    to the unit), each channel's odometer following the extruder (5231 mm of filament in
+    all), "Finished SD card print", the screen "Print completed 42m 16g", the last hot end put
+    back. No key8xx / key12xx in klippy.log, no "empty print".
+  - the same printer with `feed_unit=off` again: no "box" in its description, nothing
+    answers on the line (the state question to 35 goes out every 2 s), "All motors are
+    normal", Klipper ready, the Filament page says "Filament Feed System not connected".
+- **Assumed or chosen** (creality_nano.c's head comment): the whole geometry - 500 mm from the
+  unit to the head's switch, the gears 12 mm further, cutter 5, nozzle 60 - and the speeds
+  (the motor's "220" as 40 mm/s, a cam turn 0.6 s); that a filament stops at the gears of its
+  hot end also while that hot end is in the rack; that the inlets with filament count as "just
+  put in" when the program starts (so the unit pre-loads them and reports it); the boot loader
+  (in no package; it answers as the tool wants and starts the program by itself after 30 s);
+  hardware 300 / program 326 with buffers that always read "middle"; **an odometer that counts
+  backwards when the filament goes back** - the unit's firmware counts edges with a sign set
+  by command 17, so a real one probably cannot tell the direction (see the notes: the cut's
+  "tooth" check logs a warning with ours); that a retraction of 3 mm and more, which in the
+  changer's model opens the clamp, still moves the filament.
+- **Corrections to the study** (cfs-nano.md; the notes have them with the frames): the state
+  question goes out every second once connected (not 2 s); the printer asks 08 without a data
+  byte, 0e with first byte 3f, 22 as `01 01` (it writes the order flag), the slow feed with
+  length 18 (not 15); no 21, 0c, 17 or 15 was seen; auto_addr ignores the program's answer to
+  its fa "who is there"; at a nozzle change in a print only 08 and "04 print" go out (no "04
+  idle" first); with the tag board at 11 silent the unit connects 76 s after Klipper
+  is ready (the tag module's 15 polls go first), and every load and unload waits 10-20 s on
+  frames to it, a print 4.5 minutes.
+- Not done: the tag board at 11 (its payloads are not read yet; with it the slots would come
+  up with material and colour by themselves), hardware 200, error paths on a running printer
+  (run-out during a print, a jam, the cable pulled: stand-alone test only), the unit's own
+  firmware in an emulated chip. The state kept from one run to the next (cfs-state.txt, "at"
+  lines) was written by the emulator in every run and seen taken at a start once - from a
+  file put back by hand with the emulator's own numbers; switching the unit off and on no
+  longer forgets it (only `feed_unit_spools` does).

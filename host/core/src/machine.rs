@@ -614,7 +614,11 @@ impl Machine {
                 // the filament feed unit (CFS nano): only on a printer that has one
                 nano::check_setting(&self.model(), k, v).map_err(|e| anyhow!(e))?;
                 self.meta["settings"][k] = v.clone();
-                let _ = std::fs::remove_file(self.dir.join(cfs::STORE));
+                if k == "feed_unit_spools" {
+                    // other filaments: not where the old ones were left (taking the unit off and
+                    // putting it back leaves them where they are, as the printer remembers them)
+                    let _ = std::fs::remove_file(self.dir.join(cfs::STORE));
+                }
             } else if k == "wifi" {
                 let chips = self.board().map(|b| b.wifi_chips()).unwrap_or_default();
                 if !chips.iter().any(|c| Some(c.as_str()) == v.as_str()) {

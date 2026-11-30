@@ -56,7 +56,7 @@ jobs:
           A=AppDir
           mkdir -p $A/usr/bin/qemu $A/usr/bin/tools $A/usr/share/applications $A/usr/share/icons/hicolor/256x256/apps $A/usr/share/nocry-vm
           cp gui/build/nocry-vm-gui host/target/release/nocry-vm $A/usr/bin/
-          cp work/build/qemu-system-mipsel work/build/qemu-system-arm $A/usr/bin/qemu/
+          cp work/build/qemu-system-mipsel work/build/qemu-system-arm work/build/qemu-system-aarch64 $A/usr/bin/qemu/
           cp "$(command -v debugfs || echo /usr/sbin/debugfs)" $A/usr/bin/tools/
           cp gui/packaging/nocry-vm.desktop $A/usr/share/applications/
           cp gui/packaging/nocry-vm.png $A/usr/share/icons/hicolor/256x256/apps/
@@ -67,7 +67,7 @@ jobs:
           export EXTRA_PLATFORM_PLUGINS="libqoffscreen.so;libqwayland-generic.so;libqwayland-egl.so"
           export QMAKE=/usr/bin/qmake6 APPIMAGE_EXTRACT_AND_RUN=1 LDAI_OUTPUT=nocry-vm-$V-x86_64.AppImage
           ./linuxdeploy-x86_64.AppImage --appdir $A --plugin qt --output appimage \
-            --executable $A/usr/bin/qemu/qemu-system-mipsel --executable $A/usr/bin/qemu/qemu-system-arm --executable $A/usr/bin/tools/debugfs \
+            --executable $A/usr/bin/qemu/qemu-system-mipsel --executable $A/usr/bin/qemu/qemu-system-arm --executable $A/usr/bin/qemu/qemu-system-aarch64 --executable $A/usr/bin/tools/debugfs \
             --desktop-file $A/usr/share/applications/nocry-vm.desktop --icon-file $A/usr/share/icons/hicolor/256x256/apps/nocry-vm.png
           ls -l nocry-vm-*.AppImage
       - name: Smoke test
@@ -78,6 +78,7 @@ jobs:
           ./nocry-vm-*.AppImage --appimage-extract >/dev/null
           squashfs-root/usr/bin/qemu/qemu-system-arm -M help | grep printer-boards
           squashfs-root/usr/bin/qemu/qemu-system-mipsel -M help | grep -E "nebula|k1"
+          squashfs-root/usr/bin/qemu/qemu-system-aarch64 -M help | grep sovol-sv08
           squashfs-root/usr/bin/nocry-vm models
       - uses: actions/upload-artifact@v4
         with: { name: linux, path: "nocry-vm-*.AppImage" }
@@ -109,7 +110,7 @@ jobs:
           export NOCRY_VM_WORK=/c/nvw MSYS=winsymlinks:native
           ./build.sh
           mkdir -p qemu-stage/qemu
-          cp /c/nvw/build/qemu-system-mipsel.exe /c/nvw/build/qemu-system-arm.exe qemu-stage/qemu/
+          cp /c/nvw/build/qemu-system-mipsel.exe /c/nvw/build/qemu-system-arm.exe /c/nvw/build/qemu-system-aarch64.exe qemu-stage/qemu/
           # the libraries they need, beside them
           for exe in qemu-stage/qemu/*.exe; do
             ntldd -R "$exe" | awk '$3 ~ /ucrt64/ { print $3 }' | tr '\\' '/' | while read -r dll; do cp -n "$(cygpath -u "$dll")" qemu-stage/qemu/; done
@@ -119,6 +120,7 @@ jobs:
           ls -l qemu-stage/qemu
           qemu-stage/qemu/qemu-system-arm.exe -M help | grep printer-boards
           qemu-stage/qemu/qemu-system-mipsel.exe -M help | grep -E "nebula|k1"
+          qemu-stage/qemu/qemu-system-aarch64.exe -M help | grep sovol-sv08
       - uses: jurplel/install-qt-action@v4
         with: { version: "${{ env.QT_VERSION }}", arch: win64_msvc2022_64, cache: true }
       - uses: ilammy/msvc-dev-cmd@v1
@@ -186,11 +188,11 @@ jobs:
           APP=gui/build/nocry-vm.app
           mkdir -p $APP/Contents/Resources/qemu $APP/Contents/Resources/tools $APP/Contents/libs
           cp host/target/release/nocry-vm $APP/Contents/MacOS/nocry-vm-cli
-          cp work/build/qemu-system-mipsel work/build/qemu-system-arm $APP/Contents/Resources/qemu/
+          cp work/build/qemu-system-mipsel work/build/qemu-system-arm work/build/qemu-system-aarch64 $APP/Contents/Resources/qemu/
           cp "$(brew --prefix e2fsprogs)/sbin/debugfs" $APP/Contents/Resources/tools/
           # the libraries the emulators and debugfs need, into the bundle
           dylibbundler -of -b -cd -d $APP/Contents/libs -p @executable_path/../../libs/ \
-            -x $APP/Contents/Resources/qemu/qemu-system-mipsel -x $APP/Contents/Resources/qemu/qemu-system-arm -x $APP/Contents/Resources/tools/debugfs
+            -x $APP/Contents/Resources/qemu/qemu-system-mipsel -x $APP/Contents/Resources/qemu/qemu-system-arm -x $APP/Contents/Resources/qemu/qemu-system-aarch64 -x $APP/Contents/Resources/tools/debugfs
           macdeployqt $APP
           # the tools above may each add the same search path: the loader refuses a program that has one twice
           for f in $APP/Contents/Resources/qemu/* $APP/Contents/Resources/tools/*; do
@@ -206,6 +208,7 @@ jobs:
           APP=gui/build/nocry-vm.app
           $APP/Contents/Resources/qemu/qemu-system-arm -M help | grep printer-boards
           $APP/Contents/Resources/qemu/qemu-system-mipsel -M help | grep -E "nebula|k1"
+          $APP/Contents/Resources/qemu/qemu-system-aarch64 -M help | grep sovol-sv08
           NOCRY_VM_WORK=$PWD/smoke $APP/Contents/MacOS/nocry-vm-cli models
           NOCRY_VM_WORK=$PWD/smoke QT_QPA_PLATFORM=offscreen $APP/Contents/MacOS/nocry-vm --selftest "$PWD/shot.png" &
           pid=$!; (sleep 60; kill $pid 2>/dev/null) & wait $pid || true

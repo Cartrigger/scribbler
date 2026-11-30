@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Builds the emulators: QEMU (a fixed release) plus the machines of this repository - the X2000E
-# boards (qemu-system-mipsel) and the Ender-3 V3 KE mainboard (qemu-system-arm).
+# boards (qemu-system-mipsel), the Allwinner T113 boards and the controller chips
+# (qemu-system-arm) and the 64-bit Allwinner H616 board of the Sovol SV08 (qemu-system-aarch64).
 #
 # usage: build.sh            build (first run: fetch QEMU, configure)
 #        build.sh --clean    throw the QEMU tree and the build away first
-# Work directory: $NOCRY_VM_WORK (default ~/nocry-work/vm).  Result: <work>/build/qemu-system-{mipsel,arm}
+# Work directory: $NOCRY_VM_WORK (default ~/nocry-work/vm).  Result: <work>/build/qemu-system-{mipsel,arm,aarch64}
 # Needs: git, a C compiler, meson, ninja, glib2, pixman, libslirp (the printers' network), GTK 3
 # for run.sh's window (and SDL2 if wanted).  NOCRY_VM_CONFIGURE replaces "--enable-gtk" among
 # the options for QEMU's configure: the manager needs no window of QEMU's ("--disable-gtk").
@@ -35,10 +36,10 @@ for f in "$HERE"/qemu/hw/arm/*; do ln -sf "$f" hw/arm/; done
 for f in "$HERE"/qemu/hw/misc/*; do ln -sf "$f" hw/misc/; done
 
 mkdir -p "$WORK/build"; cd "$WORK/build"
-if [ ! -f build.ninja ] || ! grep -q arm-softmmu config.status; then
-    "$WORK/qemu/configure" --target-list=mipsel-softmmu,arm-softmmu --disable-docs \
+if [ ! -f build.ninja ] || ! grep -q aarch64-softmmu config.status; then
+    "$WORK/qemu/configure" --target-list=mipsel-softmmu,arm-softmmu,aarch64-softmmu --disable-docs \
         --disable-werror --disable-guest-agent --disable-tools ${NOCRY_VM_CONFIGURE:---enable-gtk}
 fi
 EXE=$([ "${OS:-}" = Windows_NT ] && echo .exe || true)
-ninja "qemu-system-mipsel$EXE" "qemu-system-arm$EXE"
-echo "built: $WORK/build/qemu-system-mipsel and qemu-system-arm"
+ninja "qemu-system-mipsel$EXE" "qemu-system-arm$EXE" "qemu-system-aarch64$EXE"
+echo "built: $WORK/build/qemu-system-mipsel, qemu-system-arm and qemu-system-aarch64"

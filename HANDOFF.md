@@ -1125,3 +1125,12 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   ACCELEROMETER_QUERY on both: id 44, z = 9800-9840. INPUTSHAPER: x zv 52.4 Hz, y zv 43.2 Hz
   (the model's own 52 and 43 Hz - the K1's figures, not a Hi's). Before: "Invalid lis2dw id
   (got ff vs 44)".
+- **Hi boot pictures (begun).** /sbin/boot-play (S01play) shows two 240x320 JPEGs
+  (/usr/res/boot-play, the Creality mark) and plays boot.mp3. It decodes them with the T113's
+  video engine (cedar, 0x01c0e000, irq 45; libjpegdecode -> libvdecoder/libVE), which is not
+  emulated: "cedarc getIcVersion: can not get the ve version, both 0xf0 and 0xe0 is 0", about
+  95 tries a second apart. qemu/hw/misc/nocry_jpeg.[ch] is a baseline decoder for the model
+  to use (tables and scan data given apart, as hardware gets them); standalone test in its
+  head comment: both pictures decode, mean difference from PIL 0.07 of 255 (PIL smooths the
+  colour planes, this does not). Study of what the library asks of the engine:
+  ~/nocry-work/src/hi-ve-jpeg.md (pending). The engine's model itself: not written yet.

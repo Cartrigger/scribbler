@@ -6,8 +6,8 @@ modelled, each as a QEMU machine:
 
 - **Ingenic X2000E** (MIPS): the Nebula Pad and the K1 mainboards - Ender-3 V3 KE, CR-10 SE,
   K1, K1 Max.
-- **Allwinner T113** (ARM): the Creality Hi, the K2 and the K2 Pro; the K3 is being brought
-  up. Six more Creality printers are built on the same chip (see "Printers").
+- **Allwinner T113** (ARM): the Creality Hi, the K2, the K2 Pro and the K3 with its
+  nozzle changer. Six more Creality printers are built on the same chip (see "Printers").
 
 A printer is more than its Linux board. Its microcontrollers are emulated too, each running
 **Creality's own firmware binary**, and around them the machine is simulated at the level of
@@ -37,7 +37,7 @@ the firmware is replaced or patched.
 | SPARKX i7 (F022) | Allwinner T113 | not started; its screen kind (MIPI-DSI) is there now; its serial ports and touch chip are wired differently, and it has an LED strip controller and keys |
 | SPARKX i8 (F030) | Allwinner T113 | not started; on the i7's board as the i7; on its own board also NAND storage, and its controller is the T113's RISC-V core |
 | mBox (F038) | Allwinner T113 | not started; its storage (SPI-NAND) and Wi-Fi chip are there now, from the K3 |
-| K3 (F039) | Allwinner T113 | in progress: boots from its NAND flash to the interface, Wi-Fi, both controller chips run Creality's firmware, Klipper ready, the self-check passes heating and stops at the nozzle changer's calibration (below) |
+| **K3 (F039)** | **Allwinner T113** | boots from its NAND flash to the interface, Wi-Fi, both controller chips run Creality's firmware, homing, nozzle changes, the first-start self-check through to the home screen (not every item read); no print yet, its feed unit (CFS nano) is not emulated (below) |
 | Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | blocked: its update carries no firmware for its controller chips |
 
 Which printers are Allwinner was read from Creality's public firmware catalogue and from the
@@ -191,10 +191,10 @@ Not there: the chamber camera (the firmware looks for it on the USB port every t
 Ethernet (the driver finds no PHY and gives up), the filament box, a print. The resonances
 input shaping finds are the simulator's own, not a K2's.
 
-### The K3 (F039), firmware 4.0.3.3.17 - in progress
+### The K3 (F039), firmware 4.0.3.3.17
 
     nocry-vm create "My K3" k3
-    nocry-vm set my-k3 wifi=rtl8189fs network=wifi      # its Wi-Fi chip; left out unless asked for
+    nocry-vm gcode my-k3 NOZZLE_LOAD NOZZLE=1           # pick up the second hot end (needs its Wi-Fi joined)
 
 Seen in runs through the launcher (2026-11-30):
 
@@ -224,8 +224,12 @@ Seen in runs through the launcher (2026-11-30):
   both fans, "Nozzle pick/place calibration" - the firmware finds the rack by creeping a
   carried hot end against it and feeling the jolt - and "Cutter calibration" pass.
 
-Not there yet: the rest of that self-check (input shaping was running, the nozzle offset item
-and what follows were not seen), a print, the filament box on this printer. The changer's mechanics are partly
+  The printer then came to its home screen; the items after those two were not read.
+
+Not there yet: a print, and the K3's feed unit, the CFS nano (one motor and a selector for four
+separate filament paths, one to each hot end): its screen says "Filament Feed System not
+connected", and with filament in the head Creality's cut routine fails for want of the unit's
+odometer - take the filament out (`nocry-vm control my-k3 filament0=out`). The changer's mechanics are partly
 assumed: the firmware shows what it expects of the clamp and the sensors, not how they are
 built.
 
@@ -303,7 +307,7 @@ also describes the K1C, K1 Max and K1 Max SE; those have not been run.
 
 Not there yet, in the order planned:
 
-1. The K3 to the end of its self-check from the screen, and a print with nozzle changes. The
+1. The K3's feed unit (CFS nano), then a print with nozzle changes. The
    filament box's own firmware in an emulated chip. Then the other T113 printers one by one: the
    Ender-3 V4 (the Hi's mainboard, listed, not run), the K2 Plus, the SPARKX i7, the mBox.
    A whole print on the Hi and the K2.

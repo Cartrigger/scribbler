@@ -864,7 +864,7 @@ static int cmd_len(uint8_t cmd, bool lite)
     if (lite) {
         /* the lite's own table (can-lite-mini-notes.txt 4.1) */
         switch (cmd) {
-        case 0x05: case 0x08: case 0x0a: case 0x0c: case 0x14: case 0x56:
+        case 0x05: case 0x08: case 0x0a: case 0x0c: case 0x14: case 0x56: case 0x59:
             return 3;
         case 0x01: case 0x02: case 0x03: case 0x0f: case 0x16: case 0x51: case 0x55:
             return 4;
@@ -933,6 +933,15 @@ static void box_command(Cfs *c, CfsBox *b, bool answer, uint8_t cmd, const uint8
                 cfs_say(c, b->addr, 0, cmd, d, 1, 0);
             }
             return;
+        case 0x04:
+            if (data[1] == 4) {
+                /* the printer's "mode 4" after a feed it gave up (what the lite does with it was not read): taken */
+                if (answer) {
+                    cfs_say(c, b->addr, 0, cmd, NULL, 0, 0);
+                }
+                return;
+            }
+            break;
         case 0x0e:
             /* the odometers: a mask, then 0 to clear or else to read - four floats, a channel each */
             if (b->out >= 0 && b->out != b->wheel_slot) {
@@ -943,13 +952,48 @@ static void box_command(Cfs *c, CfsBox *b, bool answer, uint8_t cmd, const uint8
                     b->wheel = 0;
                 }
             } else {
-                put_float(d + 4 * (b->wheel_slot & 3), b->wheel);
+                /* the lite's count grows as filament goes out (the box's wheel counts the other way: the i7 took a falling count for "nothing fed", its key937) */
+                put_float(d + 4 * (b->wheel_slot & 3), 0 - b->wheel);
                 n = 16;
             }
             if (answer) {
                 cfs_say(c, b->addr, 0, cmd, d, n, 0);
             }
             return;
+        case 0x10:
+            /*
+             * The lite's feed stages are not the box's from 3 on (its log texts: stage 3 "ch,
+             * speed", 4 "ch, speed, dist", 5 "detooth", 6 "ch, speed").  As the i7 was seen to
+             * use them: 0, 1, 2 as the box's; 3 - feed on towards the tool head until told
+             * otherwise; 4 - so many mm more; 5 - let go.  Assumed from that, not read.
+             */
+            slot = slot_of(data[0]);
+            if (slot < 0 || data[1] < 3 || data[1] > 5) {
+                break;                  /* as the box */
+            }
+            if (b->op.kind == OP_FEED || b->op.kind == OP_FEED_MM) {
+                op_end(b);
+                b->feed_result = 0;
+                busy = false;
+            }
+            if (busy) {
+                return;
+            }
+            if (data[1] == 3) {
+                op_start(c, b, OP_FEED, slot, cmd);
+                b->hub = 1;
+                b->feed_result = 0;
+            } else if (data[1] == 4) {
+                op_start(c, b, OP_FEED_MM, slot, cmd);
+                b->op.mm = data[2];
+                b->hub = 1;
+                return;                 /* answered when it has gone that far */
+            }
+            if (answer) {
+                cfs_say(c, b->addr, 0, cmd, NULL, 0, 0);
+            }
+            return;
+        case 0x59:                      /* asked twice before a feed (the printer's "hardware status"): what it holds was not read */
         case 0x0b:                      /* "write consumed length": channel, sequence, length */
         case 0x16:
         case 0x17:

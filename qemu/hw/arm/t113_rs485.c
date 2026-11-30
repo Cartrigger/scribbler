@@ -2245,6 +2245,33 @@ static void lite_tests(void)
     cfs_status(boards.cfs, json, sizeof(json));
     unit_expect("lite: how it stands", strstr(json, "\"kind\": \"lite\", \"address\": 49") && strstr(json, "\"out\": 0"));
     unit("lite: inlets and buffers with A out", 0x31, 0x08, "", 0x31, 0, NULL);
+    /* as the i7 goes on: its "hardware status", feed on (stage 3) while its extruder takes the filament, the odometer rising, let go (stage 4 with no length) */
+    unit("lite: 59 is taken", 0x31, 0x59, "", 0x31, 0, "");
+    unit_send(0x31, 0x10, "010100");
+    later("lite: stage 1: until nothing moves (the filament at the extruder's gears)", 9000, "f731030010cd");
+    unit_expect("lite: A is in the tool head's switch", cfs_at_toolhead(boards.cfs) == 1);
+    unit("lite: stage 3: feed on, answered at once", 0x31, 0x10, "010303", 0x31, 0, "");
+    unit_send(0x31, 0x0e, "0f01");
+    {
+        uint32_t u = (uint32_t)unit_reply[0][5] << 24 | unit_reply[0][6] << 16 | unit_reply[0][7] << 8 | unit_reply[0][8];
+        float v;
+
+        memcpy(&v, &u, 4);
+        unit_expect("lite: the odometer of A counts up as the filament goes out", unit_replies == 1 && v > 500);
+    }
+    unit_send(0x31, 0x10, "010400");
+    later("lite: stage 4 with no length: answered a moment later", 100, "f731030010cd");
+    unit("lite: mode 4 is taken", 0x31, 0x04, "0104", 0x31, 0, "");
+    unit("lite: mode idle", 0x31, 0x04, "0001", 0x31, 0, "");
+    /* the cut, and the extruder letting go of what is left (the printer's 20 mm back) */
+    cfs_machine(boards.cfs, 0, 0);
+    later("lite: the machine is there", 50, "");
+    cfs_machine(boards.cfs, 0, 1);
+    later("lite: the cut", 100, "");
+    cfs_machine(boards.cfs, -25, 1);
+    later("lite: the extruder turns back", 1000, "");
+    unit_send(0x31, 0x11, "0100");
+    later("lite: pull until the buffer is empty", 6000, "f731030011ca");
     unit_send(0x31, 0x11, "0101");
     later("lite: A back in its slot", 12000, "f731030011ca");
     /* restart into the boot loader, to all (the tool's -B) */

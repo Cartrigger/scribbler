@@ -603,13 +603,14 @@ private:
             return;
         heading(tr("Filament feed unit"));
         auto *g = new QGridLayout;
-        const QString columns[] = {tr("Inlet"), tr("Pulled out"), tr("Run empty"), tr("Stuck")};
-        for (int c = 0; c < 4; c++)
+        const QString columns[] = {tr("Inlet"), tr("Pulled out"), tr("Run empty"), tr("Stuck"), tr("Tag not read")};
+        const bool reader = !tags.isEmpty();    // the board that reads the spools' tags
+        for (int c = 0; c < (reader ? 5 : 4); c++)
             g->addWidget(new QLabel(columns[c]), 0, c);
         auto check = [this](const QString &on, const QString &off) {
             auto *box = new QCheckBox;
             connect(box, &QCheckBox::clicked, this, [this, on, off](bool yes) {
-                if (on.endsWith("=empty") || on.endsWith("=out")) {
+                if (on.startsWith("nano_") && (on.endsWith("=empty") || on.endsWith("=out"))) {
                     const int inlet = on[5].toLatin1() - 'a';
                     if (yes && on.endsWith("=empty"))
                         unitEmptied.insert(inlet);
@@ -628,7 +629,15 @@ private:
             g->addWidget(check(inlet + "=empty", inlet + "=in"), k + 1, 2);
             g->addWidget(check(inlet + "=jam", inlet + "=ok"), k + 1, 3);
         }
-        g->setColumnStretch(4, 1);
+        for (int k = 0; k < 4 && reader; k++) {
+            // a spool without a tag (or turned so that it is not read) in place of the one the settings give
+            const QString spool = QStringLiteral("tag_%1").arg(QChar('a' + k));
+            auto *box = new QCheckBox;
+            connect(box, &QCheckBox::clicked, this, [this, spool](bool yes) { control(spool + (yes ? "=off" : "=on")); });
+            tagChecks << box;
+            g->addWidget(box, k + 1, 4);
+        }
+        g->setColumnStretch(5, 1);
         handsLayout->addLayout(g);
         auto *cable = check(QStringLiteral("nano=off"), QStringLiteral("nano=on"));
         cable->setText(tr("Its cable pulled"));
@@ -648,6 +657,12 @@ private:
             unitChecks[k * 3 + 2]->setChecked(inlet["jam"].toBool());
         }
         unitChecks[12]->setChecked(!unit["connected"].toBool());
+        const QJsonArray spools = tags["tags"].toArray();
+        for (int k = 0; k < tagChecks.size() && k < spools.size(); k++) {
+            const QJsonObject spool = spools[k].toObject();
+            tagChecks[k]->setChecked(!spool["read"].toBool());
+            tagChecks[k]->setEnabled(!spool["tag"].toString().isEmpty());   // nothing to put back where the settings give no tag
+        }
     }
 
     void display(const QJsonObject &s)
@@ -720,6 +735,7 @@ private:
         }
         boxes = s["cfs"].toObject();
         unit = s["feed_unit"].toObject();
+        tags = s["tags"].toObject();
         if (!built)
             buildHands(p);
         syncBoxes();
@@ -826,6 +842,8 @@ private:
     QJsonObject unit;                   // the printer's filament feed unit (CFS nano), as its status has it
     QList<QCheckBox *> unitChecks;      // 13: its four inlets' three, and its cable
     QSet<int> unitEmptied;
+    QJsonObject tags;                   // ... and the board that reads its spools' tags
+    QList<QCheckBox *> tagChecks;       // 4: a spool's tag is not read
 };
 
 // ---------------------------------------------------------------------------------------------

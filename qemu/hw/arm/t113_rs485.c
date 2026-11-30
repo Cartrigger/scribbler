@@ -51,6 +51,9 @@
  * While the printer runs, this device's properties cfs-control
  * and cfs-status (QMP: qom-set / qom-get at /chardevs/rs485) are the person at the boxes.
  *
+ * The board that reads the tags of a K3's four spools (address 11) is here: "tag" lines in
+ * that file, rs485_tags_answer() for its frames, the properties tags-control and tags-status.
+ *
  * The machine gives this to its RS-485 UART when no -serial is given for it; a -serial there takes its
  * place (tools/hi/bus485.py on a socket, for experiments).  NOCRY_RS485_DEBUG=1 prints every
  * frame with its direction and the machine's time.  Not in saved states.
@@ -114,6 +117,26 @@ typedef struct Rs485Belt {
     uint32_t kept[3];                   /* its position, the readings at 140 N and at 160 N */
 } Rs485Belt;
 
+/*
+ * The board that reads the tags of the spools (Creality's "rfd0": four readers, one a spool of
+ * the K3's feed unit; channel A..D is the unit's inlet A..D): rs485_tags_answer() has its frames.
+ */
+typedef struct Rs485Tag {
+    bool there;                         /* a spool with a tag is at this reader */
+    char text[41];                      /* the tag's 40 characters (creality_cfs.c has the fields) */
+    uint32_t total_mm, used_mm;         /* the spool's length, and how much of it the tag says is used */
+    uint32_t pending_mm;                /* used length the printer has sent that is not on the tag yet */
+    uint8_t seq;                        /* of the printer's last "used" frame, and its length: said twice, counted once */
+    uint16_t last;
+} Rs485Tag;
+
+typedef struct Rs485Tags {
+    bool fitted;                        /* the description has a "tag" line */
+    bool off;                           /* its cable is pulled */
+    uint8_t mode, current;              /* 0, 1: all readers by turns; 2: only `current`, and it writes */
+    Rs485Tag ch[4];
+} Rs485Tags;
+
 /* the boards on the line, and what they remember */
 typedef struct Rs485Boards {
     int nboot, ndrive, nbelt;
@@ -124,6 +147,7 @@ typedef struct Rs485Boards {
     bool save;                          /* a drive was told to save its parameters */
     Cfs *cfs;                           /* the filament boxes (creality_cfs.c); NULL: none */
     Nano *nano;                         /* a feed unit for four filaments (creality_nano.c); NULL: none */
+    Rs485Tags tags;                     /* the board that reads the spools' tags */
 } Rs485Boards;
 
 typedef struct Rs485Frame {
@@ -180,6 +204,8 @@ static int rs485_hex(const char *hex, uint8_t *out, int max)
     return n;
 }
 
+static bool rs485_tags_describe(Rs485Tags *g, const char *line);
+
 /*
  * One line of a description of the boards on a printer's line (the machine's rs485-boards=FILE):
  *   boot CLASS KIND SERIAL VERSION   a board's boot loader: the class it answers in (hex: fd
@@ -194,6 +220,12 @@ static int rs485_hex(const char *hex, uint8_t *out, int max)
  *                                    what it reads now (decimal)
  *   box, slot, climate, tube, speed, state, left   filament boxes and what is in them: creality_cfs.c
  *   unit, inlet, path, at            a feed unit for four filaments (CFS nano): creality_nano.c
+ *   tag LETTER WHAT [PERCENT]        the board that reads the spools' tags (address 11; its boot
+ *                                    loader is a "boot fb 04 ..." line), and what is at its
+ *                                    reader A to D: a tag's 40 characters and how much of the
+ *                                    spool the tag says is left, or "none"
+ *   tagused LETTER MM                ... how much of that spool the tag says is used (as the
+ *                                    board was left: written by rs485_tags_save())
  * Empty lines and those beginning with # say nothing.  False when the line is not understood.
  */
 static bool rs485_describe(Rs485Boards *b, const char *line)
@@ -216,6 +248,9 @@ static bool rs485_describe(Rs485Boards *b, const char *line)
             b->nano = nano_new();
         }
         return nano_describe(b->nano, line);
+    }
+    if (!strcmp(word, "tag") || !strcmp(word, "tagused")) {
+        return rs485_tags_describe(&b->tags, line);
     }
     if (!strcmp(word, "boot") && sscanf(line, "%*s %x %x %63s %79s", &x, &y, c, d) == 4 && b->nboot < RS485_BOOT_MAX) {
         Rs485Boot *t = &b->boot[b->nboot];
@@ -411,6 +446,267 @@ static void rs485_be32(uint8_t *p, uint32_t v)
     p[3] = v;
 }
 
+/* ---- the board that reads the spools' tags ---- */
+
+static bool rs485_tag_text_ok(const char *t)
+{
+    int i;
+
+    for (i = 0; i < 40; i++) {
+        if (t[i] <= ' ' || t[i] > '~' || t[i] == ';' || t[i] == ':') {
+            return false;
+        }
+    }
+    return t[40] == 0;
+}
+
+/* a tag at a reader: its 40 characters, with so many percent of the spool left */
+static bool rs485_tag_put(Rs485Tag *t, const char *text, unsigned percent)
+{
+    unsigned metres;
+
+    if (strlen(text) != 40 || !rs485_tag_text_ok(text) || percent > 100) {
+        return false;
+    }
+    memset(t, 0, sizeof(*t));
+    t->there = true;
+    strcpy(t->text, text);
+    /* the tag's length field: metres; a kilogram of 1.75 mm PLA where it says none */
+    t->total_mm = sscanf(text + 24, "%4u", &metres) == 1 && metres ? metres * 1000 : 330000;
+    t->used_mm = (uint64_t)t->total_mm * (100 - percent) / 100;
+    return true;
+}
+
+static bool rs485_tags_describe(Rs485Tags *g, const char *line)
+{
+    char word[16], letter[16], what[64];
+    unsigned percent = 100, mm;
+
+    if (sscanf(line, "%15s %15s %63s %u", word, letter, what, &percent) < 3 || letter[0] < 'A' || letter[0] > 'D' || letter[1]) {
+        return false;
+    }
+    if (!strcmp(word, "tagused")) {
+        Rs485Tag *t = &g->ch[letter[0] - 'A'];
+
+        if (sscanf(what, "%u", &mm) == 1 && t->there && mm <= t->total_mm) {
+            t->used_mm = mm;
+        }
+        return true;                    /* a line that no longer fits says nothing */
+    }
+    g->fitted = true;
+    if (!strcmp(what, "none")) {
+        memset(&g->ch[letter[0] - 'A'], 0, sizeof(g->ch[0]));
+        return true;
+    }
+    return rs485_tag_put(&g->ch[letter[0] - 'A'], what, percent);
+}
+
+/* what a tag says is left of its spool, percent */
+static uint8_t rs485_tag_left(const Rs485Tag *t)
+{
+    return t->total_mm ? (uint8_t)(((uint64_t)(t->total_mm - t->used_mm) * 100 + t->total_mm / 2) / t->total_mm) : 0;
+}
+
+/*
+ * What the tag board says (from its program, rfd0_000_014 in the K3's firmware, decompiled;
+ * ~/nocry-work/src/k3-rfid.md).  It takes frames to 11 and to ff whose flag is ff, of no more
+ * than 100 data bytes; the answer comes from 11 with the status in the flag's place.  A wrong
+ * CRC at 11: status 2.  Its commands - any other gets no answer:
+ *   02 MASK       the tags: for each reader in the mask "A:" and the tag's 40 characters, or
+ *                 "unknown" where it reads none (it cannot tell an empty holder from a spool
+ *                 without a tag), and ";"
+ *   03 MASK       how much is left: four bytes, percent; ff for a reader not asked or without a tag
+ *   04 MASK MODE  mode 1: idle - all readers by turns (the state's mode byte 0); mode 0: print -
+ *                 only the lowest reader of the mask, and what the printer sends with 30 is
+ *                 written to its tag (mode byte 2).  No data in the answer.
+ *   0a            state: 00 00 00, the mode byte, a bit for each reader with a tag, a bit for each
+ *                 whose tag is used up ("scrap": none here)
+ *   0f ON         the "pre-load switch": 0 gives mode byte 1, anything else 0.  No data.
+ *   14            program and serial number: "014" and zeros, 27 bytes
+ *   30 MASK SEQ LENGTH(2)   so many mm more are used (the same SEQ and LENGTH twice count
+ *                 once): only in print mode for its reader, else status 3.  Answer: what the tag
+ *                 said was used before (4 bytes; ff ff ff ff without a tag), what is waiting to
+ *                 be written (2 bytes).  Here it is on the tag as soon as it is answered.
+ *   31 [MASK]     forget what was read at these readers (all four without a mask): they are read again
+ *   55 N          test: N + 1      5b  the chip's number, 8 bytes (made up here)
+ * Not answered: 56 (reset), 5a and 5c (factory).  -1: not this board's frame.
+ */
+static int rs485_tags_answer(Rs485Tags *g, uint8_t addr, uint8_t flag, uint8_t cmd, const uint8_t *data, int len, bool crc_ok, Rs485Frame *out)
+{
+    uint8_t reply[4 * 43];
+    int n = 0, i, status = 0;
+
+    if (!g->fitted || g->off || (addr != 0x11 && addr != 0xff) || flag != 0xff || len > 100) {
+        return -1;
+    }
+    if (!crc_ok) {
+        if (addr != 0x11) {
+            return -1;
+        }
+        rs485_make(&out[0], 0x11, 2, cmd, NULL, 0);
+        return 1;
+    }
+    switch (cmd) {
+    case 0x02:
+        for (i = 0; i < 4; i++) {
+            if ((len ? data[0] : 0x0f) >> i & 1) {
+                n += sprintf((char *)reply + n, "%c:%s;", 'A' + i, g->ch[i].there ? g->ch[i].text : "unknown");
+            }
+        }
+        break;
+    case 0x03:
+        for (i = 0; i < 4; i++) {
+            reply[n++] = (len ? data[0] : 0x0f) >> i & 1 && g->ch[i].there ? rs485_tag_left(&g->ch[i]) : 0xff;
+        }
+        break;
+    case 0x04:
+        if (len < 2 || data[1] > 1) {
+            return 0;
+        }
+        g->mode = 0;
+        g->current = 0;
+        for (i = 0; i < 4 && !data[1]; i++) {
+            if (data[0] >> i & 1) {
+                g->current = i;
+                g->mode = 2;
+                break;
+            }
+        }
+        break;
+    case 0x0a:
+        memset(reply, 0, 6);
+        reply[3] = g->mode;
+        for (i = 0; i < 4; i++) {
+            reply[4] |= g->ch[i].there << i;
+        }
+        n = 6;
+        break;
+    case 0x0f:
+        g->mode = len && data[0] ? 0 : 1;
+        break;
+    case 0x14:
+        memset(reply, 0, 27);
+        memcpy(reply, "014", 3);
+        n = 27;
+        break;
+    case 0x30:
+        if (len < 4 || g->mode != 2 || data[0] != 1 << g->current) {
+            status = 3;
+        } else {
+            Rs485Tag *t = &g->ch[g->current];
+            uint16_t mm = data[2] << 8 | data[3];
+
+            if (t->seq != data[1] || t->last != mm || (!t->seq && !t->last)) {
+                t->pending_mm += mm;
+                t->seq = data[1];
+                t->last = mm;
+            }
+            rs485_be32(reply, t->there ? t->used_mm : 0xffffffff);
+            reply[4] = t->pending_mm >> 8;
+            reply[5] = t->pending_mm;
+            n = 6;
+            if (t->there) {
+                /* the board writes it to the tag a moment later */
+                t->used_mm = t->used_mm + t->pending_mm > t->total_mm ? t->total_mm : t->used_mm + t->pending_mm;
+                t->pending_mm = 0;
+            }
+        }
+        break;
+    case 0x31:
+        for (i = 0; i < 4; i++) {
+            if ((len ? data[0] : 0x0f) >> i & 1) {
+                g->ch[i].pending_mm = 0;
+                g->ch[i].seq = 0;
+                g->ch[i].last = 0;
+            }
+        }
+        break;
+    case 0x55:
+        reply[n++] = len ? data[0] + 1 : 1;
+        break;
+    case 0x5b:
+        memcpy(reply, "TAGS\0\0\0\1", 8);
+        n = 8;
+        break;
+    default:
+        return addr == 0x11 ? 0 : -1;
+    }
+    rs485_make(&out[0], 0x11, status, cmd, reply, n);
+    return 1;
+}
+
+/*
+ * What a person does at the readers while the printer runs, one word: tag_a=off (the spool at
+ * reader A is taken away, or turned so that its tag is not read), =on (back again), tag_a=TEXT or
+ * tag_a=TEXT/PERCENT (another spool: its tag's 40 characters, what is left of it); tags=off (the
+ * board's cable is pulled), =on.  False: not understood.
+ */
+static bool rs485_tags_control(Rs485Tags *g, const char *word)
+{
+    const char *value = strchr(word, '=');
+    char text[41];
+    unsigned percent = 100;
+    Rs485Tag *t;
+
+    if (!g->fitted || !value++ || strncmp(word, "tag", 3)) {
+        return false;
+    }
+    if (!strncmp(word, "tags=", 5)) {
+        g->off = !strcmp(value, "off");
+        if (g->off) {
+            g->mode = 0;                /* without power it forgets */
+            g->current = 0;
+        }
+        return g->off || !strcmp(value, "on");
+    }
+    if (word[3] != '_' || (word[4] | 0x20) < 'a' || (word[4] | 0x20) > 'd' || word[5] != '=') {
+        return false;
+    }
+    t = &g->ch[(word[4] | 0x20) - 'a'];
+    if (!strcmp(value, "off") || !strcmp(value, "none")) {
+        t->there = false;
+        t->pending_mm = 0;
+        return true;
+    }
+    if (!strcmp(value, "on")) {
+        t->there = t->text[0] != 0;
+        return t->there;
+    }
+    return sscanf(value, "%40[^/]/%u", text, &percent) >= 1 && rs485_tag_put(t, text, percent);
+}
+
+#define PUT(...) do { if (n < max - 1) { n += snprintf(out + n, max - n, __VA_ARGS__); } if (n > max - 1) { n = max - 1; } } while (0)
+
+/* how the tags stand, as description lines for the next start ("tagused") */
+static void rs485_tags_save(const Rs485Tags *g, char *out, int max)
+{
+    int n = 0, i;
+
+    out[0] = 0;
+    for (i = 0; i < 4 && g->fitted; i++) {
+        if (g->ch[i].text[0] && g->ch[i].used_mm) {
+            PUT("tagused %c %u\n", 'A' + i, g->ch[i].used_mm);
+        }
+    }
+}
+
+/* everything about the tag board at this moment, as JSON */
+static void rs485_tags_status(const Rs485Tags *g, char *out, int max)
+{
+    static const char *const modes[] = { "idle", "idle", "print" };
+    int n = 0, i;
+
+    PUT("{\"connected\": %s, \"mode\": \"%s\", \"reader\": %d, \"tags\": [", g->off ? "false" : "true", modes[g->mode % 3], g->mode == 2 ? g->current : -1);
+    for (i = 0; i < 4; i++) {
+        const Rs485Tag *t = &g->ch[i];
+
+        PUT("%s{\"read\": %s, \"tag\": \"%s\", \"left\": %d, \"used_mm\": %u}", i ? ", " : "", t->there ? "true" : "false", t->text,
+            rs485_tag_left(t), t->used_mm);
+    }
+    PUT("]}");
+}
+#undef PUT
+
 /*
  * What a belt-tension module says (from Klipper's extras/belt_mdl.py, which is the printer's
  * side; numbers are 32 bits, high byte first):
@@ -502,12 +798,19 @@ static int rs485_frame_answer(Rs485Boards *b, int64_t now, const uint8_t *f, int
             return n;
         }
     }
-    if (len < 6 || rs485_crc8(f + 2, len - 3) != f[len - 1]) {
+    if (len < 6) {
         return 0;
+    }
+    if (rs485_crc8(f + 2, len - 3) != f[len - 1]) {
+        n = rs485_tags_answer(&b->tags, f[1], f[3], f[4], f + 5, len - 6, false, out);
+        return n < 0 ? 0 : n;
     }
     n = rs485_boot_answer(b, f[1], f[4], f + 5, len - 6, out);
     if (n < 0) {
         n = rs485_belt_answer(b, f[1], f[4], f + 5, len - 6, out);
+    }
+    if (n < 0) {
+        n = rs485_tags_answer(&b->tags, f[1], f[3], f[4], f + 5, len - 6, true, out);
     }
     if (n < 0) {
         /* the command is f[4]; the flag f[3] is not looked at */
@@ -726,7 +1029,12 @@ static bool rs485_cfs_save(T113Rs485 *s, char *text, int max)
         return false;
     }
     have = strlen(text);
-    return !s->boards.nano || nano_save(s->boards.nano, text + have, max - have);
+    if (s->boards.nano && !nano_save(s->boards.nano, text + have, max - have)) {
+        return false;
+    }
+    have = strlen(text);
+    rs485_tags_save(&s->boards.tags, text + have, max - have);
+    return true;
 }
 
 static void rs485_cfs_after(T113Rs485 *s, int64_t now)
@@ -809,7 +1117,7 @@ static int rs485_write(Chardev *chr, const uint8_t *buf, int len)
                 }
                 n = rs485_frame_answer(&s->boards, now, f, flen, replies);
                 rs485_queue(s, replies, n, now);
-                if (s->boards.cfs || s->boards.nano) {
+                if (s->boards.cfs || s->boards.nano || s->boards.tags.fitted) {
                     rs485_cfs_after(s, now);
                 }
                 if (s->boards.save) {
@@ -906,6 +1214,39 @@ static char *rs485_get_nano_status(Object *obj, Error **errp)
     return out;
 }
 
+/* the person at the tag readers: words as rs485_tags_control() takes them */
+static void rs485_set_tags_control(Object *obj, const char *value, Error **errp)
+{
+    T113Rs485 *s = CHARDEV_T113_RS485(obj);
+    g_auto(GStrv) words = g_strsplit(value, " ", -1);
+    int i;
+
+    if (!s->boards.tags.fitted) {
+        error_setg(errp, "tags-control: this printer has no board that reads spools' tags");
+        return;
+    }
+    for (i = 0; words[i]; i++) {
+        if (*words[i] && !rs485_tags_control(&s->boards.tags, words[i])) {
+            error_setg(errp, "tags-control: \"%s\" is not something that can be done at the tag readers", words[i]);
+            return;
+        }
+    }
+    rs485_cfs_after(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
+static char *rs485_get_tags_status(Object *obj, Error **errp)
+{
+    T113Rs485 *s = CHARDEV_T113_RS485(obj);
+    char *out;
+
+    if (!s->boards.tags.fitted) {
+        return g_strdup("null");
+    }
+    out = g_malloc(1024);
+    rs485_tags_status(&s->boards.tags, out, 1024);
+    return out;
+}
+
 /* the frames printed (as NOCRY_RS485_DEBUG does from the start): "on" or "off", while the printer runs */
 static void rs485_set_trace(Object *obj, const char *value, Error **errp)
 {
@@ -924,6 +1265,8 @@ static void rs485_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "trace", NULL, rs485_set_trace);
     object_class_property_add_str(oc, "nano-control", NULL, rs485_set_nano_control);
     object_class_property_add_str(oc, "nano-status", rs485_get_nano_status, NULL);
+    object_class_property_add_str(oc, "tags-control", NULL, rs485_set_tags_control);
+    object_class_property_add_str(oc, "tags-status", rs485_get_tags_status, NULL);
 }
 
 static const TypeInfo rs485_type_info = {
@@ -1006,7 +1349,7 @@ void t113_rs485_cfs(Chardev *chr, const char *boxes_file, const char *link_file,
         }
         fclose(f);
     }
-    if (!s->boards.cfs && !s->boards.nano) {
+    if (!s->boards.cfs && !s->boards.nano && !s->boards.tags.fitted) {
         return;
     }
     if (store_file && *store_file) {
@@ -1019,6 +1362,8 @@ void t113_rs485_cfs(Chardev *chr, const char *boxes_file, const char *link_file,
                 cfs_describe(s->boards.cfs, line);
             } else if (s->boards.nano && !strncmp(line, "at ", 3)) {
                 nano_describe(s->boards.nano, line);
+            } else if (s->boards.tags.fitted && !strncmp(line, "tagused ", 8)) {
+                rs485_tags_describe(&s->boards.tags, line);
             }
         }
         if (f) {
@@ -1026,6 +1371,9 @@ void t113_rs485_cfs(Chardev *chr, const char *boxes_file, const char *link_file,
         }
         s->cfs_store = g_strdup(store_file);
         rs485_cfs_save(s, s->cfs_stored, sizeof(s->cfs_stored));
+    }
+    if (!s->boards.cfs && !s->boards.nano) {
+        return;                         /* the tag board alone: no motors, nothing shared with the machine */
     }
     s->cfs_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rs485_cfs_timer, s);
     if (link_file && *link_file) {
@@ -1446,6 +1794,95 @@ static void unit_tests(void)
     check("unit: the boot loader answers", "f7fa0500a1fafab0", "f7fa1100a108014e414e4f00000000000000013d");
 }
 
+/* ---- the board that reads the spools' tags ---- */
+
+static void tags_tests(void)
+{
+    static const char *const lines[] = {
+        "boot fb 04 544147530000000000000001 rfd0_010_G21-rfd0_000_014",
+        "tag A AB1240276A21010010E539350330000001000000 100", "tag B none",
+        "tag C AB1240276A21010010FDD8350330000003000000 50", "tag D none",
+    };
+    static const char all[] = "A:AB1240276A21010010E539350330000001000000;B:unknown;C:AB1240276A21010010FDD8350330000003000000;D:unknown;";
+    uint8_t quiet[] = { 0xf7, 0x11, 0x03, 0x00, 0x0a, 0 };
+    Rs485Frame out[RS485_REPLIES_MAX];
+    char text[512], json[1024];
+    int i;
+
+    memset(&boards, 0, sizeof(boards));
+    unit_silent("tags: no board described, no answer", 0x11, 0x0a, "");
+    for (i = 0; i < (int)(sizeof(lines) / sizeof(lines[0])); i++) {
+        if (!rs485_describe(&boards, lines[i])) {
+            printf("FAILED: description line: %s\n", lines[i]);
+            failed++;
+        }
+    }
+    unit_expect("tags: bad lines", !rs485_describe(&boards, "tag E none") && !rs485_describe(&boards, "tag A short") &&
+                !rs485_describe(&boards, "tag A AB1240276A21010010E539350330000001000000 101") &&
+                !rs485_describe(&boards, "tag A AB1240276A21010010E5393503300000010000;0"));
+    /* its boot loader, for the printer's tool */
+    unit_send(0xfb, 0xa1, "fbfb");
+    unit_expect("tags, boot loader: who is there: kind 4", unit_replies == 1 && unit_reply[0][1] == 0xfb && unit_reply[0][5] == 4 && unit_reply[0][7] == 'T');
+    unit_send(0xfb, 0xa0, "11544147530000000000000001");
+    unit_expect("tags, boot loader: address 11", unit_replies == 1 && unit_reply[0][1] == 0x11);
+    unit("tags, boot loader: version", 0x11, 0xf0, "00", 0x11, 0, "726664305f3031305f4732312d726664305f3030305f303134");
+    unit("tags, boot loader: start", 0x11, 0xf0, "02", 0x11, 0, "75");
+    /* its program */
+    unit("tags: state: idle, tags at A and C", 0x11, 0x0a, "", 0x11, 0, "000000000500");
+    unit("tags: the four readers", 0x11, 0x02, "0f", 0x11, 0, "*106");
+    unit_expect("tags: ... two tags, two \"unknown\"", !memcmp(unit_reply[0] + 5, all, 106));
+    unit("tags: reader B alone", 0x11, 0x02, "02", 0x11, 0, "423a756e6b6e6f776e3b");
+    unit("tags: what is left", 0x11, 0x03, "0f", 0x11, 0, "64ff32ff");
+    unit("tags: what is left at A", 0x11, 0x03, "01", 0x11, 0, "64ffffff");
+    unit("tags: used length outside print mode: status 3", 0x11, 0x30, "0401000a", 0x11, 3, "");
+    unit("tags: print mode, C", 0x11, 0x04, "0400", 0x11, 0, "");
+    unit("tags: state: print", 0x11, 0x0a, "", 0x11, 0, "000000020500");
+    unit("tags: used length for A while C prints: status 3", 0x11, 0x30, "0101000a", 0x11, 3, "");
+    unit("tags: C, 1000 mm more used: 165000 before, 1000 waiting", 0x11, 0x30, "040103e8", 0x11, 0, "0002848803e8");
+    unit("tags: the same frame again: counted once", 0x11, 0x30, "040103e8", 0x11, 0, "000288700000");
+    unit("tags: the next 1000 mm", 0x11, 0x30, "040203e8", 0x11, 0, "0002887003e8");
+    unit("tags: what is left at C: 49 %", 0x11, 0x03, "04", 0x11, 0, "ffff31ff");
+    unit_silent("tags: a mode it does not know", 0x11, 0x04, "0402");
+    unit("tags: idle", 0x11, 0x04, "0401", 0x11, 0, "");
+    unit("tags: state: idle", 0x11, 0x0a, "", 0x11, 0, "000000000500");
+    unit("tags: pre-load switch off", 0x11, 0x0f, "00", 0x11, 0, "");
+    unit("tags: state: mode byte 1", 0x11, 0x0a, "", 0x11, 0, "000000010500");
+    unit("tags: pre-load switch on", 0x11, 0x0f, "01", 0x11, 0, "");
+    unit("tags: state: mode byte 0", 0x11, 0x0a, "", 0x11, 0, "000000000500");
+    unit("tags: program version", 0x11, 0x14, "", 0x11, 0, "303134000000000000000000000000000000000000000000000000");
+    unit("tags: test", 0x11, 0x55, "07", 0x11, 0, "08");
+    unit("tags: the chip's number", 0x11, 0x5b, "", 0x11, 0, "5441475300000001");
+    unit("tags: forget and read again", 0x11, 0x31, "0f", 0x11, 0, "");
+    unit("tags: a question to all (ff) is answered from 11", 0xff, 0x0a, "", 0x11, 0, "000000000500");
+    unit_silent("tags: a command it does not know", 0x11, 0x10, "010000");
+    unit_silent("tags: factory test", 0x11, 0x5a, "0f");
+    unit_silent("tags: another address", 0x12, 0x0a, "");
+    quiet[5] = rs485_crc8(quiet + 2, 3);
+    unit_expect("tags: a frame whose flag is not ff: nothing", rs485_frame_answer(&boards, test_now, quiet, 6, out) == 0);
+    check("tags: a wrong CRC at its address: status 2", "f71103ff0a5d", "f71103020aa1");
+    check("tags: a wrong CRC to all: nothing", "f7ff03ff0a5d", "");
+    /* the person at the readers */
+    unit_expect("tags: controls", rs485_tags_control(&boards.tags, "tag_c=off") && !rs485_tags_control(&boards.tags, "tag_e=off") &&
+                !rs485_tags_control(&boards.tags, "tag_d=on") && !rs485_tags_control(&boards.tags, "nano_a=out") &&
+                !rs485_tags_control(&boards.tags, "tag_a=short"));
+    unit("tags: C's spool taken away", 0x11, 0x0a, "", 0x11, 0, "000000000100");
+    unit("tags: ... \"unknown\"", 0x11, 0x02, "04", 0x11, 0, "433a756e6b6e6f776e3b");
+    unit("tags: ... nothing known of what is left", 0x11, 0x03, "0f", 0x11, 0, "64ffffff");
+    unit_expect("tags: C back, another spool at B", rs485_tags_control(&boards.tags, "tag_c=on") &&
+                rs485_tags_control(&boards.tags, "tag_b=AB1240276A210100101E88E50330000002000000/80"));
+    unit("tags: state: A, B, C", 0x11, 0x0a, "", 0x11, 0, "000000000700");
+    unit("tags: what is left", 0x11, 0x03, "0f", 0x11, 0, "645031ff");
+    rs485_tags_save(&boards.tags, text, sizeof(text));
+    rs485_tags_status(&boards.tags, json, sizeof(json));
+    unit_expect("tags: how they stand", !strcmp(text, "tagused B 66000\ntagused C 167000\n") && strstr(json, "\"mode\": \"idle\"") &&
+                strstr(json, "\"left\": 49") && rs485_describe(&boards, "tagused C 1000") && rs485_describe(&boards, "tagused D 5"));
+    unit("tags: ... taken again", 0x11, 0x03, "0f", 0x11, 0, "645064ff");
+    unit_expect("tags: cable out", rs485_tags_control(&boards.tags, "tags=off"));
+    unit_silent("tags: ... silent", 0x11, 0x0a, "");
+    unit_expect("tags: cable in", rs485_tags_control(&boards.tags, "tags=on") && !rs485_tags_control(&boards.tags, "tags=up"));
+    unit("tags: ... state", 0x11, 0x0a, "", 0x11, 0, "000000000700");
+}
+
 int main(void)
 {
     rs485_boards_hi(&boards);
@@ -1680,6 +2117,7 @@ int main(void)
         check("box: its program again, without an address", "f7fe0500a1fefef8", "f7fe1100a1010043465341000000000000000a11");
     }
     unit_tests();
+    tags_tests();
     printf(failed ? "%d FAILED\n" : "all passed\n", failed);
     return failed != 0;
 }

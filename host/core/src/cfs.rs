@@ -40,7 +40,7 @@ const MATERIALS: [(&str, &str); 8] = [
 ];
 
 /// What the slots of a box hold unless the settings say otherwise: (material, colour).
-const DEFAULT_SLOTS: [(&str, &str); 4] = [("01001", "E53935"), ("01001", "1E88E5"), ("01001", "FDD835"), ("01001", "FFFFFF")];
+pub(crate) const DEFAULT_SLOTS: [(&str, &str); 4] = [("01001", "E53935"), ("01001", "1E88E5"), ("01001", "FDD835"), ("01001", "FFFFFF")];
 
 /// The printer's model can have filament boxes.
 pub fn supported(model: &Value) -> bool {
@@ -71,7 +71,7 @@ pub fn tag(material: &str, colour: &str, number: usize) -> String {
 
 /// One slot as the settings give it: "pla/FF0000/80", "unknown", "none" -> the description's
 /// words after "slot BOX LETTER".
-fn slot_words(spec: &str, number: usize) -> Result<String, String> {
+pub(crate) fn slot_words(spec: &str, number: usize) -> Result<String, String> {
     let spec = spec.trim();
     if spec == "none" || spec == "empty" || spec == "unknown" {
         return Ok(if spec == "unknown" { "unknown".into() } else { "none".into() });

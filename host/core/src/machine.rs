@@ -511,6 +511,13 @@ impl Machine {
                     .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
                     .unwrap_or(Value::Null);
             }
+            // ... and the board that reads its spools' tags
+            if nano::tag_board(&model, &self.meta["settings"]) {
+                s["tags"] = self.endpoints().find("pad-qmp")
+                    .and_then(|e| ask(&e, "qom-get", json!({"path": "/chardevs/rs485", "property": "tags-status"})).ok())
+                    .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
+                    .unwrap_or(Value::Null);
+            }
         }
         s
     }
@@ -520,6 +527,15 @@ impl Machine {
     pub fn control(&self, words: &str) -> Result<()> {
         let (boxes, words) = cfs::control_words(words);
         let (unit, words) = nano::control_words(&words);
+        let (tags, words) = nano::tag_control_words(&words).map_err(|e| anyhow!(e))?;
+        if !tags.is_empty() {
+            // the spools' tags: "tag_a=off", "=on", "tag_a=pla/FF0000/80", "tags=off"
+            let pad = self.endpoints().find("pad-qmp").ok_or_else(|| anyhow!("the printer is not running"))?;
+            ask(&pad, "qom-set", json!({"path": "/chardevs/rs485", "property": "tags-control", "value": tags}))?;
+            if words.is_empty() && boxes.is_empty() && unit.is_empty() {
+                return Ok(());
+            }
+        }
         if !unit.is_empty() {
             // the feed unit (CFS nano): "nano_a=out", "=in", "=empty", "=jam", "=ok", "nano=off"
             let pad = self.endpoints().find("pad-qmp").ok_or_else(|| anyhow!("the printer is not running"))?;
@@ -610,6 +626,16 @@ impl Machine {
                 cfs::check_setting(&self.model(), k, v).map_err(|e| anyhow!(e))?;
                 self.meta["settings"][k] = v.clone();
                 let _ = std::fs::remove_file(self.dir.join(cfs::STORE)); // other boxes, other spools: not as they were left
+            } else if k == "feed_unit_tags" {
+                // the tags of the feed unit's spools
+                nano::check_setting(&self.model(), k, v).map_err(|e| anyhow!(e))?;
+                self.meta["settings"][k] = v.clone();
+                // other spools: not what the old ones' tags said was used (where the filaments are stays)
+                let store = self.dir.join(cfs::STORE);
+                if let Ok(text) = std::fs::read_to_string(&store) {
+                    let kept: String = text.lines().filter(|l| !l.starts_with("tagused ")).map(|l| format!("{l}\n")).collect();
+                    let _ = std::fs::write(&store, kept);
+                }
             } else if k == "feed_unit" || k == "feed_unit_spools" {
                 // the filament feed unit (CFS nano): only on a printer that has one
                 nano::check_setting(&self.model(), k, v).map_err(|e| anyhow!(e))?;

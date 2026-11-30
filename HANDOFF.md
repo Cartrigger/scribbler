@@ -1486,3 +1486,33 @@ real box.
   current, tacho and buffer; the RFID readers last), attached through a small hub on the
   board's RS-485 line. (A) stays as the cheap fitted part. The CAN boxes need a T113 CAN
   controller model first.
+
+## The RTL8189FS Wi-Fi chip (K3, mBox; the K2 loads its driver too) - study, nothing built
+
+~/nocry-work/src/rtl8189fs.md (2276 lines; ~/nocry-work/src/rtl8189fs-work/ has the firmware
+image out of the module, a proposed efuse image and the tools). From the printers' own module
+8189fs.ko (v5.15.17, the same in all three; public source found only for v5.7.9).
+- **A soft-MAC chip**: the driver itself sends probe requests, authentication, association and
+  802.11 data frames; the model must be the air - beacons, probe responses, authentication and
+  association answers, 802.11 to Ethernet framing. The join waits for a beacon first (6 s);
+  one beacon at least per 2 s check keeps the link; no HT or WMM elements keeps block-ack out.
+- **Encryption**: the chip's by default (keys to the CAM through 0x674/0x670). Received
+  protected frames with SWDEC = 0 are taken as already decrypted: the model sends plain payload
+  with a CCMP header and 8 dummy bytes. But **the driver encrypts in software until it has
+  received one hardware-decrypted protected frame**: the first frames after the handshake
+  (the DHCP discover) arrive as real CCMP, so the model needs AES-CCM decryption with the key
+  the access point module holds. Unprotected data on a protected link is dropped; group
+  frames need key id 1. nocry_wifi_ap.c's handshake and beacon builder serve as they are.
+- Things the module insists on: the 13-byte "hidden report" after the first firmware start
+  (0x1A0 = 0x19, bytes from 0x1A2) or there is no wlan0; free-page counts at local 0x20-0x27
+  exactly `0c 00 02 00 02 00 e5 00` or less; 0x1CC bits 3:0 read 0; TX descriptor 40 bytes, RX
+  24 + 32 (PHY status) + frame + 4; the firmware (v15.4, 21544 bytes, inside the module) is
+  downloaded at probe and at every interface-up, 5378 four-byte writes.
+- **The K2 is the test bed**: both Wi-Fi drivers load there and the card's identity
+  (024c:f179) decides; no change to the K2's files. Only on the K2 the probe, firmware
+  download included, must fit in 450 ms of the printer's time ("8189FS wait timeout!!").
+- Plan in five stages (wlan0 exists; interface up; scan lists both networks; open join with
+  DHCP; WPA2), about 1350 lines, 1.6 times t113_wifi.c, behind a machine option
+  `wifi=rtl8189fs`.
+- Not known: a real chip's CCCR/CIS bytes, hidden report, efuse content (all "what satisfies
+  the module"); power-save details; the second interface this build makes.

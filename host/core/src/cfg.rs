@@ -278,6 +278,11 @@ pub struct Hints {
     /// the comments in its configuration): "fan1_pin" -> "hotend", "model", "none" (a fan that
     /// is not simulated: it stands still) or the pin that switches it ("!PB14").
     pub fans: IndexMap<String, String>,
+    /// The X end switch stays where the configuration's endstop_pin says, on the mainboard's
+    /// chip, although an [io_remap] says it is on the tool head and copied there (models.json
+    /// "x_stop": "direct" - the Hi, which passed its self-check described that way and has
+    /// not been run the other way).
+    pub x_stop_direct: bool,
 }
 
 impl Hints {
@@ -285,7 +290,7 @@ impl Hints {
     pub fn of_model(model: &Value) -> Hints {
         let stand_in = model["stand_in"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
         let fans = model["fan_signals"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
-        Hints { stand_in, fans }
+        Hints { stand_in, fans, x_stop_direct: model["x_stop"] == "direct" }
     }
 }
 
@@ -434,6 +439,19 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
                          "dir_low_is_up": p.inverted(get("dir_pin")), "steps_per_mm": steps, "driver": driver, "stop_at": stop_at,
                          // Klipper's "!" before the pin: the switch pulls its line low; without, high (the Hi's Y)
                          "stop_high": !stop.is_null() && !p.inverted(get("endstop_pin"))}));
+        // A switch at the high end of X or Y (the SPARKX i7 homes both there): pressed at and
+        // above its place, not below. Not for a "switch" that is a closed-loop drive's stall
+        // line (the K2's X, [motor_control] motor_x_stall): that line is the cutter's, below.
+        let stall_line = ["motor_x_stall", "motor_y_stall"].iter().any(|k| {
+            let line = p.sec("motor_control").and_then(|t| p.pin(t.get(*k)));
+            line.is_some() && line.as_deref() == axes.last().and_then(|a| a["stop"].as_str())
+        });
+        if i < 2 && !axes.last().unwrap()["stop"].is_null() && !stall_line {
+            let (lo, hi, home) = (num(s, "position_min", 0.0), num(s, "position_max", 220.0), num(s, "position_endstop", 0.0));
+            if (home - hi).abs() < (home - lo).abs() {
+                axes.last_mut().unwrap()["stop_above"] = json!(true);
+            }
+        }
         if in_chip {
             let a = axes.last_mut().unwrap();
             a["in_chip"] = json!(true);
@@ -629,6 +647,43 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
                 d.insert("cutter".into(), json!({"stalled": pin, "at": at}));
                 guesses.push(format!("where the filament cutter's lever stands: X {} mm", at));
             }
+        }
+    }
+    // [io_remap] (the SPARKX i7, the Ender-3 V4; the Hi has it too): the X end switch is not on
+    // the mainboard at all but on the tool head, on src_pin of the tool head's chip, whose
+    // firmware copies it - while X is homed (SET_IOREMAP S=1 in Creality's homing.py) - to
+    // remap_pin, the tool head's end of the trace that the probe uses the rest of the time
+    // ("wire"); the configuration's endstop_pin is the mainboard's end of that trace. So the
+    // switch is put where it is, and the chip's firmware carries it across. Which level the
+    // switch gives when pressed is not said: taken to be what the mainboard's pin is read
+    // for. (The firmware copies, it does not invert - seen with the i7's: after SET_IOREMAP
+    // S=1 and the switch's pin low, QUERY_ENDSTOPS says x open; G28 X ends where the pin
+    // goes high. The i8's configuration for the same board reads that pin directly, as
+    // "nozzle_mcu: PB3", high for pressed.)
+    if let (Some(r), Some(wire), false) = (p.sec("io_remap"), d.get("wire").cloned(), hints.x_stop_direct) {
+        let on_head = |key: &str| r.get(key).and_then(|pin| p.pin(Some(&format!("nozzle_mcu:{}", pin.trim()))));
+        if let (Some(src), Some(out), Some(Value::Array(axes))) = (on_head("src_pin"), on_head("remap_pin"), d.get_mut("axes")) {
+            if !wire["0"].is_null() && axes[0]["stop"] == wire["0"] && wire["1"] == json!(out) {
+                axes[0]["stop"] = json!(src);
+                guesses.push(format!("the X end switch is on the tool head ({src}), copied to the mainboard by the tool head's chip; it reads {} when pressed",
+                                     if axes[0]["stop_high"] == true { "high" } else { "low" }));
+            }
+        }
+    }
+    // [limit_pos_detect] (the SPARKX i7, the Ender-3 V4): the filament cutter's place is found
+    // by the mainboard chip's own firmware, which steps X towards it until endstop_pin - the X
+    // driver's DIAG output, StallGuard - leaves its rest level; the printer then wants the
+    // place found (and corrected by cut_pos_offset) between cut_pos_min and cut_pos_max
+    // (226 and 229 where the configuration has none: the defaults of Creality's module).
+    // Where the lever stands is in no file: taken to be found in the middle of those two.
+    if d.get("cutter").is_none() {
+        if let Some((t, pin)) = p.sec("limit_pos_detect").and_then(|t| Some((t, p.pin(t.get("endstop_pin"))?))) {
+            let found = (num(Some(t), "cut_pos_min", 226.0) + num(Some(t), "cut_pos_max", 229.0)) / 2.0;
+            let at = round3(found - num(Some(t), "cut_pos_offset", 0.0));
+            let x = p.sec("stepper_x");
+            let below = at < (num(x, "position_min", 0.0) + num(x, "position_max", 220.0)) / 2.0;
+            d.insert("cutter".into(), json!({"stalled": pin, "at": at, "below": below}));
+            guesses.push(format!("where the filament cutter's lever stands: X {at} mm (the X driver says \"stalled\" there)"));
         }
     }
     // [box] clean_pos_*: the silicone strip the nozzle is wiped on, behind the bed. A printer
@@ -937,6 +992,71 @@ sensor_pin: PC2
 heater_pin: PD12
 sensor_pin: PA0
 ";
+
+    const I7_LIKE: &str = "
+[mcu]
+serial: /dev/ttyS1
+[mcu nozzle_mcu]
+serial: /dev/ttyS3
+[io_remap]
+src_pin: PB3
+remap_pin: PA15
+src_pullup: 1
+[stepper_x]
+step_pin: PB10
+dir_pin: PB9
+endstop_pin: PC7 #nozzle_mcu: PB3
+position_endstop: 275
+position_min: -16
+position_max: 279
+[stepper_y]
+step_pin: PB8
+dir_pin: PB7
+endstop_pin: ^PB12
+position_endstop: -7
+position_min: -7
+position_max: 280
+[prtouch_v3]
+step_swap_pin: !PC7
+pres_swap_pin: nozzle_mcu:PA15
+[limit_pos_detect]
+endstop_pin: PA8
+es_untrig: 0
+cut_pos_offset: -0.1
+cut_pos_min:-16
+cut_pos_max:-10
+";
+
+    #[test]
+    fn the_x_switch_on_the_tool_head_and_the_cutter_by_stallguard() {
+        let dir = std::env::temp_dir().join(format!("nocry-vm-cfg-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("printer.cfg");
+        std::fs::write(&path, I7_LIKE).unwrap();
+        let (d, guesses) = describe(&path, None).unwrap();
+        // the switch where it is, read as the mainboard's pin is; at the high end of X
+        assert_eq!(d["axes"][0]["stop"], "1:PB3");
+        assert_eq!((d["axes"][0]["stop_high"].as_bool(), d["axes"][0]["stop_above"].as_bool()), (Some(true), Some(true)));
+        assert_eq!(d["wire"], json!({"0": "0:PC7", "1": "1:PA15"}));
+        // Y homes at its low end: nothing new in its entry
+        assert_eq!((d["axes"][1]["stop"].as_str(), d["axes"][1].get("stop_above")), (Some("0:PB12"), None));
+        // the cutter's lever: the middle of what the printer accepts, less its correction; the X driver's DIAG says so
+        assert_eq!(d["cutter"], json!({"stalled": "0:PA8", "at": -12.9, "below": true}));
+        assert!(guesses.iter().any(|g| g.contains("tool head (1:PB3)")) && guesses.iter().any(|g| g.contains("X -12.9 mm")));
+        // a model that keeps its X switch on the mainboard's pin (the Hi)
+        let (d, _) = describe_with(&path, None, &Hints { x_stop_direct: true, ..Default::default() }).unwrap();
+        assert_eq!(d["axes"][0]["stop"], "0:PC7");
+        // without limits in the configuration: the module's own, at the high end (the Ender-3 V4)
+        std::fs::write(&path, I7_LIKE.replace("cut_pos_min:-16\ncut_pos_max:-10\n", "").replace("position_endstop: 275", "position_endstop: -3")).unwrap();
+        let (d, _) = describe(&path, None).unwrap();
+        assert_eq!(d["cutter"], json!({"stalled": "0:PA8", "at": 227.6, "below": false}));
+        assert_eq!(d["axes"][0].get("stop_above"), None);
+        // a closed-loop drive's stall line as the "switch" (the K2's X) is not a switch at the high end
+        std::fs::write(&path, I7_LIKE.replace("endstop_pin: PC7 #nozzle_mcu: PB3", "endstop_pin: PB11").replace("[limit_pos_detect]", "[motor_control]\nmotor_x_stall: PB11\n[limit_pos_detect]")).unwrap();
+        let (d, _) = describe(&path, None).unwrap();
+        assert_eq!((d["axes"][0]["stop"].as_str(), d["axes"][0].get("stop_above")), (Some("0:PB11"), None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn board_pins_and_the_h737s_ports() {

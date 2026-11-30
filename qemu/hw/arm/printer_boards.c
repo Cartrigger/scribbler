@@ -79,6 +79,7 @@ typedef struct Axis {
     int stop_pin;                   /* end switch, NOPIN: none */
     double stop_at;                 /* pressed at and below this coordinate */
     bool stop_high;                 /* pressed, the switch's line is high (the Hi's Y); else low */
+    bool stop_above;                /* the switch is at the high end of the axis: pressed at and above stop_at (the SPARKX i7's X and Y) */
     /*
      * A motor the mainboard's chip drives itself (the K3: no driver chip; "motor" in the
      * description, from the configuration's [mclib] section): a coil's resistance (ohm) and
@@ -556,6 +557,7 @@ struct BoardState {
     CfsLink *box_link;
     QEMUTimer *box_timer;
     bool box_cut;                   /* the cutter's lever is pushed home */
+    int8_t stop_told[NAXIS];        /* an end switch on another chip: what that chip was last told of it (0 nothing, 1 open, 2 pressed) */
 };
 
 #define IFCNT       0x02
@@ -566,6 +568,7 @@ struct BoardState {
 /* ---- pins of the printer's chips ---- */
 
 static void board_notify(BoardState *s, int pin);
+static void axis_stop_update(BoardState *s, int axis);
 static void probe_update(BoardState *s);
 static bool i2c_pin(I2cDev *d, int pin, int level);
 
@@ -1869,6 +1872,15 @@ static void board_look(void *opaque)
     }
     changer_update(s);
     changer_head(s);
+    {
+        int i;
+
+        for (i = 0; i < NAXIS; i++) {           /* an end switch here of an axis that another chip steps */
+            if (pin_here(s, s->axis[i].stop_pin) && !pin_here(s, s->axis[i].step_pin)) {
+                axis_stop_update(s, i);
+            }
+        }
+    }
 }
 
 /* tell the emulator that has this pin, if it is not this one */
@@ -2146,8 +2158,19 @@ static bool i2c_pin(I2cDev *d, int pin, int level)
 static void axis_stop_update(BoardState *s, int axis)
 {
     Axis *a = &s->axis[axis];
+    bool pressed = a->stop_above ? coordinate(s, axis) >= a->stop_at : coordinate(s, axis) <= a->stop_at;
 
-    pin_set(s, a->stop_pin, (coordinate(s, axis) <= a->stop_at) == a->stop_high);
+    if (a->stop_pin == NOPIN || pin_here(s, a->stop_pin)) {
+        pin_set(s, a->stop_pin, pressed == a->stop_high);
+    } else if (s->stop_told[axis] != pressed + 1) {
+        /*
+         * The switch is on another chip than the one that steps the motor (the SPARKX i7's X
+         * switch, on the tool head): that chip's emulator is told when the switch changes,
+         * and puts the level on its pin (board_look).
+         */
+        s->stop_told[axis] = pressed + 1;
+        board_notify(s, a->stop_pin);
+    }
 }
 
 /*
@@ -2974,6 +2997,9 @@ static char *boards_get_description(Object *obj, Error **errp)
                                "\"stop_high\": %s",
                                a->dir_low_is_up ? "true" : "false", a->steps_per_mm, a->driver, a->stop_at,
                                a->stop_high ? "true" : "false");
+        if (a->stop_above) {
+            g_string_append(o, ", \"stop_above\": true");
+        }
         if (a->motor_r > 0) {
             g_string_append_printf(o, ", \"motor\": {\"ohm\": %g, \"henry\": %g, \"volt_per_rad_s\": %g, \"full_steps\": %d, "
                                    "\"microsteps\": %d, \"amps\": %g, \"sense_volt_per_amp\": %g}", a->motor_r, a->motor_l, a->motor_km, a->motor_steps,
@@ -3276,7 +3302,8 @@ static const BoardDesc *desc_load(const char *path)
 
                 d->axis[i] = (Axis){ desc_pin(sub, "step"), desc_pin(sub, "dir"), qdict_get_try_bool(sub, "dir_low_is_up", false),
                                      desc_num(sub, "steps_per_mm", 80), desc_num(sub, "driver", -1), desc_pin(sub, "stop"),
-                                     desc_num(sub, "stop_at", 0), qdict_get_try_bool(sub, "stop_high", false) };
+                                     desc_num(sub, "stop_at", 0), qdict_get_try_bool(sub, "stop_high", false),
+                                     qdict_get_try_bool(sub, "stop_above", false) };
                 if (motor && desc_num(motor, "ohm", 0) > 0 && desc_num(motor, "henry", 0) > 0) {
                     d->axis[i].motor_r = desc_num(motor, "ohm", 0);
                     d->axis[i].motor_l = desc_num(motor, "henry", 0);

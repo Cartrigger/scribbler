@@ -288,43 +288,76 @@ protected:
             put({-42, YF + 30, high}, {BX + 42, YF + 30, high}, 20, 20, steel);                 // the bar on top
             put({-42, YF + 22, z + 62}, {BX + 42, YF + 22, z + 62}, 16, 22, alu);               // the X gantry, riding up and down
         }
-        // a hot end: heater block and nozzle, its tip at (hx, hy, hz); the block in its own colour
+        const auto brass = {0.85f, 0.68f, 0.3f};
+        // the hot end of an ordinary head: heater block and nozzle, its tip at (hx, hy, hz)
         auto hotend = [&](float hx, float hy, float hz, std::initializer_list<float> c) {
             put({hx - 7, hy, hz + 18}, {hx + 7, hy, hz + 18}, 12, 12, c);
-            put({hx, hy, hz + 6}, {hx, hy, hz}, 1.2f, 1.2f, {0.85f, 0.68f, 0.3f});
-            put({hx, hy, hz + 6.5f}, {hx, hy, hz + 6}, 5, 5, {0.85f, 0.68f, 0.3f});
+            put({hx, hy, hz + 6}, {hx, hy, hz}, 1.2f, 1.2f, brass);
+            put({hx, hy, hz + 6.5f}, {hx, hy, hz + 6}, 5, 5, brass);
         };
-        static const std::initializer_list<float> tints[] = {{0.80f, 0.25f, 0.22f}, {0.85f, 0.85f, 0.85f}, {0.25f, 0.42f, 0.85f},
-                                                             {0.20f, 0.20f, 0.22f}, {0.30f, 0.70f, 0.40f}, {0.80f, 0.65f, 0.20f}};
+        // A changer's hot end, as on the K3: a bright metal body with its two round windows near
+        // the top and a band in the colour of its filament across the front, a small heater
+        // block under it, the nozzle.  Its tip at (hx, hy, hz); the front is towards -Y.
+        auto cartridge = [&](float hx, float hy, float hz, std::initializer_list<float> tint) {
+            const auto silver = {0.78f, 0.79f, 0.81f}, shade = {0.60f, 0.61f, 0.64f}, hole = {0.08f, 0.08f, 0.09f};
+            put({hx - 8, hy, hz + 36}, {hx + 8, hy, hz + 36}, 13, 9, shade);             // the lugs at the top
+            put({hx - 7, hy, hz + 27}, {hx + 7, hy, hz + 27}, 12, 14, silver);           // the body
+            for (float ex : {-4.5f, 4.5f})
+                put({hx + ex - 1.6f, hy - 6.6f, hz + 34}, {hx + ex + 1.6f, hy - 6.6f, hz + 34}, 0.5f, 3.2f, hole);
+            put({hx - 7, hy - 6.2f, hz + 22}, {hx + 7, hy - 6.2f, hz + 22}, 0.6f, 4, tint);   // whose it is
+            put({hx - 4, hy, hz + 13}, {hx + 4, hy, hz + 13}, 8, 6, {0.42f, 0.40f, 0.38f});   // the heater
+            put({hx, hy, hz + 7}, {hx, hy, hz}, 1.2f, 1.2f, brass);
+            put({hx, hy, hz + 7.5f}, {hx, hy, hz + 7}, 4, 4, brass);
+        };
+        static const std::initializer_list<float> tints[] = {{0.85f, 0.70f, 0.15f}, {0.86f, 0.86f, 0.88f}, {0.55f, 0.56f, 0.60f},
+                                                             {0.45f, 0.30f, 0.85f}, {0.30f, 0.70f, 0.40f}, {0.80f, 0.25f, 0.22f}};
         const int places = int(rackX.size());
         bool carried = places == 0;                 // a head of the ordinary kind always has its hot end
         if (places) {
-            // The rack: a bar along the back at the height the head travels at, a fork for each
-            // place, and the hot ends that sit in it.  The head stands at a place's X and the
-            // rack's Y to take one out or put one back.
+            // The rack, as on the K3: a dark plate across the back; for each place a black arm
+            // hanging down it that holds a hot end by its top, over the arm a white coupling on
+            // a little bracket, and the filament's tube going up out of it - a tube for each
+            // place, in that place's filament's colour, since every hot end keeps its own
+            // filament.  The hot ends hang at the height the head travels at; the head stands
+            // at a place's X and the rack's Y to take one off its arm or hang it back.
             const float ry = float(rackY), rz = nz;
-            const float lo = float(*std::min_element(rackX.begin(), rackX.end())) - 26, hi = float(*std::max_element(rackX.begin(), rackX.end())) + 26;
-            put({lo, ry + 24, rz + 34}, {hi, ry + 24, rz + 34}, 10, 10, steel);
+            const float lo = float(*std::min_element(rackX.begin(), rackX.end())) - 34, hi = float(*std::max_element(rackX.begin(), rackX.end())) + 34;
+            const auto plate = {0.09f, 0.095f, 0.105f}, arm = {0.045f, 0.045f, 0.05f}, white = {0.90f, 0.90f, 0.91f};
+            put({lo, ry + 27, rz + 150}, {hi, ry + 27, rz + 150}, 5, 168, plate);
             for (int i = 0; i < places; i++) {
                 const float px = float(rackX[i]);
-                for (float side : {-11.f, 11.f})
-                    put({px + side, ry + 24, rz + 26}, {px + side, ry - 4, rz + 26}, 3, 4, alu);
+                const auto &tint = tints[i % 6];
+                const std::initializer_list<float> tube = {0.55f + 0.45f * tint.begin()[0], 0.55f + 0.45f * tint.begin()[1], 0.55f + 0.45f * tint.begin()[2]};
+                put({px - 12, ry + 24, rz + 96}, {px + 12, ry + 24, rz + 96}, 2, 70, {0.12f, 0.125f, 0.135f});  // its field on the plate
+                put({px - 6, ry + 12, rz + 92}, {px + 6, ry + 12, rz + 92}, 14, 54, arm);     // the arm
+                put({px - 5, ry + 4, rz + 40}, {px + 5, ry + 4, rz + 40}, 6, 3, arm);         // the hook the hot end hangs on
+                put({px - 11, ry + 12, rz + 99}, {px + 11, ry + 12, rz + 99}, 14, 5, white);  // the bracket
+                put({px, ry + 12, rz + 116}, {px, ry + 12, rz + 99}, 8, 8, white);            // the coupling
+                put({px, ry + 12, rz + 124}, {px, ry + 12, rz + 116}, 5, 5, white);
+                put({px, ry + 12, rz + 215}, {px, ry + 12, rz + 124}, 3, 3, tube);            // the tube
             }
             for (int n = 0; n < hotendAt.size(); n++) {
                 const auto &tint = tints[n % 6];
                 if (hotendAt[n] >= 0 && hotendAt[n] < places)
-                    hotend(float(rackX[hotendAt[n]]), ry, rz, tint);
+                    cartridge(float(rackX[hotendAt[n]]), ry, rz, tint);
                 else if (hotendAt[n] == places) {
-                    hotend(nx, ny, nz, tint);
+                    cartridge(nx, ny, nz, tint);
                     carried = true;
                 }
             }
+            // its head: black above, a light shroud with the fan's round opening below, the
+            // cable out of the top; the hot end it carries shows under the shroud
+            put({nx - 21, ny + 4, nz + 92}, {nx + 21, ny + 4, nz + 92}, 40, 40, {0.07f, 0.07f, 0.08f});
+            put({nx - 21, ny + 4, nz + 52}, {nx + 21, ny + 4, nz + 52}, 40, 22, {0.66f, 0.67f, 0.70f});
+            put({nx - 8, ny - 16.3f, nz + 47}, {nx + 8, ny - 16.3f, nz + 47}, 0.6f, 12, {0.16f, 0.16f, 0.18f});
+            put({nx, ny + 6, nz + 150}, {nx, ny + 6, nz + 92}, 7, 7, {0.05f, 0.05f, 0.055f});
+            if (clamp)      // the clamp open: a light strip
+                put({nx - 21, ny - 16.5f, nz + 33}, {nx + 21, ny - 16.5f, nz + 33}, 1, 3, {0.95f, 0.75f, 0.2f});
+            return;
         }
-        // the head: block, and under it the hot end it has; the clamp of a changer shows open as a light strip
+        // the head: block, and under it its hot end
         put({nx - 21, ny + 4, nz + 70}, {nx + 21, ny + 4, nz + 70}, 40, 52, {0.20f, 0.22f, 0.26f});
-        if (places && clamp)
-            put({nx - 21, ny - 17, nz + 30}, {nx + 21, ny - 17, nz + 30}, 2, 6, {0.95f, 0.75f, 0.2f});
-        if (carried && !places)
+        if (carried)
             hotend(nx, ny, nz, {0.62f, 0.45f, 0.25f});
     }
 

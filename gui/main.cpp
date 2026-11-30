@@ -290,6 +290,7 @@ protected:
 
 public:
     bool quiet = false;      // close without asking (the selftest)
+    void lookFrom(int view) { solid->setView(view); }       // for a picture; the chooser and what it remembers stay
 
     void powerOff(bool ask)
     {
@@ -1923,6 +1924,8 @@ int main(int argc, char **argv)
         m.quiet = true;
         PrinterWindow *w = m.openWindow(args[2]);
         w->quiet = true;
+        if (qEnvironmentVariableIsSet("NOCRY_VM_VIEW"))    // the machine's picture from that view (0 corner, 1 front, 2 top)
+            QTimer::singleShot(1500, [w] { w->lookFrom(qEnvironmentVariableIntValue("NOCRY_VM_VIEW")); });
         if (args.size() >= 7)       // ... X Y: with a touch there, a second and a half after the start
             QTimer::singleShot(1500, [&, w] { w->tap(args[5].toDouble(), args[6].toDouble()); });
         QTimer::singleShot(int(args.value(4, "4").toDouble() * 1000), [&, w] { QApplication::exit(w->grab().save(args[3]) ? 0 : 1); });

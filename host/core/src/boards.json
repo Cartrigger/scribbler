@@ -33,7 +33,12 @@
           "fitted": {"belt_modules": {"rs485-boards": "rs485-k2-belts.txt"}}, "behind": {"nozzle_mcu": "rs485-k2-extruder.txt"}},
    "k2-pro": {"name": "K2 Pro mainboard", "rotate": 270, "machine_options": "screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5",
           "data_options": {"rs485-boards": "rs485-k2.txt"},
-          "fitted": {"belt_modules": {"rs485-boards": "rs485-k2-belts.txt"}}, "behind": {"nozzle_mcu": "rs485-k2-extruder.txt"}}
+          "fitted": {"belt_modules": {"rs485-boards": "rs485-k2-belts.txt"}}, "behind": {"nozzle_mcu": "rs485-k2-extruder.txt"}},
+   "k3": {"name": "K3 mainboard", "rotate": 270,
+          "machine_options": "screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=none,touch-twi=2,touch-pin=PD15",
+          "image": "creality-allwinner-nand", "card": "sdcard.img", "networks": {}, "shell": null,
+          "adb": {"device": "usb-net", "guest_port": 5555, "stick": "dev-stick.img"},
+          "data": {"partition": "", "overlay": ""}}
   }
  }
 }

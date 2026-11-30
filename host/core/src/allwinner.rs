@@ -36,7 +36,7 @@ const PARTS: [(&str, u64); 12] = [("boot-resource", 16), ("env", 1), ("env-redun
 const FORMATTED: [&str; 3] = ["rootfs_data", "sec_storage", "UDISK"];
 const FIRST: u64 = 0x12000; // sectors: behind the loaders, where Allwinner's tools start
 const UBOOT_AT: u64 = 32800; // sector of the boot package, as U-Boot's header says
-const ENV_SIZE: usize = 0x20000;
+pub(crate) const ENV_SIZE: usize = 0x20000;
 /// Allwinner's "secure storage" (not secret here, only so called) at 6 MiB of the eMMC: 32
 /// items of 4 KiB, each kept twice. Item 0 is the map, "name:length" for item 1, 2, ...; the
 /// others are a header, the value, a checksum. The printer's /usr/bin/keybox reads them.
@@ -94,7 +94,7 @@ start_service() {
 }
 ";
 
-fn crc32(data: &[u8]) -> u32 {
+pub(crate) fn crc32(data: &[u8]) -> u32 {
     let mut c = flate2::Crc::new();
     c.update(data);
     c.sum()
@@ -222,8 +222,14 @@ pub fn environment(vars: &[(String, String)], redundant: bool) -> Vec<u8> {
     out
 }
 
-/// The identity items as the secure storage holds them.
+/// The identity items as an eMMC's secure storage holds them: each twice in a row.
 pub fn secure_storage(values: &[(&str, &str)]) -> Vec<u8> {
+    secure_items(values).iter().flat_map(|i| i.iter().chain(i.iter()).copied()).collect()
+}
+
+/// The identity items, 4096 bytes each: the map of "name:length", then one for each value.
+/// (The same items lie in a NAND's secure-storage blocks, placed another way: `nand`.)
+pub fn secure_items(values: &[(&str, &str)]) -> Vec<Vec<u8>> {
     let mut body = Vec::new();
     for (k, _) in values {
         body.extend(format!("{k}:3176").as_bytes());
@@ -251,7 +257,7 @@ pub fn secure_storage(values: &[(&str, &str)]) -> Vec<u8> {
         obj.resize(4096, 0);
         items.push(obj);
     }
-    items.iter().flat_map(|i| i.iter().chain(i.iter()).copied()).collect()
+    items
 }
 
 /// The version an update says it is: the first `version = "..."` of its sw-description.
@@ -417,7 +423,7 @@ fn development(image: &Path, o: &Options, say: &dyn Fn(&str)) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]

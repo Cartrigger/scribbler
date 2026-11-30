@@ -27,8 +27,12 @@
 //! - "rotate": how far the screen is turned when the printer's settings do not say (null:
 //!   the machine's own default); "tb_size": MiB of translation cache (null: the emulator's).
 //! - "image": how a firmware becomes an eMMC image, "creality-ingenic" (nocry's way) or
-//!   "creality-allwinner" (`allwinner`); "bios": the file in the printer's directory given as
+//!   "creality-allwinner" (`allwinner`), or the contents of a SPI-NAND flash chip,
+//!   "creality-allwinner-nand" (`nand`: the image is then given to the emulator as the flash
+//!   chip's, not as an eMMC's); "bios": the file in the printer's directory given as
 //!   -bios (the update's boot package), where the machine wants one.
+//! - "card": the file in the printer's directory that is its SD card, on a board that has one
+//!   beside its flash chip.
 //! - "data": "partition" with printer_data on it, "overlay" with what was changed over the
 //!   system; "journal_guard": nothing is written into a file system that was not unmounted.
 //! - "networks": for each kind the board can have, the -nic it is ("nic") and a machine
@@ -41,6 +45,11 @@
 //! - "options": machine options naming a file in the printer's directory.
 //! - "shell", "adb": what the development services need of the emulator (settings of a
 //!   printer, off unless chosen when it is made).
+//!   "adb" with a "stick": the daemon is not put into the printer's storage but onto a USB
+//!   stick of that file name, plugged in at each start (`nand::development`).
+//!   (The K3 has no "shell": its U-Boot hands the kernel the device tree that is inside the
+//!   kernel's boot image, in the flash chip, not the boot package's that the emulator's
+//!   debug-uart switches the second UART on in. Its way in is adb.)
 
 use serde_json::Value;
 
@@ -142,6 +151,16 @@ impl Board {
         self.text("image")
     }
 
+    /// The printer's storage is a NAND flash chip (the image is its contents), not an eMMC.
+    pub fn nand(&self) -> bool {
+        self.image_kind().ends_with("-nand")
+    }
+
+    /// The file in the printer's directory that is its SD card, where the board has one.
+    pub fn card(&self) -> Option<&str> {
+        self.v["card"].as_str()
+    }
+
     pub fn uarts(&self) -> u32 {
         self.v["uarts"].as_u64().unwrap_or(0) as u32
     }
@@ -212,6 +231,12 @@ impl Board {
     pub fn adb(&self) -> Option<(&str, u16)> {
         let a = self.v.get("adb")?;
         Some((a["device"].as_str()?, a["guest_port"].as_u64()? as u16))
+    }
+
+    /// The development services come on a USB stick that the firmware runs a script from: the
+    /// stick's image in the printer's directory (boards whose settings partition cannot be written).
+    pub fn adb_stick(&self) -> Option<&str> {
+        self.v.get("adb")?["stick"].as_str()
     }
 
     /// What the window and `status` show of it.

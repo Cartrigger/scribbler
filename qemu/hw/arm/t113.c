@@ -1,6 +1,6 @@
 /*
  * Creality's printer mainboards with the Allwinner T113-i (two Cortex-A7): the Creality Hi's,
- * the K2's.  What differs between them is the machine's properties.
+ * the K2's, the K3's.  What differs between them is the machine's properties.
  *
  * The chip's first-stage loader (boot0) is not part of Creality's firmware updates, so the
  * machine plays it: "-bios FILE" is the update's boot package ("uboot": Allwinner's TOC1 with
@@ -51,6 +51,8 @@
 #include "target/arm/gtimer.h"
 #include "target/arm/arm-powerctl.h"
 #include "hw/misc/nocry_jpeg.h"
+#include "t113_dma.h"
+#include "t113_spi.h"
 
 #define T113_NCPU       2
 #define T113_RAM_BASE   0x40000000u
@@ -63,7 +65,10 @@
 #define T113_IOMMU      0x02010000u
 #define T113_TIMER      0x02050000u
 #define T113_TWI1       0x02502400u     /* the I2C bus with the mainboard's small memory chip */
-#define T113_TWI3       0x02502c00u     /* the I2C bus the touch chip is on */
+#define T113_TWI0       0x02502000u     /* four I2C buses, 0x400 apart; the touch chip is on one of them */
+#define T113_DMA        0x03002000u
+#define T113_MMC0       0x04020000u     /* an SD card's, on the boards that have one */
+#define T113_SPI0       0x04025000u     /* the SPI-NAND flash chip's, on the boards that start from one */
 #define T113_UART0      0x02500000u     /* six of them, 0x400 apart */
 #define T113_MMC1       0x04021000u     /* the Wi-Fi chip's (SDIO) */
 #define T113_VE         0x01c0e000u     /* the video engine */
@@ -84,7 +89,11 @@
 /* shared interrupts, as the device tree counts them (without the GIC's first 32) */
 #define T113_IRQ_UART0  2
 #define T113_IRQ_TWI1   10
-#define T113_IRQ_TWI3   12
+#define T113_IRQ_TWI0   9               /* the four buses' follow one another */
+#define T113_IRQ_SPI0   15
+#define T113_IRQ_MMC0   40
+#define T113_IRQ_DMA    50
+#define T113_DRQ_SPI0   22              /* SPI0's request line at the DMA controller */
 #define T113_IRQ_EHCI0  30
 #define T113_IRQ_OHCI0  31
 #define T113_IRQ_EHCI1  33
@@ -104,7 +113,9 @@
 #define T113_PPI_SEC    13
 #define T113_PPI_PHYS   14
 
+/* what boot0 says it started from (U-Boot's header; the names of Allwinner's spare_head.h) */
 #define T113_STORAGE_EMMC 2
+#define T113_STORAGE_SPI_NAND 5
 
 /* where boot0 leaves the kernel's device tree for U-Boot (found by trying: U-Boot looks nowhere else) */
 #define T113_DTB_ADDR   0x43200000u
@@ -146,6 +157,12 @@ struct T113State {
     bool debug_uart;                    /* the unused second UART switched on in the device tree */
     uint32_t rotate;                    /* the window shows the picture turned clockwise by 0, 90, 180 or 270 degrees */
     char *rs485_store;                  /* a file for what the motor drives are told to keep (t113_rs485.c) */
+    bool storage_nand;                  /* it starts from a SPI-NAND chip (and has an SD card), not from an eMMC */
+    bool no_wifi;                       /* no Wi-Fi chip that is modelled here on the second SD controller */
+    uint32_t touch_twi;                 /* which I2C bus the touch chip is on */
+    uint32_t touch_pin;                 /* ... and which pin its interrupt line (port * 32 + pin) */
+    T113Dma *dma;
+    T113Spi *spi;
 
     /* the pins */
     MemoryRegion pio;
@@ -621,8 +638,9 @@ static const MemoryRegionOps t113_pio_ops = {
 };
 
 /*
- * The touch chip: a Goodix GT9xx at address 0x14 of I2C bus 3, its interrupt line on PE15
- * (the device tree's ctp node; its "480 x 800" there is not what the chip is set to).  It is
+ * The touch chip: a Goodix GT9xx at address 0x14 of an I2C bus, its interrupt line on a pin -
+ * bus 3 and PE15 on the Hi and the K2, bus 2 and PD15 on the K3 (the machine's touch-twi and
+ * touch-pin; the device tree's ctp node; its "480 x 800" there is not what the chip is set to).  It is
  * the chip of the K1's screen and works as written down there (hw/mips/x2000_touch.c):
  * registers with 16-bit addresses, 0x8047.. the configuration, 0x8140 the name, 0x814e the
  * status (bit 7 "there is data", low bits the number of fingers), from 0x814f eight bytes a
@@ -635,7 +653,7 @@ Chardev *t113_rs485_new(const char *boards_file, bool hi_boards, const char *sto
 #define TYPE_T113_GT9XX "t113-gt9xx"
 OBJECT_DECLARE_SIMPLE_TYPE(T113TouchState, T113_GT9XX)
 
-#define GT9XX_PIN       (4 * 32 + 15)   /* PE15 */
+#define GT9XX_PIN       (s->m->touch_pin)
 #define GT9XX_BASE      0x8040
 /* the chip reports in the panel's own dots: Creality's screen program takes its numbers as
    places on the picture, unscaled */
@@ -1349,7 +1367,8 @@ static void t113_load_package(T113State *s, const char *name)
                 /* what boot0 writes into U-Boot's header about the start it made */
                 uint8_t *head = b + off;
 
-                stl_le_p(head + 0xe4, T113_STORAGE_EMMC);       /* started from the eMMC */
+                /* started from the eMMC, or from the SPI-NAND chip (U-Boot takes 5 and 0 alike for NAND) */
+                stl_le_p(head + 0xe4, s->storage_nand ? T113_STORAGE_SPI_NAND : T113_STORAGE_EMMC);
                 head[0x4e8] = 1;                                /* a secure OS is there */
                 stl_le_p(head + 0x4f8, s->parent_obj.ram_size / MiB);   /* memory found */
             }
@@ -1403,6 +1422,10 @@ static void t113_reset(void *opaque)
     memset(s->r_cpucfg_regs, 0, sizeof(s->r_cpucfg_regs));
     memset(s->tcon_regs, 0, sizeof(s->tcon_regs));
     memset(s->dsi_regs, 0, sizeof(s->dsi_regs));
+    if (s->dma) {
+        t113_dma_reset(s->dma);
+        t113_spi_reset(s->spi);
+    }
     /* what boot0 leaves switched on: the console's UART (OP-TEE finds its console by this) */
     s->ccu_regs[0x90c / 4] = BIT(16) | BIT(0);
     /*
@@ -1520,8 +1543,35 @@ static void t113_init(MachineState *machine)
                        115200, chr, DEVICE_LITTLE_ENDIAN);
     }
 
-    /* the eMMC: "-drive if=sd,file=IMAGE,format=raw" */
-    {
+    if (s->storage_nand) {
+        /*
+         * A board that starts from a SPI-NAND flash chip (the K3; its device tree has the
+         * eMMC's controller switched off): the chip on SPI0, "-drive if=mtd,file=NAND,format=raw"
+         * (t113_spi.c has the file's layout), and the DMA controller that every transfer of
+         * more than 64 bytes goes through.  Beside it an SD card on the first SD controller,
+         * "-drive if=sd,file=CARD,format=raw": no card-detect line (the tree's broken-cd; the
+         * driver asks the card), so a card is there from the start or never.
+         * (The DMA controller is part of every T113; it is made only here so far because the
+         * boards that start from an eMMC have not been run with it.)
+         */
+        DriveInfo *nand = drive_get(IF_MTD, 0, 0), *card = drive_get(IF_SD, 0, 0);
+        DeviceState *mmc = qdev_new(TYPE_AW_SDHOST_SUN50I_A64);
+
+        s->dma = t113_dma_new(sysmem, T113_DMA, qdev_get_gpio_in(s->gic, T113_IRQ_DMA));
+        s->spi = t113_spi_nand_new(sysmem, T113_SPI0, qdev_get_gpio_in(s->gic, T113_IRQ_SPI0), s->dma, T113_DRQ_SPI0,
+                                   nand ? blk_by_legacy_dinfo(nand) : NULL);
+        object_property_set_link(OBJECT(mmc), "dma-memory", OBJECT(sysmem), &error_fatal);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(mmc), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(mmc), 0, T113_MMC0);
+        sysbus_connect_irq(SYS_BUS_DEVICE(mmc), 0, qdev_get_gpio_in(s->gic, T113_IRQ_MMC0));
+        if (card) {
+            DeviceState *sd = qdev_new(TYPE_SD_CARD);
+
+            qdev_prop_set_drive_err(sd, "drive", blk_by_legacy_dinfo(card), &error_fatal);
+            qdev_realize_and_unref(sd, qdev_get_child_bus(mmc, "sd-bus"), &error_fatal);
+        }
+    } else {
+        /* the eMMC: "-drive if=sd,file=IMAGE,format=raw" */
         DeviceState *mmc = qdev_new(TYPE_AW_SDHOST_SUN50I_A64_EMMC);
         DriveInfo *dinfo = drive_get(IF_SD, 0, 0);
 
@@ -1538,14 +1588,20 @@ static void t113_init(MachineState *machine)
     }
 
     {
-        /* the Wi-Fi chip, an SDIO card on the second controller (t113_wifi.c) */
+        /*
+         * The Wi-Fi chip, an SDIO card on the second controller (t113_wifi.c) - where the
+         * printer has that chip (the Hi and the K2: an AIC8800DC).  The K3 has a Realtek
+         * RTL8189FS there, which is not modelled: wifi=none leaves the controller without a card.
+         */
         DeviceState *mmc = qdev_new(TYPE_AW_SDHOST_SUN50I_A64);
 
         object_property_set_link(OBJECT(mmc), "dma-memory", OBJECT(sysmem), &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(mmc), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(mmc), 0, T113_MMC1);
         sysbus_connect_irq(SYS_BUS_DEVICE(mmc), 0, qdev_get_gpio_in(s->gic, T113_IRQ_MMC1));
-        t113_wifi_init(qdev_get_child_bus(mmc, "sd-bus"), qdev_get_gpio_in_named(mmc, "sdio-irq", 0));
+        if (!s->no_wifi) {
+            t113_wifi_init(qdev_get_child_bus(mmc, "sd-bus"), qdev_get_gpio_in_named(mmc, "sdio-irq", 0));
+        }
     }
 
     memory_region_init_io(&s->cpucfg, OBJECT(machine), &t113_cpucfg_ops, s, "t113.cpucfg", sizeof(s->cpucfg_regs));
@@ -1562,8 +1618,8 @@ static void t113_init(MachineState *machine)
         DeviceState *twi = qdev_new(TYPE_AW_I2C_SUN6I);
 
         sysbus_realize_and_unref(SYS_BUS_DEVICE(twi), &error_fatal);
-        sysbus_mmio_map(SYS_BUS_DEVICE(twi), 0, T113_TWI3);
-        sysbus_connect_irq(SYS_BUS_DEVICE(twi), 0, qdev_get_gpio_in(s->gic, T113_IRQ_TWI3));
+        sysbus_mmio_map(SYS_BUS_DEVICE(twi), 0, T113_TWI0 + s->touch_twi * 0x400);
+        sysbus_connect_irq(SYS_BUS_DEVICE(twi), 0, qdev_get_gpio_in(s->gic, T113_IRQ_TWI0 + s->touch_twi));
         t113_touch_init(s, I2C_BUS(qdev_get_child_bus(twi, "i2c")));
     }
     {
@@ -1763,9 +1819,77 @@ static void t113_set_rs485_boards(Object *obj, const char *value, Error **errp)
     T113_MACHINE(obj)->rs485_hi = false;
 }
 
+static char *t113_get_storage(Object *obj, Error **errp)
+{
+    return g_strdup(T113_MACHINE(obj)->storage_nand ? "nand" : "emmc");
+}
+
+static void t113_set_storage(Object *obj, const char *value, Error **errp)
+{
+    if (strcmp(value, "emmc") && strcmp(value, "nand")) {
+        error_setg(errp, "storage: emmc or nand");
+        return;
+    }
+    T113_MACHINE(obj)->storage_nand = !strcmp(value, "nand");
+}
+
+static char *t113_get_wifi(Object *obj, Error **errp)
+{
+    return g_strdup(T113_MACHINE(obj)->no_wifi ? "none" : "aic8800dc");
+}
+
+static void t113_set_wifi(Object *obj, const char *value, Error **errp)
+{
+    if (strcmp(value, "aic8800dc") && strcmp(value, "none")) {
+        error_setg(errp, "wifi: aic8800dc or none");
+        return;
+    }
+    T113_MACHINE(obj)->no_wifi = !strcmp(value, "none");
+}
+
+static void t113_get_touch_twi(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &T113_MACHINE(obj)->touch_twi, errp);
+}
+
+static void t113_set_touch_twi(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    uint32_t value;
+
+    if (!visit_type_uint32(v, name, &value, errp)) {
+        return;
+    }
+    if (value == 1 || value > 3) {
+        error_setg(errp, "touch-twi: 0, 2 or 3 (bus 1 has the board's memory chip)");
+        return;
+    }
+    T113_MACHINE(obj)->touch_twi = value;
+}
+
+static char *t113_get_touch_pin(Object *obj, Error **errp)
+{
+    uint32_t pin = T113_MACHINE(obj)->touch_pin;
+
+    return g_strdup_printf("P%c%u", 'A' + pin / 32, pin % 32);
+}
+
+static void t113_set_touch_pin(Object *obj, const char *value, Error **errp)
+{
+    unsigned pin;
+    char port, end;
+
+    if (sscanf(value, "P%c%u%c", &port, &pin, &end) != 2 || port < 'B' || port >= 'A' + PIO_PORTS || pin > 31) {
+        error_setg(errp, "touch-pin: a pin's name, as in PE15");
+        return;
+    }
+    T113_MACHINE(obj)->touch_pin = (port - 'A') * 32 + pin;
+}
+
 static void t113_instance_init(Object *obj)
 {
     T113_MACHINE(obj)->rs485_uart = -1;
+    T113_MACHINE(obj)->touch_twi = 3;
+    T113_MACHINE(obj)->touch_pin = 4 * 32 + 15;     /* PE15 */
 }
 
 /*
@@ -1818,6 +1942,15 @@ static void t113_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "rs485-boards", t113_get_rs485_boards, t113_set_rs485_boards);
     object_class_property_set_description(oc, "rs485-boards", "A file describing the boards on the RS-485 line "
                                           "(hw/arm/t113_rs485.c has the format); without it nothing answers there");
+    object_class_property_add_str(oc, "storage", t113_get_storage, t113_set_storage);
+    object_class_property_set_description(oc, "storage", "What the board starts from: emmc (the default; -drive if=sd) or "
+                                          "nand (a SPI-NAND chip, -drive if=mtd, and an SD card, -drive if=sd)");
+    object_class_property_add_str(oc, "wifi", t113_get_wifi, t113_set_wifi);
+    object_class_property_set_description(oc, "wifi", "The Wi-Fi chip on the second SD controller: aic8800dc (the default) or none");
+    object_class_property_add(oc, "touch-twi", "uint32", t113_get_touch_twi, t113_set_touch_twi, NULL, NULL);
+    object_class_property_set_description(oc, "touch-twi", "Which I2C bus the touch chip is on (3, the default; 2; 0)");
+    object_class_property_add_str(oc, "touch-pin", t113_get_touch_pin, t113_set_touch_pin);
+    object_class_property_set_description(oc, "touch-pin", "The pin with the touch chip's interrupt line (PE15, the default)");
     object_class_property_set_description(oc, "rotate", "The window shows the picture turned clockwise by this many "
                                           "degrees: 0, 90, 180 or 270 (the Hi's panel lies on its side: 270 is upright there)");
 }

@@ -60,7 +60,8 @@ pub fn chips(desc: &Value) -> Result<Vec<Chip>> {
         let stand_in_as = m["stand_in"]["as"].as_str().filter(|n| !n.is_empty() && !n.contains(['/', '\\'])).map(str::to_string);
         out.push(Chip { n, name, firmware: firmware.to_string(), uart, stand_in_as });
     }
-    if out.is_empty() {
+    // (a printer whose controllers are not emulated yet runs its board alone: `Machine::prepare`)
+    if out.is_empty() && desc["controllers"] != "absent" {
         bail!("the printer's description names no microcontroller");
     }
     Ok(out)
@@ -301,7 +302,16 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
     add("-name");
     add(&format!("nocry-vm: {}", s.name.replace(',', " ")));
     add("-drive");
-    add(&format!("file={},format=raw,if=sd,cache=writeback", comma(s.image)));
+    if board.nand() {
+        // the image is a flash chip's contents; beside it the board's SD card
+        add(&format!("file={},format=raw,if=mtd,cache=writeback", comma(s.image)));
+        if let Some(card) = board.card() {
+            add("-drive");
+            add(&format!("file={},format=raw,if=sd,cache=writeback", comma(&s.dir.join(card))));
+        }
+    } else {
+        add(&format!("file={},format=raw,if=sd,cache=writeback", comma(s.image)));
+    }
     add("-display");
     add("none");
     add("-vnc");
@@ -364,6 +374,13 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
         add(&format!("user,id=adb,hostfwd=tcp:127.0.0.1:{port}-:{guest}"));
         add("-device");
         add(&format!("{device},netdev=adb,id=adbnet"));
+        if let Some(stick) = board.adb_stick() {
+            // ... which on this board comes on a USB stick that the firmware runs a script from
+            add("-drive");
+            add(&format!("file={},format=raw,if=none,id=devstick,cache=writeback", comma(&s.dir.join(stick))));
+            add("-device");
+            add("usb-storage,drive=devstick,id=devstickdev");
+        }
     }
     (machine, a)
 }
@@ -405,7 +422,9 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         wait_for(&format!("chip \"{}\"", c.name), 30, child, || Qmp::connect(&qmp, Duration::from_secs(1)).is_ok())?;
         tap(ends.get(&format!("pad-{}", c.name)), ends.get(&c.name), run.join(format!("tap-{}.log", c.name)))?;
     }
-    record_motion(ends.get("motion"), run.join("motion.log"));
+    if !chips.is_empty() {
+        record_motion(ends.get("motion"), run.join("motion.log"));
+    }
 
     let name = m.name();
     let image = m.image();
@@ -547,6 +566,31 @@ mod tests {
         assert_eq!((hi.machine(), hi.machine_options()), ("creality-hi", ""));
         assert_eq!(Board::by_id("creality-hi").unwrap().machine(), "creality-hi");
         assert!(Board::of("t113", Some("nobody")).is_none());
+    }
+
+    #[test]
+    fn k3_command_line() {
+        // the same machine again: started from a flash chip, with an SD card, no Wi-Fi chip, the touch chip elsewhere
+        let mut ends = Endpoints::new(Path::new("/run/x"));
+        let k3 = Board::of_model(&json!({"pad": "t113", "variant": "k3"})).unwrap();
+        let settings = json!({"network": "none"});
+        let (machine, args) = board_args(&k3, &BoardStart { name: "K3", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                            net_port: None, adb_port: None, chips: &[], unwired: &[] }, &mut ends);
+        assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=none,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt");
+        assert_eq!(line(&args),
+                   "-M creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=none,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt \
+                    -bios /m/uboot -name nocry-vm: K3 -drive file=/m/disk.img,format=raw,if=mtd,cache=writeback -drive file=/m/sdcard.img,format=raw,if=sd,cache=writeback \
+                    -display none -vnc unix:vnc.sock -serial file:console.log -serial null -serial null -serial null -serial null \
+                    -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none");
+        assert!(k3.nand() && k3.networks().is_empty() && k3.shell().is_none());
+        // development: adb on a network adapter, the daemon on a USB stick the firmware runs a script from
+        let settings = json!({"network": "none", "adb": true});
+        let (_, args) = board_args(&k3, &BoardStart { name: "K3", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                      net_port: None, adb_port: Some(5555), chips: &[], unwired: &[] }, &mut ends);
+        assert!(line(&args).ends_with("-nic none -netdev user,id=adb,hostfwd=tcp:127.0.0.1:5555-:5555 -device usb-net,netdev=adb,id=adbnet \
+                                       -drive file=/m/dev-stick.img,format=raw,if=none,id=devstick,cache=writeback -device usb-storage,drive=devstick,id=devstickdev"), "{}", line(&args));
+        // without its controllers (not emulated yet) the board runs alone
+        assert!(chips(&json!({"mcus": [], "controllers": "absent"})).unwrap().is_empty());
     }
 
     #[test]

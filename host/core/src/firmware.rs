@@ -142,7 +142,7 @@ pub fn for_model(model: &Value, say: &dyn Fn(&str)) -> Result<(PathBuf, Option<P
     let Some(path) = path else {
         bail!("no firmware for the {name}: put one of {} into {}", strings(&fw["files"]).join(", "), crate::paths::firmware_dirs()[0].display());
     };
-    if image_kind(model) == "creality-allwinner" {
+    if image_kind(model).starts_with("creality-allwinner") {
         // an update of this kind brings its boot package along
         return Ok((path, None));
     }

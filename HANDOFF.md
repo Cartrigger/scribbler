@@ -1516,3 +1516,49 @@ image out of the module, a proposed efuse image and the tools). From the printer
   `wifi=rtl8189fs`.
 - Not known: a real chip's CCCR/CIS bytes, hidden report, efuse content (all "what satisfies
   the module"); power-save details; the second interface this build makes.
+
+## The K3 (F039): its Linux board runs (2026-11-30); controllers still absent
+
+Notes: ~/nocry-work/src/k3-bringup.md (runs, logs and pictures in ~/nocry-work/src/k3-work/board).
+From the job's runs through the launcher ("K3 test" in the default work directory, left
+switched off); not re-run here.
+- New generic T113 parts: qemu/hw/arm/t113_dma.c (DMA controller 0x03002000, SPI 50: 16
+  channels, descriptor lists, request-line ports) and t113_spi.c (SPI0 0x04025000, SPI 15,
+  DRQ 22, with a SPI-NAND chip GD5F2GM7UEYIG as qdev "t113-spi-nand"; -drive if=mtd, the file
+  page after page 2048 + 64 bytes, every byte inverted). Machine properties: storage=nand
+  (U-Boot header 0xe4 = 5, no eMMC host, an SD card on SDC0 from -drive if=sd), wifi=none,
+  touch-twi, touch-pin. DMA and SPI are made only with storage=nand so far: the Hi and K2 have
+  not been run with them. NOCRY_DMA_DEBUG, NOCRY_NAND_DEBUG print transfers. Not in saved states.
+- host/core/src/nand.rs builds the flash chip's contents with no outside program: boot
+  package twice from block 8, identity in blocks 32/33 with spare bytes ff aa 5c + sum, UBI from
+  block 40 with the block pairing (EC header in the even block's page 0, VID header in the odd
+  block's), volume table, volumes mbr (Allwinner's table), env, env-redund, boot, rootfs,
+  recovery, and rootfs_data and UDISK empty. 40 erase blocks are left for bad blocks: the
+  kernel wants 40, U-Boot 20. It also reads such an image back (tests). The SD card is 8 GiB
+  ext4 on the whole card (QEMU wants a power of two; the firmware leaves that size alone).
+- boards.json variant k3, models.json k3 with "controllers": "absent": the board runs alone,
+  ttyS2/3 silent, nothing on RS-485.
+- Seen: U-Boot and kernel find the chip and attach UBI without a complaint, root from
+  ubiblock0_4, the firmware formats and mounts both UBIFS volumes, the SD card mounts, keybox
+  reads the identity (/dev/mtd2), boot pictures, 22_AppUi's language page about 125 s after
+  power-on, touch (TWI2, PD15). A second start of the same image: nothing reformatted, UBIFS
+  recovers, data kept.
+- Without controllers: mcu_update takes 18 s (handshakes 1 s + 2 s, RS-485 addressing 15 s);
+  boot-play never ends and /tmp/load_done never comes, the interface is drawn over the
+  pictures; klippy: "mcu 'mcu': Serial connection closed"; the screen puts up "[BM0110]
+  Mainboard connection error" by itself. The first-start pages go Language, Remove the Screws,
+  Clear the build plate, Install nozzle, then BM0110.
+- Development access is adb only (create "NAME" k3 adb=ADBD). The K3's U-Boot hands the kernel
+  the device tree inside the kernel's boot image, so debug-uart=on never reaches it (no
+  "shell"). The SD card's overlay door mounts at 30 s but the init scripts run side by side
+  (adbd at 12 s), so it cannot start a service. What works is the firmware's USB-stick door:
+  dev-stick.img (ext4) with .test/auto_exec.sh, which gives usb0 its address and runs the
+  daemon; the runner plugs usb-net and usb-storage when adb is on. adb answers at about 30 s.
+- Not done: the launcher's file functions for a K3 (its printer_data is on the SD card,
+  /cxsw/printer_data); the 512 MiB chip; an update through recovery; RTL8189FS; whether the
+  K2's U-Boot also uses the boot image's tree (then its shell never worked); a watchdog the
+  firmware enables (16 s) that is not modelled.
+- Never name a program on the command line that kills it by name (pkill -f, pgrep -f): the
+  shell kills itself.
+- (The GD32H737 chip model is being written by another job: gd32h737.c is not in this commit,
+  and the patch file here leaves it out of the build until it is.)

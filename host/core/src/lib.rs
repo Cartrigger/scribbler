@@ -13,6 +13,7 @@ pub mod firmware;
 pub mod lan;
 pub mod machine;
 pub mod mods;
+pub mod nand;
 pub mod motion;
 pub mod paths;
 pub mod proto;

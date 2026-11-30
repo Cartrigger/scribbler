@@ -310,6 +310,12 @@ impl Machine {
         for (n, t) in &files {
             std::fs::write(now.join(n), t)?;
         }
+        if self.model()["controllers"] == "absent" {
+            // a printer whose controller chips are not emulated yet: its board runs alone, the
+            // serial lines to the chips silent, and there is no simulated machine to describe
+            std::fs::write(self.dir.join("printer.json"), serde_json::to_vec_pretty(&json!({"mcus": [], "controllers": "absent"}))?)?;
+            return Ok(note);
+        }
         let (d, guesses) = cfg::describe_with(&now.join("printer.cfg"), Some(&self.dir.join("fw")), &cfg::Hints::of_model(&self.model()))?;
         let mut d = d;
         // boards that hang behind one of the chips (the board's "behind"): into that chip's entry
@@ -746,6 +752,7 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     }
     let board = Board::of_model(&m).ok_or_else(|| anyhow!("the model's board is not known"))?;
     let allwinner = board.image_kind() == "creality-allwinner";
+    let nand = board.nand();
     let without: Vec<String> = match &options["without"] {
         Value::String(s) => s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect(),
         Value::Array(a) => a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect(),
@@ -764,10 +771,10 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         }
     }
     if dev.shell || dev.adb.is_some() || !dev.without.is_empty() {
-        if !allwinner || (dev.shell && board.shell().is_none()) || (dev.adb.is_some() && board.adb().is_none()) {
+        if !(allwinner || nand) || (dev.shell && board.shell().is_none()) || (dev.adb.is_some() && board.adb().is_none()) {
             bail!("the {} has no such development services", m["name"].as_str().unwrap_or("model"));
         }
-        if source.is_some() {
+        if source.is_some() && !nand {
             bail!("development services go into a new image only, not into a copy of an existing one");
         }
     }
@@ -787,6 +794,9 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             None if allwinner => {
                 allwinner::new_image(&image, &os, &dev, say)?;
             }
+            None if nand => {
+                crate::nand::new_image(&image, &os, &dev, say)?;
+            }
             None => {
                 let opt = |flag: &str| -> Option<String> {
                     let args = m["restore"].as_array()?;
@@ -794,6 +804,15 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
                     args.get(at + 1)?.as_str().map(str::to_string)
                 };
                 firmware::new_image(&image, &os, boot.as_deref(), opt("--model").as_deref(), opt("--board").as_deref(), say)?;
+            }
+        }
+        if let Some(card) = board.card() {
+            crate::nand::new_card(&dir.join(card))?;
+            say(&format!("an SD card of {} GiB, formatted", crate::nand::CARD_BYTES >> 30));
+            if dev.shell || dev.adb.is_some() || !dev.without.is_empty() {
+                // the settings partition is UBIFS here: the services come on a USB stick
+                let stick = board.adb_stick().ok_or_else(|| anyhow!("the board has no way in for development services"))?;
+                crate::nand::development(&dir.join(stick), &dev, say)?;
             }
         }
         let root = firmware::unpacked(&os, say)?;

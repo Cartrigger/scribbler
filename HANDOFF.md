@@ -1168,3 +1168,9 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   - User space on the Hi: /sbin/music-play is "tinyplayer", libmad, ALSA "default" -> dmix
     -> hw:audiocodec, S16 48 kHz stereo, 20 ms periods. As shipped every output is muted
     and nothing un-mutes it.
+- Tidied (2026-11-29): tools/hi/restart-bus.sh is gone (swap-bus.sh does it without stopping
+  the printer); tools/hi/headless.sh starts the Hi with no window. The emulator's switches for
+  looking inside stay: NOCRY_WIFI_DEBUG, NOCRY_DACR_STATS, NOCRY_TB_VERIFY, NOCRY_TB_INLINE.
+  In /tmp/nocry-hi only what a run needs is left (hi.img, quiet.img, adbd, the scripts, the
+  chips' directory); the image without the start-up player and the old "ui" saved state, which
+  no longer loads, were deleted.

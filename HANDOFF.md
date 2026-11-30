@@ -2181,3 +2181,36 @@ units.py ID trace on | get PROP | set PROP VALUE; liteload.sh).
 - "i7 work" is left off with `feed_unit=on`; "hi-with-cfs" off with 1B loaded; "K3 work"
   running with all four filaments loaded; "K3 units test" off (it can be deleted).
 - Not run again on the i7 after the feed unit's run-out / jam changes (stand-alone test only).
+
+## Studies of 2026-12-01 not yet built (documents in ~/nocry-work/src/)
+
+- **cfs-c.md** - the K1 family's CAN kit ("CFS-C"): one four-slot box with its own CAN program,
+  an external motorised cutter-and-buffer module, and on the X2000E boards a USB-to-CAN
+  adapter (gs_usb, 1d50:606f) on the SoC's DWC2 port; CAN at 1 Mbit/s, the family's f7 frame
+  in 8-byte pieces with its own identifiers, units announce themselves. It needs Creality's
+  dedicated firmware line (V1.1.0.27: Linux 5.10, another layout and interface program), never
+  started on the emulated board; our K1's 1.3.3.5 cannot use it. A second kit ("K1 Series CFS
+  Upgrade Accessory Kit", firmware 2.3.5.34, not on disk) is the ordinary CFS on RS-485
+  through a CH340 cable. Plan: four to seven days, most of it booting that firmware.
+- **afc-cfs.md** - the AFC Klipper add-on's CFS driver (PR 890, `extras/AFC_CFS.py`, merged to
+  its DEV branch): the ordinary CFS on RS-485 at 230400 through a USB adapter, tested on real
+  K1 boxes. Agrees with most of cfs.md. Lists what looks wrong or fragile in it against our
+  firmware reading, what it knows that we did not (the box's program starts by itself after
+  power-on; perhaps one external buffer for all boxes; real timings), the project's
+  contribution rules (AI use disclosed, humans in the conversation, ask first), and that
+  nothing exists there for the lite, mini, nano or the CAN kit.
+- **cfs-simulator-idea.md** - a brainstorm: the unit models as a library with a PC or ESP32
+  front end on a real printer's bus; section 7a, the unit's real chip beside an ESP32.
+- **cfs-nano-firmware.md** - analysis for running the nano's own program (cfs4_326) in an
+  emulated GD32F303: complete pin map, the update tool's path for a nano byte for byte, the
+  image header with its CRC-16, a boot loader of our own as a real ARM program. Found: the
+  sector byte our stand-in loaders answer (04) would make a triggered update fail; it must be
+  negative (c1). A build is under way in a private tree, ~/nocry-work/vm/qemu-nano.
+- **sv08-board.md**, **sv08-derisk.md** - the Sovol SV08 as a target: Allwinner H616 (64-bit)
+  running BigTreeTech's CB1 image, two STM32F103 on USB, a knob LCD drawn by the main chip,
+  the RTL8189FS we model, CoreXY with four Z motors. The patched tree builds for
+  aarch64-softmmu unchanged; Sovol's image boots on a throw-away machine; Klipper plans its
+  Benchy about 8 times faster than real time on one emulated core with the host free-running
+  (MTTCG, no icount). The H616 needs an "a100" kind of the SD host, and our SD-host patch's
+  timeout without "command done" hangs mainline Linux's driver. The H616 machine is being
+  built in a private tree, ~/nocry-work/vm/qemu-sv08. Downloads in ~/nocry-work/firmware/sv08/.

@@ -55,6 +55,7 @@
 #include "t113_spi.h"
 #include "t113_ledc.h"
 #include "t113_can.h"
+#include "t113_g2d.h"
 
 #define T113_NCPU       2
 #define T113_RAM_BASE   0x40000000u
@@ -69,6 +70,7 @@
 #define T113_SID        0x03006000u     /* the chip's identity and fuses */
 #define T113_LEDC       0x02008000u     /* the LED strip controller */
 #define T113_CAN0       0x02504000u     /* two CAN controllers, 0x400 apart */
+#define T113_G2D        0x05410000u     /* the 2D accelerator */
 #define T113_TWI0       0x02502000u     /* four I2C buses, 0x400 apart; the touch chip is on one of them */
 #define T113_DMA        0x03002000u
 #define T113_MMC0       0x04020000u     /* an SD card's, on the boards that have one */
@@ -94,6 +96,7 @@
 #define T113_IRQ_UART0  2
 #define T113_IRQ_LEDC   20
 #define T113_IRQ_CAN0   21              /* the second controller's follows */
+#define T113_IRQ_G2D    89
 #define T113_IRQ_TWI0   9               /* the four buses' follow one another */
 #define T113_IRQ_SPI0   15
 #define T113_IRQ_MMC0   40
@@ -176,6 +179,8 @@ struct T113State {
     MemoryRegion sid;
     T113Ledc *ledc;
     T113Can *can_dev;
+    bool has_g2d;                       /* the 2D accelerator is made (the SPARKX i7's screen program draws through it) */
+    T113G2d *g2d;
     T113Dma *dma;
     T113Spi *spi;
 
@@ -904,6 +909,11 @@ static uint32_t t113_iommu_translate(T113State *s, uint32_t addr)
     return (entry & ~0xfffu) | (addr & 0xfff);
 }
 
+static uint32_t t113_g2d_translate(void *opaque, uint32_t addr)
+{
+    return t113_iommu_translate(opaque, addr);
+}
+
 /* one line of a layer's memory, which may lie across two pages; false if it is not there */
 static bool t113_line(T113State *s, uint32_t addr, uint8_t *to, int bytes)
 {
@@ -1494,6 +1504,9 @@ static void t113_reset(void *opaque)
     if (s->can_dev) {
         t113_can_reset(s->can_dev);
     }
+    if (s->g2d) {
+        t113_g2d_reset(s->g2d);
+    }
     /* what boot0 leaves switched on: the console's UART (OP-TEE finds its console by this) */
     s->ccu_regs[0x90c / 4] = BIT(16) | BIT(0);
     /*
@@ -1773,6 +1786,10 @@ static void t113_init(MachineState *machine)
         s->can_dev = t113_can_new(sysmem, T113_CAN0 + s->can * 0x400, qdev_get_gpio_in(s->gic, T113_IRQ_CAN0 + s->can));
     }
 
+    if (s->has_g2d) {
+        s->g2d = t113_g2d_new(sysmem, T113_G2D, qdev_get_gpio_in(s->gic, T113_IRQ_G2D), t113_g2d_translate, s);
+    }
+
     /* everything not made yet: reads as 0, and "-d unimp" tells who asked for what */
     create_unimplemented_device("t113.io", 0x01000000, 0x0f000000);
 
@@ -2040,6 +2057,16 @@ static void t113_set_ledc(Object *obj, bool value, Error **errp)
     T113_MACHINE(obj)->has_ledc = value;
 }
 
+static bool t113_get_g2d(Object *obj, Error **errp)
+{
+    return T113_MACHINE(obj)->has_g2d;
+}
+
+static void t113_set_g2d(Object *obj, bool value, Error **errp)
+{
+    T113_MACHINE(obj)->has_g2d = value;
+}
+
 static void t113_get_can(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
 {
     visit_type_int32(v, name, &T113_MACHINE(obj)->can, errp);
@@ -2083,6 +2110,8 @@ static void t113_set_trace(Object *obj, const char *value, Error **errp)
             t113_can_trace(s->can_dev, level);
         } else if (!strcmp(words[i], "ledc") && s->ledc) {
             t113_ledc_trace(s->ledc, level);
+        } else if (!strcmp(words[i], "g2d") && s->g2d) {
+            t113_g2d_trace(s->g2d, level);
         } else {
             error_setg(errp, "trace: can=LEVEL, ledc=LEVEL (0 off, 1 frames, 2 register accesses), on a board that has them");
             return;
@@ -2207,6 +2236,8 @@ static void t113_machine_class_init(ObjectClass *oc, const void *data)
                                           "(6800: a T113-S4); without it the chip has no SID and the word reads 0");
     object_class_property_add_bool(oc, "ledc", t113_get_ledc, t113_set_ledc);
     object_class_property_set_description(oc, "ledc", "The board has an LED strip on the chip's LED controller (off by default)");
+    object_class_property_add_bool(oc, "g2d", t113_get_g2d, t113_set_g2d);
+    object_class_property_set_description(oc, "g2d", "The chip's 2D accelerator is made (off by default: its registers then read 0)");
     object_class_property_add(oc, "can", "int32", t113_get_can, t113_set_can, NULL, NULL);
     object_class_property_set_description(oc, "can", "Which of the chip's CAN controllers the board uses: 0 or 1 (-1: none, the default)");
     object_class_property_add_str(oc, "trace", t113_get_trace, t113_set_trace);

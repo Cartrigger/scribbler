@@ -659,9 +659,9 @@ mod tests {
         let settings = json!({"network": "none", "shell": true});
         let (machine, args) = board_args(&i7, &BoardStart { name: "i7", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
                                                             net_port: None, adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
-        assert_eq!(machine, "creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,rotate=90");
+        assert_eq!(machine, "creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on,rotate=90");
         assert_eq!(line(&args),
-                   "-M creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,rotate=90 \
+                   "-M creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on,rotate=90 \
                     -bios /m/uboot -m 256 -name nocry-vm: i7 -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
                     -display none -vnc unix:vnc.sock -serial file:console.log \
                     -chardev socket,id=uart1,path=pad-mcu.sock,reconnect-ms=500 -serial chardev:uart1 \

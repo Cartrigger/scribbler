@@ -1210,3 +1210,31 @@ Open items that have a cause to find or a piece to build; the sections above hav
 - No camera on the Hi (the self-check's camera item fails; not wanted for now).
 - The old commit ce2835c still holds nocry-identities.log: rewriting history waits on the
   owner's word.
+
+## Creality's Allwinner printers (surveyed 2026-11-29)
+
+From Creality's public firmware catalogue (the API behind crealitycloud.com/downloads/firmware,
+read with nocry's tools/catalog/build_creality_catalog.py: 119 models, 625 files; kept as
+~/nocry-work/firmware/survey/firmwares.json) and from the newest package of every printer whose
+firmware is a whole system (~/nocry-work/firmware/survey/<internal name>.img, list.tsv,
+classify.py). What the processor is was read out of each package's device tree strings.
+
+| Printer | Internal | Board name in the file | Processor |
+| --- | --- | --- | --- |
+| Creality Hi | F018 | CR4NU200360C20 | Allwinner T113 (sun8iw20) - emulated |
+| Ender-3 V4 | F009 | CR4NU200360C20 (the Hi's board; its configuration is in the Hi's firmware too) | T113 |
+| Ender-3 V3 Mega | F027 | CR4NU200360C20 | T113 |
+| K2, K2 Pro | F021, F012 | CR0CN200400C10 (one file for both) | T113 |
+| K2 Plus | F008 | CR0CN240110C10 | T113 |
+| K3 | F039 | CR0CUF039C13 | T113 |
+| SPARKX i7 | F022 | CR3CN250101C13 | T113 |
+| SPARKX i8 | F030 | CR3SUF030C10 (its package carries boot0 and a recovery) | T113 |
+| mBox | F038 | CR4SUF038C04 | T113 |
+
+Not Allwinner: Ender-3 V3 Neo (F033) and the "2025" K1 Max / K1C with CFS-C (board
+CR4SU200382C..) are Ingenic X2600; the K1 family, K2 SE (F016, the K1's board name; its file is
+a 7z archive, not looked into), Ender-3 V3 / Plus, V3 KE, CR-10 SE, Ender-5 Max are the Ingenic
+X2000 already known. The letters after "CR4" do not tell the processor by themselves (NU and CN
+and CU and SU all occur on T113 boards).
+A survey of what each T113 printer has that the Hi's emulation lacks is in
+~/nocry-work/src/allwinner-printers.md (pending at the time of writing).

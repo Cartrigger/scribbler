@@ -136,7 +136,7 @@ impl Machine {
     /// card being one file system with no partitions); "" where it is on a partition of the
     /// printer's own storage.
     fn data_dir(&self) -> String {
-        self.board().ok().and_then(|b| b.data_card_dir().map(str::to_string)).unwrap_or_default()
+        self.board().ok().and_then(|b| b.data_card_dir().or(b.data_home().map(|(dir, _)| dir)).map(str::to_string)).unwrap_or_default()
     }
 
     /// The image file that printer_data is in: the SD card's, or the printer's storage.
@@ -148,6 +148,9 @@ impl Machine {
     }
 
     fn data_fs<'a>(&self, image: &'a Path) -> Option<disk::Fs<'a>> {
+        if let Some((_, n)) = self.board().ok().as_ref().and_then(|b| b.data_home()) {
+            return disk::mbr_partition(image, n).map(|offset| disk::Fs { image, offset });
+        }
         if self.data_dir().is_empty() {
             disk::Fs::open(image, &self.data_partition())
         } else {
@@ -667,6 +670,15 @@ impl Machine {
                     // putting it back leaves them where they are, as the printer remembers them)
                     let _ = std::fs::remove_file(self.dir.join(cfs::STORE));
                 }
+            } else if k == "screen" && self.board().map(|b| b.image_kind() == crate::sovol::KIND).unwrap_or(false) {
+                // what is connected to an SV08: a change to this printer's copy of the image
+                if self.running() {
+                    bail!("screen: the printer's storage is changed for it, so only while it is off");
+                }
+                let image = self.image();
+                self.may_write(&crate::sovol::root(&image)?)?;
+                crate::sovol::set_screen(&image, v.as_str().unwrap_or(""))?;
+                self.meta["settings"][k] = v.clone();
             } else if k == "wifi" {
                 let chips = self.board().map(|b| b.wifi_chips()).unwrap_or_default();
                 if !chips.iter().any(|c| Some(c.as_str()) == v.as_str()) {
@@ -928,6 +940,8 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     let board = Board::of_model(&m).ok_or_else(|| anyhow!("the model's board is not known"))?;
     let allwinner = board.image_kind() == "creality-allwinner";
     let nand = board.nand();
+    // a maker's whole disk image, used as it is (`sovol`): nothing unpacked, nothing built
+    let whole = board.image_kind() == crate::sovol::KIND;
     let without: Vec<String> = match &options["without"] {
         Value::String(s) => s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect(),
         Value::Array(a) => a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect(),
@@ -946,10 +960,11 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         }
     }
     if dev.shell || dev.adb.is_some() || !dev.without.is_empty() {
-        if !(allwinner || nand) || (dev.shell && board.shell().is_none()) || (dev.adb.is_some() && board.adb().is_none()) {
+        if !(allwinner || nand || whole) || (dev.shell && board.shell().is_none()) || (dev.adb.is_some() && board.adb().is_none())
+            || (whole && !dev.without.is_empty()) {
             bail!("the {} has no such development services", m["name"].as_str().unwrap_or("model"));
         }
-        if source.is_some() && !nand {
+        if source.is_some() && !nand && !whole {
             bail!("development services go into a new image only, not into a copy of an existing one");
         }
     }
@@ -972,6 +987,10 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             None if nand => {
                 crate::nand::new_image(&image, &os, &dev, say)?;
             }
+            None if whole => {
+                say("copying the image");
+                copy_sparse(&os, &image, say)?;
+            }
             None => {
                 let opt = |flag: &str| -> Option<String> {
                     let args = m["restore"].as_array()?;
@@ -990,6 +1009,18 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
                 crate::nand::development(&dir.join(stick), &dev, say)?;
             }
         }
+        if whole {
+            // the size of the board's eMMC module; the screen that is connected; the stick with its network
+            crate::sovol::fit_module(&image, firmware::IMAGE_BYTES)?;
+            crate::sovol::set_screen(&image, crate::sovol::SCREENS[0])?;
+            if dev.shell {
+                crate::sovol::add_shell(&image, &dir)?;
+                say("a development shell on the board's spare serial port");
+            }
+            if let Some(stick) = board.network_stick("wifi") {
+                crate::sovol::wifi_stick(&dir.join(stick))?;
+            }
+        } else {
         let root = firmware::unpacked(&os, say)?;
         let cfg = root.join("usr/share/klipper/config").join(m["config"].as_str().unwrap_or(""));
         let fw = root.join("usr/share/klipper/fw").join(m["fwdir"].as_str().unwrap_or(""));
@@ -998,12 +1029,16 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         }
         copy_dir(&cfg, &dir.join("cfg"))?;
         copy_dir(&fw, &dir.join("fw"))?;
+        }
         if let Some(bios) = board.bios() {
             // what the emulator loads in boot0's place: the update's boot package
             std::fs::write(dir.join(bios), allwinner::member(&os, bios)?)?;
         }
         let mut meta = json!({"name": name, "model": model_id, "created": now(), "firmware": os.file_name().unwrap_or_default().to_string_lossy(),
                               "mods": {}, "settings": {"network": m["network"].as_str().unwrap_or("none")}});
+        if whole {
+            meta["settings"]["screen"] = json!(crate::sovol::SCREENS[0]);
+        }
         if dev.shell {
             meta["settings"]["shell"] = json!(true);
         }

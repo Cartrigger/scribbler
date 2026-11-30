@@ -45,5 +45,14 @@
           "machine_options": "screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on",
           "options": {}, "shell": {"uart": 2, "option": ""}}
   }
+ },
+ "h616": {
+  "name": "SV08 main board", "soc": "Allwinner H616", "family": "allwinner-h616",
+  "emulator": "qemu-system-aarch64", "machine": "sovol-sv08",
+  "uarts": 4, "console": 0, "rotate": null, "tb_size": 1024,
+  "image": "sovol-disk",
+  "data": {"dir": "/home/sovol", "mbr_partition": 2, "journal_guard": true},
+  "networks": {"wifi": {"nic": "user,model=sv08-wifi", "stick": "wifi-stick.img"}},
+  "shell": {"uart": 3, "option": ""}
  }
 }

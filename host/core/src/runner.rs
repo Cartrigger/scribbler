@@ -159,6 +159,27 @@ fn record_motion(from: Endpoint, log: std::path::PathBuf) {
     });
 }
 
+const STICK: &str = "netstick";
+
+/// Puts the network's USB stick in once the printer has started: when its console shows the
+/// login prompt, and a little later. Sovol's system reads `wifi.cfg` once, at the moment a
+/// stick is mounted; a stick that is in from power-on is mounted before the Wi-Fi is ready,
+/// and its network is then not joined (seen). A person puts the stick in a running printer.
+fn plug_stick(console: std::path::PathBuf, pad: Endpoint) {
+    std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(900);
+        while Instant::now() < until && !STOP.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_secs(2));
+            let up = std::fs::read(&console).map(|b| b.windows(6).any(|w| w == b"login:")).unwrap_or(false);
+            if up {
+                std::thread::sleep(Duration::from_secs(15));
+                let _ = crate::qmp::ask(&pad, "device_add", serde_json::json!({"driver": "usb-storage", "drive": STICK, "id": "netstickdev"}));
+                return;
+            }
+        }
+    });
+}
+
 fn wait_for(what: &str, secs: u64, child: &mut Child, mut ready: impl FnMut() -> bool) -> Result<()> {
     let until = Instant::now() + Duration::from_secs(secs);
     while !ready() {
@@ -391,6 +412,12 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
         let nic = board.network_with(&network, s.settings).map(|(nic, _)| nic).unwrap_or("user");
         add("-nic");
         add(&format!("{nic},{}", fwd.join(",")));
+        if let Some(stick) = board.network_stick(&network).filter(|f| s.dir.join(f).is_file()) {
+            // a USB stick that tells the printer this network (the SV08's wifi.cfg): its
+            // contents here, the stick itself put in once the printer is up (`plug_stick`)
+            add("-drive");
+            add(&format!("file={},format=raw,if=none,id={STICK},cache=writeback", comma(&s.dir.join(stick))));
+        }
     }
     if let (Some((device, guest)), Some(port), true) = (board.adb(), s.adb_port, on(s.settings, "adb")) {
         // development: a network adapter of its own for the adb daemon put on the printer
@@ -501,6 +528,13 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     children.push(cmd.spawn().context("starting the board's emulator")?);
     let at = children.len() - 1;
     println!("started: {} with {} chip(s)", board, chips.len());
+    {
+        let b = m.board()?;
+        let network = setting("network", "none");
+        if network != "none" && m.meta["net_port"].is_u64() && b.network_stick(&network).is_some_and(|f| m.dir.join(f).is_file()) {
+            plug_stick(run.join("console.log"), ends.get("pad-qmp"));
+        }
+    }
     loop {
         if let Some(st) = children[at].try_wait()? {
             let err = std::fs::read_to_string(run.join("pad.err")).unwrap_or_default();
@@ -720,6 +754,42 @@ mod tests {
         let l = line(&args);
         assert!(l.contains("-serial file:console.log -serial unix:shell.sock,server=on,wait=off -chardev socket,id=uart2"), "{l}");
         assert!(l.ends_with("-nic none -netdev user,id=adb,hostfwd=tcp:127.0.0.1:5556-:5555 -device usb-net,netdev=adb,id=adbnet"), "{l}");
+    }
+
+    #[test]
+    fn sv08_command_line() {
+        // a 64-bit board in another emulator: the maker's disk image alone (the machine reads its
+        // loaders from it), no chips yet, Wi-Fi with the stick that tells the printer its network
+        let dir = std::env::temp_dir().join(format!("nocry-vm-sv08-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ends = Endpoints::new(Path::new("/run/x"));
+        let sv08 = Board::of_model(&crate::machine::model("sovol-sv08").unwrap()).unwrap();
+        assert_eq!((sv08.emulator(), sv08.image_kind(), sv08.data_home()), ("qemu-system-aarch64", crate::sovol::KIND, Some(("/home/sovol", 2))));
+        let image = dir.join("disk.img");
+        let settings = json!({"network": "wifi", "screen": "knob"});
+        let start = |settings: &'static str, ends: &mut Endpoints| {
+            let settings: Value = serde_json::from_str(settings).unwrap();
+            board_args(&sv08, &BoardStart { name: "SV08", dir: &dir, image: &image, settings: &settings, net_port: Some(8401), adb_port: None, chips: &[], unwired: &[] }, ends)
+        };
+        let _ = settings;
+        // before the stick is there (an older printer directory): no stick
+        let (machine, args) = start(r#"{"network": "wifi", "screen": "knob"}"#, &mut ends);
+        assert_eq!(machine, "sovol-sv08");
+        let d = dir.display();
+        assert_eq!(line(&args), format!("-M sovol-sv08 -accel tcg,tb-size=1024 -name nocry-vm: SV08 -drive file={d}/disk.img,format=raw,if=sd,cache=writeback \
+                   -display none -vnc unix:vnc.sock -serial file:console.log -serial null -serial null -serial null \
+                   -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off \
+                   -nic user,model=sv08-wifi,hostfwd=tcp:127.0.0.1:8401-:80,hostfwd=tcp:127.0.0.1:8402-:9999,hostfwd=tcp:127.0.0.1:8403-:4408,hostfwd=tcp:127.0.0.1:8404-:7125"));
+        assert!(!line(&args).contains("-icount") && !line(&args).contains("-bios") && !line(&args).contains("-kernel"));
+        crate::sovol::wifi_stick(&dir.join("wifi-stick.img")).unwrap();
+        let (_, args) = start(r#"{"network": "wifi"}"#, &mut ends);
+        // (the stick's contents only: the stick is put in when the printer is up, `plug_stick`)
+        assert!(line(&args).ends_with(&format!("-:7125 -drive file={d}/wifi-stick.img,format=raw,if=none,id=netstick,cache=writeback")), "{}", line(&args));
+        // without a network: no adapter and no stick; with the development shell: the spare serial port
+        let (_, args) = start(r#"{"network": "none", "shell": true}"#, &mut ends);
+        assert!(line(&args).ends_with("-serial file:console.log -serial null -serial null -serial unix:shell.sock,server=on,wait=off \
+                   -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none"), "{}", line(&args));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

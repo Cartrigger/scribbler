@@ -5,12 +5,14 @@
  *
  * What is modelled, at the H616's addresses (device tree: sun50i-h616-sovol-emmc):
  *   4 x Cortex-A53 with EL3 and EL2.  Two ways to start:
- *   - the board's own firmware, from after the SPL (there is no boot ROM and no memory
- *     controller for the SPL to train): TF-A BL31 loaded to 0x40000000 and U-Boot with its
- *     device tree to 0x4a000000, both out of the FIT at 0xC000 of the eMMC image, the SPL's
- *     40 KiB to 0x20000 with the boot ROM's "started from eMMC" note (2) at 0x20028, the
- *     first processor started at 0x40000000 (generic loader devices; h616/scripts/run-fw.sh).
- *     TF-A's PSCI starts the other processors through the reset register at 0x09010000;
+ *   - without -kernel, the board's own firmware from after the SPL (there is no boot ROM
+ *     and no memory controller for the SPL to train): at every reset the machine does what
+ *     boot ROM and SPL would have done (h616_boot) - the SPL's 40 KiB from 8 KiB of the eMMC
+ *     to 0x20000 with the boot ROM's "started from eMMC" note (2) at 0x20028; out of the FIT
+ *     at 0xC000 TF-A BL31 and U-Boot to their load addresses (0x40000000, 0x4a000000) with
+ *     U-Boot's device tree directly behind U-Boot; the first processor started at TF-A's
+ *     entry.  TF-A's PSCI starts the other processors through the reset register at
+ *     0x09010000;
  *   - a direct kernel boot (-kernel/-initrd/-dtb), PSCI answered by QEMU
  *   RAM at 0x40000000 (1 GiB)
  *   GIC-400 0x03021000, the generic timer
@@ -35,6 +37,7 @@
 #include "qemu/osdep.h"
 #include "qemu/units.h"
 #include "qemu/log.h"
+#include "qemu/error-report.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
 #include "system/address-spaces.h"
@@ -54,7 +57,10 @@
 #include "hw/usb/hcd-ehci.h"
 #include "hw/usb/hcd-ohci.h"
 #include "target/arm/cpu.h"
+#include "system/block-backend.h"
+#include "system/reset.h"
 #include "target/arm/gtimer.h"
+#include <libfdt.h>
 #include "target/arm/arm-powerctl.h"
 
 #define H616_NCPU       4
@@ -98,6 +104,8 @@ typedef struct H616State {
     DeviceState *gic;
     MemoryRegion io, low, above;
     uint32_t *soft;
+    BlockBackend *emmc;
+    bool firmware;                  /* started by the board's own firmware (no -kernel) */
     uint32_t sid[64];
     uint32_t sid_key;
     int32_t temperature;            /* of the processor, in thousandths of a degree */
@@ -298,6 +306,79 @@ static const MemoryRegionOps h616_above_ops = {
     .impl.max_access_size = 8,
 };
 
+/*
+ * What the boot ROM and the SPL do on the board, as far as the next stages can tell (see the
+ * top of the file).  From the eMMC as it is now: a printer that wrote itself a new U-Boot
+ * starts with that.
+ */
+#define H616_SPL_AT     0x2000
+#define H616_SPL_SIZE   0xa000
+#define H616_SPL_RAM    0x20000
+#define H616_FIT_AT     0xc000
+#define H616_FIT_MAX    (4 * MiB)
+
+static bool h616_fit_image(const void *fit, const char *name, const void **data, int *len, uint64_t *load, uint64_t *entry)
+{
+    g_autofree char *path = g_strdup_printf("/images/%s", name);
+    int node = fdt_path_offset(fit, path), n;
+    const fdt32_t *v;
+
+    if (node < 0 || !(*data = fdt_getprop(fit, node, "data", len))) {
+        return false;
+    }
+    if (load && (v = fdt_getprop(fit, node, "load", &n)) && n >= 4) {
+        *load = n >= 8 ? (uint64_t)fdt32_to_cpu(v[0]) << 32 | fdt32_to_cpu(v[1]) : fdt32_to_cpu(v[0]);
+    }
+    if (entry && (v = fdt_getprop(fit, node, "entry", &n)) && n >= 4) {
+        *entry = n >= 8 ? (uint64_t)fdt32_to_cpu(v[0]) << 32 | fdt32_to_cpu(v[1]) : fdt32_to_cpu(v[0]);
+    }
+    return true;
+}
+
+static void h616_boot(H616State *s)
+{
+    g_autofree uint8_t *spl = g_malloc0(H616_SPL_SIZE), *fit = NULL;
+    uint8_t head[40];
+    const void *atf, *uboot, *dtb;
+    int atf_len, uboot_len, dtb_len = 0;
+    uint64_t atf_at = 0x40000000, atf_entry = 0x40000000, uboot_at = 0x4a000000;
+    uint32_t size;
+
+    if (!s->emmc || blk_pread(s->emmc, H616_SPL_AT, H616_SPL_SIZE, spl, 0) < 0 || memcmp(spl + 4, "eGON.BT0", 8) ||
+        blk_pread(s->emmc, H616_FIT_AT, sizeof(head), head, 0) < 0 || fdt_check_header(head)) {
+        error_report("sovol-sv08: the eMMC image (-drive if=sd) has no SPL at 8 KiB and boot image at 48 KiB "
+                     "to start from; without one, start a kernel directly with -kernel");
+        exit(1);
+    }
+    size = fdt_totalsize(head);
+    fit = g_malloc(MIN(size, H616_FIT_MAX));
+    if (size > H616_FIT_MAX || blk_pread(s->emmc, H616_FIT_AT, size, fit, 0) < 0 ||
+        !h616_fit_image(fit, "atf", &atf, &atf_len, &atf_at, &atf_entry) ||
+        !h616_fit_image(fit, "uboot", &uboot, &uboot_len, &uboot_at, NULL)) {
+        error_report("sovol-sv08: the eMMC image's boot image at 48 KiB has no \"atf\" and \"uboot\"");
+        exit(1);
+    }
+    spl[0x28] = 2;              /* the boot ROM's note: started from the eMMC */
+    address_space_write(&address_space_memory, H616_SPL_RAM, MEMTXATTRS_UNSPECIFIED, spl, H616_SPL_SIZE);
+    address_space_write(&address_space_memory, atf_at, MEMTXATTRS_UNSPECIFIED, atf, atf_len);
+    address_space_write(&address_space_memory, uboot_at, MEMTXATTRS_UNSPECIFIED, uboot, uboot_len);
+    if (h616_fit_image(fit, "fdt-1", &dtb, &dtb_len, NULL, NULL)) {
+        address_space_write(&address_space_memory, ROUND_UP(uboot_at + uboot_len, 8), MEMTXATTRS_UNSPECIFIED, dtb, dtb_len);
+    }
+    cpu_set_pc(CPU(s->cpu[0]), atf_entry);
+}
+
+static void h616_reset(void *opaque)
+{
+    H616State *s = opaque;
+
+    memset(s->soft, 0, H616_IO_SIZE);
+    s->sid_key = 0;
+    if (s->firmware) {
+        h616_boot(s);
+    }
+}
+
 static DeviceState *h616_mmc(H616State *s, hwaddr base, int spi, const char *type)
 {
     DeviceState *mmc = qdev_new(type);
@@ -406,6 +487,7 @@ static void h616_init(MachineState *machine)
     if (dinfo) {
         DeviceState *card = qdev_new(TYPE_EMMC);
 
+        s->emmc = blk_by_legacy_dinfo(dinfo);
         qdev_prop_set_drive_err(card, "drive", blk_by_legacy_dinfo(dinfo), &error_fatal);
         qdev_realize_and_unref(card, qdev_get_child_bus(mmc, "sd-bus"), &error_fatal);
     }
@@ -430,6 +512,9 @@ static void h616_init(MachineState *machine)
     h616_binfo.psci_conduit = QEMU_PSCI_CONDUIT_SMC;
     h616_binfo.board_id = -1;
     arm_load_kernel(s->cpu[0], machine, &h616_binfo);
+    /* after the processors' own reset, which the line above arranges */
+    s->firmware = !machine->kernel_filename;
+    qemu_register_reset(h616_reset, s);
 }
 
 static bool h616_get_wifi(Object *obj, Error **errp)

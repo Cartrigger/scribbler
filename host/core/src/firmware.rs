@@ -140,9 +140,11 @@ pub fn for_model(model: &Value, say: &dyn Fn(&str)) -> Result<(PathBuf, Option<P
         }
     }
     let Some(path) = path else {
-        bail!("no firmware for the {name}: put one of {} into {}", strings(&fw["files"]).join(", "), crate::paths::firmware_dirs()[0].display());
+        // a maker that publishes no address a program could fetch from: where a person finds the file
+        let whence = fw["where"].as_str().map(|w| format!(" {w}")).unwrap_or_default();
+        bail!("no firmware for the {name}: put one of {} into {}.{whence}", strings(&fw["files"]).join(", "), crate::paths::firmware_dirs()[0].display());
     };
-    if image_kind(model).starts_with("creality-allwinner") {
+    if image_kind(model).starts_with("creality-allwinner") || image_kind(model) == crate::sovol::KIND {
         // an update of this kind brings its boot package along
         return Ok((path, None));
     }

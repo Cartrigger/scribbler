@@ -4,7 +4,7 @@
 //!
 //! boards.json, by the name of the board:
 //! - "name", "soc": for people.
-//! - "family": "ingenic-x2000" or "allwinner-t113".
+//! - "family": "ingenic-x2000", "allwinner-t113" or "allwinner-h616".
 //! - "emulator": the program; "machine": its -M; "machine_options": what follows it, as the
 //!   emulator takes it ("screen=480x800,panel=dsi").
 //! - "variants": what differs between the printers one board entry serves, by a name that a
@@ -37,8 +37,11 @@
 //!   beside its flash chip.
 //! - "data": "partition" with printer_data on it, "overlay" with what was changed over the
 //!   system; "journal_guard": nothing is written into a file system that was not unmounted.
+//!   Or "dir" and "mbr_partition": printer_data is in that directory of the system itself,
+//!   the partition of that number of an MBR disk (the "sovol-disk" image, `sovol`).
 //! - "networks": for each kind the board can have, the -nic it is ("nic") and a machine
-//!   option it needs ("option").
+//!   option it needs ("option"); "stick": a USB stick's image in the printer's directory that
+//!   is plugged in while the printer has that network (`sovol`).
 //! - "wifi": the Wi-Fi chips the emulator can put on this board, for a printer whose setting
 //!   "wifi" names one in the place of the board's own ("chips"; "none": no chip): given to the
 //!   machine as "option"=chip. "networks": the kinds of network a printer then has, where the
@@ -197,6 +200,19 @@ impl Board {
     /// The directory on the SD card that holds printer_data, on a board that keeps it there.
     pub fn data_card_dir(&self) -> Option<&str> {
         self.v["data"]["card_dir"].as_str()
+    }
+
+    /// The directory that holds printer_data, on a board that keeps it in its system's file
+    /// system, which is then the partition of that number of an MBR table (the SV08:
+    /// "/home/sovol", 2).
+    pub fn data_home(&self) -> Option<(&str, usize)> {
+        Some((self.v["data"]["dir"].as_str()?, self.v["data"]["mbr_partition"].as_u64()? as usize))
+    }
+
+    /// A USB stick plugged in at each start while the printer has that kind of network: the
+    /// file in the printer's directory (the SV08: the stick that tells it its Wi-Fi network).
+    pub fn network_stick(&self, kind: &str) -> Option<&str> {
+        self.v["networks"].get(kind)?["stick"].as_str()
     }
 
     pub fn data_partition(&self) -> &str {

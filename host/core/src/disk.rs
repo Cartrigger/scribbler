@@ -37,6 +37,19 @@ pub fn partition(image: &Path, name: &str) -> Option<u64> {
     None
 }
 
+/// Byte offset of a partition of an image with an MBR partition table: the first is 1.
+pub fn mbr_partition(image: &Path, n: usize) -> Option<u64> {
+    let mut f = File::open(image).ok()?;
+    let mut s = [0u8; 512];
+    f.read_exact(&mut s).ok()?;
+    if s[510] != 0x55 || s[511] != 0xaa || !(1..=4).contains(&n) {
+        return None;
+    }
+    let e = &s[446 + (n - 1) * 16..446 + n * 16];
+    let first = u32::from_le_bytes(e[8..12].try_into().unwrap()) as u64;
+    (e[4] != 0 && e[4] != 0xee && first != 0).then_some(first * 512)
+}
+
 /// One file system of an image.
 pub struct Fs<'a> {
     pub image: &'a Path,

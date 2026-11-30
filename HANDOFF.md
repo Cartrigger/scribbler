@@ -1443,3 +1443,46 @@ dictionaries, disassembly listings, nozzle-changer notes).
 - Not known: the bridge polarity and composite PWM decoding (from the firmware's arithmetic
   only), whether the emulator keeps up with 60,000 floating-point interrupts a second, how a
   hot end gets its heater current in rack and head, the clamp's mechanics.
+
+## Creality's filament boxes: CFS and its relations (study, 2026-11-30; nothing built yet)
+
+~/nocry-work/src/cfs.md (about 1050 lines; work in ~/nocry-work/src/cfs-work/, with a
+decompilation of the box's program and frame.py, a frame builder). Nothing was compared with a
+real box.
+
+| Product (firmware) | Slots | Printers | Bus |
+| --- | --- | --- | --- |
+| CFS (cfs0), type 1, class fe -> addresses 01..04 | 4, up to 4 boxes | Hi, V4, K2, K2 Pro, K2 Plus, K3 | RS-485, 230400, the motors' line |
+| "CFS-Pro" (cfs6), type 10 | 4, two drying chambers | K2, K2 Pro, K2 Plus | RS-485 |
+| CFS lite (cfs2), type 5, address 31 | 4 | SPARKX i7, i8 | CAN, 500 kbit/s |
+| CFS mini (cfs3) | 2 | i7, i8 | CAN |
+| CFS nano (cfs4), type 8 | 4 inlets, one motor and a cam | V3 Mega and K3 (RS-485); i7, i8, V3 Neo (CAN) | both |
+| K1 kit, "CFS-C": box (1) + cutter-and-buffer module (5) + hub | 4 | K1, K1C, K1 Max, K1 SE | CAN at 1 Mbit/s through a USB adapter (candleLight / gs_usb) |
+| the i8's selector | 4 | i8 | not on a bus: in the tool head's Klipper firmware |
+
+- **The CFS's own chip is a GD32F303** - the chip already emulated - running Creality's own
+  program on RT-Thread (not Klipper), loaded at 0x08003000; its boot loader is in no package.
+  It uses USART1 (PA2/PA3) for RS-485, ADC1, TIMER0 PWM, TIMER4, EXTI, FMC; everything else is
+  bit-banged: four AT8236 feed motors with current sense, an MS3791 hub motor with tacho, an
+  MT6826 odometer (SPI), slot switches PD7..PD4, hub light barriers PE10..PE7, the buffer's
+  full/empty switches PD8/PD9, two FM175xx RFID readers (I2C), an AHT30, an EEPROM, an LCD.
+- **Protocol**: the motors' frames (f7 addr len flag cmd data crc8). Addressing while the
+  printer runs is plain Python (auto_addr_wrapper.py): a1 to class fe is answered only by a
+  box still at fe, after a random 0-1000 ms; a0 sets the address (answered three times); a2
+  every second; numbering 1..4 by first appearance, kept by chip UID in printer.cfg. Every
+  application command of the CFS is written down (01..15, 30, 50..53, 55, 56, 5b..5d), the
+  staged feed (command 10, stages 0, 4, 5, 6, 7), status and error codes with the printer's
+  key8xx messages, the 40-character tag record, the heartbeat (0a to one box a second; five
+  misses: key831). Command 56 (the init script's `f7 eb 03 ff 56 cf`) sends every box into
+  its boot loader at each printer start. On CAN the same byte stream is cut into 8-byte frames.
+- From a neighbour, not this firmware: the printer-side time-outs and the load routine's
+  statements (the V3 Neo's Python byte code of the same module generation).
+- **Plan proposed**: (A) a box that answers the bus, as a new board kind in t113_rs485.c
+  (500-700 lines, about a week), coupled to the simulated printer by the tool head's filament
+  switch and the extruder's motion - "the printer sees a box with four filaments and loads
+  one"; then (B) the box's real program in the GD32F303 model in an emulator of its own
+  (three to five weeks: EXTI, a general timer, ADC1, flash writes, the unique ID; a stand-in
+  for the missing boot loader; I2C/SPI slaves, a filament-path model for switches, motor
+  current, tacho and buffer; the RFID readers last), attached through a small hub on the
+  board's RS-485 line. (A) stays as the cheap fitted part. The CAN boxes need a T113 CAN
+  controller model first.

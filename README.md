@@ -30,14 +30,20 @@ the firmware is replaced or patched.
 | K1 Max | Ingenic X2000E | starts, homes; web page and LAN protocol over Ethernet; no print yet |
 | K1C | Ingenic X2000E | listed, not tried |
 | **Creality Hi (F018)** | **Allwinner T113** | first start, Wi-Fi, and the whole self-check except the camera (below) |
-| Ender-3 V4 (F009), Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | not started |
-| K2, K2 Pro, K2 Plus | Allwinner T113 | not started |
-| K3 | Allwinner T113 | not started (it has a tool changer) |
-| SPARKX i7, SPARKX i8, mBox | Allwinner T113 | not started |
+| Ender-3 V4 (F009) | Allwinner T113 (the Hi's mainboard) | not started; needs nothing new on the Linux side (its device tree is the Hi's, byte for byte) |
+| K2 Plus (F008) | Allwinner T113 | not started; its 480 x 800 screen is driven as the Hi's; its Wi-Fi chip (Broadcom) is not modelled on this board |
+| K2 (F021), K2 Pro (F012) | Allwinner T113 | not started; needs a MIPI-DSI screen |
+| SPARKX i7 (F022) | Allwinner T113 | not started; needs a MIPI-DSI screen |
+| SPARKX i8 (F030) | Allwinner T113 | not started; on the i7's board as the i7; on its own board also NAND storage, and its controller is the T113's RISC-V core |
+| mBox (F038) | Allwinner T113 | not started; needs SPI-NAND storage and a MIPI-DSI screen |
+| K3 (F039) | Allwinner T113 | not started; needs SPI-NAND, MIPI-DSI, a controller chip that is not emulated (GD32H737, which drives the motors itself) and its changer of four nozzles |
+| Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | blocked: its update carries no firmware for its controller chips |
 
 Which printers are Allwinner was read from Creality's public firmware catalogue and from the
-packages themselves (2026-11-29). Not Allwinner, and not Ingenic X2000E either: the Ender-3 V3
-Neo and the "2025" K1 Max and K1C are Ingenic X2600, which is not modelled.
+packages themselves (2026-11-29), and what each needs from its device tree and its Klipper
+configuration. None of them has been run. Not Allwinner, and not Ingenic X2000E either: the
+Ender-3 V3 Neo and the "2025" K1 Max and K1C are Ingenic X2600, which is not modelled. The
+K2 SE's update is a password-protected archive and was not looked into.
 
 The Ingenic printers are in the launcher (below). The Hi is started by scripts for now
 (`tools/hi`); bringing the Allwinner family into the launcher is in progress.

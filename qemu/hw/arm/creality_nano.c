@@ -566,6 +566,16 @@ static int nano_cam_place(const Nano *n, int ch)
     return n->single ? 45 + 90 * ch : 315 - 90 * ch;
 }
 
+/*
+ * "Letting go" of a channel turns the cam on to the next place: the program's next channel, 90
+ * degrees on.  On a K3 the inlets are the program's channels the other way round (A is its
+ * fourth), so from A that is D's place (seen: the state answer's last byte 07 after an unload of A).
+ */
+static int nano_next_place(const Nano *n, int ch)
+{
+    return n->single ? (ch + 1) & 3 : (ch + 3) & 3;
+}
+
 static void nano_job_begin(Nano *n, const NanoJob *j)
 {
     n->job = *j;
@@ -1113,7 +1123,7 @@ static void nano_command(Nano *n, uint8_t to, uint8_t cmd, const uint8_t *data, 
                     n->next[n->nnext++] = j;
                 }
             } else {
-                nano_job(n, JOB_CAM, -1, (ch + 1) & 3, cmd, 0, 0, 0);   /* on to the next channel's place: this one runs free */
+                nano_job(n, JOB_CAM, -1, nano_next_place(n, ch), cmd, 0, 0, 0);   /* on to the next channel's place: this one runs free */
             }
         } else if (data[1] == 4 && ch >= 0) {
             nano_set_error(n, 3);
@@ -1236,7 +1246,7 @@ static void nano_command(Nano *n, uint8_t to, uint8_t cmd, const uint8_t *data, 
                 return;
             }
             if (!nano_busy(n)) {
-                nano_job(n, JOB_CAM, -1, (ch + 1) & 3, cmd, 0, 0, 0);
+                nano_job(n, JOB_CAM, -1, nano_next_place(n, ch), cmd, 0, 0, 0);
             }
             nano_set_mode(n, MODE_IDLE);
             return;
@@ -1267,7 +1277,7 @@ static void nano_command(Nano *n, uint8_t to, uint8_t cmd, const uint8_t *data, 
                 return;
             }
             if (!nano_busy(n)) {
-                nano_job(n, JOB_CAM, -1, (ch + 1) & 3, cmd, 0, 0, 0);
+                nano_job(n, JOB_CAM, -1, nano_next_place(n, ch), cmd, 0, 0, 0);
             }
             nano_set_mode(n, MODE_IDLE);
             return;

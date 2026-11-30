@@ -48,6 +48,14 @@ struct GD32State {
     void (*pin_out)(void *board, int pin, int level);   /* level -1: the chip stopped driving it */
     /* 0..4095; an H737 has three converters: channel is 32 * the converter's number + its input */
     unsigned (*adc_read)(void *board, int channel);
+    /*
+     * An H737 drives motors itself (gd32h737.c): its motor "motor" (0 to 2; the one whose step
+     * "pin" is PJ0, PJ4, PJ8) had `volts` across its two coils for `seconds` (driven false: the
+     * bridges are off); the board says what the two current-sense inputs read now, in volts.
+     */
+    void (*motor_sense)(void *board, int motor, bool driven, const double volts[2], double seconds, double sense[2]);
+    /* an H737 times a signal's edges on a timer's capture input (gd32h737.c): its frequency on that pin, Hz; 0: none */
+    double (*capture_hz)(void *board, int pin);
 
     /* SysTick and the cycle counter, from one count of CPU cycles */
     uint32_t st_ctrl, st_load;
@@ -59,6 +67,10 @@ struct GD32State {
     qemu_irq st_irq;
 
     uint32_t rcu[0x40 / 4], pmu[2], fmc[0x10 / 4], afio[0x20 / 4], fwdgt[4];
+    /* F303: interrupts from pin edges (EXTI; gd32f303.c) */
+    uint32_t exti[0x18 / 4];
+    uint16_t exti_level;            /* the level of each line's pin when last looked at */
+    qemu_irq exti_irq[7];           /* lines 0, 1, 2, 3, 4, 5 to 9, 10 to 15 */
     GD32Port port[GD32_PORTS];
     int nport;                      /* how many of them this chip has */
     uint32_t adc[0x100 / 4];
@@ -117,6 +129,7 @@ uint64_t gd32_cycles(GD32State *s);                     /* CPU cycles since powe
 void gd32_set_pin(GD32State *s, int pin, int level);    /* the board drives a pin; -1: lets go */
 void gd32_set_idle(GD32State *s, int pin, int level);
 int gd32_get_pin(GD32State *s, int pin);                /* the level on a pin */
+int gd32_pin_pull(GD32State *s, int pin);               /* the chip's own pull resistor there: 1 up, 0 down, -1 none */
 
 /* register layouts the H737 shares with the E230, for gd32h737.c */
 uint32_t gd32_gpio_e230_read(GD32State *s, int n, unsigned reg);

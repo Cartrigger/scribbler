@@ -157,6 +157,8 @@ struct T113State {
     bool debug_uart;                    /* the unused second UART switched on in the device tree */
     uint32_t rotate;                    /* the window shows the picture turned clockwise by 0, 90, 180 or 270 degrees */
     char *rs485_store;                  /* a file for what the motor drives are told to keep (t113_rs485.c) */
+    char *cfs, *cfs_link, *cfs_store;   /* filament boxes on the RS-485 line: their description; the file they share with the
+                                         * machine; the file that keeps how they were left */
     bool storage_nand;                  /* it starts from a SPI-NAND chip (and has an SD card), not from an eMMC */
     bool no_wifi;                       /* no Wi-Fi chip that is modelled here on the second SD controller */
     bool wifi_rtl8189fs;                /* a Realtek RTL8189FS there instead of the AIC8800DC */
@@ -651,6 +653,7 @@ static const MemoryRegionOps t113_pio_ops = {
 void t113_wifi_init(BusState *sdbus, qemu_irq sdio_irq);
 void rtl8189fs_init(BusState *sdbus, qemu_irq sdio_irq, const char *nic_alias);
 Chardev *t113_rs485_new(const char *boards_file, bool hi_boards, const char *store);
+void t113_rs485_cfs(Chardev *chr, const char *boxes_file, const char *link_file, const char *store_file);
 
 #define TYPE_T113_GT9XX "t113-gt9xx"
 OBJECT_DECLARE_SIMPLE_TYPE(T113TouchState, T113_GT9XX)
@@ -1540,6 +1543,7 @@ static void t113_init(MachineState *machine)
         if (!chr && i == s->rs485_uart) {
             /* nothing given for the RS-485 line (a -serial there takes its place): the boards on it */
             chr = t113_rs485_new(s->rs485_boards, s->rs485_hi, s->rs485_store);
+            t113_rs485_cfs(chr, s->cfs, s->cfs_link, s->cfs_store);
         }
         serial_mm_init(sysmem, T113_UART0 + i * 0x400, 2, qdev_get_gpio_in(s->gic, T113_IRQ_UART0 + i),
                        115200, chr, DEVICE_LITTLE_ENDIAN);
@@ -1824,6 +1828,40 @@ static void t113_set_rs485_boards(Object *obj, const char *value, Error **errp)
     T113_MACHINE(obj)->rs485_hi = false;
 }
 
+/* filament boxes (creality_cfs.c) */
+static char *t113_get_cfs(Object *obj, Error **errp)
+{
+    return g_strdup(T113_MACHINE(obj)->cfs);
+}
+
+static void t113_set_cfs(Object *obj, const char *value, Error **errp)
+{
+    g_free(T113_MACHINE(obj)->cfs);
+    T113_MACHINE(obj)->cfs = g_strdup(value);
+}
+
+static char *t113_get_cfs_link(Object *obj, Error **errp)
+{
+    return g_strdup(T113_MACHINE(obj)->cfs_link);
+}
+
+static void t113_set_cfs_link(Object *obj, const char *value, Error **errp)
+{
+    g_free(T113_MACHINE(obj)->cfs_link);
+    T113_MACHINE(obj)->cfs_link = g_strdup(value);
+}
+
+static char *t113_get_cfs_store(Object *obj, Error **errp)
+{
+    return g_strdup(T113_MACHINE(obj)->cfs_store);
+}
+
+static void t113_set_cfs_store(Object *obj, const char *value, Error **errp)
+{
+    g_free(T113_MACHINE(obj)->cfs_store);
+    T113_MACHINE(obj)->cfs_store = g_strdup(value);
+}
+
 static char *t113_get_storage(Object *obj, Error **errp)
 {
     return g_strdup(T113_MACHINE(obj)->storage_nand ? "nand" : "emmc");
@@ -1950,6 +1988,15 @@ static void t113_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "rs485-boards", t113_get_rs485_boards, t113_set_rs485_boards);
     object_class_property_set_description(oc, "rs485-boards", "A file describing the boards on the RS-485 line "
                                           "(hw/arm/t113_rs485.c has the format); without it nothing answers there");
+    object_class_property_add_str(oc, "cfs", t113_get_cfs, t113_set_cfs);
+    object_class_property_set_description(oc, "cfs", "A file describing filament boxes (CFS) on the RS-485 line "
+                                          "(hw/arm/creality_cfs.c has the format); without it there is none");
+    object_class_property_add_str(oc, "cfs-link", t113_get_cfs_link, t113_set_cfs_link);
+    object_class_property_set_description(oc, "cfs-link", "The file the filament boxes share with the simulated machine "
+                                          "(the chips' emulators have it beside their world file)");
+    object_class_property_add_str(oc, "cfs-store", t113_get_cfs_store, t113_set_cfs_store);
+    object_class_property_set_description(oc, "cfs-store", "A file that keeps how the filament boxes were left: which "
+                                          "filament is in the tool head, what is left on the spools");
     object_class_property_add_str(oc, "storage", t113_get_storage, t113_set_storage);
     object_class_property_set_description(oc, "storage", "What the board starts from: emmc (the default; -drive if=sd) or "
                                           "nand (a SPI-NAND chip, -drive if=mtd, and an SD card, -drive if=sd)");

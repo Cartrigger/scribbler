@@ -7,6 +7,7 @@
 pub mod allwinner;
 pub mod board;
 pub mod cfg;
+pub mod cfs;
 pub mod disk;
 pub mod ext4;
 pub mod firmware;

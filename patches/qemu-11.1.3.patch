@@ -1,5 +1,5 @@
 diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
-index b2f4c80..19b5378 100644
+index b2f4c80..aae3ff7 100644
 --- a/accel/tcg/cpu-exec.c
 +++ b/accel/tcg/cpu-exec.c
 @@ -37,6 +37,7 @@
@@ -10,8 +10,25 @@ index b2f4c80..19b5378 100644
  #include "exec/replay-core.h"
  #include "system/tcg.h"
  #include "exec/helper-proto-common.h"
-@@ -86,10 +87,12 @@ static void align_clocks(SyncClocks *sc, CPUState *cpu)
-     if (sc->diff_clk > VM_CLOCK_ADVANCE) {
+@@ -70,6 +71,12 @@ typedef struct SyncClocks {
+ 
+ int64_t max_delay;
+ int64_t max_advance;
++/*
++ * nocry: how far the guest may run ahead of the host's clock before it is made to wait.  A
++ * machine that is one of several emulators sharing a simulated printer wants this small: the
++ * others see what this one does up to that much early (cpu-timers.h).
++ */
++int64_t icount_align_advance_ns = VM_CLOCK_ADVANCE;
+ 
+ static void align_clocks(SyncClocks *sc, CPUState *cpu)
+ {
+@@ -83,13 +90,15 @@ static void align_clocks(SyncClocks *sc, CPUState *cpu)
+     sc->diff_clk += icount_to_ns(sc->last_cpu_icount - cpu_icount);
+     sc->last_cpu_icount = cpu_icount;
+ 
+-    if (sc->diff_clk > VM_CLOCK_ADVANCE) {
++    if (sc->diff_clk > icount_align_advance_ns) {
  #ifndef _WIN32
          struct timespec sleep_delay, rem_delay;
 -        sleep_delay.tv_sec = sc->diff_clk / 1000000000LL;
@@ -26,7 +43,7 @@ index b2f4c80..19b5378 100644
          } else {
              sc->diff_clk = 0;
          }
-@@ -374,10 +377,30 @@ static inline bool check_for_breakpoints(CPUState *cpu, vaddr pc,
+@@ -374,10 +383,30 @@ static inline bool check_for_breakpoints(CPUState *cpu, vaddr pc,
   * If found, return the code pointer.  If not found, return
   * the tcg epilogue so that we return into cpu_tb_exec.
   */
@@ -57,7 +74,7 @@ index b2f4c80..19b5378 100644
  
      /*
       * By definition we've just finished a TB, so I/O is OK.
-@@ -389,22 +412,30 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+@@ -389,22 +418,30 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
      cpu->neg.can_do_io = true;
  
      TCGTBCPUState s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
@@ -100,7 +117,7 @@ index b2f4c80..19b5378 100644
  
  /* Return the current PC from CPU, which may be cached in TB. */
 diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
-index dc83f3b..7f60eca 100644
+index dc83f3b..229a3e8 100644
 --- a/accel/tcg/cputlb.c
 +++ b/accel/tcg/cputlb.c
 @@ -45,6 +45,7 @@
@@ -177,6 +194,141 @@ index dc83f3b..7f60eca 100644
  /**
   * tlb_flush_page_by_mmuidx_async_1:
   * @cpu: cpu on which to flush
+@@ -1270,6 +1323,23 @@ static inline void cpu_unaligned_access(CPUState *cpu, vaddr addr,
+                                           mmu_idx, retaddr);
+ }
+ 
++/*
++ * nocry: device I/O in the middle of a translated block, done in place.
++ * Counting instructions (-icount), an instruction that reaches a device must know the time to
++ * the instruction; QEMU's way is to give up the block there and run that one instruction
++ * again as a block of its own (cpu_io_recompile()) - every time: about a microsecond of the
++ * host's for each access.  A firmware that touches 41 registers every 50 us (the K3's
++ * mainboard chip, driving three motors by itself) spent most of the emulator's time there.
++ * With this switch on, the count is put right for the length of the access instead - by the
++ * instructions of the block that come after this one - and the block runs on.  A device sees
++ * the same time either way.  What differs: an interrupt the access raises, or a timer it sets
++ * to a moment before the block's end, is seen at the end of the block and not straight after
++ * the instruction - as when QEMU does not count instructions at all.
++ * Off unless a machine switches it on (gd32h737.c does).
++ */
++bool tcg_io_in_place;
++static __thread int io_in_place;        /* an access is under way in place: 1 + the instructions after it */
++
+ static MemoryRegionSection *
+ io_prepare(hwaddr *out_offset, CPUState *cpu, CPUTLBEntryFull *full,
+            vaddr addr, uintptr_t retaddr)
+@@ -1281,13 +1351,31 @@ io_prepare(hwaddr *out_offset, CPUState *cpu, CPUTLBEntryFull *full,
+     mr_offset = full->xlat_offset + addr;
+     cpu->mem_io_pc = retaddr;
+     if (!cpu->neg.can_do_io) {
+-        cpu_io_recompile(cpu, retaddr);
++        int after = tcg_io_in_place ? cpu_io_insns_after(cpu, retaddr) : -1;
++
++        if (after < 0) {
++            cpu_io_recompile(cpu, retaddr);
++        }
++        /* see tcg_io_in_place: the count as it will be when this instruction is done */
++        cpu->neg.icount_decr.u16.low += after;
++        cpu->neg.can_do_io = true;
++        io_in_place = after + 1;
+     }
+ 
+     *out_offset = mr_offset;
+     return section;
+ }
+ 
++/* the access io_prepare() made ready is over */
++static inline void io_done(CPUState *cpu)
++{
++    if (unlikely(io_in_place)) {
++        cpu->neg.icount_decr.u16.low -= io_in_place - 1;
++        cpu->neg.can_do_io = false;
++        io_in_place = 0;
++    }
++}
++
+ static void io_failed(CPUState *cpu, CPUTLBEntryFull *full, vaddr addr,
+                       unsigned size, MMUAccessType access_type, int mmu_idx,
+                       MemTxResult response, uintptr_t retaddr)
+@@ -1949,6 +2037,7 @@ static uint64_t int_ld_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
+         r = memory_region_dispatch_read(mr, mr_offset, &val,
+                                         this_mop, full->attrs);
+         if (unlikely(r != MEMTX_OK)) {
++            io_done(cpu);
+             io_failed(cpu, full, addr, this_size, type, mmu_idx, r, ra);
+         }
+         if (this_size == 8) {
+@@ -1978,8 +2067,10 @@ static uint64_t do_ld_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
+     mr = section->mr;
+ 
+     BQL_LOCK_GUARD();
+-    return int_ld_mmio_beN(cpu, full, ret_be, addr, size, mmu_idx,
+-                           type, ra, mr, mr_offset);
++    ret_be = int_ld_mmio_beN(cpu, full, ret_be, addr, size, mmu_idx,
++                             type, ra, mr, mr_offset);
++    io_done(cpu);
++    return ret_be;
+ }
+ 
+ static Int128 do_ld16_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
+@@ -2001,6 +2092,7 @@ static Int128 do_ld16_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
+                         MMU_DATA_LOAD, ra, mr, mr_offset);
+     b = int_ld_mmio_beN(cpu, full, ret_be, addr + size - 8, 8, mmu_idx,
+                         MMU_DATA_LOAD, ra, mr, mr_offset + size - 8);
++    io_done(cpu);
+     return int128_make128(b, a);
+ }
+ 
+@@ -2462,6 +2554,7 @@ static uint64_t int_st_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
+         r = memory_region_dispatch_write(mr, mr_offset, val_le,
+                                          this_mop, full->attrs);
+         if (unlikely(r != MEMTX_OK)) {
++            io_done(cpu);
+             io_failed(cpu, full, addr, this_size, MMU_DATA_STORE,
+                       mmu_idx, r, ra);
+         }
+@@ -2492,8 +2585,10 @@ static uint64_t do_st_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
+     mr = section->mr;
+ 
+     BQL_LOCK_GUARD();
+-    return int_st_mmio_leN(cpu, full, val_le, addr, size, mmu_idx,
+-                           ra, mr, mr_offset);
++    val_le = int_st_mmio_leN(cpu, full, val_le, addr, size, mmu_idx,
++                             ra, mr, mr_offset);
++    io_done(cpu);
++    return val_le;
+ }
+ 
+ static uint64_t do_st16_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
+@@ -2510,10 +2605,14 @@ static uint64_t do_st16_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
+     mr = section->mr;
+ 
+     BQL_LOCK_GUARD();
++    uint64_t left;
++
+     int_st_mmio_leN(cpu, full, int128_getlo(val_le), addr, 8,
+                     mmu_idx, ra, mr, mr_offset);
+-    return int_st_mmio_leN(cpu, full, int128_gethi(val_le), addr + 8,
++    left = int_st_mmio_leN(cpu, full, int128_gethi(val_le), addr + 8,
+                            size - 8, mmu_idx, ra, mr, mr_offset + 8);
++    io_done(cpu);
++    return left;
+ }
+ 
+ /*
+diff --git a/accel/tcg/internal-common.h b/accel/tcg/internal-common.h
+index 9e7be2d..9a678dd 100644
+--- a/accel/tcg/internal-common.h
++++ b/accel/tcg/internal-common.h
+@@ -135,6 +135,7 @@ void page_table_config_init(void);
+ 
+ #ifndef CONFIG_USER_ONLY
+ G_NORETURN void cpu_io_recompile(CPUState *cpu, uintptr_t retaddr);
++int cpu_io_insns_after(CPUState *cpu, uintptr_t retaddr);
+ #endif /* CONFIG_USER_ONLY */
+ 
+ void tb_phys_invalidate(TranslationBlock *tb, tb_page_addr_t page_addr);
 diff --git a/accel/tcg/tb-maint.c b/accel/tcg/tb-maint.c
 index 4313864..31bb20d 100644
 --- a/accel/tcg/tb-maint.c
@@ -190,6 +342,56 @@ index 4313864..31bb20d 100644
      tb_remove_all();
  
      tcg_region_reset_all();
+diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
+index 328d96a..6b7a328 100644
+--- a/accel/tcg/translate-all.c
++++ b/accel/tcg/translate-all.c
+@@ -566,6 +566,45 @@ void tb_check_watchpoint(CPUState *cpu, uintptr_t retaddr)
+ }
+ 
+ #ifndef CONFIG_USER_ONLY
++/*
++ * nocry (see tcg_io_in_place in cputlb.c): how many instructions of the block being run come
++ * after the one at @retaddr; -1 if that cannot be told.
++ */
++int cpu_io_insns_after(CPUState *cpu, uintptr_t retaddr)
++{
++    /*
++     * The answer for a place in the translated code stays the same for as long as that code
++     * is there - until all of it is thrown away (tb_flush): remembered, since finding the
++     * block and counting through it costs a tenth of a microsecond and more.
++     */
++    static __thread struct {
++        uintptr_t retaddr;
++        unsigned flush;
++        int after;
++    } seen[1024], *e;
++    unsigned flush = qatomic_read(&tb_ctx.tb_flush_count);
++    uint64_t data[INSN_START_WORDS];
++    TranslationBlock *tb;
++    int left;
++
++    e = &seen[(retaddr ^ retaddr >> 10) % ARRAY_SIZE(seen)];
++    if (e->retaddr == retaddr && e->flush == flush) {
++        return e->after;
++    }
++    tb = tcg_tb_lookup(retaddr);
++    if (!tb || !(tb_cflags(tb) & CF_USE_ICOUNT)) {
++        return -1;
++    }
++    left = cpu_unwind_data_from_tb(tb, retaddr, data);
++    if (left < 1) {
++        return -1;
++    }
++    e->retaddr = retaddr;
++    e->flush = flush;
++    e->after = left - 1;
++    return left - 1;
++}
++
+ /*
+  * In deterministic execution mode, instructions doing device I/Os
+  * must be at the end of the TB.
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
 index 6f5b2ad..da83c94 100644
 --- a/hw/arm/Kconfig
@@ -244,15 +446,16 @@ index 6f5b2ad..da83c94 100644
 +    select UNIMP
 +    select SD
 diff --git a/hw/arm/meson.build b/hw/arm/meson.build
-index 4233a80..c70f857 100644
+index 4233a80..1ecd5c3 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
-@@ -15,6 +15,9 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
+@@ -15,6 +15,10 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
  arm_common_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa-ref.c'))
  arm_common_ss.add(when: 'CONFIG_STELLARIS', if_true: files('stellaris.c'))
  arm_common_ss.add(when: 'CONFIG_STM32VLDISCOVERY', if_true: files('stm32vldiscovery.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_T113', if_true: files('t113.c', 't113_wifi.c', 't113_rtl8189fs.c', 't113_dma.c', 't113_spi.c', '../misc/nocry_jpeg.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('t113_rs485.c'))
++arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('creality_cfs.c'))
 +arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'gd32h737.c', 'printer_boards.c'))
  arm_common_ss.add(when: 'CONFIG_ZYNQ', if_true: files('xilinx_zynq.c'))
  arm_common_ss.add(when: 'CONFIG_SABRELITE', if_true: files('sabrelite.c'))
@@ -561,13 +764,15 @@ index 03e923d..ac8be2b 100644
          }
  
 diff --git a/include/exec/cputlb.h b/include/exec/cputlb.h
-index f7f7020..186a9d2 100644
+index f7f7020..d8b9c50 100644
 --- a/include/exec/cputlb.h
 +++ b/include/exec/cputlb.h
-@@ -174,6 +174,8 @@ void tlb_flush_page_by_mmuidx_all_cpus_synced(CPUState *cpu, vaddr addr,
+@@ -174,6 +174,10 @@ void tlb_flush_page_by_mmuidx_all_cpus_synced(CPUState *cpu, vaddr addr,
   * MMU indexes.
   */
  void tlb_flush_by_mmuidx(CPUState *cpu, MMUIdxMap idxmap);
++/* nocry: device I/O in the middle of a translated block is done in place (cputlb.c) */
++extern bool tcg_io_in_place;
 +void tlb_flush_page_by_mmuidx_keep_jmp(CPUState *cpu, vaddr addr, MMUIdxMap idxmap);
 +void tlb_flush_by_mmuidx_keep_jmp(CPUState *cpu, MMUIdxMap idxmap, bool (*keep)(uint32_t tb_flags));
  
@@ -602,14 +807,16 @@ index 758c7ac..c04f627 100644
   * qht_resize - resize a QHT
   * @ht: QHT to be resized
 diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
-index a1abed0..0cdc9c7 100644
+index a1abed0..90a0a7c 100644
 --- a/include/system/cpu-timers.h
 +++ b/include/system/cpu-timers.h
-@@ -35,6 +35,9 @@ int64_t cpu_get_ticks(void);
+@@ -35,6 +35,11 @@ int64_t cpu_get_ticks(void);
   * the time between vm_start and vm_stop
   */
  int64_t cpu_get_clock(void);
 +extern int cpu_clock_slow_pct;     /* guest time runs this many per cent slower than the host's: 100 and up */
++/* nocry: with -icount align=on, how far the guest may run ahead of the host's clock before it waits (3 ms unless set) */
++extern int64_t icount_align_advance_ns;
 +void cpu_clock_set_slow(int pct);   /* change that, for all emulators sharing the factor; 0: back to the start's */
 +void *cpu_clock_share_file(const char *path, size_t size);
  
@@ -1170,6 +1377,55 @@ index 0716ca9..9366437 100644
  void HELPER(rebuild_hflags_a32)(CPUARMState *env, int el)
  {
      int fp_el = fp_exception_el(env, el);
+diff --git a/target/arm/tcg/m_helper.c b/target/arm/tcg/m_helper.c
+index 33c9e7c..1555bbb 100644
+--- a/target/arm/tcg/m_helper.c
++++ b/target/arm/tcg/m_helper.c
+@@ -18,6 +18,7 @@
+ #include "exec/page-protection.h"
+ #ifdef CONFIG_TCG
+ #include "accel/tcg/cpu-ldst-common.h"
++#include "accel/tcg/probe.h"
+ #include "semihosting/common-semi.h"
+ #endif
+ #if !defined(CONFIG_USER_ONLY)
+@@ -221,6 +222,21 @@ static bool v7m_stack_write(ARMCPU *cpu, uint32_t addr, uint32_t value,
+     bool secure = mmu_idx & ARM_MMU_IDX_M_S;
+     int exc;
+     bool exc_secure;
++    void *host;
++
++    /*
++     * nocry: where the translated code's own address cache already has this page as plain
++     * RAM that may be written, write there.  The way below asks the memory protection unit
++     * and walks the memory map for every word: 8 to 26 words into and out of every interrupt,
++     * a tenth of the emulator's time with 70000 interrupts a second (the K3's mainboard).
++     * Anything else - not cached and not to be had without a fault, a device, a page watched
++     * or with translated code - goes the way below, faults and all.
++     */
++    host = tlb_vaddr_to_host(env, addr, MMU_DATA_STORE, arm_to_core_mmu_idx(mmu_idx));
++    if (host && !(addr & 3)) {
++        stl_le_p(host, value);
++        return true;
++    }
+ 
+     if (!get_phys_addr(env, addr, MMU_DATA_STORE, 0, mmu_idx, &res, &fi)) {
+         /* MPU/SAU lookup failed */
+@@ -310,6 +326,14 @@ static bool v7m_stack_read(ARMCPU *cpu, uint32_t *dest, uint32_t addr,
+     int exc;
+     bool exc_secure;
+     uint32_t value;
++    void *host;
++
++    /* nocry: as in v7m_stack_write() */
++    host = tlb_vaddr_to_host(env, addr, MMU_DATA_LOAD, arm_to_core_mmu_idx(mmu_idx));
++    if (host && !(addr & 3)) {
++        *dest = ldl_le_p(host);
++        return true;
++    }
+ 
+     if (!get_phys_addr(env, addr, MMU_DATA_LOAD, 0, mmu_idx, &res, &fi)) {
+         /* MPU/SAU lookup failed */
 diff --git a/target/arm/tcg/op_helper.c b/target/arm/tcg/op_helper.c
 index 56d7983..2a435e4 100644
 --- a/target/arm/tcg/op_helper.c
@@ -1220,7 +1476,7 @@ index 56d7983..2a435e4 100644
  
  #ifndef CONFIG_USER_ONLY
 diff --git a/target/arm/tcg/translate.c b/target/arm/tcg/translate.c
-index 86c3c30..7a32bbe 100644
+index 86c3c30..418a18a 100644
 --- a/target/arm/tcg/translate.c
 +++ b/target/arm/tcg/translate.c
 @@ -20,6 +20,8 @@
@@ -1232,7 +1488,21 @@ index 86c3c30..7a32bbe 100644
  
  #include "translate.h"
  #include "translate-a32.h"
-@@ -1312,6 +1314,109 @@ static void gen_goto_ptr(void)
+@@ -813,7 +815,12 @@ static inline void gen_bx_excret_final_code(DisasContext *s)
+     if (s->ss_active) {
+         gen_singlestep_exception(s);
+     } else {
+-        tcg_gen_exit_tb(NULL, 0);
++        /*
++         * nocry: as DISAS_JUMP is ended today - look the next block up from here.  This went
++         * by the main loop: every return from a function inside an interrupt handler (a
++         * handler that calls twenty functions 60000 times a second: the K3's motor control).
++         */
++        tcg_gen_lookup_and_goto_ptr();
+     }
+     set_disas_label(s, excret_label);
+     /* Yes: this is an exception return.
+@@ -1312,6 +1319,109 @@ static void gen_goto_ptr(void)
      tcg_gen_lookup_and_goto_ptr();
  }
  
@@ -1342,7 +1612,7 @@ index 86c3c30..7a32bbe 100644
  /* This will end the TB but doesn't guarantee we'll return to
   * cpu_loop_exec. Any live exit_requests will be processed as we
   * enter the next TB.
-@@ -1335,6 +1440,40 @@ static void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff)
+@@ -1335,6 +1445,40 @@ static void gen_goto_tb(DisasContext *s, unsigned tb_slot_idx, int64_t diff)
              gen_update_pc(s, diff);
          }
          tcg_gen_exit_tb(s->base.tb, tb_slot_idx);
@@ -1383,7 +1653,69 @@ index 86c3c30..7a32bbe 100644
      } else {
          gen_update_pc(s, diff);
          gen_goto_ptr();
-@@ -6884,10 +7023,11 @@ static void arm_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
+@@ -3489,6 +3633,31 @@ static bool trans_MRS_v7m(DisasContext *s, arg_MRS_v7m *a)
+     return true;
+ }
+ 
++/*
++ * nocry: writing PRIMASK (cpsid i, cpsie i, msr primask) is done here, without the helper, the
++ * rebuilding of the block flags and the way out to the main loop.  Klipper's firmware masks
++ * and unmasks interrupts around every look at a shared variable: its main loop did so every
++ * dozen instructions, and each time cost a pass through the main loop (a third of the
++ * emulator's time with an idle chip).  PRIMASK is in no block flag (it does not make the
++ * priority negative: that is FAULTMASK), and the interrupt controller's output does not depend
++ * on it (nvic_irq_update()), so: setting it needs nothing more; clearing it must let a waiting
++ * interrupt in - DISAS_IRQ_WINDOW.  Not for a processor with the security extension (PRIMASK is
++ * banked there), not in unprivileged code (the write is ignored), not for a conditional
++ * instruction.  NOCRY_PRIMASK_INLINE=0 switches it off.
++ */
++static bool v7m_primask_inline(DisasContext *s)
++{
++    static int on = -1;
++
++    if (on < 0) {
++        const char *v = getenv("NOCRY_PRIMASK_INLINE");
++
++        on = !(v && v[0] == '0');
++    }
++    return on && arm_dc_feature(s, ARM_FEATURE_M) && !arm_dc_feature(s, ARM_FEATURE_M_SECURITY) &&
++           !IS_USER(s) && !s->condjmp && !s->ss_active;
++}
++
+ static bool trans_MSR_v7m(DisasContext *s, arg_MSR_v7m *a)
+ {
+     TCGv_i32 addr, reg;
+@@ -3496,6 +3665,14 @@ static bool trans_MSR_v7m(DisasContext *s, arg_MSR_v7m *a)
+     if (!arm_dc_feature(s, ARM_FEATURE_M)) {
+         return false;
+     }
++    if (v7m_primask_inline(s) && a->sysm == 16) {
++        /* nocry: PRIMASK alone - see trans_CPS_v7m */
++        reg = load_reg(s, a->rn);
++        tcg_gen_andi_i32(reg, reg, 1);
++        tcg_gen_st_i32(reg, tcg_env, offsetof(CPUARMState, v7m.primask[M_REG_NS]));
++        s->base.is_jmp = DISAS_IRQ_WINDOW;
++        return true;
++    }
+     addr = tcg_constant_i32((a->mask << 10) | a->sysm);
+     reg = load_reg(s, a->rn);
+     gen_helper_v7m_msr(tcg_env, addr, reg);
+@@ -5944,6 +6121,14 @@ static bool trans_CPS_v7m(DisasContext *s, arg_CPS_v7m *a)
+         return true;
+     }
+ 
++    if (a->I && !a->F && v7m_primask_inline(s)) {
++        tcg_gen_st_i32(tcg_constant_i32(a->im), tcg_env, offsetof(CPUARMState, v7m.primask[M_REG_NS]));
++        if (!a->im) {
++            s->base.is_jmp = DISAS_IRQ_WINDOW;
++        }
++        return true;
++    }
++
+     tmp = tcg_constant_i32(a->im);
+     /* FAULTMASK */
+     if (a->F) {
+@@ -6884,10 +7069,25 @@ static void arm_tr_tb_stop(DisasContextBase *dcbase, CPUState *cpu)
              break;
          case DISAS_UPDATE_NOCHAIN:
              gen_update_pc(dc, curr_insn_len(dc));
@@ -1391,12 +1723,43 @@ index 86c3c30..7a32bbe 100644
 -        case DISAS_JUMP:
              gen_goto_ptr();
              break;
++        case DISAS_IRQ_WINDOW:
++            {
++                TCGLabel *asked = gen_new_label();
++                TCGv_i32 req = tcg_temp_new_i32();
++
++                /* the pc first: both ways out must leave with the same idea of it (pc_save) */
++                gen_update_pc(dc, curr_insn_len(dc));
++                tcg_gen_ld_i32(req, tcg_env, offsetof(ArchCPU, parent_obj.interrupt_request) - offsetof(ArchCPU, env));
++                tcg_gen_brcondi_i32(TCG_COND_NE, req, 0, asked);
++                gen_goto_tb(dc, 1, curr_insn_len(dc));
++                gen_set_label(asked);
++                tcg_gen_exit_tb(NULL, 0);
++            }
++            break;
 +        case DISAS_JUMP:
 +            gen_goto_ptr_predicted(dc);
 +            break;
          case DISAS_UPDATE_EXIT:
              gen_update_pc(dc, curr_insn_len(dc));
              /* fall through */
+diff --git a/target/arm/tcg/translate.h b/target/arm/tcg/translate.h
+index a3d0315..9948d41 100644
+--- a/target/arm/tcg/translate.h
++++ b/target/arm/tcg/translate.h
+@@ -367,6 +367,12 @@ static inline int curr_insn_len(DisasContext *s)
+ #define DISAS_EXIT      DISAS_TARGET_9
+ /* CPU state was modified dynamically; no need to exit, but do not chain. */
+ #define DISAS_UPDATE_NOCHAIN  DISAS_TARGET_10
++/*
++ * nocry: an M-profile instruction has cleared PRIMASK.  An interrupt that was waiting behind
++ * it must be taken now: if one is asked for, to the main loop; if none, on to the next block
++ * like any other end of a block.
++ */
++#define DISAS_IRQ_WINDOW  DISAS_TARGET_11
+ 
+ void a64_translate_init(void);
+ void gen_a64_update_pc(DisasContext *s, int64_t diff);
 diff --git a/target/mips/cpu-defs.c.inc b/target/mips/cpu-defs.c.inc
 index cc19162..26e40ca 100644
 --- a/target/mips/cpu-defs.c.inc

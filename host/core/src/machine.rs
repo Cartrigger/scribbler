@@ -5,7 +5,7 @@
 
 use crate::board::Board;
 use crate::qmp::{ask, Endpoints, Qmp};
-use crate::{allwinner, cfg, disk, ext4, firmware, mods, paths, proto};
+use crate::{allwinner, cfg, cfs, disk, ext4, firmware, mods, paths, proto};
 use anyhow::{anyhow, bail, Context, Result};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
@@ -350,6 +350,10 @@ impl Machine {
                 }
             }
         }
+        // a printer fitted with filament boxes: what its simulated machine shares with them
+        if cfs::count(&self.model(), &self.meta["settings"]) > 0 {
+            d["box"] = cfg::box_coupling(&now.join("printer.cfg"));
+        }
         d["guesses"] = json!(guesses);
         std::fs::write(self.dir.join("printer.json"), serde_json::to_vec_pretty(&d)?)?;
         Ok(note)
@@ -479,12 +483,28 @@ impl Machine {
                 .ok()
                 .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
                 .unwrap_or(Value::Null);
+            // its filament boxes, which are on the board's RS-485 line
+            if cfs::count(&model, &self.meta["settings"]) > 0 {
+                s["cfs"] = self.endpoints().find("pad-qmp")
+                    .and_then(|e| ask(&e, "qom-get", json!({"path": "/chardevs/rs485", "property": "cfs-status"})).ok())
+                    .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
+                    .unwrap_or(Value::Null);
+            }
         }
         s
     }
 
     /// Something done to the simulated machine by hand: "filament0=out", "fan0=blocked", "bed_tilt_x=0.3" ...
+    /// ... and to its filament boxes: "cfs1a=out" (a spool taken out), "=in", "=empty", "=jam", "=ok", "cfs1=off" (`cfs`).
     pub fn control(&self, words: &str) -> Result<()> {
+        let (boxes, words) = cfs::control_words(words);
+        if !boxes.is_empty() {
+            let pad = self.endpoints().find("pad-qmp").ok_or_else(|| anyhow!("the printer is not running"))?;
+            ask(&pad, "qom-set", json!({"path": "/chardevs/rs485", "property": "cfs-control", "value": boxes}))?;
+            if words.is_empty() {
+                return Ok(());
+            }
+        }
         ask(&self.first_chip_qmp()?, "qom-set", json!({"path": "/machine", "property": "control", "value": words})).map(|_| ())
     }
 
@@ -555,6 +575,11 @@ impl Machine {
                 bail!("\"{k}\" is chosen when a printer is made (create NAME MODEL {k}=...): its storage is not changed afterwards");
             } else if v.is_null() {
                 self.meta["settings"].as_object_mut().unwrap().remove(k);
+            } else if k == "cfs" || k == "cfs_slots" {
+                // filament boxes: only on a printer whose firmware knows them
+                cfs::check_setting(&self.model(), k, v).map_err(|e| anyhow!(e))?;
+                self.meta["settings"][k] = v.clone();
+                let _ = std::fs::remove_file(self.dir.join(cfs::STORE)); // other boxes, other spools: not as they were left
             } else if k == "wifi" {
                 let chips = self.board().map(|b| b.wifi_chips()).unwrap_or_default();
                 if !chips.iter().any(|c| Some(c.as_str()) == v.as_str()) {

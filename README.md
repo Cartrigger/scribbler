@@ -158,7 +158,7 @@ What works (2026-11-29):
   pressure sensor (a CS1237), filament cutter calibration, input shaping with the two LIS2DW
   accelerometers, and an 81-point bed mesh. The camera check fails: there is no camera.
 
-Not there: a camera, the filament box (CFS), sound (the printer's device tree switches its
+Not there: a camera, sound (the printer's device tree switches its
 sound card off; it has a buzzer), a print from start to end (not tried yet). Measured on one
 computer the emulated T113 runs at about a quarter of a real one's speed. Started from the
 launcher the Hi reaches its interface with Klipper ready; the self-check above was run with
@@ -212,13 +212,34 @@ Seen in runs through the launcher (2026-11-30):
   so does the tool head's chip; both pass the printer's update tool at power-on, and Klipper
   reports ready. This chip drives X, Y and Z itself - coil currents by PWM and ADC, no driver
   chips - while Klipper still sends it ordinary steps.
-- The first-start self-check passes nozzle heating and goes on; it fails at "Nozzle pick/place
-  calibration" and "Cutter calibration".
+- It homes: X and Y by the motors' back-EMF - the simulated machine has the coils, and the
+  firmware's own stall detection finds the frame - refined by the knock the tool head's motion
+  sensor (LSM6DSOE) records; Z on the nozzle's pressure sensor.
+- It changes nozzles: the rack with its four hot ends, the clamp, the switches and the eddy
+  sensor are simulated, and Creality's offset calibration (`XYZ_OFFSET_CALC`) puts back and
+  fetches every nozzle and saves four offsets. The launcher's 3D view shows the rack and where
+  each hot end is.
 
-Not there yet: the motion sensor on the tool head, a model of the motors' coils (the firmware
-finds the ends of X and Y from the motors' back-EMF), the changer with its rack of four hot
-ends, the filament box. With its motors switched on the emulated main chip runs slower than
-real time, and the whole printer with it.
+These were run by G-code given to Klipper directly. Not there yet: the first-start self-check
+from the screen to its end (it passed heating before homing existed), the cutter calibration's
+result, a print, the filament box on this printer. The changer's mechanics are partly
+assumed: the firmware shows what it expects of the clamp and the sensors, not how they are
+built.
+
+### The CFS filament box
+
+    nocry-vm set my-hi cfs=on                    # a box with four PLA colours; cfs=2: two boxes
+    nocry-vm control my-hi cfs1a=out             # at the box: a spool out, in, empty, jammed
+
+Creality's four-spool box can be fitted to a Hi, a K2 or a K2 Pro. It is a model of the box on
+the printer's RS-485 line - what it answers, its slots and tags, and the filament's way to the
+tool head, which the printer's extruder and cutter take part in - not the box's own processor
+running the box's firmware. Seen on a Hi and a K2 with one box: the printer finds it at
+power-on, the screen shows its four colours, loading, changing and unloading from the screen
+work, the K2 shows Creality's errors for a slot that runs out and for a jam, and a two-colour
+job on the Hi changed slot in mid-print and finished. Not tried: several boxes, running out
+during a print. The other boxes (CFS lite and mini on CAN, the CFS nano, the K1's CFS-C kit)
+are not there.
 
 ## What works on the Ingenic boards (2026-11-28)
 
@@ -279,8 +300,8 @@ also describes the K1C, K1 Max and K1 Max SE; those have not been run.
 
 Not there yet, in the order planned:
 
-1. The K3 to the end of its self-check: homing, the nozzle changer, the cutter. The filament
-   boxes (CFS), as a part that can be fitted. Then the other T113 printers one by one: the
+1. The K3 to the end of its self-check from the screen, and a print with nozzle changes. The
+   filament box's own firmware in an emulated chip. Then the other T113 printers one by one: the
    Ender-3 V4 (the Hi's mainboard, listed, not run), the K2 Plus, the SPARKX i7, the mBox.
    A whole print on the Hi and the K2.
 2. More Ingenic printers from their descriptions: the K1C, Ender-5 Max; CoreXZ
@@ -307,6 +328,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
 | `qemu/hw/arm/t113.c` | the Allwinner T113 board (Hi, K2): what the first loader does, clock controller, pins, timer, real-time clock, IOMMU, display engine and panel timing with the window, the MIPI-DSI host and a panel that says what it is, Goodix touch, eMMC and SDIO hosts, USB, the video engine's JPEG decoder |
+| `qemu/hw/arm/creality_cfs.c` | Creality's CFS filament box as the printer's bus sees it, with the filament's way to the tool head |
 | `qemu/hw/arm/t113_rs485.c` | the boards on a printer's RS-485 line: closed-loop motor drives, belt-tension modules, the RFID board - their boot loaders and their own protocol, from a description of which the printer has |
 | `qemu/hw/arm/t113_dma.c`, `t113_spi.c` | the T113's DMA controller, and its SPI controller with a SPI-NAND flash chip (the K3's storage) |
 | `qemu/hw/arm/t113_wifi.c` | the Hi's Wi-Fi chip (AIC8800DC on SDIO) at the level its driver talks to it |

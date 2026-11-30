@@ -18,10 +18,14 @@ const USAGE: &str = "usage: nocry-vm <command>
   status ID                          what it is and what the simulated machine is doing
   control ID WORDS                   do something to the machine by hand: filament0=out, fan0=blocked,
                                      hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=-0.2 ...
+                                     and to its filament boxes: cfs1a=out (box 1, slot A: the spool taken out), =in,
+                                     =empty (it runs out), =jam, =ok; cfs1=off (the box's cable pulled), =on
   mods ID                            the parts that can be fitted, and the free pins
   mod ID MOD [key=value ...]         fit a part;  unmod ID MOD  takes it off
   set ID key=value ...               settings: name, network (none|wifi|ethernet), rotate, slow, busy_slow, probe_slow, lag_slow,
                                      wifi (the Wi-Fi chip, on boards with a choice: aic8800dc|rtl8189fs|none)
+                                     cfs (filament boxes, on printers that know them: on|off|1..4), cfs_slots (what is
+                                     in them: 1A=pla/FF0000/80,1B=unknown,1C=none ...)
   log ID [WHICH [LINES]]             klippy, console, launch, pad, a chip's name, wire-<chip>
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
   lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N

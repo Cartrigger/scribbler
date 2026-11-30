@@ -48,7 +48,9 @@
 #include "qapi/error.h"
 #include "hw/core/irq.h"
 #include "system/address-spaces.h"
+#include "exec/cputlb.h"
 #include "gd32h737.h"
+#include <math.h>
 
 #define FLASH_BASE      0x08000000
 #define FLASH_SIZE      (1024 * KiB)        /* the "G" of GD32H737xG */
@@ -75,6 +77,7 @@
 
 #define ADC0_1_IRQ      18
 #define DMA0_CH1_IRQ    12
+#define DMA1_CH0_IRQ    56
 
 /* the timers the firmware's library knows; those marked count 32 bits */
 enum { T0, T1, T2, T3, T4, T5, T6, T7, T14, T15, T16, T22, T23, T30, T31, T40, T41, T42, T43, T44, T50, T51, NTIMER };
@@ -119,6 +122,10 @@ typedef struct H7Timer {
 #define DMA_CH1M0ADDR   (0x34 / 4)
 #define DMA_CH1_FLAGS   (1 << 6 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11)
 #define DMA_CH1_FTF     (1 << 11)       /* channel 1: the transfer is complete */
+#define DMA_CH0CTL      (0x10 / 4)
+#define DMA_CH0CNT      (0x14 / 4)
+#define DMA_CH0M0ADDR   (0x1c / 4)
+#define DMA_CH0_FTF     (1 << 5)
 
 #define FMC_OBKEY       (0x08 / 4)
 #define FMC_STAT        (0x10 / 4)
@@ -146,7 +153,12 @@ struct GD32H7 {
     H7Timer timer[NTIMER];
     uint32_t adc[3][0x400 / 4];
     uint32_t dma[2][0x100 / 4];
-    qemu_irq adc01_irq, dma0_ch1_irq;
+    qemu_irq adc01_irq, dma0_ch1_irq, dma1_ch0_irq;
+
+    /* the edges of a signal on TIMER1's capture input, counted by DMA1: see h7_capture_start() */
+    QEMUTimer *capture_timer;
+    double capture_period;          /* of the signal, in the timer's ticks */
+    uint32_t capture_from;          /* the timer's count at the first edge */
 
     /* the motor control's samples */
     QEMUTimer *sample_timer;
@@ -288,6 +300,64 @@ static void h7_adc_write(GD32H7 *h, int u, unsigned reg, uint32_t val)
 static void h7_dma_irq(GD32H7 *h)
 {
     qemu_set_irq(h->dma0_ch1_irq, (h->dma[0][DMA_INTF0] & DMA_CH1_FTF) && (h->dma[0][DMA_CH1CTL] & (1 << 4)));
+    qemu_set_irq(h->dma1_ch0_irq, (h->dma[1][DMA_INTF0] & DMA_CH0_FTF) && (h->dma[1][DMA_CH0CTL] & (1 << 4)));
+}
+
+/*
+ * ---- a frequency on TIMER1's capture input ----
+ * The K3 measures an oscillator's frequency (the eddy-current sensor that finds its nozzles:
+ * the oscillator's coil is under the nozzle) with TIMER1 and DMA1's channel 0 [0x7614, 0x6538,
+ * 0x1d4c, 0x990e in the mainboard's firmware]: TIMER1 counts freely to 0xffff at its 300 MHz
+ * and latches the count at every edge of the signal on PA15 (channel 0), each latch is carried
+ * by the DMA channel into a buffer, and when 103 are there the channel's interrupt (56) comes.
+ * The firmware starts such a burst every measuring period - the channel's count to 103, the
+ * channel on, the timer on - takes the 100 periods between the third and the last latch
+ * (20000 to 30000 ticks or it does not believe them: 1.0 to 1.5 MHz) and stops the channel.
+ * Here: the board says what frequency is on the pin (GD32State.capture_hz; nothing: no edges,
+ * no interrupt); the latches are written all at once when the last of them is due.  The
+ * signal's edges themselves, a million a second, are not made.
+ */
+static void h7_capture_start(GD32H7 *h)
+{
+    GD32State *s = h->chip;
+    uint32_t *dma = h->dma[1];
+    double hz = s->capture_hz ? s->capture_hz(s->board, GD32_PIN('A', 15)) : 0;
+
+    timer_del(h->capture_timer);
+    if (!(dma[DMA_CH0CTL] & 1) || !(dma[DMA_CH0CNT] & 0xffff) || hz <= 0) {
+        return;
+    }
+    h->capture_period = s->hz / 2 / hz;
+    h->capture_from = h7_timer_count(h, T1);
+    timer_mod(h->capture_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+              (int64_t)((dma[DMA_CH0CNT] & 0xffff) * 1e9 / hz));
+}
+
+static void h7_capture_done(void *opaque)
+{
+    GD32H7 *h = opaque;
+    uint32_t *dma = h->dma[1];
+    unsigned n = dma[DMA_CH0CNT] & 0xffff, wide = dma[DMA_CH0CTL] >> 13 & 3, i;
+
+    if (!(dma[DMA_CH0CTL] & 1) || !n) {
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        /* (the buffer's items: as wide as the channel's "memory width" says, 16 bits as the firmware sets it) */
+        uint32_t v = (uint32_t)(h->capture_from + (i + 1) * h->capture_period) & 0xffff;
+
+        if (wide == 2) {
+            v = cpu_to_le32(v);
+            address_space_write(&h->as, dma[DMA_CH0M0ADDR] + 4 * i, MEMTXATTRS_UNSPECIFIED, &v, 4);
+        } else {
+            uint16_t v16 = cpu_to_le16(v);
+
+            address_space_write(&h->as, dma[DMA_CH0M0ADDR] + 2 * i, MEMTXATTRS_UNSPECIFIED, &v16, 2);
+        }
+    }
+    dma[DMA_CH0CNT] = 0;
+    dma[DMA_INTF0] |= DMA_CH0_FTF;
+    h7_dma_irq(h);
 }
 
 static uint32_t h7_dma_read(GD32H7 *h, int u, unsigned reg)
@@ -310,7 +380,14 @@ static void h7_dma_write(GD32H7 *h, int u, unsigned reg, uint32_t val)
         h->dma[u][(reg - 0x08) / 4] &= ~val;
         break;
     default:
-        h->dma[u][reg / 4] = val;
+        {
+            bool was = h->dma[u][DMA_CH0CTL] & 1;
+
+            h->dma[u][reg / 4] = val;
+            if (u == 1 && reg == 0x10 && !was && (val & 1)) {
+                h7_capture_start(h);
+            }
+        }
         break;
     }
     h7_dma_irq(h);
@@ -352,17 +429,79 @@ static void h7_dma_write(GD32H7 *h, int u, unsigned reg, uint32_t val)
  * interpolates between two steps is that much further on.  NOCRY_H737_SAMPLES=exact in the
  * environment gives each sample its own moment, for a host that can afford it.
  *
- * The currents: none.  There is no motor here yet (the electrical model is a later stage), so
- * every sample is the middle of the converter's range, 8192 of 14 bits, which is "no current"
- * to the firmware: it measures its zero level from the first 2000 samples of each motor
- * [0xe08].  h7_motor_currents() is where a motor model's currents go in.
+ * The currents: the board's (GD32State.motor_sense: the simulated motor's two coils), asked
+ * at every sample with the voltages the firmware had on the coils since the sample before -
+ * h7_coil_volts() reads them out of the motor's timer.  A board that has no motor there: the
+ * middle of the converter's range, 8192 of 14 bits, which is "no current" to the firmware (it
+ * measures its zero level from the first 2000 samples of each motor [0xe08]).
  */
+static uint64_t h7_sample_period(GD32H7 *h);
+
 enum { SAMPLE_ADC1_INSERTED, SAMPLE_ADC0_INSERTED, SAMPLE_ADC1_ROUTINE, NSAMPLE };
 static const int sample_channel[NSAMPLE] = { 0, 2, 3 };     /* TIMER4's compare channel of each */
+/* the firmware's motors "A", "B", "C" (their step "pins" PJ0, PJ4, PJ8): each one's timer, and the sample that is its */
+static const int motor_timer[3] = { T0, T7, T3 };
+static const int sample_motor[NSAMPLE] = { 2, 1, 0 };
+
+#define TIMER_CHCTL2    (0x20 / 4)
+#define TIMER_CH0COMV   (0x64 / 4)      /* CH0COMV_ADD ..: a channel's second compare value ("composite PWM") */
+#define MOTOR_BUS_VOLTS 24.0            /* what the bridges switch; a constant in the firmware too [0xbf8: 1/24] */
+
+/*
+ * The voltage across a motor's two coils, as the firmware set it [0xb0c, 0xb74, 0xbdc].  A coil
+ * hangs between two half-bridges, each a timer channel (the first coil on channels 0 and 1,
+ * the second on 2 and 3); the timer counts up and down to P = CAR.  The firmware writes one
+ * channel of a pair as the "main" one - CV = (1 - s0) * P (3 at least), COMV_ADD = P + 1 - and
+ * the other as the "small" one: CV = 0, COMV_ADD = P + 1 for nothing, or CV = 1, COMV_ADD =
+ * s1 * P (that is how it keeps a pulse of 4 % of the period at least, to measure the current
+ * in: main 4 %, small 4 % less what is wanted).  So a channel is high for the share
+ *     COMV_ADD > P:  1 - CV / P, and nothing when CV is 0          (the main one, or "nothing")
+ *     else:          COMV_ADD / P                                   (the small one)
+ * of the period, and the coil sees 24 V times (the pair's second channel's share less the
+ * first's): positive when the main channel is the second [the sign byte the firmware keeps for
+ * the current's sign says the same, 0xe9c].  This is read off the firmware's own arithmetic;
+ * the wave form itself (GigaDevice's "composite PWM mode") was not checked against the chip's
+ * manual.  Check point, measured on this model: holding at 1.4 A, the first coil's channel 0
+ * and the second's channel 3 have CV = 7134 of 7500: 1.17 V = 1.4 A * 1.18 ohm * cos 45.
+ * Channels switched off (CHCTL2: the enable "pin" does that): the coil is not driven.
+ */
+static bool h7_coil_volts(GD32H7 *h, int motor, double volts[2])
+{
+    const uint32_t *r = h->timer[motor_timer[motor]].reg;
+    double p = r[TIMER_CAR], share[4];
+    int ch;
+
+    volts[0] = volts[1] = 0;
+    if (p < 1 || (r[TIMER_CHCTL2] & 0x1111) != 0x1111) {
+        return false;
+    }
+    for (ch = 0; ch < 4; ch++) {
+        uint32_t cv = r[TIMER_CH0CV + ch], add = r[TIMER_CH0COMV + ch];
+
+        share[ch] = add > p ? (cv ? 1 - cv / p : 0) : add / p;
+        share[ch] = MAX(0, MIN(1, share[ch]));
+    }
+    volts[0] = MOTOR_BUS_VOLTS * (share[1] - share[0]);
+    volts[1] = MOTOR_BUS_VOLTS * (share[3] - share[2]);
+    return true;
+}
 
 static void h7_motor_currents(GD32H7 *h, int event, uint32_t v[2])
 {
+    GD32State *s = h->chip;
+    double volts[2], sense[2];
+    int i;
+
     v[0] = v[1] = 8192;
+    if (!s->motor_sense) {
+        return;
+    }
+    s->motor_sense(s->board, sample_motor[event], h7_coil_volts(h, sample_motor[event], volts), volts,
+                   h7_sample_period(h) / (double)s->hz, sense);
+    for (i = 0; i < 2; i++) {
+        /* 14 bits of 3.3 V */
+        v[i] = MAX(0, MIN(16383, lrint(sense[i] / 3.3 * 16384)));
+    }
 }
 
 static uint64_t h7_sample_period(GD32H7 *h)
@@ -774,6 +913,7 @@ void gd32h737_reset(GD32State *s)
         h7_timer_reset(h, i);
     }
     timer_del(h->sample_timer);
+    timer_del(h->capture_timer);
     h7_adc_irq(h);
     h7_dma_irq(h);
     h->mpu_ctrl = h->mpu_rnr = h->demcr = 0;
@@ -838,7 +978,16 @@ void gd32h737_map(GD32State *s, Object *owner, const char *name)
     h->fmc[FMC_OBSTAT0_EFT] = 0x01c00000;
     h->fmc[FMC_OBSTAT1_EFT] = 0x00000088;
     h->sample_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, h7_sample_timer, h);
+    h->capture_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, h7_capture_done, h);
     h->sample_exact = !g_strcmp0(getenv("NOCRY_H737_SAMPLES"), "exact");
+    /*
+     * The motor control touches 41 registers every 50 us.  QEMU's way of giving an instruction
+     * that reaches a device the exact time - end the block of translated code there and run
+     * the instruction again alone - cost most of the emulator's time with that (measured:
+     * three motors holding, the chip's clock at 0.92 of real time on 1.13 host processors;
+     * with the accesses done in place 1.00 on 0.6).  NOCRY_IO_IN_PLACE=0 for QEMU's way.
+     */
+    tcg_io_in_place = g_strcmp0(getenv("NOCRY_IO_IN_PLACE"), "0") != 0;
 }
 
 void gd32h737_connect(GD32State *s)
@@ -854,4 +1003,5 @@ void gd32h737_connect(GD32State *s)
 
     s->h7->adc01_irq = qdev_get_gpio_in(armv7m, ADC0_1_IRQ);
     s->h7->dma0_ch1_irq = qdev_get_gpio_in(armv7m, DMA0_CH1_IRQ);
+    s->h7->dma1_ch0_irq = qdev_get_gpio_in(armv7m, DMA1_CH0_IRQ);
 }

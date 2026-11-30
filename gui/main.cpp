@@ -415,6 +415,14 @@ private:
 
     void control(const QString &words)
     {
+        if (words.startsWith("cfs") && words.size() > 5 && words[5] == '=') {
+            // which slots were run empty rather than taken out: the box itself only knows "no spool"
+            const int slot = (words[3].digitValue() - 1) * 4 + (words[4].toLatin1() - 'a');
+            if (words.endsWith("=empty"))
+                emptied.insert(slot);
+            else if (words.endsWith("=in") || words.endsWith("=out"))
+                emptied.remove(slot);
+        }
         QByteArray i = id.toUtf8(), w = words.toUtf8();
         async(this, [i, w] { return take(nvm_control_json(i.constData(), w.constData())); }, [this](const QJsonObject &r) {
             if (!r["ok"].toBool())
@@ -462,6 +470,7 @@ private:
             QString n = filament.size() > 1 ? tr("Filament at switch %1 taken out").arg(i + 1) : tr("Filament taken out");
             filamentActs << hand(n, QStringLiteral("filament%1=out").arg(i), QStringLiteral("filament%1=in").arg(i));
         }
+        buildBoxes();
         for (qsizetype i = 0; i < fans.size(); i++) {
             if (i == 0)
                 heading(tr("Fans"));
@@ -493,6 +502,55 @@ private:
         handsLayout->addWidget(note);
         handsLayout->addStretch(1);
         built = true;
+    }
+
+    // The filament boxes (CFS) of a printer fitted with them: for each slot, what one can do to its spool.
+    void buildBoxes()
+    {
+        const QJsonArray list = boxes["boxes"].toArray();
+        for (qsizetype b = 0; b < list.size(); b++) {
+            heading(list.size() > 1 ? tr("Filament box %1").arg(b + 1) : tr("Filament box"));
+            auto *g = new QGridLayout;
+            const QString columns[] = {tr("Slot"), tr("Taken out"), tr("Run empty"), tr("Stuck")};
+            for (int c = 0; c < 4; c++)
+                g->addWidget(new QLabel(columns[c]), 0, c);
+            auto check = [this](const QString &on, const QString &off) {
+                auto *box = new QCheckBox;
+                connect(box, &QCheckBox::clicked, this, [this, on, off](bool yes) { control(yes ? on : off); });
+                boxChecks << box;
+                return box;
+            };
+            for (int k = 0; k < 4; k++) {
+                const QString slot = QStringLiteral("cfs%1%2").arg(b + 1).arg(QChar('a' + k));
+                g->addWidget(new QLabel(QString(QChar('A' + k))), k + 1, 0);
+                g->addWidget(check(slot + "=out", slot + "=in"), k + 1, 1);
+                g->addWidget(check(slot + "=empty", slot + "=in"), k + 1, 2);
+                g->addWidget(check(slot + "=jam", slot + "=ok"), k + 1, 3);
+            }
+            g->setColumnStretch(4, 1);
+            handsLayout->addLayout(g);
+            auto *cable = check(QStringLiteral("cfs%1=off").arg(b + 1), QStringLiteral("cfs%1=on").arg(b + 1));
+            cable->setText(tr("Its cable pulled"));
+            handsLayout->addWidget(cable);
+        }
+    }
+
+    // ... and what the boxes say of themselves, into those boxes
+    void syncBoxes()
+    {
+        const QJsonArray list = boxes["boxes"].toArray();
+        for (qsizetype b = 0; b < list.size() && (b + 1) * 13 <= boxChecks.size(); b++) {
+            const QJsonObject box = list[b].toObject();
+            const QJsonArray spools = box["slots"].toArray();
+            for (int k = 0; k < 4 && k < spools.size(); k++) {
+                const QJsonObject slot = spools[k].toObject();
+                const bool spool = slot["spool"].toBool(), empty = !spool && slot["left"].toInt() == 0 && emptied.contains(b * 4 + k);
+                boxChecks[b * 13 + k * 3]->setChecked(!spool && !empty);
+                boxChecks[b * 13 + k * 3 + 1]->setChecked(empty);
+                boxChecks[b * 13 + k * 3 + 2]->setChecked(slot["jam"].toBool());
+            }
+            boxChecks[b * 13 + 12]->setChecked(!box["connected"].toBool());
+        }
     }
 
     void display(const QJsonObject &s)
@@ -563,8 +621,10 @@ private:
             timeLabel->setText(running ? tr("starting") : tr("off"));
             return;
         }
+        boxes = s["cfs"].toObject();
         if (!built)
             buildHands(p);
+        syncBoxes();
         {
             // the checkboxes follow the actions' toggled(); block only the triggering
             auto sync = [](const QList<QAction *> &acts, const QJsonArray &v, bool invert) {
@@ -657,6 +717,9 @@ private:
     QString title, networkSig;
     double zoom = 1;
     bool busy = false, built = false, running = false, sized = false, settingBed = false;
+    QJsonObject boxes;                  // the printer's filament boxes, as its status has them
+    QList<QCheckBox *> boxChecks;       // 13 for each box: its four slots' three, and its cable
+    QSet<int> emptied;                  // slots whose spool was run empty here (and not taken out)
 };
 
 // ---------------------------------------------------------------------------------------------

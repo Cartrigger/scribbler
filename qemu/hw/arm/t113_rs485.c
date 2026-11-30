@@ -40,12 +40,22 @@
  *
  * None of this was compared with real drives: the answers are what Creality's programs accept.
  *
+ * Filament boxes (CFS) on the line are a model of their own, creality_cfs.c: its description
+ * lines (box, slot, climate, tube, speed) are taken here too, or come in a file of their own
+ * (the machine's cfs=FILE).  The boxes are asked first about every frame; their answers can
+ * be late (a box takes seconds over a feed), so the answers wait in the order they are due.
+ * The machine's cfs-link=FILE is the file the boxes share with the simulated machine
+ * (creality_cfs.h, CfsLink), its cfs-store=FILE a file that keeps how the boxes were left
+ * (which filament is in the tool head, what is left on the spools) from one run to the next.
+ * While the printer runs, this device's properties cfs-control
+ * and cfs-status (QMP: qom-set / qom-get at /chardevs/rs485) are the person at the boxes.
+ *
  * The machine gives this to its RS-485 UART when no -serial is given for it; a -serial there takes its
  * place (tools/hi/bus485.py on a socket, for experiments).  NOCRY_RS485_DEBUG=1 prints every
  * frame with its direction and the machine's time.  Not in saved states.
  *
  * The frames' logic is in functions that know nothing of QEMU, with a test of their own:
- *   cc -DT113_RS485_TEST -o rs485test t113_rs485.c && ./rs485test
+ *   cc -DT113_RS485_TEST -o rs485test t113_rs485.c creality_cfs.c && ./rs485test
  */
 #ifdef T113_RS485_TEST
 #include <stdint.h>
@@ -60,9 +70,11 @@
 #include "qapi/error.h"
 #include "chardev/char.h"
 #include "qom/object.h"
+#include "system/cpu-timers.h"
 #include "t113_rs485.h"
 #endif
 #include "t113_motor_params.h"
+#include "creality_cfs.h"
 
 #define RS485_FRAME_MAX     (3 + 255)
 #define RS485_KEPT_MAX      16          /* bytes of a written parameter that are kept */
@@ -70,6 +82,7 @@
 #define RS485_BOOT_MAX      12          /* boards with a boot loader */
 #define RS485_DRIVES_MAX    6
 #define RS485_BELTS_MAX     4
+#define RS485_APART         (60 * 1000000ll)    /* ns between the answers of several boards to one question */
 
 typedef struct Rs485Kept {
     uint8_t len;                        /* 0: not written */
@@ -106,10 +119,12 @@ typedef struct Rs485Boards {
     Rs485Belt belt[RS485_BELTS_MAX];
     uint8_t boot_addr[256];             /* address given to a boot loader -> its number + 1 */
     bool save;                          /* a drive was told to save its parameters */
+    Cfs *cfs;                           /* the filament boxes (creality_cfs.c); NULL: none */
 } Rs485Boards;
 
 typedef struct Rs485Frame {
     int len;
+    int64_t delay;                      /* ns from the end of the question to this answer's first byte */
     uint8_t data[RS485_FRAME_MAX];
 } Rs485Frame;
 
@@ -173,6 +188,7 @@ static int rs485_hex(const char *hex, uint8_t *out, int max)
  *                                    what its strain gauge reads at 140 N and at 160 N (as
  *                                    calibrated in the factory and kept by the module), and
  *                                    what it reads now (decimal)
+ *   box, slot, climate, tube, speed, state, left   filament boxes and what is in them: creality_cfs.c
  * Empty lines and those beginning with # say nothing.  False when the line is not understood.
  */
 static bool rs485_describe(Rs485Boards *b, const char *line)
@@ -182,6 +198,13 @@ static bool rs485_describe(Rs485Boards *b, const char *line)
 
     if (sscanf(line, "%15s", word) != 1 || word[0] == '#') {
         return true;
+    }
+    if (!strcmp(word, "box") || !strcmp(word, "slot") || !strcmp(word, "climate") || !strcmp(word, "tube") || !strcmp(word, "speed") ||
+        !strcmp(word, "state") || !strcmp(word, "left")) {
+        if (!b->cfs) {
+            b->cfs = cfs_new();
+        }
+        return cfs_describe(b->cfs, line);
     }
     if (!strcmp(word, "boot") && sscanf(line, "%*s %x %x %63s %79s", &x, &y, c, d) == 4 && b->nboot < RS485_BOOT_MAX) {
         Rs485Boot *t = &b->boot[b->nboot];
@@ -246,6 +269,7 @@ static void rs485_make(Rs485Frame *f, uint8_t addr, uint8_t flag, uint8_t cmd, c
     }
     f->data[5 + len] = rs485_crc8(f->data + 2, len + 3);
     f->len = len + 6;
+    f->delay = 0;
 }
 
 /* the boot loaders' answers; -1: not theirs */
@@ -428,15 +452,37 @@ static int rs485_belt_answer(Rs485Boards *b, uint8_t addr, uint8_t cmd, const ui
     return 0;
 }
 
-/*
- * One whole frame from the printer (f7 ... CRC, `len` bytes): the frames said back, in order
- * (the boot loaders' answers to "who is there" go out apart: the tool keeps one at a time).
- * A frame with a wrong CRC or too short for a command gets nothing.
- */
-static int rs485_frame_answer(Rs485Boards *b, const uint8_t *f, int len, Rs485Frame out[RS485_REPLIES_MAX])
+/* the filament boxes' frames, as this line's */
+static int rs485_from_boxes(const CfsReply *from, int n, Rs485Frame out[RS485_REPLIES_MAX])
 {
-    int n;
+    int i;
 
+    for (i = 0; i < n; i++) {
+        out[i].len = from[i].len;
+        out[i].delay = from[i].delay_ns;
+        memcpy(out[i].data, from[i].data, from[i].len);
+    }
+    return n;
+}
+
+/*
+ * One whole frame from the printer (f7 ... CRC, `len` bytes) at the time `now` (ns): the
+ * frames said back, in order, each with its delay (the boot loaders' answers to "who is
+ * there" go out apart: the tool keeps one at a time).  A frame with a wrong CRC or too short
+ * for a command gets nothing - but from a filament box it is addressed to.
+ */
+static int rs485_frame_answer(Rs485Boards *b, int64_t now, const uint8_t *f, int len, Rs485Frame out[RS485_REPLIES_MAX])
+{
+    int n, i;
+
+    if (b->cfs) {
+        CfsReply boxes[CFS_REPLIES_MAX];
+
+        n = rs485_from_boxes(boxes, cfs_frame(b->cfs, now, f, len, boxes), out);
+        if (n) {
+            return n;
+        }
+    }
     if (len < 6 || rs485_crc8(f + 2, len - 3) != f[len - 1]) {
         return 0;
     }
@@ -447,6 +493,9 @@ static int rs485_frame_answer(Rs485Boards *b, const uint8_t *f, int len, Rs485Fr
     if (n < 0) {
         /* the command is f[4]; the flag f[3] is not looked at */
         n = rs485_drive_answer(b, f[1], f[4], f + 5, len - 6, out);
+    }
+    for (i = 0; i < n; i++) {
+        out[i].delay = i * RS485_APART;
     }
     return n;
 }
@@ -474,8 +523,7 @@ static int rs485_next_frame(const uint8_t *buf, int have, int *skip)
 #define TYPE_CHARDEV_T113_RS485 "chardev-t113-rs485"
 OBJECT_DECLARE_SIMPLE_TYPE(T113Rs485, CHARDEV_T113_RS485)
 
-#define RS485_QUEUE     8
-#define RS485_APART_NS  (60 * SCALE_MS)     /* between the answers of several boards to one question */
+#define RS485_QUEUE     16
 #define RS485_TURN_NS   (200 * SCALE_US)    /* from the end of a question to the answer's first byte */
 
 struct T113Rs485 {
@@ -491,9 +539,14 @@ struct T113Rs485 {
     QEMUTimer *timer;
     char *store;
     bool debug;
+    QEMUTimer *cfs_timer;               /* the filament boxes' motors run by it */
+    CfsLink *cfs_link;                  /* what they share with the simulated machine; NULL: nothing */
+    char *cfs_store;                    /* the file that keeps how they were left; NULL: none */
+    char cfs_stored[512];               /* what is in it */
 };
 
 Chardev *t113_rs485_new(const char *boards_file, bool hi_boards, const char *store);
+void t113_rs485_cfs(Chardev *chr, const char *boxes_file, const char *link_file, const char *store_file);
 
 static void rs485_say(T113Rs485 *s, char mark, const uint8_t *f, int len, const char *note)
 {
@@ -605,12 +658,86 @@ static void rs485_accept_input(Chardev *chr)
     rs485_send(CHARDEV_T113_RS485(chr));
 }
 
+/* answers into the queue, which is kept in the order they are due */
+static void rs485_queue(T113Rs485 *s, const Rs485Frame *replies, int n, int64_t now)
+{
+    int i, k;
+
+    for (i = 0; i < n && s->count < RS485_QUEUE; i++) {
+        int64_t due = now + RS485_TURN_NS + replies[i].delay;
+
+        /* behind all that are due no later; never before one that is going out already */
+        for (k = s->count; k > (s->sent ? 1 : 0) && s->out[(s->head + k - 1) % RS485_QUEUE].due > due; k--) {
+            s->out[(s->head + k) % RS485_QUEUE] = s->out[(s->head + k - 1) % RS485_QUEUE];
+        }
+        s->out[(s->head + k) % RS485_QUEUE].f = replies[i];
+        s->out[(s->head + k) % RS485_QUEUE].due = due;
+        s->count++;
+    }
+    if (s->count) {
+        /* never from inside the UART's own write: by the timer */
+        timer_mod(s->timer, s->out[s->head].due);
+    }
+}
+
+/*
+ * The filament boxes and the simulated machine: what the machine says goes to the boxes
+ * before they are asked or stepped, what the boxes say goes to the machine after.
+ */
+static void rs485_cfs_before(T113Rs485 *s)
+{
+    if (s->cfs_link && qatomic_read(&s->cfs_link->machine_seq)) {
+        cfs_machine(s->boards.cfs, s->cfs_link->e_mm, qatomic_read(&s->cfs_link->cuts));
+    }
+}
+
+static void rs485_cfs_after(T113Rs485 *s, int64_t now)
+{
+    int64_t wake = cfs_wake(s->boards.cfs);
+
+    if (s->cfs_link) {
+        qatomic_set(&s->cfs_link->at_toolhead, cfs_at_toolhead(s->boards.cfs));
+        qatomic_set(&s->cfs_link->box_seq, s->cfs_link->box_seq + 1);
+    }
+    if (wake >= 0 && s->cfs_timer) {
+        timer_mod(s->cfs_timer, now + wake);
+    }
+    if (s->cfs_store) {
+        /* how the boxes stand, written down when it has changed and nothing moves */
+        char text[sizeof(s->cfs_stored)];
+
+        if (cfs_save(s->boards.cfs, text, sizeof(text)) && strcmp(text, s->cfs_stored)) {
+            FILE *f = fopen(s->cfs_store, "w");
+
+            if (f) {
+                fputs(text, f);
+                fclose(f);
+            }
+            strcpy(s->cfs_stored, text);
+        }
+    }
+}
+
+static void rs485_cfs_timer(void *opaque)
+{
+    T113Rs485 *s = opaque;
+    CfsReply boxes[CFS_REPLIES_MAX];
+    Rs485Frame replies[RS485_REPLIES_MAX];
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int n;
+
+    rs485_cfs_before(s);
+    n = rs485_from_boxes(boxes, cfs_step(s->boards.cfs, now, boxes), replies);
+    rs485_queue(s, replies, n, now);
+    rs485_cfs_after(s, now);
+}
+
 /* what the printer sends */
 static int rs485_write(Chardev *chr, const uint8_t *buf, int len)
 {
     T113Rs485 *s = CHARDEV_T113_RS485(chr);
     Rs485Frame replies[RS485_REPLIES_MAX];
-    int at, skip, flen, n, i;
+    int at, skip, flen, n;
 
     for (at = 0; at < len; at++) {
         if (s->have == sizeof(s->in)) {
@@ -622,13 +749,16 @@ static int rs485_write(Chardev *chr, const uint8_t *buf, int len)
                 const uint8_t *f = s->in + skip;
                 bool good = rs485_crc8(f + 2, flen - 3) == f[flen - 1];
 
-                rs485_say(s, '>', f, flen, good ? "" : "  (bad crc)");
-                n = rs485_frame_answer(&s->boards, f, flen, replies);
-                for (i = 0; i < n && s->count < RS485_QUEUE; i++) {
-                    int slot = (s->head + s->count++) % RS485_QUEUE;
+                int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
-                    s->out[slot].f = replies[i];
-                    s->out[slot].due = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + RS485_TURN_NS + i * RS485_APART_NS;
+                rs485_say(s, '>', f, flen, good ? "" : "  (bad crc)");
+                if (s->boards.cfs) {
+                    rs485_cfs_before(s);
+                }
+                n = rs485_frame_answer(&s->boards, now, f, flen, replies);
+                rs485_queue(s, replies, n, now);
+                if (s->boards.cfs) {
+                    rs485_cfs_after(s, now);
                 }
                 if (s->boards.save) {
                     s->boards.save = false;
@@ -638,10 +768,6 @@ static int rs485_write(Chardev *chr, const uint8_t *buf, int len)
             memmove(s->in, s->in + skip + flen, s->have - skip - flen);
             s->have -= skip + flen;
         }
-    }
-    if (s->count) {
-        /* never from inside the UART's own write: by the timer */
-        timer_mod(s->timer, s->out[s->head].due);
     }
     return len;
 }
@@ -653,7 +779,45 @@ static void rs485_finalize(Object *obj)
     if (s->timer) {
         timer_free(s->timer);
     }
+    if (s->cfs_timer) {
+        timer_free(s->cfs_timer);
+    }
     g_free(s->store);
+    g_free(s->cfs_store);
+}
+
+/* the person at the filament boxes: words as cfs_control() takes them, with spaces between */
+static void rs485_set_cfs_control(Object *obj, const char *value, Error **errp)
+{
+    T113Rs485 *s = CHARDEV_T113_RS485(obj);
+    g_auto(GStrv) words = g_strsplit(value, " ", -1);
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int i;
+
+    if (!s->boards.cfs || !s->cfs_timer) {
+        error_setg(errp, "cfs-control: this printer has no filament box");
+        return;
+    }
+    for (i = 0; words[i]; i++) {
+        if (*words[i] && !cfs_control(s->boards.cfs, now, words[i])) {
+            error_setg(errp, "cfs-control: \"%s\" is not something that can be done to a filament box", words[i]);
+            return;
+        }
+    }
+    timer_mod(s->cfs_timer, now);
+}
+
+static char *rs485_get_cfs_status(Object *obj, Error **errp)
+{
+    T113Rs485 *s = CHARDEV_T113_RS485(obj);
+    char *out;
+
+    if (!s->boards.cfs) {
+        return g_strdup("null");
+    }
+    out = g_malloc(4096);
+    cfs_status(s->boards.cfs, out, 4096);
+    return out;
 }
 
 static void rs485_class_init(ObjectClass *oc, const void *data)
@@ -663,6 +827,8 @@ static void rs485_class_init(ObjectClass *oc, const void *data)
     cc->internal = true;
     cc->chr_write = rs485_write;
     cc->chr_accept_input = rs485_accept_input;
+    object_class_property_add_str(oc, "cfs-control", NULL, rs485_set_cfs_control);
+    object_class_property_add_str(oc, "cfs-status", rs485_get_cfs_status, NULL);
 }
 
 static const TypeInfo rs485_type_info = {
@@ -717,6 +883,65 @@ Chardev *t113_rs485_new(const char *boards_file, bool hi_boards, const char *sto
     return chr;
 }
 
+/*
+ * Filament boxes on that line: those `boxes_file` describes (creality_cfs.c has the lines),
+ * besides any the boards' description had; the file they share with the simulated machine;
+ * the file that keeps how they were left.  Each may be NULL or empty.
+ */
+void t113_rs485_cfs(Chardev *chr, const char *boxes_file, const char *link_file, const char *store_file)
+{
+    T113Rs485 *s = CHARDEV_T113_RS485(chr);
+
+    if (boxes_file && *boxes_file) {
+        FILE *f = fopen(boxes_file, "r");
+        char line[256];
+        int number = 0;
+
+        if (!f) {
+            error_report("cfs: cannot read %s", boxes_file);
+            exit(1);
+        }
+        if (!s->boards.cfs) {
+            s->boards.cfs = cfs_new();
+        }
+        while (fgets(line, sizeof(line), f)) {
+            number++;
+            if (!cfs_describe(s->boards.cfs, line)) {
+                error_report("cfs: %s, line %d: not understood: %s", boxes_file, number, g_strchomp(line));
+                exit(1);
+            }
+        }
+        fclose(f);
+    }
+    if (!s->boards.cfs) {
+        return;
+    }
+    if (store_file && *store_file) {
+        FILE *f = fopen(store_file, "r");
+        char line[256];
+
+        /* as they were left: lines that no longer fit the boxes say nothing */
+        while (f && fgets(line, sizeof(line), f)) {
+            if (!strncmp(line, "state ", 6) || !strncmp(line, "left ", 5)) {
+                cfs_describe(s->boards.cfs, line);
+            }
+        }
+        if (f) {
+            fclose(f);
+        }
+        s->cfs_store = g_strdup(store_file);
+        cfs_save(s->boards.cfs, s->cfs_stored, sizeof(s->cfs_stored));
+    }
+    s->cfs_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rs485_cfs_timer, s);
+    if (link_file && *link_file) {
+        s->cfs_link = cpu_clock_share_file(link_file, sizeof(CfsLink));
+        if (!s->cfs_link) {
+            error_report("cfs-link: cannot share %s", link_file);
+            exit(1);
+        }
+    }
+}
+
 /* ---- the same boards for another model's line (t113_rs485.h) ---- */
 
 struct Rs485Line {
@@ -754,7 +979,7 @@ int t113_rs485_line_byte(Rs485Line *l, uint8_t byte, uint8_t *out, int max)
     l->in[l->have++] = byte;
     while ((flen = rs485_next_frame(l->in, l->have, &skip)) > 0 || skip) {
         if (flen) {
-            n = rs485_frame_answer(&l->boards, l->in + skip, flen, replies);
+            n = rs485_frame_answer(&l->boards, 0, l->in + skip, flen, replies);
             for (i = 0; i < n && len + replies[i].len <= max; i++) {
                 memcpy(out + len, replies[i].data, replies[i].len);
                 len += replies[i].len;
@@ -770,6 +995,7 @@ int t113_rs485_line_byte(Rs485Line *l, uint8_t byte, uint8_t *out, int max)
 
 static Rs485Boards boards;
 static int failed;
+static int64_t test_now;            /* the time of the frames sent, ns */
 
 static int unhex(const char *hex, uint8_t *out)
 {
@@ -792,7 +1018,7 @@ static void check(const char *what, const char *request, const char *want)
 
 
     flen = rs485_next_frame(in, len, &skip);
-    n = flen ? rs485_frame_answer(&boards, in + skip, flen, out) : 0;
+    n = flen ? rs485_frame_answer(&boards, test_now, in + skip, flen, out) : 0;
     for (i = 0; i < n; i++) {
         if (i) {
             strcat(got, " ");
@@ -806,6 +1032,65 @@ static void check(const char *what, const char *request, const char *want)
         failed++;
     } else {
         printf("ok     %s: %s -> %s\n", what, request, *got ? got : "(nothing)");
+    }
+}
+
+/* time passes (ms): the frames the filament boxes send by themselves, joined by a blank, must be `want` */
+static void later(const char *what, int ms, const char *want)
+{
+    CfsReply out[CFS_REPLIES_MAX];
+    char got[CFS_REPLIES_MAX * (2 * CFS_FRAME_MAX + 1) + 1] = "";
+    int n, i, k;
+
+    test_now += ms * 1000000ll;
+    n = cfs_step(boards.cfs, test_now, out);
+    for (i = 0; i < n; i++) {
+        if (i) {
+            strcat(got, " ");
+        }
+        for (k = 0; k < out[i].len; k++) {
+            sprintf(got + strlen(got), "%02x", out[i].data[k]);
+        }
+    }
+    if (strcmp(got, want)) {
+        printf("FAILED %s: after %d ms %s, expected %s\n", what, ms, *got ? got : "(nothing)", *want ? want : "(nothing)");
+        failed++;
+    } else {
+        printf("ok     %s: after %d ms %s\n", what, ms, *got ? got : "(nothing)");
+    }
+}
+
+/* the printer sends `request`: one answer, with this status and so many bytes of data */
+static void status(const char *what, const char *request, int want, int data)
+{
+    uint8_t in[RS485_FRAME_MAX];
+    Rs485Frame out[RS485_REPLIES_MAX];
+    int len = unhex(request, in), n = rs485_frame_answer(&boards, test_now, in, len, out);
+
+    if (n != 1 || out[0].data[3] != want || out[0].len != 6 + data) {
+        printf("FAILED %s: %d answers, status %02x, %d bytes; expected status %02x, %d bytes\n", what, n, n ? out[0].data[3] : 0,
+               n ? out[0].len - 6 : 0, want, data);
+        failed++;
+    } else {
+        printf("ok     %s: status %02x\n", what, want);
+    }
+}
+
+/* the measuring wheel's number must be between */
+static void wheel(const char *what, double low, double high)
+{
+    static const uint8_t ask[] = { 0xf7, 0x01, 0x04, 0xff, 0x0e, 0x01, 0xa2 };
+    Rs485Frame out[RS485_REPLIES_MAX];
+    int n = rs485_frame_answer(&boards, test_now, ask, sizeof(ask), out);
+    uint32_t u = n == 1 && out[0].len == 10 ? (uint32_t)out[0].data[5] << 24 | out[0].data[6] << 16 | out[0].data[7] << 8 | out[0].data[8] : 0;
+    float v;
+
+    memcpy(&v, &u, 4);
+    if (n != 1 || out[0].len != 10 || v < low || v > high) {
+        printf("FAILED %s: %g, expected %g to %g\n", what, v, low, high);
+        failed++;
+    } else {
+        printf("ok     %s: %g\n", what, v);
     }
 }
 
@@ -884,6 +1169,163 @@ int main(void)
         check("belt module: the gauge", "f721030006af", "f721070006000186a092");
         check("belt module: move", "f7210800080100000005ae", "f7210800080100000005ae");
         check("belt module: the other address is nobody's", "f722030006af", "");
+    }
+    /* filament boxes (creality_cfs.c): one box with white PLA in A, a spool without a tag in B, red PLA half used in C */
+    {
+        static const char *const lines[] = {
+            "box 43465341000000000000000a cfs0_050_G30-cfs0_000_152 CFS0000000000000001",
+            "slot 1 A AB1240276A21010010FFFFFF0330000001000000", "slot 1 B unknown", "slot 1 C AB1240276A21010010E539350330000001000000 50", "slot 1 D none",
+            "climate 1 25 40", "tube 1100", "speed 100",
+        };
+        double e = 0;
+        unsigned i;
+        int t;
+
+        memset(&boards, 0, sizeof(boards));
+        for (i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+            if (!rs485_describe(&boards, lines[i])) {
+                printf("FAILED: description line not taken: %s\n", lines[i]);
+                failed++;
+            }
+        }
+        if (rs485_describe(&boards, "slot 2 A none") || rs485_describe(&boards, "slot 1 E none") || rs485_describe(&boards, "slot 1 A short") ||
+            rs485_describe(&boards, "box 4346 cfs0_050_G30-cfs0_000_152 X")) {
+            printf("FAILED: a wrong description line of a box was taken\n");
+            failed++;
+        }
+        /* as the printer starts: the box is in its boot loader, where the update tool finds it */
+        check("box, boot loader: back to the boot loader - it is there", "f7eb03ff56cf", "");
+        check("box, boot loader: who is there", "f7fe0500a1fefef8", "f7fe1100a1010143465341000000000000000a85");
+        check("box, boot loader: no program's command", "f70103ff0a5c", "");
+        check("box, boot loader: address 01", "f7fe1000a00143465341000000000000000af5", "f7011100a0010143465341000000000000000a30");
+        check("box, boot loader: version", "f7010400f0004c", "f7011c00f0636673305f3035305f4733302d636673305f3030305f3135327f");
+        check("box, boot loader: sector size", "f7010400f00345", "f7010400f00450");
+        check("box, boot loader: erase private flash", "f7010400f0065e", "f7010400f020ac");
+        check("box, boot loader: start", "f7010400f00242", "f7010400f07500");
+        check("box, boot loader: gone", "f7010400f0004c", "");
+        /* its program, without an address: as Klipper's auto_addr finds and numbers it */
+        check("box: nobody holds address 01 yet", "f7010300a3dd", "");
+        check("box: no address, no answer to a command at 01", "f70103ff0a5c", "");
+        check("box: who has no address", "f7fe0500a1fefef8", "f7fe1100a1010043465341000000000000000a11");
+        check("box: address 01, said three times", "f7fe1000a00143465341000000000000000af5", "f7011100a0010043465341000000000000000aa4 f7011100a0010043465341000000000000000aa4 f7011100a0010043465341000000000000000aa4");
+        check("box: with an address it is silent to who-has-none", "f7fe0500a1fefef8", "");
+        check("box: online check", "f7010300a2da", "f7011100a2010043465341000000000000000ac9");
+        check("box: who holds address 01", "f7010300a3dd", "f7011100a3010043465341000000000000000a7c");
+        check("box: who holds address 02: nobody", "f7020300a3dd", "");
+        /* it draws in the spools it finds and reads their tags, 2 s each; the printer hears of it in the state answer */
+        check("box: state: pre-loading", "f70103ff0a5c", "f70109000a19280001000005");
+        check("box: mode idle while it pre-loads: status 3", "f70105ff04000190", "f7010303049e");
+        later("box: three spools", 6100, "");
+        check("box: state: A, B, C are pre-loaded", "f70103ff0a5c", "f70107300a03030300d3");
+        /* commands */
+        check("box: state (25 C, 40 %, idle)", "f70103ff0a5c", "f70109000a1928000000006e");
+        check("box: mode idle", "f70105ff04000190", "f701030004a1");
+        check("box: a wrong length", "f70104ff040027", "f701030104b4");
+        check("box: an unknown command", "f70103ff54c1", "f70103015403");
+        check("box: a wrong CRC", "f70103ff0500", "f7010302058c");
+        check("box: version and serial number", "f70103ff1406", "f701190014313532434653303030303030303030303030303030315a");
+        check("box: spools at the inlets", "f70104ff0800db", "f70104000807e5");
+        check("box: nothing at the hub", "f70104ff0801dc", "f70104000800f0");
+        check("box: buffer empty", "f70103ff0571", "f7010400050217");
+        check("box: tags", "f70104ff020f74", "f7016a0002413a414231323430323736413231303130303130464646464646303333303030303030313030303030303b423a756e6b6e6f776e3b433a414231323430323736413231303130303130453533393335303333303030303030313030303030303b443a6e6f6e653b65");
+        check("box: what is left", "f70104ff030f61", "f70107000364ff320040");
+        check("box: hardware", "f70103ff1501", "f70113001510203040506000000000000000000000ad");
+        check("box: test", "f70104ff55072b", "f701040055082d");
+        /* feeding an empty slot: status 08, a moment later */
+        check("box: feed D, which is empty: status 08 (sent 1.5 s later)", "f70106ff10080000f9", "f701040810005e");
+        /* loading A: to the hub, down the tube, into the gears; the buffer fills */
+        check("box: feed A, stage 0: takes its time", "f70106ff10010000c3", "");
+        later("box: ... not yet", 4000, "");
+        later("box: ... done", 400, "f701040010000f");
+        check("box: A at the hub", "f70104ff0801dc", "f70104000801f7");
+        check("box: feed A, stage 4: acknowledged at once", "f70106ff1001040097", "f701030010cd");
+        cfs_machine(boards.cfs, e, 0);
+        later("box: on its way", 7000, "");
+        if (cfs_at_toolhead(boards.cfs)) {
+            printf("FAILED: filament at the tool head after 7 s of 7.8\n");
+            failed++;
+        }
+        later("box: arrived", 1000, "");
+        if (cfs_at_toolhead(boards.cfs) != 1) {
+            printf("FAILED: no filament at the tool head after 8 s\n");
+            failed++;
+        }
+        status("box: feed A, stage 5 while it feeds", "f70106ff1001050082", 0x00, 4);
+        later("box: the gears hold it, the buffer is full, the wheel stands", 1000, "");
+        status("box: stage 5: the feed has ended, nothing moves", "f70106ff1001050082", 0x0c, 0);
+        status("box: stage 5 again: said once", "f70106ff1001050082", 0x00, 4);
+        check("box: buffer full", "f70103ff0571", "f701040005011e");
+        /* the extruder takes it: 5 mm, then the box checks its buffer, then 18 mm more */
+        cfs_machine(boards.cfs, e += 5, 0);
+        check("box: feed A, stage 6: the buffer is filled again first", "f70106ff10010600bd", "");
+        later("box: ... full", 100, "f701030010cd");
+        check("box: feed A, stage 6 with the buffer full: at once", "f70106ff10010600bd", "f701030010cd");
+        cfs_machine(boards.cfs, e += 18, 0);
+        check("box: the extruder has taken from the buffer", "f70103ff0571", "f7010400050019");
+        check("box: mode print, A", "f70105ff04010082", "f701030004a1");
+        check("box: state: printing from A", "f70103ff0a5c", "f70109000a192800020100ad");
+        /* printing: the box keeps up by itself; the wheel shows what the extruder took */
+        check("box: wheel to zero", "f70104ff0e00a5", "f70103000e97");
+        for (t = 0; t < 100; t++) {
+            cfs_machine(boards.cfs, e += 1, 0);
+            later("box: printing", 100, "");
+        }
+        wheel("box: the wheel after 100 mm", -130, -70);
+        /* unloading: cut, pull to the buffer, the extruder lets go, pull to the slot */
+        check("box: mode idle", "f70105ff04000190", "f701030004a1");
+        cfs_machine(boards.cfs, e, 1);
+        check("box: cut; pull back to the buffer", "f70105ff110000f5", "");
+        later("box: ... taut", 400, "f701030011ca");
+        check("box: buffer empty", "f70103ff0571", "f70104000502" "17");
+        check("box: pull back to the slot with the filament still in the gears: not at once", "f70105ff110101e7", "");
+        later("box: ... it does not come", 3600, "f701031411c9");
+        cfs_machine(boards.cfs, e -= 20, 1);
+        check("box: pull back to the slot", "f70105ff110101e7", "");
+        later("box: ... on its way back", 10000, "");
+        if (cfs_at_toolhead(boards.cfs)) {
+            printf("FAILED: filament still at the tool head\n");
+            failed++;
+        }
+        later("box: ... in its slot", 1500, "f701030011ca");
+        check("box: nothing at the hub", "f70104ff0801dc", "f70104000800f0");
+        /* the person at the box */
+        if (!cfs_control(boards.cfs, test_now, "cfs1b=out") || cfs_control(boards.cfs, test_now, "cfs2b=out") || cfs_control(boards.cfs, test_now, "cfs1b=up")) {
+            printf("FAILED: the box's controls\n");
+            failed++;
+        }
+        check("box: state: B was taken out", "f70103ff0a5c", "f70107300a00020000bd");
+        check("box: state: said once", "f70103ff0a5c", "f70109000a1928000000006e");
+        cfs_control(boards.cfs, test_now, "cfs1d=in");
+        check("box: state: D was put in", "f70103ff0a5c", "f70107300a000000016c");
+        later("box: pre-loading", 2100, "");
+        check("box: state: D is pre-loaded", "f70103ff0a5c", "f70107300a0000000362");
+        /* how the boxes stand is written down for the next start, and taken again */
+        {
+            char text[512], json[2048];
+
+            if (!cfs_save(boards.cfs, text, sizeof(text)) || !strstr(text, "left 1 A 3298") || strstr(text, "state") ||
+                !rs485_describe(&boards, "state 1 C 1110 12") || !rs485_describe(&boards, "left 1 A 1000") ||
+                !rs485_describe(&boards, "state 1 B 1110 12")) {
+                printf("FAILED: how the boxes stand: %s\n", text);
+                failed++;
+            }
+            cfs_status(boards.cfs, json, sizeof(json));
+            if (cfs_at_toolhead(boards.cfs) != 3 || !cfs_save(boards.cfs, text, sizeof(text)) || !strstr(text, "state 1 C 1110 12\nleft 1 A 1000\n") ||
+                !strstr(json, "\"out\": 2")) {
+                printf("FAILED: the boxes as they were left: %s %s\n", text, json);
+                failed++;
+            }
+            check("box: C is at the hub (as it was left)", "f70104ff0801dc", "f70104000804ec");
+            check("box: pull C back to the slot", "f70105ff110401a6", "");
+            later("box: ... in its slot", 12000, "f701030011ca");
+        }
+        /* back to the boot loader, as at every start of the printer */
+        check("box: back to the boot loader: acknowledged", "f7eb03ff56cf", "f70103005618");
+        later("box: 100 ms", 150, "");
+        check("box: its program is gone", "f70103ff0a5c", "");
+        check("box: the boot loader answers", "f7fe0500a1fefef8", "f7fe1100a1010143465341000000000000000a85");
+        check("box: Klipper's loader-to-application", "f7ff04000b01c8", "");
+        check("box: its program again, without an address", "f7fe0500a1fefef8", "f7fe1100a1010043465341000000000000000a11");
     }
     printf(failed ? "%d FAILED\n" : "all passed\n", failed);
     return failed != 0;

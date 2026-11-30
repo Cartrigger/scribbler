@@ -43,6 +43,7 @@
 #define USART2          0x04800
 #define PMU             0x07000
 #define AFIO            0x10000
+#define EXTI            0x10400
 #define GPIOA           0x10800         /* a port every 0x400 */
 #define ADC0            0x12400
 #define RCU             0x21000
@@ -224,6 +225,89 @@ static void port_changed(GD32State *s, int n)
     }
 }
 
+/*
+ * ---- EXTI (F303): an interrupt from a pin's edge ----
+ * Sixteen lines; line n is pin n of the port AFIO's EXTISS registers choose for it (four bits
+ * a line, 0 = port A).  A rising edge sets the line's pending bit if its bit in RTEN is set, a
+ * falling one if FTEN's; pending and enabled (INTEN) is an interrupt: one each for lines 0 to
+ * 4 (6 to 10), one for 5 to 9 (23), one for 10 to 15 (40).  Pending is cleared by writing 1.
+ * As Creality's firmware for the K3's tool head uses it [0x08007810, 0x08003ea0 there]: both
+ * edges of PA15, the wire from the mainboard that says when to record the accelerometer.
+ * The lines are looked at whenever a pin can have changed: the board drove one, or the chip's
+ * port registers were written.
+ */
+#define EXTI_INTEN  (0x00 / 4)
+#define EXTI_RTEN   (0x08 / 4)
+#define EXTI_FTEN   (0x0c / 4)
+#define EXTI_SWIEV  (0x10 / 4)
+#define EXTI_PD     (0x14 / 4)
+
+static void exti_irqs(GD32State *s)
+{
+    uint32_t on = s->exti[EXTI_PD] & s->exti[EXTI_INTEN];
+    int i;
+
+    for (i = 0; i < 5; i++) {
+        qemu_set_irq(s->exti_irq[i], on >> i & 1);
+    }
+    qemu_set_irq(s->exti_irq[5], (on & 0x03e0) != 0);
+    qemu_set_irq(s->exti_irq[6], (on & 0xfc00) != 0);
+}
+
+static uint16_t exti_levels(GD32State *s)
+{
+    uint16_t level = 0;
+    int n;
+
+    for (n = 0; n < 16; n++) {
+        unsigned port = s->afio[(0x08 + 4 * (n / 4)) / 4] >> (4 * (n % 4)) & 15;
+
+        if (port < GD32_NPORT) {
+            level |= (port_levels(&s->port[port]) >> n & 1) << n;
+        }
+    }
+    return level;
+}
+
+static void exti_look(GD32State *s)
+{
+    uint16_t level, rose, fell;
+
+    if (s->family != GD32_F303 || !(s->exti[EXTI_RTEN] | s->exti[EXTI_FTEN])) {
+        return;                     /* no such thing, or nobody watches (exti_write() looks afresh when somebody does) */
+    }
+    level = exti_levels(s);
+    rose = level & ~s->exti_level & s->exti[EXTI_RTEN];
+    fell = ~level & s->exti_level & s->exti[EXTI_FTEN];
+    s->exti_level = level;
+    if (rose | fell) {
+        s->exti[EXTI_PD] |= rose | fell;
+        exti_irqs(s);
+    }
+}
+
+static void exti_write(GD32State *s, unsigned reg, uint32_t val)
+{
+    bool watched = s->exti[EXTI_RTEN] | s->exti[EXTI_FTEN];
+
+    switch (reg / 4) {
+    case EXTI_PD:
+        s->exti[EXTI_PD] &= ~val;
+        break;
+    case EXTI_SWIEV:
+        s->exti[EXTI_PD] |= val & 0xfffff;      /* an interrupt by software */
+        break;
+    default:
+        s->exti[reg / 4] = val & 0xfffff;
+        break;
+    }
+    if (!watched) {
+        s->exti_level = exti_levels(s);         /* the levels as they stand are no edges */
+    }
+    exti_look(s);
+    exti_irqs(s);
+}
+
 void gd32_set_pin(GD32State *s, int pin, int level)
 {
     GD32Port *p = &s->port[pin / 16];
@@ -231,6 +315,7 @@ void gd32_set_pin(GD32State *s, int pin, int level)
 
     p->ext_drive = level < 0 ? p->ext_drive & ~bit : p->ext_drive | bit;
     p->ext_level = level > 0 ? p->ext_level | bit : p->ext_level & ~bit;
+    exti_look(s);
 }
 
 void gd32_set_idle(GD32State *s, int pin, int level)
@@ -240,6 +325,21 @@ void gd32_set_idle(GD32State *s, int pin, int level)
 
     p->pulled |= bit;
     p->idle = level ? p->idle | bit : p->idle & ~bit;
+    exti_look(s);
+}
+
+/* the chip's own pull resistor on a pin: 1 up, 0 down, -1 none */
+int gd32_pin_pull(GD32State *s, int pin)
+{
+    GD32Port *p = &s->port[pin / 16];
+    int n = pin % 16;
+
+    if (p->e230) {
+        unsigned pud = (p->pud >> (2 * n)) & 3;
+
+        return pud == 1 ? 1 : pud == 2 ? 0 : -1;
+    }
+    return ((p->ctl >> (4 * n)) & 0xf) == 8 ? p->octl >> n & 1 : -1;
 }
 
 int gd32_get_pin(GD32State *s, int pin)
@@ -273,6 +373,7 @@ static void gpio_write(GD32State *s, int n, unsigned reg, uint32_t val)
     default: return;                            /* lock, speed */
     }
     port_changed(s, n);
+    exti_look(s);
 }
 
 /* the E230's ports: registers as in the STM32F0 */
@@ -297,7 +398,27 @@ void gd32_gpio_e230_write(GD32State *s, int n, unsigned reg, uint32_t val)
     switch (reg) {
     case 0x00: p->mode = val; break;
     case 0x04: p->omode = val & 0xffff; break;
-    case 0x0c: p->pud = val; break;
+    case 0x0c:
+        {
+            uint32_t was = p->pud;
+            uint16_t drive, level;
+            int i;
+
+            p->pud = val;
+            /*
+             * An H737's pin that the chip does not drive, and whose pull resistor changed: the
+             * board is told again that the pin is let go, so that it can look at the pull
+             * (gd32_pin_pull()) - what hangs on a trace shared with another chip sees it (the
+             * K3's mainboard lets its end of the trace to the tool head go with the pull-up on).
+             */
+            port_drive(p, &drive, &level);
+            for (i = 0; i < 16 && s->family == GD32_H737 && s->pin_out; i++) {
+                if (((was ^ val) >> (2 * i) & 3) && !(drive >> i & 1)) {
+                    s->pin_out(s->board, n * 16 + i, -1);
+                }
+            }
+        }
+        break;
     case 0x14: p->octl = val & 0xffff; break;
     case 0x18: p->octl = (p->octl | (val & 0xffff)) & ~(val >> 16); break;
     case 0x28: p->octl &= ~val; break;
@@ -837,6 +958,8 @@ static uint64_t periph_read(void *opaque, hwaddr addr, unsigned size)
         return reg == 0 ? s->pmu[0] : reg == 4 ? (s->pmu[0] & (3 << 16)) : 0;
     case AFIO:
         return reg < 0x20 ? s->afio[reg / 4] : 0;
+    case EXTI:
+        return reg < 0x18 ? s->exti[reg / 4] : 0;
     case GPIOA ... GPIOA + 0x400 * (GD32_NPORT - 1):
         return gpio_read(s, (page - GPIOA) / 0x400, reg);
     case ADC0:
@@ -884,6 +1007,12 @@ static void periph_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     case AFIO:
         if (reg < 0x20) {
             s->afio[reg / 4] = val;
+            exti_look(s);
+        }
+        return;
+    case EXTI:
+        if (reg < 0x18) {
+            exti_write(s, reg, val);
         }
         return;
     case GPIOA ... GPIOA + 0x400 * (GD32_NPORT - 1):
@@ -1004,6 +1133,11 @@ void gd32_reset(GD32State *s)
     memset(s->pmu, 0, sizeof(s->pmu));
     memset(s->fmc, 0, sizeof(s->fmc));
     memset(s->afio, 0, sizeof(s->afio));
+    memset(s->exti, 0, sizeof(s->exti));
+    s->exti_level = 0;
+    if (s->family == GD32_F303 && s->exti_irq[0]) {
+        exti_irqs(s);
+    }
     memset(s->fwdgt, 0, sizeof(s->fwdgt));
     memset(s->adc, 0, sizeof(s->adc));
     for (n = 0; n < s->nport; n++) {
@@ -1113,6 +1247,14 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     s->us_irq = qdev_get_gpio_in(armv7m, e230 ? 27 : h737 ? GD32H737_USART2_IRQ : USART1_IRQ);
     if (h737) {
         gd32h737_connect(s);
+    }
+    if (family == GD32_F303) {
+        static const int exti_irqn[7] = { 6, 7, 8, 9, 10, 23, 40 };
+        int i;
+
+        for (i = 0; i < 7; i++) {
+            s->exti_irq[i] = qdev_get_gpio_in(armv7m, exti_irqn[i]);
+        }
     }
     if (e230) {
         s->t2_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, t2_expired, s);

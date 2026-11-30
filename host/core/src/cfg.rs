@@ -7,8 +7,8 @@
 //! What kind of chip each microcontroller is comes from its firmware. A printer whose mainboard
 //! chip drives its motors itself (the K3: a GD32H737, [mclib] sections, steps on "pins" of a port
 //! J that has none) is described by those step pins, as if drivers hung on them; its four hot
-//! ends, the PCF8574 that tells their nozzles' sizes and the nozzle changer's switches as they
-//! stand at rest are there, the changer itself is not. Not in any file, so guessed
+//! ends, the PCF8574 that tells their nozzles' sizes, the tool head's LSM6DSOE and the nozzle
+//! changer (rack, clamp, switches, buttons) are there. Not in any file, so guessed
 //! (and returned as "guesses"): how warm the heaters get how fast, how stiff the bed is, where
 //! under the bed the gauges are, which fan a speed signal belongs to, where the frame stops a
 //! sensorless axis.
@@ -414,7 +414,11 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             // the carriage runs against the frame: a little beyond the position it homes to, and beyond the other end
             sensorless = true;
             let (lo, hi, home) = (num(s, "position_min", 0.0), num(s, "position_max", 220.0), num(s, "position_endstop", 0.0));
-            let t = if (home - lo).abs() < (home - hi).abs() { [round3(home - 0.2), round3(hi + 0.5)] } else { [round3(lo - 0.5), round3(home + 0.2)] };
+            // (a motor the chip drives itself, the K3: the frame is where the axis homes to - the firmware
+            // notices the stall some tenths of a millimetre late, and Creality's accelerometer homing
+            // takes exactly that off again)
+            let past = if in_chip { 0.0 } else { 0.2 };
+            let t = if (home - lo).abs() < (home - hi).abs() { [round3(home - past), round3(hi + 0.5)] } else { [round3(lo - 0.5), round3(home + past)] };
             travel[i] = json!(t);
             guesses.push(format!("where the frame stops {name}: [{}, {}]", t[0], t[1]));
         }
@@ -436,12 +440,23 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             a["enable"] = pin_json(p.pin(get("enable_pin")));
             a["enable_low"] = json!(p.inverted(get("enable_pin")));
             a["stall"] = if is_virtual { Value::Null } else { pin_json(p.pin(Some(&end))) };
+            // The motor itself, from the [mclib] section the firmware takes this motor's figures
+            // from: its motors are numbered stepper_x, stepper_y, stepper_z, stepper_z1, and
+            // number n is the one stepped by PJ(4n) - the K3's [stepper_x] steps PJ4, so its
+            // motor is the one [mclib stepper_y] describes (k3-controller.md 2.1).
+            let number = p.pin(get("step_pin")).and_then(|pin| pin.rsplit("PJ").next().and_then(|n| n.parse::<usize>().ok())).unwrap_or(0) / 4;
+            if let Some(m) = ["stepper_x", "stepper_y", "stepper_z", "stepper_z1"].get(number).and_then(|n| p.sec(&format!("mclib {n}"))) {
+                a["motor"] = json!({"ohm": num(Some(m), "motor_rs", 0.0), "henry": num(Some(m), "motor_ls", 0.0),
+                                    "volt_per_rad_s": num(Some(m), "motor_km", 0.0), "full_steps": num(s, "full_steps_per_rotation", 200.0),
+                                    "microsteps": num(s, "microsteps", 16.0),
+                                    "sense_volt_per_amp": round3(num(Some(m), "sample_resitor", 0.05) * num(Some(m), "operational_amplifier_gain", 7.5))});
+            }
             in_chip_motors += 1;
         }
     }
     if in_chip_motors > 0 {
-        guesses.push(format!("{in_chip_motors} motors are driven by the mainboard's chip itself: followed by the steps the firmware counts; \
-                              their coils and currents are not simulated, so no motor stalls and nothing homes against the frame"));
+        guesses.push(format!("{in_chip_motors} motors are driven by the mainboard's chip itself: their coils are simulated from the [mclib] \
+                              figures, without load or inertia; an axis is where the steps the firmware counts put it, the frame apart"));
     }
     // A second (third, ...) motor on an axis - the Hi's bed hangs on two - moves nothing of its
     // own in the simulation, but its driver chip is there and is asked: Creality's self-check
@@ -457,6 +472,16 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     d.insert("axes".into(), Value::Array(axes));
     d.insert("drivers".into(), Value::Array(drivers));
     d.insert("travel".into(), Value::Array(travel));
+    if in_chip_motors > 0 {
+        // How far a motor still turns after the carriage has met the frame (the belts give) -
+        // what the chip's stall detection is late by. Not in any file as such: Creality's
+        // homing by the accelerometer ([imu_home_collision]) measures it at every homing and
+        // otherwise assumes these figures (its defaults: fallback_compensation_x_mm 0.5, _y_mm 0.7).
+        let imu = p.sec("imu_home_collision");
+        let give = [num(imu, "fallback_compensation_x_mm", 0.5), num(imu, "fallback_compensation_y_mm", 0.7)];
+        d.insert("frame_give".into(), json!(give));
+        guesses.push(format!("how far the belts give when the carriage stands against the frame: {} mm in X, {} mm in Y", give[0], give[1]));
+    }
     d.insert("sensorless".into(), json!(sensorless));
 
     let pair = |text: Option<&String>| -> Option<[f64; 2]> {
@@ -757,7 +782,13 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     let (chip_x, chip_y) = (chip_for("x"), chip_for("y"));
     let mut accels = Vec::new();
     for (name, s) in cfg.iter() {
-        if name.split_whitespace().next() != Some("lis2dw") || accels.len() >= 2 {
+        // [lsm6dsoe] (the K3): accelerometer and gyroscope in one, on the tool head of a printer whose head goes both ways
+        let kind = match name.split_whitespace().next() {
+            Some("lis2dw") => "lis2dw",
+            Some("lsm6dsoe") | Some("lsm6dso") => "lsm6dso",
+            _ => continue,
+        };
+        if accels.len() >= 2 {
             continue;
         }
         let (Some(cs), Some((clk, mosi, miso))) = (p.pin(s.get("cs_pin")), bus(s)) else { continue };
@@ -771,7 +802,7 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             guesses.push(format!("accelerometer [{name}] rides on the {}: it feels the travel in {} only",
                                  if feels == "x" { "tool head" } else { "bed" }, feels.to_uppercase()));
         }
-        accels.push(json!({"type": "lis2dw", "cs": cs, "clk": clk, "mosi": mosi, "miso": miso, "map": axes(s), "feels": feels}));
+        accels.push(json!({"type": kind, "cs": cs, "clk": clk, "mosi": mosi, "miso": miso, "map": axes(s), "feels": feels}));
     }
     if !accels.is_empty() {
         d.insert("accels".into(), Value::Array(accels));
@@ -786,43 +817,96 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             guesses.push("the PCF8574's pins read 0xaa: four 0.4 mm nozzles".into());
         }
     }
-    // [nozzle_check], [nozzle_manager] (the K3's nozzle changer): four hot ends, one in the
-    // head and three in a rack. The changer is not simulated; its switches stand as they do
-    // at rest with hot end 0 in the head - so that nothing asks for a change at the first
-    // homing: rack place 0 empty, 1 to 3 occupied, the head holding a hot end, its clamp
-    // closed, the rack's three calibration buttons not pressed.
-    if let Some(t) = p.sec("nozzle_check") {
-        let mut levels = Vec::new();
-        // the level a switch's line has when what it senses is there (active) or not
-        let mut put = |text: &str, active: bool| {
-            let text = text.trim().to_string();
-            if let Some(pin) = p.pin(Some(&text)) {
-                levels.push(json!({"pin": pin, "level": (active != p.inverted(Some(&text))) as i64}));
+    // [nozzle_check], [nozzle_manager] (the K3's nozzle changer): four hot ends in a rack along
+    // the back, one tool head that takes one out and puts it back. From the configuration: the
+    // rack's and the head's switches, the clamp's switch (the "end switch" of the extruder,
+    // whose motor works the clamp) and that motor's enable pin, the calibration buttons and
+    // where they stand. Not in the configuration (defaults inside Creality's compiled module,
+    // k3-controller.md 4.2): the places - X 34 mm and every nozzle_interval (58) from there,
+    // Y 312. Ours: how far the extruder runs back to open the clamp (3 mm of the 5.5 it is
+    // given). The printer is switched on with all four hot ends in the rack and the head empty,
+    // as its first-start page asks for ("Ensure all nozzles are fully seated").
+    if let (Some(t), Some(m)) = (p.sec("nozzle_check"), p.sec("nozzle_manager")) {
+        let on = |text: Option<&String>| !p.inverted(text); // the level of a pin when what it says is so
+        let one = |text: &str| text.trim().to_string();
+        let interval = num(p.sec("box"), "nozzle_interval", num(Some(m), "nozzle_interval", 58.0));
+        let pins: Vec<String> = t.get("nozzle_pins").map(|v| v.split(',').map(one).collect()).unwrap_or_default();
+        let places: Vec<Value> = pins.iter().enumerate().filter_map(|(i, pin)| Some(json!({"pin": p.pin(Some(pin))?, "x": 34.0 + interval * i as f64}))).collect();
+        let ex = p.sec("extruder");
+        let mut c = json!({"places": places, "place_y": 312.0, "place_on": pins.first().map(|x| on(Some(x))).unwrap_or(false),
+                           "head": pin_json(p.pin(t.get("extruder_pin"))), "head_on": on(t.get("extruder_pin")),
+                           "clamp": pin_json(p.pin(ex.and_then(|e| e.get("endstop_pin")))), "clamp_on": on(ex.and_then(|e| e.get("endstop_pin"))),
+                           "clamp_motor": pin_json(p.pin(ex.and_then(|e| e.get("enable_pin")))), "clamp_motor_on": on(ex.and_then(|e| e.get("enable_pin"))),
+                           "clamp_travel": 3.0, "in_head": -1});
+        // xy_calib_buttons_pos: x0, y0 of the button the head presses going down in X; x1, y1 and x2, y2 of the two it presses going up in Y
+        let at: Vec<f64> = m.get("xy_calib_buttons_pos").map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()).unwrap_or_default();
+        let bpins: Vec<String> = m.get("xy_calib_buttons_pins").map(|v| v.split(',').map(one).collect()).unwrap_or_default();
+        if at.len() >= 6 && bpins.len() >= 3 {
+            let mut buttons = Vec::new();
+            for (i, pin) in bpins.iter().take(3).enumerate() {
+                if let Some(q) = p.pin(Some(pin)) {
+                    buttons.push(json!({"pin": q, "on": on(Some(pin)), "x": at[2 * i], "y": at[2 * i + 1],
+                                        "axis": if i == 0 { "x" } else { "y" }, "toward": if i == 0 { -1 } else { 1 }}));
+                }
             }
-        };
-        for (i, pin) in t.get("nozzle_pins").map(String::as_str).unwrap_or("").split(',').enumerate() {
-            put(pin, i != 0);
+            c["buttons"] = Value::Array(buttons);
         }
-        if let Some(pin) = t.get("extruder_pin") {
-            put(pin, true);
-        }
-        if let Some(pin) = p.sec("extruder").and_then(|e| e.get("endstop_pin")) {
-            put(pin, false);
-        }
-        for pin in p.sec("nozzle_manager").and_then(|m| m.get("xy_calib_buttons_pins")).map(String::as_str).unwrap_or("").split(',') {
-            put(pin, false);
-        }
-        d.insert("levels".into(), Value::Array(levels));
-        guesses.push("the nozzle changer is not simulated: its switches stand as with hot end 0 in the head and 1 to 3 in the rack".into());
+        d.insert("changer".into(), c);
+        guesses.push(format!("the nozzle changer: places at X 34 mm and every {interval} mm, Y 312; the clamp opens after 3 mm of the extruder running back; all hot ends in the rack at power-on"));
     }
-    // parts of the configuration the simulator has nothing for yet: named, so that nobody looks for them
-    for (section, what) in [("lsm6dsoe", "the tool head's LSM6DSOE accelerometer"), ("xyz_offset", "the eddy-current sensor for the nozzles' offsets"),
-                            ("imu_home_collision", "homing refined by the accelerometer")] {
-        if p.sec(section).is_some() {
-            guesses.push(format!("not simulated: {what} ([{section}])"));
+    // [cut] with [nozzle_manager] (the K3): the filament cutter is pressed in by the head going
+    // right at cut_pos_y, until it can go no further; Creality's CUT_XPOS_CALC looks for that
+    // place with the accelerometer and wants it between 264 and 267 (cut_x_limit, a default of
+    // its compiled module). Where it is: not in any file - taken 0.4 mm short of
+    // default_cut_pos_x: the search finds the motor's first jolt, some 0.7 mm past the stop
+    // (the belts' give and a full step), and takes 0.3 off - which then lies about there, and
+    // within the give, so that a cut presses the cutter home without losing steps.
+    if let (Some(t), true) = (p.sec("cut"), in_chip_motors > 0 && p.sec("nozzle_manager").is_some()) {
+        if t.contains_key("default_cut_pos_x") && t.contains_key("cut_pos_y") {
+            let (x, y) = (num(Some(t), "default_cut_pos_x", 0.0) - 0.4, num(Some(t), "cut_pos_y", 0.0));
+            d.insert("x_stop".into(), json!({"x": round3(x), "y0": y - 8.0, "y1": y + 8.0}));
+            guesses.push(format!("where the filament cutter stops the head: X {} mm at Y {} mm", round3(x), y));
+        }
+    }
+    // [xyz_offset] (the K3): the eddy-current sensor each nozzle is passed over to find where its
+    // tip is - an oscillator switched on by a pin, its frequency timed by the chip. Where its
+    // coil is: where the configuration starts the search for it (ecs_center_pos). How it
+    // answers is not in any file: only what the firmware accepts (1.0-1.5 MHz, a change of 8
+    // to 100 kHz with one maximum over the coil).
+    if let Some(t) = p.sec("xyz_offset") {
+        if let (Some(capture), Some(at)) = (p.pin(t.get("ecs_capture_pin")), pair(t.get("ecs_center_pos"))) {
+            d.insert("eddy".into(), json!({"capture": capture, "enable": pin_json(p.pin(t.get("ecs_enable_pin"))), "x": at[0], "y": at[1],
+                                           "hz": 1200000, "rise": 40000, "width": 1.5, "reach": 1.0}));
+            guesses.push("the eddy-current sensor: 1.2 MHz, 40 kHz more with a nozzle on it, falling off over 1.5 mm sideways and 1 mm of height".into());
         }
     }
     Ok((Value::Object(d), guesses))
+}
+
+// ---- filament boxes (CFS; see cfs.rs): only for a printer fitted with them
+
+/// What the simulated machine of a printer with filament boxes needs besides its description
+/// (the description's "box"): which of the "held_low" switches the boxes' filament arrives in
+/// ([box] filament_sensor names a [filament_switch_sensor]; they are counted as `describe`
+/// counts them), and the pin of the switch at the cutter ([box] switch_pin; the K3 has it in
+/// a section [cut]).
+pub fn box_coupling(path: &Path) -> Value {
+    let cfg = read(path);
+    let mcus: Vec<String> = cfg.keys().filter(|s| (*s == "mcu" || s.starts_with("mcu ")) && *s != "mcu rpi")
+        .map(|s| match s[3..].trim() { "" => "mcu".to_string(), n => n.to_string() }).collect();
+    let p = Printer::new(&cfg, mcus, HashSet::new());
+    let wanted = p.sec("box").and_then(|b| b.get("filament_sensor")).map(|n| format!("filament_switch_sensor {}", n.trim()));
+    let (mut index, mut n) = (0, 0);
+    for (name, s) in cfg.iter() {
+        if name.starts_with("filament_switch_sensor") && p.inverted(s.get("switch_pin")) && n < 4 && p.pin(s.get("switch_pin")).is_some() {
+            if Some(name) == wanted.as_ref() {
+                index = n;
+            }
+            n += 1;
+        }
+    }
+    let switch = ["box", "cut"].iter().find_map(|sec| p.pin(p.sec(sec).and_then(|b| b.get("switch_pin"))));
+    json!({"filament": index, "cut_switch": pin_json(switch)})
 }
 
 #[cfg(test)]

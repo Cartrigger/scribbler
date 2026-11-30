@@ -12,7 +12,7 @@
 #include "gd32f303.h"
 
 #define GD32H737_HZ         600000000
-#define GD32H737_NIRQ       176
+#define GD32H737_NIRQ       64      /* the firmware's vector table has 57; the chip has more */
 #define GD32H737_USART2_IRQ 39
 
 /* a converter's input as the board is asked for it (GD32State.adc_read): 32 * converter + input */

@@ -48,6 +48,7 @@
 #include "system/system.h"
 #include "gd32f303.h"
 #include "gd32h737.h"
+#include "creality_cfs.h"
 #include <math.h>
 
 #define TYPE_BOARDS_MACHINE MACHINE_TYPE_NAME("printer-boards")
@@ -63,6 +64,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(BoardState, BOARDS_MACHINE)
 #define NHOTEND_MORE    3           /* hot ends besides the first (the K3 has four, one in the head and three in a rack) */
 #define NI2C            2
 #define NLEVEL          16
+#define NPLACE          4           /* places in a nozzle changer's rack */
+#define NBUTTON         3
 #define P(mcu, port, n) ((mcu) << 8 | GD32_PIN(port, n))    /* a pin of one of the printer's chips */
 #define NOPIN           (-1)
 
@@ -76,6 +79,15 @@ typedef struct Axis {
     int stop_pin;                   /* end switch, NOPIN: none */
     double stop_at;                 /* pressed at and below this coordinate */
     bool stop_high;                 /* pressed, the switch's line is high (the Hi's Y); else low */
+    /*
+     * A motor the mainboard's chip drives itself (the K3: no driver chip; "motor" in the
+     * description, from the configuration's [mclib] section): a coil's resistance (ohm) and
+     * inductance (H), the back-EMF for 1 rad/s of the shaft (V), full steps a turn, and what
+     * the current-sense amplifier gives for 1 A (V).  motor_r 0: none.
+     */
+    double motor_r, motor_l, motor_km, motor_sense;
+    int motor_steps;
+    int motor_microsteps;           /* microsteps in one of its full steps */
 } Axis;
 
 typedef struct Heater {
@@ -90,6 +102,7 @@ typedef struct Heater {
 typedef struct AccelDesc {          /* an accelerometer on four pins of a chip, or cs NOPIN */
     int cs, clk, mosi, miso;
     bool lis2dw;                    /* an LIS2DW12 (the Hi's); else an ADXL345 (the K1's) */
+    bool lsm6dso;                   /* an LSM6DSO(E) (the K3's): accelerometer and gyroscope, a queue of tagged words */
     int map[3];                     /* which of the printer's axes the chip's x, y, z measure: 1..3, minus: reversed */
     /*
      * What shakes it: the printer's travel in X, in Y.  On the tool head of a printer whose
@@ -112,6 +125,18 @@ typedef struct BoardDesc {
      */
     bool corexy, sensorless;
     double travel[2][2];            /* X and Y: where the carriage hits the frame */
+    /*
+     * How far a motor goes on turning once the carriage stands against the frame, mm of X and
+     * of Y: the belts give.  0: not at all (a stepper driver's stall line says so at once).
+     * For the K3, whose mainboard chip finds the frame by its motors' back-EMF: see axis_step().
+     */
+    double frame_give[2];
+    /*
+     * Something that stops the carriage short of the frame: X ends at xstop while Y is between
+     * xstop_y[0] and [1] (the K3's filament cutter, which the head presses in until it can go
+     * no further - Creality's CUT_XPOS_CALC looks for that place).  xstop_y equal: none.
+     */
+    double xstop, xstop_y[2];
     double start[3];                /* where the head is at power-on */
     Axis axis[NAXIS];
     int ndriver;
@@ -177,6 +202,43 @@ typedef struct BoardDesc {
         int pin, level;
     } level[NLEVEL];
     int nlevel;
+    /*
+     * A nozzle changer (the K3): a rack of places along the back, each for one hot end, and a
+     * tool head that takes one out and puts it back - see changer_update().  nplace 0: none.
+     */
+    struct {
+        int nplace;
+        double place_x[NPLACE], place_y;    /* where the head stands when it is in a place */
+        int place_pin[NPLACE];              /* a place's switch: at place_on while a hot end sits there */
+        int head_pin;                       /* the head's: a hot end is in it */
+        int clamp_pin;                      /* the clamp's: it is open */
+        bool place_on, head_on, clamp_on;   /* the level each of those has when what it says is so */
+        int clamp_enable;                   /* the pin that switches the motor on that works the clamp (the extruder's) */
+        bool clamp_enable_on;
+        double clamp_travel;                /* mm of filament the extruder runs backwards to open it */
+        int in_head;                        /* the hot end in the head at power-on; -1: none */
+        struct {                            /* buttons on the rack that the head presses: by going to x and below (toward -1), */
+            int pin;                        /* or to y and beyond (toward 1), near the other coordinate */
+            bool on;
+            double x, y;
+            int axis, toward;
+        } button[NBUTTON];
+    } changer;
+    /*
+     * An eddy-current sensor in the bed's corner that the nozzle is passed over (the K3: it
+     * finds each nozzle's place by it): an oscillator whose coil is at x, y, switched on by a
+     * pin, its output on a timer's capture input of the chip.  See board_capture_hz().
+     */
+    struct {
+        int capture_pin, enable_pin;        /* capture NOPIN: none */
+        double x, y;
+        double hz, rise;                    /* its frequency with nothing near, and how much higher with a nozzle on it */
+        double width, reach;                /* how wide the nozzle's effect is, mm, and how fast it falls off with height */
+    } eddy;
+    /* a printer fitted with filament boxes (CFS): see box_tick() */
+    bool box;
+    int box_filament;               /* which of held_low is the switch the boxes' filament arrives in */
+    int box_cut_switch;             /* the switch that says the cutter's blade is at rest, or NOPIN */
 } BoardDesc;
 
 /* what heaters are made of, where the description does not say: 60 W in the hotend that would
@@ -254,16 +316,28 @@ typedef struct Accel {
     bool selected, clk, mosi, read, multi;
     int nbit, nbyte;
     uint8_t in, out, addr;
-    uint8_t reg[0x40];
+    uint8_t reg[0x80];
     int16_t fifo[ACCEL_FIFO][3], cur[3];
     int head, count;
     double x[2], v[2];              /* where the mass is and how fast, mm and mm/s */
+    double was[2][2];               /* where the head was at the last two measurements */
+    double knock[2];                /* the speed it met the frame with, mm/s; 0: no knock under way */
+    int64_t knock_at[2];
     unsigned noise;
     bool slow;                      /* time is slowed for it */
     int unread;                     /* measurements lost in a row because nobody takes them */
     /* an LIS2DW's: */
     bool on;                        /* it measures into its queue */
     bool lost, fresh;               /* the queue ran over; a measurement nobody has fetched */
+    /* an LSM6DSO's queue: words of a tag and three numbers */
+    struct {
+        uint8_t tag;
+        int16_t v[3];
+    } *words;
+    int word_head, word_count;
+    uint8_t word_tag;               /* the tag of the word last taken out (its numbers are in cur) */
+    double due[2];                  /* how much of a word each sensor (accelerometer, gyroscope) is owed */
+    QEMUTimer *talk_timer;          /* it has not been spoken to for a while: see lsm_talked_to() */
 } Accel;
 static const double accel_hz[2] = { 52, 43 };
 #define ACCEL_DAMPING   0.07
@@ -297,6 +371,49 @@ static const double accel_hz[2] = { 52, 43 };
 #define LIS_FIFO_SAMPLES    0x2f
 #define LIS_LSB_2G          (9806.65 * 0.000244)    /* mm/s^2 for one count of the 14 bits, at +-2 g */
 
+/*
+ * LSM6DSO / LSM6DSOE (ST): an accelerometer and a gyroscope with one queue for both.  The
+ * registers Creality's lsm6dsoe.py, its imu_home_collision and the K3's tool head firmware use
+ * (~/nocry-work/src/k3-work/toolhead-and-others-notes.md, B.2 and C):
+ *   0x07 FIFO_CTRL1    the queue's fill level to flag ("watermark"), low 8 bits
+ *   0x08 FIFO_CTRL2    bit 0 its ninth bit; bit 7: the queue holds no more than that level
+ *   0x09 FIFO_CTRL3    how often each sensor's measurement is queued: bits 3-0 the
+ *                      accelerometer's, 7-4 the gyroscope's (0 not, 1 12.5 a second, 2 26, 3 52,
+ *                      4 104, 5 208, 6 417, 7 833, 8 1667, 9 3333, 10 6667)
+ *   0x0a FIFO_CTRL4    bits 2-0 the queue: 0 off (and emptied), 6 "continuous": when full the
+ *                      oldest word is lost
+ *   0x0f WHO_AM_I      reads 0x6c
+ *   0x10 CTRL1_XL      bits 7-4 the accelerometer's rate (as above; 0 off), bits 3-2 its range:
+ *                      0 +-2 g, 1 +-16 g, 2 +-4 g, 3 +-8 g - 0.061 mg a count at +-2 g
+ *   0x11 CTRL2_G       the gyroscope's rate and range
+ *   0x12 CTRL3_C       bit 2 (set at power-on): the address counts up in a transfer; bit 0:
+ *                      back to the power-on state
+ *   0x13, 0x15, 0x18   filters and interfaces: kept
+ *   0x3a FIFO_STATUS1  how many words are queued, low 8 bits
+ *   0x3b FIFO_STATUS2  bits 1-0 the two bits above; bit 7 the fill level is reached, bit 6
+ *                      words were lost
+ *   0x78 FIFO_DATA_OUT_TAG   bits 7-3 what the oldest word is: 1 gyroscope, 2 accelerometer
+ *   0x79-0x7e          its three numbers, low byte first
+ * The queue has room for 512 words.  A word is taken from it when its tag is read (the real
+ * chip moves on after the last byte; the firmware reads all seven in one transfer).  Every
+ * register written reads back as written: the host checks each one.
+ * The gyroscope: the tool head does not turn; its words are noise about zero.
+ */
+#define LSM_FIFO_CTRL1      0x07
+#define LSM_FIFO_CTRL2      0x08
+#define LSM_FIFO_CTRL3      0x09
+#define LSM_FIFO_CTRL4      0x0a
+#define LSM_WHO_AM_I        0x0f
+#define LSM_CTRL1_XL        0x10
+#define LSM_CTRL3_C         0x12
+#define LSM_OUT_G           0x22
+#define LSM_OUT_A           0x28
+#define LSM_FIFO_STATUS1    0x3a
+#define LSM_FIFO_STATUS2    0x3b
+#define LSM_FIFO_TAG        0x78
+#define LSM_WORDS           512
+#define LSM_LSB_2G          (9806.65 * 0.000061)    /* mm/s^2 for one count, at +-2 g */
+
 typedef struct World {
     int64_t pos[4];                 /* each axis: microsteps from coordinate 0 */
     double temp[2];                 /* hotend, bed */
@@ -320,6 +437,9 @@ typedef struct World {
     int32_t lag_pct;                /* the factor by which time is slowed for the one furthest behind */
     int32_t notify_port[NMCU];      /* where each chip's emulator listens for "look", if they tell each other by UDP */
     double temp_more[NHOTEND_MORE]; /* the further hot ends; in heat_on, therm_open and heater_dead they are bits 2 and up */
+    /* a nozzle changer: where each hot end is (the place's number, or NPLACE: in the head), whether the clamp is
+       open (the tool head's chip knows), whether the head's switch sees a hot end (the mainboard's chip works it out) */
+    int32_t hotend_at[NPLACE], clamp_open, head_sees;
 } World;
 
 /* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
@@ -405,10 +525,28 @@ struct BoardState {
 
     Accel accel[NACCEL];
 
+    /* motors the chip drives itself: see board_motor_sense() */
+    struct {
+        double i[2];                /* the two coils' currents, A */
+        double angle, speed;        /* the rotor's electrical angle (rad) and its speed (rad/s) */
+    } motor[3];
+    bool axis_blocked[NAXIS];       /* its last step ran against the frame */
+    double clamp_way;               /* a nozzle changer's clamp: how far the extruder has run backwards since it was switched on, mm */
+    bool clamp_motor, clamp_was;    /* that motor is on; the clamp as changer_update() last saw it */
+    bool eddy_on;                   /* the eddy-current sensor's oscillator is switched on */
+    int64_t asked[2];               /* with frame_give: where the X and Y motors' steps would have the carriage, frame or not */
+    int refused[2];                 /* steps in a row that the motor could not make */
+    bool asked_known;
+
     /* the report of the motion */
     CharFrontend motion;
     QEMUTimer *motion_timer;
     int64_t motion_pos[NAXIS], motion_at;
+
+    /* filament boxes: see box_tick() */
+    CfsLink *box_link;
+    QEMUTimer *box_timer;
+    bool box_cut;                   /* the cutter's lever is pushed home */
 };
 
 #define IFCNT       0x02
@@ -423,6 +561,8 @@ static void probe_update(BoardState *s);
 static bool i2c_pin(I2cDev *d, int pin, int level);
 
 static void board_slow(BoardState *s, int reason, bool on, const char *why);
+static void changer_update(BoardState *s);
+static void changer_head(BoardState *s);
 
 static GD32State *pin_mcu(BoardState *s, int pin)
 {
@@ -1015,8 +1155,21 @@ static void fan_tick(void *opaque)
 static void accel_slow(Accel *a, bool slow, const char *why);
 
 /* nanoseconds from one measurement to the next; 0: it does not measure by itself */
+static double lsm_rate(int code)
+{
+    static const double hz[11] = { 0, 12.5, 26, 52, 104, 208, 417, 833, 1667, 3333, 6667 };
+
+    return code < 11 ? hz[code] : 0;
+}
+
 static int accel_period(Accel *a)
 {
+    if (a->d->lsm6dso) {
+        /* the faster of the two sensors' queueing rates; nothing while the queue is off */
+        double hz = MAX(lsm_rate(a->reg[LSM_FIFO_CTRL3] & 15), lsm_rate(a->reg[LSM_FIFO_CTRL3] >> 4));
+
+        return hz > 0 && (a->reg[LSM_FIFO_CTRL4] & 7) ? NANOSECONDS_PER_SECOND / hz : 0;
+    }
     if (a->d->lis2dw) {
         int odr = a->reg[LIS_CTRL1] >> 4, mode = a->reg[LIS_CTRL1] >> 2 & 3;
         double hz = odr < 2 ? 12.5 * odr : 12.5 * (1 << (MIN(odr, 9) - 2));
@@ -1035,9 +1188,11 @@ static int accel_period(Accel *a)
 /* what the chip's three axes read for these accelerations along the printer's, mm/s^2 */
 static void accel_counts(Accel *a, const double *acc, int16_t *e)
 {
-    bool lis = a->d->lis2dw;
-    double lsb = lis ? LIS_LSB_2G * (1 << (a->reg[LIS_CTRL6] >> 4 & 3)) : ACCEL_LSB;
-    int top = lis ? 8191 : 4095, i;
+    static const int lsm_range[4] = { 1, 8, 2, 4 };
+    bool lis = a->d->lis2dw, lsm = a->d->lsm6dso;
+    double lsb = lsm ? LSM_LSB_2G * lsm_range[a->reg[LSM_CTRL1_XL] >> 2 & 3] :
+                 lis ? LIS_LSB_2G * (1 << (a->reg[LIS_CTRL6] >> 4 & 3)) : ACCEL_LSB;
+    int top = lsm ? 32767 : lis ? 8191 : 4095, i;
 
     for (i = 0; i < 3; i++) {
         int m = a->d->map[i], n;
@@ -1055,12 +1210,76 @@ static void accel_start(Accel *a)
     BoardState *s = a->board;
 
     a->unread = 0;
-    a->x[0] = coordinate(s, AXIS_X);
-    a->x[1] = coordinate(s, AXIS_Y);
+    a->x[0] = a->was[0][0] = a->was[0][1] = coordinate(s, AXIS_X);
+    a->x[1] = a->was[1][0] = a->was[1][1] = coordinate(s, AXIS_Y);
     a->v[0] = a->v[1] = 0;
+    a->knock[0] = a->knock[1] = 0;
     a->head = a->count = 0;
     a->lost = false;
+    a->due[0] = a->due[1] = 0;
     timer_mod(a->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + accel_period(a));
+}
+
+/* an LSM6DSO queues a word; full (512 words, or the fill level if the queue is held to that): the oldest is lost */
+static void lsm_queue(Accel *a, int tag, const int16_t *v)
+{
+    int level = a->reg[LSM_FIFO_CTRL1] | (a->reg[LSM_FIFO_CTRL2] & 1) << 8;
+    int room = (a->reg[LSM_FIFO_CTRL2] & 0x80) && level ? level : LSM_WORDS;
+    typeof(a->words[0]) *w;
+
+    while (a->word_count >= room) {
+        a->word_head = (a->word_head + 1) % LSM_WORDS;
+        a->word_count--;
+        a->lost = true;
+    }
+    w = &a->words[(a->word_head + a->word_count++) % LSM_WORDS];
+    w->tag = tag << 3;
+    memcpy(w->v, v, sizeof(w->v));
+}
+
+/*
+ * The knock of the carriage meeting the frame.  The spring above is the belt between motor and
+ * head: it says how the head shakes when the motors shake it.  Against the frame the head is
+ * stopped by the frame itself, which is far stiffer: it goes from its speed to rest within a
+ * millisecond, and rings.  Taken as a damped oscillation at KNOCK_HZ that starts with the
+ * head's speed: v * w * exp(-d w t) * sin(w t) against the travel - some 7 g at 40 mm/s.
+ * (What a real K3's frame does is not known; Creality's homing by this knock wants more than
+ * 0.8 g within the 10 to 20 ms before the motor is found stalled, and silence before.)
+ * Seen here by the head's coordinate arriving at the end of travel and staying.
+ */
+#define KNOCK_HZ        300.0
+#define KNOCK_DAMPING   0.15
+
+static double accel_knock(Accel *a, int i, double dt)
+{
+    BoardState *s = a->board;
+    const BoardDesc *d = s->d;
+    double c = coordinate(s, i), w = 2 * M_PI * KNOCK_HZ, out = 0;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    /* (the end of travel to within a microstep or so: the head's place is kept in the motors' steps) */
+    if (d->sensorless && !a->knock[i] && fabs(c - a->was[i][0]) > 1e-9 &&
+        (fabs(c - d->travel[i][0]) < 0.005 || fabs(c - d->travel[i][1]) < 0.005 ||
+         (i == 0 && fabs(c - d->xstop) < 0.005 && coordinate(s, AXIS_Y) > d->xstop_y[0] && coordinate(s, AXIS_Y) < d->xstop_y[1]))) {
+        /* arrived: with the speed of the measurement before this one (this one's way was cut short) */
+        double v = (a->was[i][0] - a->was[i][1]) / dt;
+
+        if (fabs(v) > 1) {
+            a->knock[i] = v;
+            a->knock_at[i] = now;
+        }
+    }
+    if (a->knock[i]) {
+        double t = (now - a->knock_at[i]) / 1e9 + dt / 2;
+
+        out = -a->knock[i] * w * exp(-KNOCK_DAMPING * w * t) * sin(w * t);
+        if (t > 0.1) {
+            a->knock[i] = 0;
+        }
+    }
+    a->was[i][1] = a->was[i][0];
+    a->was[i][0] = c;
+    return out;
 }
 
 static void accel_sample(void *opaque)
@@ -1082,6 +1301,34 @@ static void accel_sample(void *opaque)
         acc[i] = w * w * (coordinate(s, i) - a->x[i]) - 2 * ACCEL_DAMPING * w * a->v[i];
         a->v[i] += acc[i] * dt;
         a->x[i] += a->v[i] * dt;
+        acc[i] += accel_knock(a, i, dt);
+    }
+    if (a->d->lsm6dso) {
+        /* each sensor's word at its own rate: the gyroscope's first, then the accelerometer's */
+        double hz = 1e9 / period;
+        int16_t v[3];
+
+        a->due[1] += lsm_rate(a->reg[LSM_FIFO_CTRL3] >> 4) / hz;
+        if (a->due[1] >= 0.999) {
+            a->due[1] -= 1;
+            for (i = 0; i < 3; i++) {
+                a->noise = a->noise * 1103515245 + 12345;
+                v[i] = (int)(a->noise >> 16 & 7) - 3;
+            }
+            lsm_queue(a, 1, v);
+        }
+        a->due[0] += lsm_rate(a->reg[LSM_FIFO_CTRL3] & 15) / hz;
+        if (a->due[0] >= 0.999) {
+            a->due[0] -= 1;
+            accel_counts(a, acc, v);
+            lsm_queue(a, 2, v);
+            if (getenv("NOCRY_ACCEL_DEBUG")) {
+                fprintf(stderr, "accel %.6f head %.4f %.4f counts %d %d %d\n", qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9,
+                        coordinate(s, AXIS_X), coordinate(s, AXIS_Y), v[0], v[1], v[2]);
+            }
+        }
+        timer_mod(a->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + period);
+        return;
     }
     if (a->count == ACCEL_FIFO) {               /* full: the oldest is lost */
         a->head = (a->head + 1) % ACCEL_FIFO;
@@ -1122,7 +1369,7 @@ static int slow_factor_pct(const char *name, int otherwise)
 static int board_slow_apply(BoardState *s)
 {
     int32_t now = qatomic_read(&s->w->slow);
-    int pct = MAX(now & SLOW_ACCEL_ANY ? slow_factor_pct("NOCRY_BUSY_SLOW", 100) : 0,
+    int pct = MAX(now & SLOW_ACCEL_ANY ? (s->d->accel[0].lsm6dso ? slow_factor_pct("NOCRY_IMU_SLOW", 300) : slow_factor_pct("NOCRY_BUSY_SLOW", 100)) : 0,
                   now & SLOW_PROBE ? slow_factor_pct("NOCRY_PROBE_SLOW", 100) : 0);
 
     pct = MAX(pct, qatomic_read(&s->w->lag_pct));
@@ -1316,8 +1563,137 @@ static void lis2dw_reg_write(Accel *a, int addr, uint8_t value)
     lis2dw_run(a);
 }
 
+/* an LSM6DSO as it is when power comes on */
+static void lsm_reset(Accel *a)
+{
+    timer_del(a->timer);
+    memset(a->reg, 0, sizeof(a->reg));
+    a->reg[LSM_CTRL3_C] = 0x04;
+    a->reg[0x18] = 0xe0;                        /* CTRL9_XL */
+    a->on = a->lost = false;
+    a->word_head = a->word_count = 0;
+    a->word_tag = 0;
+    memset(a->cur, 0, sizeof(a->cur));
+    if (a->talk_timer) {
+        timer_del(a->talk_timer);
+        accel_slow(a, false, "reset");
+    }
+}
+
+/*
+ * After a write to its registers: it measures into its queue while the queue is on and a
+ * sensor is queued.  Queueing switched off (FIFO_CTRL3 = 0: the firmware does that at the end
+ * of a homing recording) leaves in the queue what is there; the queue switched off empties it.
+ */
+static void lsm_run(Accel *a)
+{
+    bool on = accel_period(a) != 0;
+
+    if (!(a->reg[LSM_FIFO_CTRL4] & 7)) {
+        a->word_head = a->word_count = 0;
+        a->lost = false;
+    }
+    if (on && !a->on) {
+        int head = a->word_head, count = a->word_count;
+
+        a->on = true;
+        accel_start(a);
+        a->word_head = head;
+        a->word_count = count;
+    } else if (!on && a->on) {
+        a->on = false;
+        timer_del(a->timer);
+    }
+}
+
+/*
+ * Time is slowed (accel_slow(); three times unless NOCRY_IMU_SLOW says
+ * otherwise - the launcher sets NOCRY_BUSY_SLOW for the other accelerometers) from the first word spoken to the chip until it has stopped
+ * measuring and been left alone for a second.  Why from the first word: Creality's homing by
+ * the knock (imu_home_collision) sets the chip up - some fifty register transfers - while the
+ * axis is already backing off for its second approach, and the mainboard must be told to
+ * watch the steps before the axis has gone 2 mm (its firmware counts 8 mm from where the axis
+ * is when told, and the way back is 10).  Klipper in the emulated SoC takes several times
+ * longer over those transfers than on the printer, was told too late three times out of four,
+ * and the homing fell back on its default correction after waiting 3 s for a recording that
+ * never began.
+ */
+static void lsm_talked_to(Accel *a)
+{
+    accel_slow(a, true, "set up or measuring");
+    timer_mod(a->talk_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND);
+}
+
+static void lsm_left_alone(void *opaque)
+{
+    Accel *a = opaque;
+
+    if (a->on) {
+        timer_mod(a->talk_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND);
+    } else {
+        accel_slow(a, false, "left alone");
+    }
+}
+
+static uint8_t lsm_reg_read(Accel *a, int addr)
+{
+    static const double rest[3] = { 0, 0, 9806.65 };
+    int level = a->reg[LSM_FIFO_CTRL1] | (a->reg[LSM_FIFO_CTRL2] & 1) << 8;
+    int16_t now[3];
+    uint8_t v;
+
+    switch (addr) {
+    case LSM_WHO_AM_I:
+        lsm_talked_to(a);
+        return 0x6c;
+    case 0x1e:                                  /* STATUS_REG: both sensors have a measurement */
+        return 3;
+    case LSM_OUT_G ... LSM_OUT_G + 5:
+        return 0;
+    case LSM_OUT_A ... LSM_OUT_A + 5:           /* outside the queue: a chip lying still */
+        accel_counts(a, rest, now);
+        return now[(addr - LSM_OUT_A) / 2] >> (addr & 1 ? 8 : 0);
+    case LSM_FIFO_STATUS1:
+        return a->word_count & 0xff;
+    case LSM_FIFO_STATUS2:
+        v = (a->word_count >> 8 & 3) | (level && a->word_count >= level) << 7 | a->lost << 6 |
+            (a->word_count >= LSM_WORDS) << 5;
+        a->lost = false;
+        return v;
+    case LSM_FIFO_TAG:
+        if (a->word_count) {
+            a->word_tag = a->words[a->word_head].tag;
+            memcpy(a->cur, a->words[a->word_head].v, sizeof(a->cur));
+            a->word_head = (a->word_head + 1) % LSM_WORDS;
+            a->word_count--;
+        }
+        return a->word_tag;
+    case LSM_FIFO_TAG + 1 ... LSM_FIFO_TAG + 6:
+        return a->cur[(addr - LSM_FIFO_TAG - 1) / 2] >> (addr & 1 ? 0 : 8);
+    default:
+        return addr < ARRAY_SIZE(a->reg) ? a->reg[addr] : 0;
+    }
+}
+
+static void lsm_reg_write(Accel *a, int addr, uint8_t value)
+{
+    if (addr >= ARRAY_SIZE(a->reg) || addr == LSM_WHO_AM_I || (addr >= 0x1a && addr <= 0x55) || addr >= LSM_FIFO_TAG) {
+        return;                                 /* not there, or only to be read */
+    }
+    if (addr == LSM_CTRL3_C && (value & 1)) {
+        lsm_reset(a);
+        return;
+    }
+    a->reg[addr] = value;
+    lsm_talked_to(a);
+    lsm_run(a);
+}
+
 static uint8_t accel_reg_read(Accel *a, int addr)
 {
+    if (a->d->lsm6dso) {
+        return lsm_reg_read(a, addr);
+    }
     if (a->d->lis2dw) {
         return lis2dw_reg_read(a, addr);
     }
@@ -1348,6 +1724,10 @@ static void accel_reg_write(Accel *a, int addr, uint8_t value)
 {
     bool was = a->reg[0x2d] & 8;
 
+    if (a->d->lsm6dso) {
+        lsm_reg_write(a, addr, value);
+        return;
+    }
     if (a->d->lis2dw) {
         lis2dw_reg_write(a, addr, value);
         return;
@@ -1371,7 +1751,7 @@ static bool accel_pin(Accel *a, int pin, int level)
 {
     BoardState *s = a->board;
     const AccelDesc *d = a->d;
-    int top = d && d->lis2dw ? 0x7f : 0x3f;
+    int top = d && (d->lis2dw || d->lsm6dso) ? 0x7f : 0x3f;
 
     if (!a->timer) {
         return false;
@@ -1403,7 +1783,7 @@ static bool accel_pin(Accel *a, int pin, int level)
         if (a->nbyte++ == 0) {
             a->addr = a->in & top;
             a->read = a->in & 0x80;
-            a->multi = d->lis2dw ? a->reg[LIS_CTRL2] & 4 : a->in & 0x40;
+            a->multi = d->lsm6dso ? a->reg[LSM_CTRL3_C] & 4 : d->lis2dw ? a->reg[LIS_CTRL2] & 4 : a->in & 0x40;
         } else {
             if (!a->read) {
                 accel_reg_write(a, a->addr, a->in);
@@ -1478,6 +1858,8 @@ static void board_look(void *opaque)
             pin_set(s, d->held_low[i], w->filament_out >> i & 1);
         }
     }
+    changer_update(s);
+    changer_head(s);
 }
 
 /* tell the emulator that has this pin, if it is not this one */
@@ -1508,6 +1890,90 @@ static void board_notify(BoardState *s, int pin)
         s->peer_fd[chip] = -1;
     }
 #endif
+}
+
+/* ---- filament boxes ---- */
+
+/*
+ * A printer fitted with filament boxes (CFS).  The boxes are on the RS-485 line of the
+ * printer's Linux board, in that board's emulator (creality_cfs.c); with this machine they
+ * share a file beside the world's (CfsLink: the world's name with ".cfs"), which each
+ * emulator looks at every few ms of its time:
+ * - the filament a box feeds arrives in the tool head's filament switch and leaves it when
+ *   the box has pulled it back: the box says so, and the first chip's emulator turns it into
+ *   the world's filament_out bit of that switch, as "control" would (with boxes fitted, that
+ *   switch is theirs: filament0=out by hand does not hold);
+ * - the boxes are told where the extruder is, and when the cutter has cut: the tool head has
+ *   pushed the cutter's lever to within BOX_CUT_MM of where the X motor stalls on it;
+ * - the switch at the cutter ([box] switch_pin; the description's "box": "cut_switch") says
+ *   the blade is at rest by pulling its pin low, and lets go while the lever is pushed in by
+ *   BOX_LEVER_MM and more.  (That it is this way round: the Hi's firmware complains "cutter
+ *   should not trigger at pre_cut_pos" when the switch does not read "there" away from the
+ *   lever, and has always read this pin low.  How far the lever travels is chosen.)
+ * The description has "box" only for a printer with boxes: nothing of this runs otherwise.
+ */
+#define BOX_TICK_NS     (5 * SCALE_MS)
+#define BOX_LEVER_MM    3.0
+#define BOX_CUT_MM      1.0
+
+static bool box_lever(BoardState *s, double mm)
+{
+    const BoardDesc *d = s->d;
+    double x = coordinate(s, AXIS_X);
+
+    return d->cutter_at < 1e8 && (d->cutter_below ? x <= d->cutter_at + mm : x >= d->cutter_at - mm);
+}
+
+static void box_tick(void *opaque)
+{
+    BoardState *s = opaque;
+    const BoardDesc *d = s->d;
+    CfsLink *l = s->box_link;
+    int i;
+
+    if (s->chip == 0) {
+        /* this emulator speaks for the machine, and for the boxes to the machine */
+        bool cut = box_lever(s, BOX_CUT_MM), out = !qatomic_read(&l->at_toolhead);
+
+        l->e_mm = coordinate(s, AXIS_E);
+        if (cut && !s->box_cut) {
+            qatomic_set(&l->cuts, l->cuts + 1);
+        }
+        s->box_cut = cut;
+        qatomic_set(&l->cut_pressed, box_lever(s, BOX_LEVER_MM));
+        qatomic_set(&l->machine_seq, l->machine_seq + 1);
+        if (qatomic_read(&l->box_seq) && out != !!(s->w->filament_out >> d->box_filament & 1)) {
+            if (out) {
+                qatomic_or(&s->w->filament_out, 1 << d->box_filament);
+            } else {
+                qatomic_and(&s->w->filament_out, ~(1 << d->box_filament));
+            }
+            board_look(s);
+            for (i = 0; i < d->nmcu; i++) {
+                board_notify(s, P(i, 'A', 0));
+            }
+        }
+    }
+    if (pin_here(s, d->box_cut_switch)) {
+        pin_set(s, d->box_cut_switch, qatomic_read(&l->cut_pressed));
+    }
+    timer_mod(s->box_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + BOX_TICK_NS);
+}
+
+static void box_init(BoardState *s)
+{
+    g_autofree char *path = s->world_path ? g_strdup_printf("%s.cfs", s->world_path) : NULL;
+
+    if (!s->d->box || !path) {
+        return;
+    }
+    s->box_link = cpu_clock_share_file(path, sizeof(CfsLink));
+    if (!s->box_link) {
+        error_report("world: cannot share %s", path);
+        exit(1);
+    }
+    s->box_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, box_tick, s);
+    timer_mod(s->box_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + BOX_TICK_NS);
 }
 
 /* ---- a probe that is a switch ---- */
@@ -1681,6 +2147,221 @@ static void zlimit_update(BoardState *s)
     }
 }
 
+/*
+ * ---- a nozzle changer (the K3) ----
+ * Four hot ends, each in its place in a rack along the back of the printer; one tool head.
+ * What Creality's nozzle_manager does with it, and what it wants to see, is written up in
+ * ~/nocry-work/src/k3-controller.md, 4 (from its compiled module).  The mechanics below are
+ * inferred from that - nothing in the firmware describes them - and are what makes its
+ * sequences come out:
+ *   The head drives into a place from the front (Y up to place_y) and stands there on the
+ * place's hot end.  Its clamp grips: the hot end is the head's.  The head then shifts sideways
+ * (6 mm in X) - the hot end is out of its place - and backs out.  Putting back is that in
+ * reverse, the clamp opening when the hot end is in its place again.
+ *   The clamp is worked by the extruder's motor: run backwards by clamp_travel (a figure of
+ * ours, 3 mm of filament: the firmware asks for up to 5.5 and stops at the switch) it opens
+ * the clamp, and holds it open while it stays switched on; switched off, the clamp springs
+ * shut.  (Run forwards again it lets the clamp back by as much: also ours.)
+ *   Switches: one a place, "a hot end sits here"; one in the head, "a hot end is in the head" -
+ * which it also says when the open head stands on a hot end in a place; one on the clamp,
+ * "open".  Three buttons on the rack that the head presses when it is told to calibrate.
+ *   A hot end's heater and thermistor are its own wherever it is (four fixed pins each on the
+ * mainboard's chip; how a hot end is connected in the rack and in the head is not known).
+ *   Not modelled: a hot end let go of outside a place (it stays in the head), two hot ends in
+ * one place, the head running into the rack with the clamp shut.
+ * The mainboard's emulator, which has the place switches and moves X and Y, keeps where the
+ * hot ends are; the tool head's has the clamp and the two switches on the head.
+ */
+#define CHANGER_STANDS  1.5         /* mm in X: within this of a place's middle the head stands in it */
+#define CHANGER_SITS    3.0         /* a hot end carried by the head is in a place within this (it is out at 6) */
+#define CHANGER_DEPTH   1.1         /* mm in Y short of place_y from which the head is in the rack */
+
+static int changer_level(bool so, bool on)
+{
+    return so == on;
+}
+
+static void changer_update(BoardState *s)
+{
+    const typeof(s->d->changer) *c = &s->d->changer;
+    World *w = s->w;
+    double x, y;
+    bool open = w->clamp_open, sees;
+    int n, j, held = -1, stands = -1;
+
+    if (!c->nplace || !pin_here(s, c->place_pin[0])) {
+        return;
+    }
+    x = coordinate(s, AXIS_X);
+    y = coordinate(s, AXIS_Y);
+    for (n = 0; n < c->nplace; n++) {
+        if (w->hotend_at[n] == NPLACE) {
+            held = n;
+        }
+        if (fabs(x - c->place_x[n]) <= CHANGER_STANDS && y >= c->place_y - CHANGER_DEPTH) {
+            stands = n;
+        }
+    }
+    if (stands >= 0) {
+        int there = -1;
+
+        for (n = 0; n < c->nplace; n++) {
+            if (w->hotend_at[n] == stands) {
+                there = n;
+            }
+        }
+        if (held < 0 && there >= 0 && s->clamp_was && !open) {
+            w->hotend_at[there] = NPLACE;       /* the clamp shut on the hot end the head stands on */
+            held = there;
+        } else if (held >= 0 && there < 0 && open) {
+            w->hotend_at[held] = stands;        /* it opened with the carried hot end in a free place */
+            held = -1;
+        }
+    }
+    s->clamp_was = open;
+    sees = held >= 0;
+    for (j = 0; j < c->nplace; j++) {
+        bool sits = held >= 0 && fabs(x - c->place_x[j]) <= CHANGER_SITS && y >= c->place_y - CHANGER_DEPTH;
+
+        for (n = 0; n < c->nplace; n++) {
+            sits |= w->hotend_at[n] == j;
+        }
+        pin_set(s, c->place_pin[j], changer_level(sits, c->place_on));
+        sees |= sits && stands == j;
+    }
+    for (j = 0; j < NBUTTON; j++) {
+        const typeof(c->button[0]) *b = &c->button[j];
+        bool pressed = b->axis == 0 ? (b->toward < 0 ? x <= b->x : x >= b->x) && fabs(y - b->y) <= 3 :
+                                      (b->toward < 0 ? y <= b->y : y >= b->y) && fabs(x - b->x) <= 3;
+
+        pin_set(s, b->pin, changer_level(pressed, b->on));
+    }
+    if (sees != !!w->head_sees) {
+        w->head_sees = sees;
+        board_notify(s, c->head_pin);
+    }
+}
+
+/* the tool head's side: the clamp by the extruder's motor, the two switches on the head */
+static void changer_head(BoardState *s)
+{
+    const typeof(s->d->changer) *c = &s->d->changer;
+    bool open;
+
+    if (!c->nplace || !pin_here(s, c->clamp_pin)) {
+        return;
+    }
+    open = s->clamp_motor && s->clamp_way >= c->clamp_travel;
+    pin_set(s, c->clamp_pin, changer_level(open, c->clamp_on));
+    pin_set(s, c->head_pin, changer_level(s->w->head_sees, c->head_on));
+    if (open != !!s->w->clamp_open) {
+        s->w->clamp_open = open;
+        board_notify(s, c->place_pin[0]);
+        changer_update(s);                      /* (one emulator for both chips: nobody to tell) */
+    }
+}
+
+/*
+ * A step of X's or Y's motor where the frame gives (frame_give; the K3).  Its mainboard chip
+ * knows the end of an axis only by the motor no longer turning.  A motor does not stop the
+ * moment the carriage meets the frame: it goes on, stretching its belt, until the belt pulls
+ * as hard as the motor can - and only then stands still and is noticed.  Creality's firmware
+ * reckons with it: its accelerometer homing measures the time from the knock to the stall and
+ * takes that way off again, 0.3 to 1.0 mm, and where it cannot measure it assumes 0.5 mm in X
+ * and 0.7 mm in Y - which is where frame_give comes from (cfg.rs).
+ *   So: the steps say where the carriage is asked to be; it is there, but no further than the
+ * frame; while it is asked up to frame_give beyond, the motors turn all the same (the belt
+ * stretches, and comes back when the steps do); a step that asks for more is lost - the
+ * motor stalls (axis_blocked: no back-EMF, board_motor_sense()).
+ */
+/* the carriage where the steps ask it to be (s->asked), but no further than the frame and what else stops it */
+static void axis_give_place(BoardState *s)
+{
+    const BoardDesc *d = s->d;
+    Axis *a = s->axis;
+    double at[2], held[2];
+    int i;
+
+    if (d->corexy) {
+        double ma = s->asked[0] / a[AXIS_X].steps_per_mm, mb = s->asked[1] / a[AXIS_Y].steps_per_mm;
+
+        at[0] = (ma + mb) / 2;
+        at[1] = (ma - mb) / 2;
+    } else {
+        at[0] = s->asked[0] / a[AXIS_X].steps_per_mm;
+        at[1] = s->asked[1] / a[AXIS_Y].steps_per_mm;
+    }
+    for (i = 0; i < 2; i++) {
+        double end = i == 0 && at[1] > d->xstop_y[0] && at[1] < d->xstop_y[1] ? MIN(d->xstop, d->travel[0][1]) : d->travel[i][1];
+
+        held[i] = MAX(d->travel[i][0], MIN(end, at[i]));
+    }
+    if (d->corexy) {
+        s->w->pos[AXIS_X] = llrint((held[0] + held[1]) * a[AXIS_X].steps_per_mm);
+        s->w->pos[AXIS_Y] = llrint((held[0] - held[1]) * a[AXIS_Y].steps_per_mm);
+    } else {
+        s->w->pos[AXIS_X] = llrint(held[0] * a[AXIS_X].steps_per_mm);
+        s->w->pos[AXIS_Y] = llrint(held[1] * a[AXIS_Y].steps_per_mm);
+    }
+    cutter_update(s);
+    changer_update(s);
+}
+
+static void axis_step_give(BoardState *s, int axis, bool up)
+{
+    const BoardDesc *d = s->d;
+    Axis *a = s->axis;
+    int64_t asked[2];
+    double at[2], held[2];
+    int i;
+
+    if (!s->asked_known) {
+        s->asked[0] = s->w->pos[AXIS_X];
+        s->asked[1] = s->w->pos[AXIS_Y];
+        s->asked_known = true;
+    }
+    asked[0] = s->asked[0] + (axis == AXIS_X ? (up ? 1 : -1) : 0);
+    asked[1] = s->asked[1] + (axis == AXIS_Y ? (up ? 1 : -1) : 0);
+    if (d->corexy) {
+        double ma = asked[0] / a[AXIS_X].steps_per_mm, mb = asked[1] / a[AXIS_Y].steps_per_mm;
+
+        at[0] = (ma + mb) / 2;
+        at[1] = (ma - mb) / 2;
+    } else {
+        at[0] = asked[0] / a[AXIS_X].steps_per_mm;
+        at[1] = asked[1] / a[AXIS_Y].steps_per_mm;
+    }
+    for (i = 0; i < 2; i++) {
+        double end = i == 0 && at[1] > d->xstop_y[0] && at[1] < d->xstop_y[1] ? MIN(d->xstop, d->travel[0][1]) : d->travel[i][1];
+
+        held[i] = MAX(d->travel[i][0], MIN(end, at[i]));
+        if (fabs(at[i] - held[i]) > d->frame_give[i]) {
+            /*
+             * The belt gives no more: the motor does not turn.  A stepper that is driven on
+             * regardless does not stand for long: when the field has gone a full step and
+             * more past the rotor, the rotor falls back into step - four full steps behind
+             * where it was asked to be, the belt slack again by as much - with a jolt, and
+             * is carried along anew.  (Homing never gets there: the stall is noticed within
+             * a few milliseconds.  A slow search for an obstacle does, and Creality's
+             * looks for exactly these jolts with the accelerometer.)
+             */
+            s->axis_blocked[axis] = true;
+            if (a[axis].motor_microsteps && ++s->refused[axis] >= a[axis].motor_microsteps) {
+                s->refused[axis] = 0;
+                s->asked[axis] -= (up ? 1 : -1) * 4 * a[axis].motor_microsteps;
+                axis_give_place(s);
+            }
+            return;
+        }
+    }
+    s->axis_blocked[axis] = false;
+    s->refused[axis] = 0;
+    s->asked[0] = asked[0];
+    s->asked[1] = asked[1];
+    axis_give_place(s);
+    axis_stop_update(s, axis);
+}
+
 static void axis_step(BoardState *s, int axis, int level)
 {
     const BoardDesc *d = s->d;
@@ -1691,27 +2372,140 @@ static void axis_step(BoardState *s, int axis, int level)
     if (!level && !both) {
         return;
     }
+    if (axis <= AXIS_Y && (d->frame_give[0] > 0 || d->frame_give[1] > 0)) {
+        axis_step_give(s, axis, up);
+        return;
+    }
     s->w->pos[axis] += up ? 1 : -1;
     if (d->sensorless && axis <= AXIS_Y) {
         double x = coordinate(s, AXIS_X), y = coordinate(s, AXIS_Y);
 
         if (x < d->travel[0][0] || x > d->travel[0][1] || y < d->travel[1][0] || y > d->travel[1][1]) {
             s->w->pos[axis] -= up ? 1 : -1;     /* against the frame: the motor does not turn */
+            s->axis_blocked[axis] = true;
             if (a->driver >= 0) {               /* (a motor the chip drives itself has no driver to say so) */
                 driver_stall(&s->driver[a->driver]);
             }
             return;
         }
     }
+    s->axis_blocked[axis] = false;
     axis_stop_update(s, axis);
     if (axis == AXIS_X) {
         cutter_update(s);
+    }
+    if (axis <= AXIS_Y) {
+        changer_update(s);
+    }
+    if (axis == AXIS_E && d->changer.nplace && s->clamp_motor) {
+        /* the extruder's motor works the changer's clamp */
+        s->clamp_way = MAX(0, MIN(2 * d->changer.clamp_travel, s->clamp_way + (up ? -1 : 1) / a->steps_per_mm));
+        changer_head(s);
     }
     if (axis == AXIS_Z) {
         zlimit_update(s);
         touch_check(s);
         probe_check(s);
     }
+}
+
+/*
+ * ---- motors the mainboard's chip drives itself (the K3's X, Y and Z) ----
+ * No driver chips: the chip switches each coil between its bridges and measures the coil's
+ * current, 20000 times a second, and its firmware regulates the current to turn with the
+ * angle Klipper's steps command (~/nocry-work/src/k3-controller.md, 2).  Here is the motor as
+ * those two see it: asked at every measurement (gd32h737.c) with the voltages the coils had
+ * since the one before, it says what the two current-sense inputs read.
+ *   A coil is a resistance and an inductance in a row with the voltage the turning rotor
+ * makes in it (the back-EMF): over a step of time t at constant voltage v the current goes
+ * i -> i * k + (v - e) / R * (1 - k), k = exp(-R t / L).
+ *   The rotor: a two-phase stepper's rotor stands where the coils' field points (no load
+ * here: no friction, no inertia to speak of at these speeds), so its electrical angle follows
+ * the angle of the current vector (i0, i1) - through a tracker that follows angle and speed
+ * (natural frequency 200 Hz, so that it turns smoothly through the microsteps and is not a
+ * step behind at speed).  Turning at w (electrical rad/s) it makes e = K w (-sin a, cos a)
+ * in the two coils, K = motor_km / (full steps a turn / 4): a quarter turn ahead of the
+ * current, which is what an unloaded motor's back-EMF is.
+ *   Against the frame (the axis' last step did not move it: axis_step()) the rotor stands
+ * still wherever the field points: no back-EMF.  That is all the firmware has to find the end
+ * of an axis by ("stall": current times back-EMF below a threshold [0x0 in the mainboard's
+ * firmware]); the IMU on the tool head then tells it when exactly.
+ *   The sense input: the amplifier's 1.65 V for no current, motor_sense V/A; the resistor sits
+ * in the bridge's supply, so it sees the coil's current the way round the bridge is switched:
+ * times the sign of the voltage applied (the firmware turns it back by the same rule [0xe9c]).
+ * Left out: torque, inertia, load angle, resonance, the bridges' dead time, saturation, heat.
+ * With the bridges off the current dies away and nothing is induced (the diodes' path is not
+ * modelled).
+ */
+#define MOTOR_TRACK_HZ  200.0
+#define MOTOR_SENSE_MID 1.65
+
+static void board_motor_sense(void *opaque, int motor, bool driven, const double volts[2], double seconds, double sense[2])
+{
+    McuLink *l = opaque;
+    BoardState *s = l->board;
+    typeof(s->motor[0]) *m = &s->motor[motor];
+    const Axis *a = NULL;
+    double k, e[2], amp, wn = 2 * M_PI * MOTOR_TRACK_HZ;
+    int i, axis = -1;
+
+    sense[0] = sense[1] = MOTOR_SENSE_MID;
+    for (i = 0; i < NAXIS && motor < 3; i++) {
+        if (s->axis[i].motor_r > 0 && s->axis[i].step_pin == P(l->index, 'J', 4 * motor)) {
+            a = &s->axis[i];
+            axis = i;
+        }
+    }
+    if (!a || seconds <= 0) {
+        return;
+    }
+    e[0] = e[1] = 0;
+    if (driven) {
+        double kv = a->motor_km / (a->motor_steps / 4.0) * m->speed;
+
+        e[0] = -kv * sin(m->angle);
+        e[1] = kv * cos(m->angle);
+    }
+    k = exp(-a->motor_r * seconds / a->motor_l);
+    for (i = 0; i < 2; i++) {
+        m->i[i] = m->i[i] * k + (driven ? (volts[i] - e[i]) / a->motor_r * (1 - k) : 0);
+        sense[i] = MOTOR_SENSE_MID + (driven && volts[i] < 0 ? -1 : 1) * m->i[i] * a->motor_sense;
+    }
+    amp = hypot(m->i[0], m->i[1]);
+    if (s->axis_blocked[axis] || !driven || amp < 0.05) {
+        m->speed = 0;               /* held by the frame, or no field to follow */
+    } else {
+        double err = remainder(atan2(m->i[1], m->i[0]) - m->angle, 2 * M_PI);
+
+        m->speed += wn * wn * err * seconds;
+        m->angle = remainder(m->angle + (m->speed + 2 * wn * err) * seconds, 2 * M_PI);
+    }
+}
+
+/*
+ * The eddy-current sensor's frequency (the K3; gd32h737.c asks for it).  From the firmware and
+ * Creality's xyz_offset module only what they accept is known: 1.0 to 1.5 MHz, and a change
+ * of 8 to 100 kHz between "nozzle away" and "nozzle over the sensor" that has one smooth
+ * maximum as the nozzle is passed across (~/nocry-work/src/k3-controller.md 4.6).  So, ours:
+ * the description's hz with nothing near, and with the nozzle's tip at distance r from the
+ * coil's middle and height z over it, rise * exp(-r^2 / 2 width^2) * exp(-z / reach) more -
+ * metal near the coil raises an oscillator's frequency.  Every hot end's tip is where the
+ * head is (no hot end is a little off, which is what the printer measures this for).
+ */
+static double board_capture_hz(void *opaque, int chip_pin)
+{
+    McuLink *l = opaque;
+    BoardState *s = l->board;
+    const typeof(s->d->eddy) *e = &s->d->eddy;
+    double dx, dy, z;
+
+    if (e->capture_pin != (l->index << 8 | chip_pin) || !s->eddy_on) {
+        return 0;
+    }
+    dx = coordinate(s, AXIS_X) - e->x;
+    dy = coordinate(s, AXIS_Y) - e->y;
+    z = MAX(0, nozzle_height(s));
+    return e->hz + e->rise * exp(-(dx * dx + dy * dy) / (2 * e->width * e->width)) * exp(-z / e->reach);
 }
 
 static void board_pin_out(void *opaque, int chip_pin, int level)
@@ -1735,6 +2529,20 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
     }
     if (pin == d->touch_control) {
         touch_control(s, level);
+        return;
+    }
+    if (d->eddy.capture_pin != NOPIN && pin == d->eddy.enable_pin) {
+        s->eddy_on = level > 0;
+        return;
+    }
+    if (d->changer.nplace && pin == d->changer.clamp_enable) {
+        bool on = level >= 0 && (level > 0) == d->changer.clamp_enable_on;
+
+        if (on != s->clamp_motor) {
+            s->clamp_motor = on;
+            s->clamp_way = 0;                   /* off: the clamp springs shut; on: it starts from shut */
+            changer_head(s);
+        }
         return;
     }
     for (i = 0; i < d->ngauge; i++) {
@@ -1803,6 +2611,14 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
     }
     for (i = 0; i < 2; i++) {
         if (pin == d->wire[i]) {                /* what one chip puts on the trace the other reads */
+            if (getenv("NOCRY_WIRE_DEBUG")) {
+                fprintf(stderr, "wire at %.6f s: %s %s (its pull: %d)\n", qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, d->mcu_name[l->index],
+                        level < 0 ? "lets go" : level ? "high" : "low", gd32_pin_pull(pin_mcu(s, pin), pin & 0xff));
+            }
+            if (level < 0) {
+                /* let go: what is left on the trace from this end is the chip's own pull resistor, if it is on */
+                level = gd32_pin_pull(pin_mcu(s, pin), pin & 0xff);
+            }
             s->w->wire[i] = level;
             pin_set(s, d->wire[!i], level);
             board_notify(s, d->wire[!i]);
@@ -1847,6 +2663,10 @@ static void board_init(BoardState *s)
         s->w->heat_on = s->w->fan_run = s->w->probe_hit = 0;
         s->w->filament_out = s->w->fan_blocked = s->w->therm_open = s->w->heater_dead = 0;
         s->w->bed_tilt[0] = s->w->bed_tilt[1] = s->w->bed_bow = 0;
+        for (i = 0; i < NPLACE; i++) {
+            s->w->hotend_at[i] = i == d->changer.in_head ? NPLACE : i;
+        }
+        s->w->clamp_open = s->w->head_sees = 0;
         memset(s->w->led_bytes, 0, sizeof(s->w->led_bytes));
     }
     probe_update(s);
@@ -1883,6 +2703,8 @@ static void board_init(BoardState *s)
     for (i = 0; i < d->nlevel; i++) {
         pin_set(s, d->level[i].pin, d->level[i].level);
     }
+    changer_update(s);
+    changer_head(s);
     for (i = 0; i < d->ndriver; i++) {
         Driver *dr = &s->driver[i];
 
@@ -1928,7 +2750,11 @@ static void board_init(BoardState *s)
         }
         a->clk = true;
         a->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, accel_sample, a);
-        if (a->d->lis2dw) {
+        if (a->d->lsm6dso) {
+            a->words = g_malloc0(sizeof(a->words[0]) * LSM_WORDS);
+            a->talk_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, lsm_left_alone, a);
+            lsm_reset(a);
+        } else if (a->d->lis2dw) {
             lis2dw_reset(a);
         } else {
             a->reg[0x2c] = 0x0a;
@@ -1988,7 +2814,9 @@ static void board_reset(void *opaque)
         if (!a->timer) {
             continue;
         }
-        if (a->d->lis2dw) {
+        if (a->d->lsm6dso) {
+            lsm_reset(a);
+        } else if (a->d->lis2dw) {
             lis2dw_reset(a);
         } else {
             timer_del(a->timer);
@@ -2036,9 +2864,16 @@ static char *boards_get_description(Object *obj, Error **errp)
         g_string_append_printf(o, "%s{\"name\": \"%s\", \"family\": \"%s\"}", i ? ", " : "", d->mcu_name[i],
                                d->family[i] == GD32_E230 ? "gd32e230" : d->family[i] == GD32_H737 ? "gd32h737" : "gd32f303");
     }
-    g_string_append_printf(o, "], \"corexy\": %s, \"sensorless\": %s, \"travel\": [[%g, %g], [%g, %g]], \"start\": [%g, %g, %g], \"axes\": [",
+    g_string_append_printf(o, "], \"corexy\": %s, \"sensorless\": %s, \"travel\": [[%g, %g], [%g, %g]], \"start\": [%g, %g, %g], ",
                            d->corexy ? "true" : "false", d->sensorless ? "true" : "false", d->travel[0][0], d->travel[0][1],
                            d->travel[1][0], d->travel[1][1], d->start[0], d->start[1], d->start[2]);
+    if (d->frame_give[0] > 0 || d->frame_give[1] > 0) {
+        g_string_append_printf(o, "\"frame_give\": [%g, %g], ", d->frame_give[0], d->frame_give[1]);
+    }
+    if (d->xstop_y[1] > d->xstop_y[0]) {
+        g_string_append_printf(o, "\"x_stop\": {\"x\": %g, \"y0\": %g, \"y1\": %g}, ", d->xstop, d->xstop_y[0], d->xstop_y[1]);
+    }
+    g_string_append(o, "\"axes\": [");
     for (i = 0; i < NAXIS; i++) {
         const Axis *a = &d->axis[i];
 
@@ -2047,9 +2882,15 @@ static char *boards_get_description(Object *obj, Error **errp)
         desc_put_pin(o, "dir", a->dir_pin);
         desc_put_pin(o, "stop", a->stop_pin);
         g_string_append_printf(o, "\"dir_low_is_up\": %s, \"steps_per_mm\": %.6g, \"driver\": %d, \"stop_at\": %g, "
-                               "\"stop_high\": %s}",
+                               "\"stop_high\": %s",
                                a->dir_low_is_up ? "true" : "false", a->steps_per_mm, a->driver, a->stop_at,
                                a->stop_high ? "true" : "false");
+        if (a->motor_r > 0) {
+            g_string_append_printf(o, ", \"motor\": {\"ohm\": %g, \"henry\": %g, \"volt_per_rad_s\": %g, \"full_steps\": %d, "
+                                   "\"microsteps\": %d, \"sense_volt_per_amp\": %g}", a->motor_r, a->motor_l, a->motor_km, a->motor_steps,
+                                   a->motor_microsteps, a->motor_sense);
+        }
+        g_string_append(o, "}");
     }
     g_string_append(o, "], \"drivers\": [");
     for (i = 0; i < d->ndriver; i++) {
@@ -2097,6 +2938,40 @@ static char *boards_get_description(Object *obj, Error **errp)
     if (d->chamber_mcu >= 0) {
         g_string_append_printf(o, "\"chamber\": {\"mcu\": %d, \"channel\": %d}, ", d->chamber_mcu, d->chamber_channel);
     }
+    if (d->eddy.capture_pin != NOPIN) {
+        g_string_append(o, "\"eddy\": {");
+        desc_put_pin(o, "capture", d->eddy.capture_pin);
+        desc_put_pin(o, "enable", d->eddy.enable_pin);
+        g_string_append_printf(o, "\"x\": %g, \"y\": %g, \"hz\": %g, \"rise\": %g, \"width\": %g, \"reach\": %g}, ",
+                               d->eddy.x, d->eddy.y, d->eddy.hz, d->eddy.rise, d->eddy.width, d->eddy.reach);
+    }
+    if (d->changer.nplace) {
+        const typeof(d->changer) *c = &d->changer;
+
+        g_string_append_printf(o, "\"changer\": {\"place_y\": %g, \"place_on\": %s, \"places\": [", c->place_y, c->place_on ? "true" : "false");
+        for (i = 0; i < c->nplace; i++) {
+            g_string_append_printf(o, "%s{", i ? ", " : "");
+            desc_put_pin(o, "pin", c->place_pin[i]);
+            g_string_append_printf(o, "\"x\": %g}", c->place_x[i]);
+        }
+        g_string_append(o, "], ");
+        desc_put_pin(o, "head", c->head_pin);
+        desc_put_pin(o, "clamp", c->clamp_pin);
+        desc_put_pin(o, "clamp_motor", c->clamp_enable);
+        g_string_append_printf(o, "\"head_on\": %s, \"clamp_on\": %s, \"clamp_motor_on\": %s, \"clamp_travel\": %g, \"in_head\": %d, \"buttons\": [",
+                               c->head_on ? "true" : "false", c->clamp_on ? "true" : "false", c->clamp_enable_on ? "true" : "false",
+                               c->clamp_travel, c->in_head);
+        for (i = k = 0; i < NBUTTON; i++) {
+            if (c->button[i].pin == NOPIN) {
+                continue;
+            }
+            g_string_append_printf(o, "%s{", k++ ? ", " : "");
+            desc_put_pin(o, "pin", c->button[i].pin);
+            g_string_append_printf(o, "\"on\": %s, \"x\": %g, \"y\": %g, \"axis\": \"%s\", \"toward\": %d}", c->button[i].on ? "true" : "false",
+                                   c->button[i].x, c->button[i].y, c->button[i].axis ? "y" : "x", c->button[i].toward);
+        }
+        g_string_append(o, "]}, ");
+    }
     if (d->touch_control != NOPIN) {
         g_string_append(o, "\"touch\": {");
         desc_put_pin(o, "control", d->touch_control);
@@ -2142,7 +3017,7 @@ static char *boards_get_description(Object *obj, Error **errp)
         if (a->cs == NOPIN) {
             continue;
         }
-        g_string_append_printf(o, "%s{\"type\": \"%s\", ", k++ ? ", " : "", a->lis2dw ? "lis2dw" : "adxl345");
+        g_string_append_printf(o, "%s{\"type\": \"%s\", ", k++ ? ", " : "", a->lsm6dso ? "lsm6dso" : a->lis2dw ? "lis2dw" : "adxl345");
         desc_put_pin(o, "cs", a->cs);
         desc_put_pin(o, "clk", a->clk);
         desc_put_pin(o, "mosi", a->mosi);
@@ -2229,6 +3104,7 @@ static void desc_accel(const QDict *o, AccelDesc *a)
     a->mosi = desc_pin(o, "mosi");
     a->miso = desc_pin(o, "miso");
     a->lis2dw = !g_strcmp0(qdict_get_try_str(o, "type"), "lis2dw");
+    a->lsm6dso = !g_strcmp0(qdict_get_try_str(o, "type"), "lsm6dso");
     for (i = 0; i < 3; i++) {
         int m = desc_item(qdict_get_qlist(o, "map"), i, i + 1);
 
@@ -2291,6 +3167,13 @@ static const BoardDesc *desc_load(const char *path)
     for (i = 0; i < 3; i++) {
         d->start[i] = desc_item(qdict_get_qlist(o, "start"), i, i < 2 ? 110 : 20);
     }
+    for (i = 0; i < 2; i++) {
+        d->frame_give[i] = MAX(0, desc_item(qdict_get_qlist(o, "frame_give"), i, 0));
+    }
+    sub = qdict_get_qdict(o, "x_stop");
+    d->xstop = desc_num(sub, "x", 0);
+    d->xstop_y[0] = desc_num(sub, "y0", 0);
+    d->xstop_y[1] = desc_num(sub, "y1", 0);
     for (i = 0; i < NAXIS; i++) {
         d->axis[i] = (Axis){ NOPIN, NOPIN, false, 80, -1, NOPIN, 0 };
     }
@@ -2300,9 +3183,20 @@ static const BoardDesc *desc_load(const char *path)
         QLIST_FOREACH_ENTRY(l, e) {
             sub = qobject_to(QDict, qlist_entry_obj(e));
             if (sub && i < NAXIS) {
-                d->axis[i++] = (Axis){ desc_pin(sub, "step"), desc_pin(sub, "dir"), qdict_get_try_bool(sub, "dir_low_is_up", false),
-                                       desc_num(sub, "steps_per_mm", 80), desc_num(sub, "driver", -1), desc_pin(sub, "stop"),
-                                       desc_num(sub, "stop_at", 0), qdict_get_try_bool(sub, "stop_high", false) };
+                const QDict *motor = qdict_get_qdict(sub, "motor");
+
+                d->axis[i] = (Axis){ desc_pin(sub, "step"), desc_pin(sub, "dir"), qdict_get_try_bool(sub, "dir_low_is_up", false),
+                                     desc_num(sub, "steps_per_mm", 80), desc_num(sub, "driver", -1), desc_pin(sub, "stop"),
+                                     desc_num(sub, "stop_at", 0), qdict_get_try_bool(sub, "stop_high", false) };
+                if (motor && desc_num(motor, "ohm", 0) > 0 && desc_num(motor, "henry", 0) > 0) {
+                    d->axis[i].motor_r = desc_num(motor, "ohm", 0);
+                    d->axis[i].motor_l = desc_num(motor, "henry", 0);
+                    d->axis[i].motor_km = desc_num(motor, "volt_per_rad_s", 0);
+                    d->axis[i].motor_steps = MAX(4, desc_num(motor, "full_steps", 200));
+                    d->axis[i].motor_microsteps = MAX(0, desc_num(motor, "microsteps", 0));
+                    d->axis[i].motor_sense = desc_num(motor, "sense_volt_per_amp", 0.375);
+                }
+                i++;
             }
         }
     }
@@ -2355,6 +3249,60 @@ static const BoardDesc *desc_load(const char *path)
             }
         }
     }
+    sub = qdict_get_qdict(o, "changer");
+    d->changer.in_head = -1;
+    if (sub) {
+        typeof(d->changer) *c = &d->changer;
+        const QDict *pin;
+
+        c->place_y = desc_num(sub, "place_y", 0);
+        c->place_on = qdict_get_try_bool(sub, "place_on", false);
+        l = qdict_get_qlist(sub, "places");
+        if (l) {
+            QLIST_FOREACH_ENTRY(l, e) {
+                pin = qobject_to(QDict, qlist_entry_obj(e));
+                if (pin && c->nplace < NPLACE) {
+                    c->place_pin[c->nplace] = desc_pin(pin, "pin");
+                    c->place_x[c->nplace++] = desc_num(pin, "x", 0);
+                }
+            }
+        }
+        c->head_pin = desc_pin(sub, "head");
+        c->head_on = qdict_get_try_bool(sub, "head_on", false);
+        c->clamp_pin = desc_pin(sub, "clamp");
+        c->clamp_on = qdict_get_try_bool(sub, "clamp_on", false);
+        c->clamp_enable = desc_pin(sub, "clamp_motor");
+        c->clamp_enable_on = qdict_get_try_bool(sub, "clamp_motor_on", false);
+        c->clamp_travel = desc_num(sub, "clamp_travel", 3);
+        c->in_head = desc_num(sub, "in_head", -1);
+        for (i = 0; i < NBUTTON; i++) {
+            c->button[i].pin = NOPIN;
+        }
+        l = qdict_get_qlist(sub, "buttons");
+        i = 0;
+        if (l) {
+            QLIST_FOREACH_ENTRY(l, e) {
+                pin = qobject_to(QDict, qlist_entry_obj(e));
+                if (pin && i < NBUTTON) {
+                    c->button[i].pin = desc_pin(pin, "pin");
+                    c->button[i].on = qdict_get_try_bool(pin, "on", false);
+                    c->button[i].x = desc_num(pin, "x", 0);
+                    c->button[i].y = desc_num(pin, "y", 0);
+                    c->button[i].axis = !g_strcmp0(qdict_get_try_str(pin, "axis"), "y");
+                    c->button[i++].toward = desc_num(pin, "toward", 1) < 0 ? -1 : 1;
+                }
+            }
+        }
+    }
+    sub = qdict_get_qdict(o, "eddy");
+    d->eddy.capture_pin = desc_pin(sub, "capture");
+    d->eddy.enable_pin = desc_pin(sub, "enable");
+    d->eddy.x = desc_num(sub, "x", 0);
+    d->eddy.y = desc_num(sub, "y", 0);
+    d->eddy.hz = desc_num(sub, "hz", 1200000);
+    d->eddy.rise = desc_num(sub, "rise", 40000);
+    d->eddy.width = MAX(0.1, desc_num(sub, "width", 1.5));
+    d->eddy.reach = MAX(0.1, desc_num(sub, "reach", 1.0));
     sub = qdict_get_qdict(o, "chamber");
     d->chamber_mcu = desc_num(sub, "mcu", -1);
     d->chamber_channel = desc_num(sub, "channel", 0);
@@ -2410,6 +3358,10 @@ static const BoardDesc *desc_load(const char *path)
     d->cutter_at = desc_num(sub, "at", 1e9);
     d->cutter_below = sub && qdict_get_try_bool(sub, "below", false);
     d->cutter_end = desc_num(sub, "end", 1e9);
+    sub = qdict_get_qdict(o, "box");            /* filament boxes are fitted */
+    d->box = sub != NULL;
+    d->box_filament = desc_num(sub, "filament", 0);
+    d->box_cut_switch = desc_pin(sub, "cut_switch");
     sub = qdict_get_qdict(o, "wiper");
     d->wiper_x[0] = desc_num(sub, "x0", 0);
     d->wiper_x[1] = desc_num(sub, "x1", 0);
@@ -2501,6 +3453,8 @@ static void boards_init(MachineState *machine)
     mcu->board = &s->link[s->chip];
     mcu->pin_out = board_pin_out;
     mcu->adc_read = board_adc_read;
+    mcu->motor_sense = board_motor_sense;
+    mcu->capture_hz = board_capture_hz;
     gd32_init(mcu, OBJECT(machine), d->mcu_name[s->chip], d->family[s->chip], serial_hd(0));
     if (d->behind[s->chip]) {
         /* RS-485 boards on this chip's second serial port (the K2's extruder drive) */
@@ -2522,6 +3476,21 @@ static void boards_init(MachineState *machine)
         gd32_boot_loader(mcu, base);
     }
     armv7m_load_kernel(mcu->armv7m.cpu, NULL, 0, 0);
+#ifndef _WIN32
+    for (i = 0; i < d->nmcu; i++) {
+        /*
+         * A printer whose mainboard chip drives the motors itself (the K3) finds the ends of X
+         * and Y by the knock the tool head's accelerometer feels - on another chip, in another
+         * emulator.  Each emulator runs up to 3 ms ahead of the host's clock and then waits; so
+         * one sees the other's motion up to 3 ms early or late, and to the accelerometer a
+         * head travelling at 40 mm/s was jumping by a tenth of a millimetre: it shook by
+         * 0.8 g, as much as the knock.  A quarter of a millisecond for these.
+         */
+        if (d->family[i] == GD32_H737) {
+            icount_align_advance_ns = 250 * SCALE_US;
+        }
+    }
+#endif
     board_init(s);
     qemu_register_reset(board_reset, s);
     s->wire_seen = -1;
@@ -2561,6 +3530,7 @@ static void boards_init(MachineState *machine)
         s->motion_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, motion_report, s);
         timer_mod(s->motion_timer, now + MOTION_NS);
     }
+    box_init(s);
 }
 
 /* the printer's state for whoever watches: "x=110.000 y=90.000 z=12.000 e=0.000 hotend=24.0 bed=24.0 ..." */
@@ -2721,6 +3691,19 @@ static char *boards_get_status(Object *obj, Error **errp)
     }
     if (d->probe.pin != NOPIN) {
         g_string_append_printf(o, ", \"probe\": %s", w->probe_hit ? "true" : "false");
+    }
+    if (d->changer.nplace) {
+        /* the nozzle changer: its places, and where each hot end is (the place's number; the number of places: in the head) */
+        g_string_append_printf(o, ", \"changer\": {\"place_y\": %g, \"place_x\": [", d->changer.place_y);
+        for (i = 0; i < d->changer.nplace; i++) {
+            g_string_append_printf(o, "%s%g", i ? ", " : "", d->changer.place_x[i]);
+        }
+        g_string_append(o, "], \"at\": [");
+        for (i = 0; i < d->changer.nplace; i++) {
+            g_string_append_printf(o, "%s%d", i ? ", " : "", w->hotend_at[i] == NPLACE ? d->changer.nplace : w->hotend_at[i]);
+        }
+        g_string_append_printf(o, "], \"clamp_open\": %s, \"head_sees\": %s}", w->clamp_open ? "true" : "false",
+                               w->head_sees ? "true" : "false");
     }
     g_string_append(o, ", \"leds\": [");
     for (i = n = 0; i < NLED; i++) {

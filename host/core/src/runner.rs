@@ -400,7 +400,7 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     // Nothing of this printer runs (see `run`): only then may the files its emulators share be
     // made anew. An emulator keeps the clock file it opened; a new one under it and the two
     // would no longer slow down together.
-    for f in ["world", "clock", "motion.log"] {
+    for f in ["world", "clock", "motion.log", crate::cfs::LINK] {
         let _ = std::fs::remove_file(run.join(f));
     }
 
@@ -445,6 +445,13 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     }
     for (_, file, text) in board.data_options(&m.meta["settings"]) {
         std::fs::write(m.dir.join(&file), text).with_context(|| format!("writing {file}"))?;
+    }
+    // filament boxes, on a printer fitted with them: their description, and the machine's options for them
+    let (mut machine, mut args) = (machine, args);
+    if let Some(text) = crate::cfs::description(&m.model(), &m.meta["settings"]) {
+        std::fs::write(m.dir.join(crate::cfs::FILE), text).context("writing the filament boxes' description")?;
+        machine += &crate::cfs::machine_options(&m.model(), &m.meta["settings"], &m.dir, run);
+        args[1] = machine.clone().into();
     }
     let board = machine;
     let mut cmd = emulator(m.board()?.emulator(), run)?;

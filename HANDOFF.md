@@ -1677,3 +1677,79 @@ who saw it work on both printers. Checked here: launcher builds, 21 tests pass.
   a fork for each place, each hot end in its own colour where it is, the head without one when
   it carries none, a light strip on the head while the clamp is open. Built; **not seen**: the
   status member is being added to printer_boards.c by the K3 job.
+
+## The K3 homes and changes nozzles (2026-11-30)
+
+Notes: ~/nocry-work/src/k3-homing-bringup.md. From the job's runs on "K3 work" (G-code given to
+Klipper's API socket through adb, not from the screen); the job was stopped before its end.
+- **The main chip's emulator holds real time**: three motors holding 0.999 (was 0.92), two
+  stepping at 16 kHz 0.97 (was 0.63); idle host CPU 0.43 -> 0.17. The cost was QEMU's own:
+  device accesses re-run as blocks of their own under -icount (the firmware makes 41 register
+  accesses every 50 us), PRIMASK writes and handler-mode returns through the main loop,
+  exception stacking through the MPU path. Five changes in QEMU's files (accel/tcg/cputlb.c,
+  translate-all.c, cpu-exec.c, target/arm/tcg/translate.c, m_helper.c), each with a switch:
+  `NOCRY_IO_IN_PLACE` (on for the H737 only), `NOCRY_PRIMASK_INLINE`. The PRIMASK, return and
+  stacking changes apply to every M-profile chip, the F303s too: tools/chip-check.py basics
+  pass on the Hi's, K2's and K1's chips and their descriptions are byte-identical, but **no
+  Hi, K2 or K1 printer was booted with them**. Travel at 500 mm/s (80 kHz of steps a motor)
+  is beyond one host core; the lag mechanism slows the printer then.
+- Motors: board_motor_sense() (two R-L coils, back-EMF a quarter turn ahead of the current
+  vector - the study had it a quarter turn off, which gave a stall measure of 0 -, none against
+  the frame) from the PWM compare registers (h7_coil_volts()). The firmware's stall measure is
+  2.0 at 40 mm/s against its 1.7; holding reads 0.99 A a coil.
+- X/Y home by stall with the LSM6DSOE refinement at the first pass (compensations 0.58 and
+  0.77 mm). It took: EXTI in the F303 model; a released wire end carrying its pull-up; 250 us
+  clock alignment between the K3's emulators (3 ms shook the accelerometer by 0.8 g); time
+  slowed 3x while the LSM is set up or measures (`NOCRY_IMU_SLOW`: emulated Klipper armed the
+  main chip too late); 0.5 / 0.7 mm of belt give before a motor against the frame stops
+  (`frame_give`; Creality's default corrections, an assumption); a 300 Hz knock.
+- Z homes on prtouch_v3 (CS1237 on the tool head's PB13/PB14, as the Hi). A whole G28 passes.
+- Nozzle changer ("changer", "eddy" in the description): rack, clamp by the extruder's motor
+  (opens after 3 mm backwards: ours), switches, buttons; the eddy sensor as TIMER1 captures
+  through DMA1 (1.2 MHz, +40 kHz over a nozzle: ours). `XYZ_OFFSET_CALC` runs to "DONE!!!:
+  mode=0, nozzle_count=4, saved=4": every nozzle put back and fetched, five rounds each.
+  One "Timer too close" at the first eddy scan, not looked into.
+- The machine's `status` has "changer" {place_y, place_x, at, clamp_open, head_sees}; seen
+  "at": [4, 1, 2, 3]. A K3 made before this must be made again (the description is made at
+  creation): k3-test, k3-with-chips, k3-wifi-test.
+- Cutter ("x_stop", a stalled motor's jolts): built; CALIBRATE_CUT_POS was running when the
+  job was stopped, result not read. **The first-start self-check from the screen: not run.**
+- Klipper starts twice at power-on: G-code sent at the first "ready" is lost. Hot ends heat
+  while in the rack (158 seen): the rack's fan is not modelled. Two debug prints stay behind
+  switches: NOCRY_WIRE_DEBUG, NOCRY_ACCEL_DEBUG.
+
+## The CFS filament box is emulated as a fitted part (2026-11-30)
+
+`nocry-vm set ID cfs=on` (or 1..4) fits Creality's four-spool box to a Hi, K2 or K2 Pro;
+`cfs_slots=1A=pla/FF0000/80,1B=unknown,1C=none` says what is in it (default: four PLA colours).
+`nocry-vm control ID cfs1a=out|in|empty|jam|ok`, `cfs1=off|on` are the person at the box;
+`status` has the boxes under "cfs"; the window has a "Filament box" block in "At the printer"
+(built, not looked at). Notes: ~/nocry-work/src/cfs-bringup.md, runs in
+~/nocry-work/src/cfs-work/runs/.
+- **It is a box that answers the bus** (the study's level A; no emulated processor, none of
+  the box's own firmware): `qemu/hw/arm/creality_cfs.c` - boot loader for the update tool,
+  addressing as auto_addr_wrapper.py does it, all application commands, a filament path (hub,
+  tube, tool-head switch, gears, cutter, buffer, measuring wheel) moved by the hub's motor and
+  the printer's extruder. t113_rs485.c asks the boxes first and queues answers by due time.
+  Machine options `cfs=FILE,cfs-link=FILE,cfs-store=FILE`; QMP `qom-set /chardevs/rs485
+  cfs-control`. Test: `cc -DT113_RS485_TEST -o t t113_rs485.c creality_cfs.c -lm && ./t`
+  (214 checks).
+- **Coupling**: a file beside "world" (`world.cfs`, CfsLink): the box says "filament at the
+  tool head" (becomes the world's filament_out bit), the machine says extruder position and
+  cuts; the cutter's switch ([box] switch_pin) is simulated only then. printer.json gets "box"
+  only with the part fitted; without it command lines and descriptions are as before.
+- **Seen** (Hi 1.1.0.79, K2 1.1.7.1, one box): found by mcu_util_485 (no update) and Klipper;
+  the screen shows four colours; load, change and unload from the screen; on the K2 the errors
+  FR2839 (slot runs out), FR2835 (feed), FS2840 when provoked; a two-colour job on the Hi with
+  a change of slot mid-print, finished. Self-checks pass with a box and do not mention it.
+  Without the box again both printers start as before (their descriptions equal the old).
+- **Inferred or chosen**: all timings and the geometry, the cutter switch's polarity (both
+  firmwares accept it), the boot loader's manner, and that the box pre-loads the spools it
+  finds at its start and reports "completed" - without that the printer never asks for the
+  tags and the screen shows "?".
+- **Adding it to a printer** is `"cfs": {"version": "<box firmware the package ships>"}` in
+  models.json, on a T113 board. The K3 needs its addressing studied first (and its CFS nano at
+  address 35 is another board kind); the V4 needs its cutter place in the description.
+- Not done: several boxes on a running printer, run-out mid-print, the spool-holder reader at
+  0x11, the saved state read back on a real restart, the K2 Pro, the window's block looked at,
+  the box's real firmware (level B).

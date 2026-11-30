@@ -125,6 +125,7 @@ struct T113State {
     uint32_t iommu_regs[0x400 / 4];
     bool debug_uart;                    /* the unused second UART switched on in the device tree */
     uint32_t rotate;                    /* the window shows the picture turned clockwise by 0, 90, 180 or 270 degrees */
+    char *rs485_store;                  /* a file for what the motor drives are told to keep (t113_rs485.c) */
 
     /* the pins */
     MemoryRegion pio;
@@ -397,6 +398,9 @@ static const MemoryRegionOps t113_pio_ops = {
  * finger is down the chip reports about a hundred times a second, and once more when it lifts.
  */
 void t113_wifi_init(BusState *sdbus, qemu_irq sdio_irq);
+Chardev *t113_rs485_new(const char *store);
+
+#define T113_UART_RS485 5               /* ttyS5: the line to the motor drives and the RFID board */
 
 #define TYPE_T113_GT9XX "t113-gt9xx"
 OBJECT_DECLARE_SIMPLE_TYPE(T113TouchState, T113_GT9XX)
@@ -1258,8 +1262,14 @@ static void t113_init(MachineState *machine)
     memory_region_add_subregion(sysmem, T113_RTC, &s->rtc);
 
     for (i = 0; i < 6; i++) {
+        Chardev *chr = serial_hd(i);
+
+        if (!chr && i == T113_UART_RS485) {
+            /* nothing given for the RS-485 line (a -serial there takes its place): the boards on it */
+            chr = t113_rs485_new(s->rs485_store);
+        }
         serial_mm_init(sysmem, T113_UART0 + i * 0x400, 2, qdev_get_gpio_in(s->gic, T113_IRQ_UART0 + i),
-                       115200, serial_hd(i), DEVICE_LITTLE_ENDIAN);
+                       115200, chr, DEVICE_LITTLE_ENDIAN);
     }
 
     /* the eMMC: "-drive if=sd,file=IMAGE,format=raw" */
@@ -1388,6 +1398,17 @@ static void t113_set_debug_uart(Object *obj, bool value, Error **errp)
     T113_MACHINE(obj)->debug_uart = value;
 }
 
+static char *t113_get_rs485_store(Object *obj, Error **errp)
+{
+    return g_strdup(T113_MACHINE(obj)->rs485_store);
+}
+
+static void t113_set_rs485_store(Object *obj, const char *value, Error **errp)
+{
+    g_free(T113_MACHINE(obj)->rs485_store);
+    T113_MACHINE(obj)->rs485_store = g_strdup(value);
+}
+
 static void t113_instance_init(Object *obj)
 {
     T113_MACHINE(obj)->rotate = 270;    /* the panel is mounted on its side */
@@ -1410,6 +1431,10 @@ static void t113_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "debug-uart", t113_get_debug_uart, t113_set_debug_uart);
     object_class_property_set_description(oc, "debug-uart", "For development: switch the printer's unused second UART on "
                                           "(the second -serial), for a shell of one's own on it");
+    object_class_property_add_str(oc, "rs485-store", t113_get_rs485_store, t113_set_rs485_store);
+    object_class_property_set_description(oc, "rs485-store", "A file for what the motor drives on the RS-485 line are "
+                                          "told to keep: read at the start, written when the printer says \"save\" "
+                                          "(without it they forget when the emulator ends)");
     object_class_property_set_description(oc, "rotate", "The window shows the picture turned clockwise by this many "
                                           "degrees: 0, 90, 180 or 270 (270: upright, as the screen sits in the printer)");
 }

@@ -112,6 +112,15 @@ impl Endpoint {
         }
     }
 
+    /// As a character device of QEMU's that connects to it, and again by itself after
+    /// `reconnect_ms` when the other end went away ("-chardev ...", then "-serial chardev:ID").
+    pub fn qemu_chardev(&self, id: &str, reconnect_ms: u64) -> String {
+        match self {
+            Endpoint::Unix(p) => format!("socket,id={id},path={},reconnect-ms={reconnect_ms}", p.file_name().unwrap_or_default().to_string_lossy()),
+            Endpoint::Tcp(port) => format!("socket,id={id},host=127.0.0.1,port={port},reconnect-ms={reconnect_ms}"),
+        }
+    }
+
     pub fn exists(&self) -> bool {
         match self {
             Endpoint::Unix(p) => p.exists(),

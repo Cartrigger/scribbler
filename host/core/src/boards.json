@@ -1,0 +1,30 @@
+{
+ "nebula": {
+  "name": "Nebula Pad", "soc": "Ingenic X2000E", "family": "ingenic-x2000",
+  "emulator": "qemu-system-mipsel", "machine": "nebula",
+  "uarts": 10, "console": 4, "rotate": 90, "tb_size": 1024,
+  "image": "creality-ingenic",
+  "data": {"partition": "userdata", "overlay": "rootfs_data"},
+  "networks": {"wifi": {"nic": "user"}, "ethernet": {"nic": "user", "option": "ethernet=on"}}
+ },
+ "k1": {
+  "name": "K1 mainboard", "soc": "Ingenic X2000E", "family": "ingenic-x2000",
+  "emulator": "qemu-system-mipsel", "machine": "k1",
+  "uarts": 10, "console": 2, "rotate": null, "tb_size": 1024,
+  "image": "creality-ingenic",
+  "data": {"partition": "userdata", "overlay": "rootfs_data"},
+  "networks": {"wifi": {"nic": "user"}, "ethernet": {"nic": "user", "option": "ethernet=on"}}
+ },
+ "creality-hi": {
+  "name": "Hi mainboard", "soc": "Allwinner T113-i", "family": "allwinner-t113",
+  "emulator": "qemu-system-arm", "machine": "creality-hi",
+  "uarts": 5, "console": 0, "rotate": null, "tb_size": null,
+  "image": "creality-allwinner", "bios": "uboot",
+  "data": {"partition": "UDISK", "overlay": "rootfs_data", "journal_guard": true},
+  "networks": {"wifi": {"nic": "user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15"}},
+  "chips": {"bootloader": true, "reconnect_ms": 500},
+  "options": {"rs485-store": "drives.txt"},
+  "shell": {"uart": 1, "option": "debug-uart=on"},
+  "adb": {"device": "usb-net", "guest_port": 5555}
+ }
+}

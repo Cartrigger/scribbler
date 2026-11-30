@@ -8,10 +8,12 @@
 //! (where the axes were, as counted from the step pulses), and the emulators' sockets
 //! (`qmp::Endpoints`).
 
+use crate::board::Board;
 use crate::machine::Machine;
 use crate::qmp::{Endpoint, Endpoints, Qmp, Stream};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -42,6 +44,8 @@ pub struct Chip {
     pub firmware: String,
     /// which of the SoC's UARTs it is on
     pub uart: u32,
+    /// it runs another chip's firmware, having none of its own: under this file name
+    pub stand_in_as: Option<String>,
 }
 
 pub fn chips(desc: &Value) -> Result<Vec<Chip>> {
@@ -53,7 +57,8 @@ pub fn chips(desc: &Value) -> Result<Vec<Chip>> {
         let Some(uart) = serial.strip_prefix("/dev/ttyS").and_then(|u| u.parse().ok()) else {
             bail!("chip \"{name}\": not on one of the SoC's UARTs ({serial})");
         };
-        out.push(Chip { n, name, firmware: firmware.to_string(), uart });
+        let stand_in_as = m["stand_in"]["as"].as_str().filter(|n| !n.is_empty() && !n.contains(['/', '\\'])).map(str::to_string);
+        out.push(Chip { n, name, firmware: firmware.to_string(), uart, stand_in_as });
     }
     if out.is_empty() {
         bail!("the printer's description names no microcontroller");
@@ -161,6 +166,11 @@ fn wait_for(what: &str, secs: u64, child: &mut Child, mut ready: impl FnMut() ->
 /// Starts the printer's emulators and waits until the board's ends (it is switched off).
 pub fn run(m: &Machine) -> Result<()> {
     catch_signals();
+    if m.running() {
+        // a second set of emulators on one image ruins it, and the first set's shared files
+        // (the clock they slow down by together) must never be made anew under them
+        bail!("this printer is running already");
+    }
     let run = m.run_dir();
     std::fs::create_dir_all(&run)?;
     let desc: Value = serde_json::from_slice(&std::fs::read(m.dir.join("printer.json")).context("the printer has no description")?)?;
@@ -184,34 +194,186 @@ pub fn run(m: &Machine) -> Result<()> {
     result
 }
 
-fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends: &mut Endpoints, children: &mut Vec<Child>) -> Result<()> {
-    let setting = |key: &str, default: &str| -> String {
-        match &m.meta["settings"][key] {
-            Value::Number(n) => n.to_string(),
-            Value::String(s) if !s.is_empty() => s.clone(),
-            _ => default.to_string(),
+/// The command line of a chip's emulator, after the program's name. One emulator for each
+/// chip, all on the same simulated printer (the file "world"); a chip's clock is its count of
+/// instructions, held to real time; the first chip's emulator also reports the motion.
+pub fn chip_args(board: &Board, c: &Chip, kernel: &Path, ends: &mut Endpoints) -> Vec<OsString> {
+    let mut a: Vec<OsString> = Vec::new();
+    let mut add = |s: &str| a.push(s.into());
+    for s in ["-display", "none", "-icount", "shift=3,sleep=on,align=on", "-M"] {
+        add(s);
+    }
+    // on a board whose printer speaks to Creality's boot loader first, the chip starts in it
+    add(&format!("printer-boards,desc=printer.json,chip={},world=world{}", c.n, if board.chips_bootloader() { ",bootloader=on" } else { "" }));
+    add("-kernel");
+    a.push(kernel.into());
+    let mut add = |s: &str| a.push(s.into());
+    add("-serial");
+    add(&ends.get(&c.name).qemu_server());
+    if c.n == 0 {
+        add("-serial");
+        add(&ends.get("motion").qemu_server());
+    }
+    add("-monitor");
+    add(&ends.get(&format!("{}-mon", c.name)).qemu_server());
+    add("-qmp");
+    add(&ends.get(&format!("{}-qmp", c.name)).qemu_server());
+    a
+}
+
+/// What the board's emulator is started with, besides the board itself.
+pub struct BoardStart<'a> {
+    pub name: &'a str,
+    /// the printer's directory and its eMMC image
+    pub dir: &'a Path,
+    pub image: &'a Path,
+    pub settings: &'a Value,
+    pub net_port: Option<u64>,
+    pub adb_port: Option<u64>,
+    pub chips: &'a [Chip],
+    /// UARTs the board would wire to something of its own, on a printer that has nothing
+    /// there (the Hi's RS-485 line on a printer without its motor drives): given "null"
+    pub unwired: &'a [u32],
+}
+
+fn setting(settings: &Value, key: &str, default: &str) -> String {
+    match &settings[key] {
+        Value::Number(n) => n.to_string(),
+        Value::String(s) if !s.is_empty() => s.clone(),
+        _ => default.to_string(),
+    }
+}
+
+fn on(settings: &Value, key: &str) -> bool {
+    matches!(&settings[key], Value::Bool(true)) || matches!(settings[key].as_str(), Some("on" | "true" | "yes" | "1")) || settings[key].as_i64() == Some(1)
+}
+
+/// The command line of the board's emulator, after the program's name; and its -M, for a message.
+pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (String, Vec<OsString>) {
+    let comma = |p: &Path| p.display().to_string().replace(',', ",,");
+    let network = setting(s.settings, "network", "none");
+    let shell = board.shell().filter(|_| on(s.settings, "shell"));
+    let mut machine = board.machine().to_string();
+    match s.settings["rotate"].as_i64().or(board.rotate()) {
+        Some(r) => machine += &format!(",rotate={r}"),
+        None => {}
+    }
+    if let Some((_, Some(option))) = board.network(&network) {
+        machine += &format!(",{option}");
+    }
+    if let Some((_, option)) = shell.filter(|(_, o)| !o.is_empty()) {
+        machine += &format!(",{option}");
+    }
+    for (option, file) in board.file_options() {
+        machine += &format!(",{option}={}", comma(&s.dir.join(file)));
+    }
+    let mut a: Vec<OsString> = Vec::new();
+    let mut add = |s: &str| a.push(s.into());
+    add("-M");
+    add(&machine);
+    if let Some(bios) = board.bios() {
+        // boot0's work is the emulator's; what it loads is the update's boot package
+        add("-bios");
+        add(&s.dir.join(bios).display().to_string());
+    }
+    let tb = setting(s.settings, "tb_size", &board.tb_size().map(|t| t.to_string()).unwrap_or_default());
+    if !tb.is_empty() {
+        add("-accel");
+        add(&format!("tcg,tb-size={tb}"));
+    }
+    add("-name");
+    add(&format!("nocry-vm: {}", s.name.replace(',', " ")));
+    add("-drive");
+    add(&format!("file={},format=raw,if=sd,cache=writeback", comma(s.image)));
+    add("-display");
+    add("none");
+    add("-vnc");
+    add(&match ends.get("vnc") {
+        Endpoint::Unix(_) => "unix:vnc.sock".to_string(),
+        Endpoint::Tcp(p) => format!("127.0.0.1:{}", p.saturating_sub(5900)),
+    });
+    // The SoC's serial ports as its emulator takes them: the console first, then the other UARTs in order.
+    add("-serial");
+    add("file:console.log");
+    let uarts = board.uarts().max(s.unwired.iter().map(|u| u + 1).max().unwrap_or(0));
+    for u in 0..uarts {
+        if u == board.console() {
+            continue;
         }
-    };
+        match s.chips.iter().find(|c| c.uart == u) {
+            Some(c) => {
+                let end = ends.get(&format!("pad-{}", c.name));
+                match board.chips_reconnect_ms() {
+                    // the line is taken up again by itself when the chip's emulator was started anew
+                    Some(ms) => {
+                        add("-chardev");
+                        add(&end.qemu_chardev(&format!("uart{u}"), ms));
+                        add("-serial");
+                        add(&format!("chardev:uart{u}"));
+                    }
+                    None => {
+                        add("-serial");
+                        add(&end.qemu_client());
+                    }
+                }
+            }
+            None if shell.map(|(uart, _)| uart) == Some(u) => {
+                add("-serial");
+                add(&ends.get("shell").qemu_server());
+            }
+            None => {
+                add("-serial");
+                add("null");
+            }
+        }
+    }
+    add("-monitor");
+    add(&ends.get("pad-mon").qemu_server());
+    add("-qmp");
+    add(&ends.get("pad-qmp").qemu_server());
+    if network == "none" {
+        add("-nic");
+        add("none");
+    } else if let Some(p) = s.net_port {
+        // the emulator's own little network; the printer's servers on ports of this computer
+        let fwd: Vec<String> = crate::machine::GUEST_PORTS.iter().enumerate().map(|(i, g)| format!("hostfwd=tcp:127.0.0.1:{}-:{g}", p + i as u64)).collect();
+        let nic = board.network(&network).map(|(nic, _)| nic).unwrap_or("user");
+        add("-nic");
+        add(&format!("{nic},{}", fwd.join(",")));
+    }
+    if let (Some((device, guest)), Some(port), true) = (board.adb(), s.adb_port, on(s.settings, "adb")) {
+        // development: a network adapter of its own for the adb daemon put on the printer
+        add("-netdev");
+        add(&format!("user,id=adb,hostfwd=tcp:127.0.0.1:{port}-:{guest}"));
+        add("-device");
+        add(&format!("{device},netdev=adb,id=adbnet"));
+    }
+    (machine, a)
+}
+
+fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends: &mut Endpoints, children: &mut Vec<Child>) -> Result<()> {
+    let setting = |key: &str, default: &str| setting(&m.meta["settings"], key, default);
+    let board = m.board()?;
     let slow = [("NOCRY_SLOW", setting("slow", "1")), ("NOCRY_BUSY_SLOW", setting("busy_slow", "1")),
                 ("NOCRY_PROBE_SLOW", setting("probe_slow", "1")), ("NOCRY_LAG_SLOW", setting("lag_slow", "20"))];
+    // Nothing of this printer runs (see `run`): only then may the files its emulators share be
+    // made anew. An emulator keeps the clock file it opened; a new one under it and the two
+    // would no longer slow down together.
     for f in ["world", "clock", "motion.log"] {
         let _ = std::fs::remove_file(run.join(f));
     }
 
-    // One emulator for each chip, all on the same simulated printer (the file "world"). A chip's
-    // clock is its count of instructions, held to real time. The first chip's emulator also
-    // reports the motion.
     for c in chips {
+        let kernel = match &c.stand_in_as {
+            // the boot loader says the file's name: the stand-in under a name of the chip's own
+            Some(name) => {
+                std::fs::copy(fw.join(&c.firmware), run.join(name)).with_context(|| format!("the stand-in firmware of chip \"{}\"", c.name))?;
+                run.join(name)
+            }
+            None => fw.join(&c.firmware),
+        };
         let mut cmd = emulator("qemu-system-arm", run)?;
-        cmd.args(["-display", "none", "-icount", "shift=3,sleep=on,align=on"])
-            .arg("-M").arg(format!("printer-boards,desc=printer.json,chip={},world=world", c.n))
-            .arg("-kernel").arg(fw.join(&c.firmware))
-            .arg("-serial").arg(ends.get(&c.name).qemu_server());
-        if c.n == 0 {
-            cmd.arg("-serial").arg(ends.get("motion").qemu_server());
-        }
-        cmd.arg("-monitor").arg(ends.get(&format!("{}-mon", c.name)).qemu_server())
-            .arg("-qmp").arg(ends.get(&format!("{}-qmp", c.name)).qemu_server())
+        cmd.args(chip_args(&board, c, &kernel, ends))
             .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
             .env("NOCRY_CLOCK_FILE", run.join("clock"))
             .stdout(Stdio::null())
@@ -228,47 +390,19 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     }
     record_motion(ends.get("motion"), run.join("motion.log"));
 
-    // The SoC's serial ports as its emulator takes them: the console first, then the other UARTs in order.
-    let pad = m.pad();
-    let console = if pad == "k1" { 2 } else { 4 };
-    let mut board = pad.to_string();
-    match m.meta["settings"]["rotate"].as_i64() {
-        Some(r) => board += &format!(",rotate={r}"),
-        None if pad == "nebula" => board += ",rotate=90",
-        None => {}
-    }
-    let network = setting("network", "none");
-    if network == "ethernet" {
-        board += ",ethernet=on";
-    }
-    let mut cmd = emulator("qemu-system-mipsel", run)?;
-    cmd.arg("-M").arg(&board)
-        .arg("-accel").arg(format!("tcg,tb-size={}", setting("tb_size", "1024")))
-        .arg("-name").arg(format!("nocry-vm: {}", m.name().replace(',', " ")))
-        .arg("-drive").arg(format!("file={},format=raw,if=sd,cache=writeback", m.image().display().to_string().replace(',', ",,")))
-        .args(["-display", "none"])
-        .arg("-vnc").arg(match ends.get("vnc") {
-            Endpoint::Unix(_) => "unix:vnc.sock".to_string(),
-            Endpoint::Tcp(p) => format!("127.0.0.1:{}", p.saturating_sub(5900)),
-        })
-        .args(["-serial", "file:console.log"]);
-    for u in 0..10 {
-        if u == console {
-            continue;
+    let name = m.name();
+    let image = m.image();
+    let unwired: Vec<u32> = m.model()["unwired_uarts"].as_array().into_iter().flatten().filter_map(|u| u.as_u64().map(|u| u as u32)).collect();
+    let (machine, args) = board_args(&board, &BoardStart { name: &name, dir: &m.dir, image: &image, settings: &m.meta["settings"],
+                                                           net_port: m.meta["net_port"].as_u64(), adb_port: m.meta["adb_port"].as_u64(), chips, unwired: &unwired }, ends);
+    if let Some(bios) = board.bios() {
+        if !m.dir.join(bios).is_file() {
+            bail!("the printer's directory has no \"{bios}\" (its firmware's boot package)");
         }
-        cmd.arg("-serial").arg(match chips.iter().find(|c| c.uart == u) {
-            Some(c) => ends.get(&format!("pad-{}", c.name)).qemu_client(),
-            None => "null".to_string(),
-        });
     }
-    cmd.arg("-monitor").arg(ends.get("pad-mon").qemu_server()).arg("-qmp").arg(ends.get("pad-qmp").qemu_server());
-    if network == "none" {
-        cmd.args(["-nic", "none"]);
-    } else if let Some(p) = m.meta["net_port"].as_u64() {
-        // the emulator's own little network; the printer's servers on ports of this computer
-        let fwd: Vec<String> = crate::machine::GUEST_PORTS.iter().enumerate().map(|(i, g)| format!("hostfwd=tcp:127.0.0.1:{}-:{g}", p + i as u64)).collect();
-        cmd.arg("-nic").arg(format!("user,{}", fwd.join(",")));
-    }
+    let board = machine;
+    let mut cmd = emulator(m.board()?.emulator(), run)?;
+    cmd.args(args);
     cmd.envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
         .env("NOCRY_CLOCK_FILE", run.join("clock"))
         .stdout(Stdio::null())
@@ -290,5 +424,110 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn line(args: &[OsString]) -> String {
+        args.iter().map(|a| a.to_string_lossy().to_string()).collect::<Vec<_>>().join(" ")
+    }
+
+    fn chip(n: usize, name: &str, uart: u32) -> Chip {
+        Chip { n, name: name.into(), firmware: format!("{name}.bin"), uart, stand_in_as: None }
+    }
+
+    /// The command lines as they were before the boards became data (written out from that
+    /// code): a KE on its Nebula Pad with Wi-Fi, and a K1 with nothing plugged in.
+    #[test]
+    fn ingenic_command_lines_unchanged() {
+        let run = Path::new("/run/x");
+        let mut ends = Endpoints::new(run);
+        let nebula = Board::by_id("nebula").unwrap();
+        let chips = [chip(0, "mcu", 1)];
+        assert_eq!(line(&chip_args(&nebula, &chips[0], Path::new("/m/fw/mcu.bin"), &mut ends)),
+                   "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=0,world=world -kernel /m/fw/mcu.bin \
+                    -serial unix:mcu.sock,server=on,wait=off -serial unix:motion.sock,server=on,wait=off \
+                    -monitor unix:mcu-mon.sock,server=on,wait=off -qmp unix:mcu-qmp.sock,server=on,wait=off");
+        let settings = json!({"network": "wifi"});
+        let (machine, args) = board_args(&nebula, &BoardStart { name: "My KE, the first", dir: Path::new("/m"), image: Path::new("/m/disk,1.img"), settings: &settings,
+                                                                net_port: Some(8401), adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+        assert_eq!(machine, "nebula,rotate=90");
+        assert_eq!(line(&args),
+                   "-M nebula,rotate=90 -accel tcg,tb-size=1024 -name nocry-vm: My KE  the first -drive file=/m/disk,,1.img,format=raw,if=sd,cache=writeback \
+                    -display none -vnc unix:vnc.sock -serial file:console.log -serial null -serial unix:pad-mcu.sock -serial null -serial null \
+                    -serial null -serial null -serial null -serial null -serial null \
+                    -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off \
+                    -nic user,hostfwd=tcp:127.0.0.1:8401-:80,hostfwd=tcp:127.0.0.1:8402-:9999,hostfwd=tcp:127.0.0.1:8403-:4408,hostfwd=tcp:127.0.0.1:8404-:7125");
+
+        let k1 = Board::by_id("k1").unwrap();
+        // its console is ttyS2; a chip on the last UART too, to see the order
+        let chips = [chip(0, "mcu", 1), chip(1, "nozzle", 3), chip(2, "bed", 4), chip(3, "spare", 9)];
+        assert_eq!(line(&chip_args(&k1, &chips[1], Path::new("/m/fw/nozzle.bin"), &mut ends)),
+                   "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=1,world=world -kernel /m/fw/nozzle.bin \
+                    -serial unix:nozzle.sock,server=on,wait=off -monitor unix:nozzle-mon.sock,server=on,wait=off -qmp unix:nozzle-qmp.sock,server=on,wait=off");
+        let settings = json!({"network": "none", "tb_size": 512});
+        let (machine, args) = board_args(&k1, &BoardStart { name: "K1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                            net_port: None, adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+        assert_eq!(machine, "k1");
+        assert_eq!(line(&args),
+                   "-M k1 -accel tcg,tb-size=512 -name nocry-vm: K1 -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
+                    -display none -vnc unix:vnc.sock -serial file:console.log -serial null -serial unix:pad-mcu.sock -serial unix:pad-nozzle.sock \
+                    -serial unix:pad-bed.sock -serial null -serial null -serial null -serial null -serial unix:pad-spare.sock \
+                    -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none");
+        // Ethernet and a turned screen, as the settings have them
+        let settings = json!({"network": "ethernet", "rotate": 180});
+        let (machine, args) = board_args(&k1, &BoardStart { name: "K1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                            net_port: Some(8405), adb_port: None, chips: &chips[..1], unwired: &[] }, &mut ends);
+        assert_eq!(machine, "k1,rotate=180,ethernet=on");
+        assert!(line(&args).ends_with("-nic user,hostfwd=tcp:127.0.0.1:8405-:80,hostfwd=tcp:127.0.0.1:8406-:9999,hostfwd=tcp:127.0.0.1:8407-:4408,hostfwd=tcp:127.0.0.1:8408-:7125"));
+    }
+
+    #[test]
+    fn hi_command_lines() {
+        let mut ends = Endpoints::new(Path::new("/run/x"));
+        let hi = Board::by_id("creality-hi").unwrap();
+        let mut chips = vec![chip(0, "mcu", 2), chip(1, "nozzle", 3), chip(2, "bed", 4)];
+        chips[2].stand_in_as = Some("bed0_110_G30-bed0_000_000-standin.bin".into());
+        assert_eq!(line(&chip_args(&hi, &chips[2], Path::new("/run/x/bed0_110_G30-bed0_000_000-standin.bin"), &mut ends)),
+                   "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=2,world=world,bootloader=on \
+                    -kernel /run/x/bed0_110_G30-bed0_000_000-standin.bin -serial unix:bed.sock,server=on,wait=off \
+                    -monitor unix:bed-mon.sock,server=on,wait=off -qmp unix:bed-qmp.sock,server=on,wait=off");
+        let settings = json!({"network": "wifi"});
+        let (_, args) = board_args(&hi, &BoardStart { name: "Hi", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                      net_port: Some(8401), adb_port: Some(5555), chips: &chips, unwired: &[] }, &mut ends);
+        // no -serial for ttyS5: the RS-485 line's far end is in the emulator
+        assert_eq!(line(&args),
+                   "-M creality-hi,rs485-store=/m/drives.txt -bios /m/uboot -name nocry-vm: Hi -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
+                    -display none -vnc unix:vnc.sock -serial file:console.log -serial null \
+                    -chardev socket,id=uart2,path=pad-mcu.sock,reconnect-ms=500 -serial chardev:uart2 \
+                    -chardev socket,id=uart3,path=pad-nozzle.sock,reconnect-ms=500 -serial chardev:uart3 \
+                    -chardev socket,id=uart4,path=pad-bed.sock,reconnect-ms=500 -serial chardev:uart4 \
+                    -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off \
+                    -nic user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15,hostfwd=tcp:127.0.0.1:8401-:80,hostfwd=tcp:127.0.0.1:8402-:9999,hostfwd=tcp:127.0.0.1:8403-:4408,hostfwd=tcp:127.0.0.1:8404-:7125");
+        // a printer on this board without the motor drives: nothing on its RS-485 line
+        let (_, args) = board_args(&hi, &BoardStart { name: "V4", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &json!({}),
+                                                      net_port: None, adb_port: None, chips: &chips, unwired: &[5] }, &mut ends);
+        assert!(line(&args).contains("reconnect-ms=500 -serial chardev:uart4 -serial null -monitor"), "{}", line(&args));
+        // the development services: the second UART and a shell on it, a network adapter for adb
+        let settings = json!({"network": "none", "shell": true, "adb": true, "rotate": 90});
+        let (machine, args) = board_args(&hi, &BoardStart { name: "Hi", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                            net_port: None, adb_port: Some(5556), chips: &chips, unwired: &[] }, &mut ends);
+        assert_eq!(machine, "creality-hi,rotate=90,debug-uart=on,rs485-store=/m/drives.txt");
+        let l = line(&args);
+        assert!(l.contains("-serial file:console.log -serial unix:shell.sock,server=on,wait=off -chardev socket,id=uart2"), "{l}");
+        assert!(l.ends_with("-nic none -netdev user,id=adb,hostfwd=tcp:127.0.0.1:5556-:5555 -device usb-net,netdev=adb,id=adbnet"), "{l}");
+    }
+
+    #[test]
+    fn chips_of_a_description() {
+        let d = json!({"mcus": [{"name": "mcu", "serial": "/dev/ttyS2", "firmware": "mcu0.bin"},
+                                {"name": "bed", "serial": "/dev/ttyS4", "firmware": "noz0.bin", "stand_in": {"of": "nozzle", "as": "bed0-standin.bin"}}]});
+        let c = chips(&d).unwrap();
+        assert_eq!((c[1].uart, c[1].firmware.as_str(), c[1].stand_in_as.as_deref()), (4, "noz0.bin", Some("bed0-standin.bin")));
+        assert!(chips(&json!({"mcus": []})).is_err());
     }
 }

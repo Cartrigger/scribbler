@@ -1264,3 +1264,41 @@ unpacked in ~/nocry-work/firmware/survey/<internal name>/: swu/, root/, describe
   NAND and SD then the mBox; K3; the i8 on its own board; the V3 Mega when firmware for its
   chips turns up.
 - F016 (K2 SE) is a password-protected 7z: not looked into.
+
+## The launcher takes the Allwinner family (2026-11-29; the Hi's start through it NOT YET RUN)
+
+"The launcher" is what these notes called the manager until now.
+
+- **Boards are data**: `host/core/src/boards.json` (emulator, -M, UARTs and console, rotation,
+  image kind, -bios, partitions, networks, chip boot loader, development services), read
+  through `board.rs`; a model names its board as "pad" (`nebula`, `k1`, `creality-hi`).
+  `runner.rs` renders the command lines in `chip_args` / `board_args` (unit-tested: the KE's
+  and the K1's unchanged, the Hi's). `run` refuses a printer that is already running, so the
+  shared clock file is never remade under a running board.
+- **`allwinner.rs` is tools/hi-image.py in Rust** (compared byte for byte on update 1.1.0.79,
+  identity and GUIDs apart); `ext4.rs` makes the data partitions' file systems itself
+  (e2fsck-clean; whether the Hi's kernel takes them has not been seen). Development services
+  are options of `create` only (`shell=on adb=FILE without=LINK,...`) and need debugfs.
+- A chip without firmware runs a stand-in named by the model (`"stand_in": {"bed_mcu":
+  "nozzle_mcu"}`), copied into the run directory under a name of its own for the boot loader.
+- Firmware is fetched from Creality by series and internal name (models.json "fetch"), md5-checked.
+- **The RS-485 far end is in the emulator**: `qemu/hw/arm/t113_rs485.c`, a character device
+  the machine gives UART5 when no -serial is given for it (so tools/hi/bus485.py on a socket
+  still works for experiments). Parameter table `t113_motor_params.h` from
+  `tools/hi/motor-params-header.py`. `NOCRY_RS485_DEBUG=1`; `-M creality-hi,rs485-store=FILE`
+  keeps what the drives are told to save. Test: `cc -DT113_RS485_TEST -o t t113_rs485.c && ./t`
+  (25 checks). Not in saved states. **Never run inside the emulator yet.**
+- **Models**: `nocry-vm models --all`; the new-printer dialog has "Show untested printers".
+  hi (works - by the scripts), ender3-v4 (untested: the Hi's board, RS-485 unwired), and "not
+  yet" with their reasons: V3 Mega, K2, K2 Pro, K2 Plus (the screen's size is fixed in
+  t113.c), K3, SPARKX i7/i8, mBox.
+- **Not run**: `nocry-vm create "Creality Hi" hi` was run (image made); `nocry-vm start
+  creality-hi` was not. Also not: the window program with these changes beyond opening, the
+  fetch, Windows and macOS (cargo check for Windows passes).
+- Differences from the scripts: the web ports are forwarded on the Wi-Fi network (join
+  "nocry-vm" on the screen first); usb-net only with `adb`, the second UART only with `shell`;
+  the console is console.log only; no saved states; chips live and die with `run`.
+- Writing into a Hi's storage from outside is refused while its journal is unreplayed (always,
+  after the launcher has pulled the plug).
+- To do: screen size as a machine parameter (K2 Plus); a clean power-off from the launcher;
+  the same journal guard for the Ingenic boards; `limit_pos_detect` for the V4.

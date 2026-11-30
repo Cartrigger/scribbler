@@ -194,9 +194,58 @@ pub fn newest_firmware(dir: &Path, prefix: &str) -> Option<PathBuf> {
     gd.last().map(|p| (*p).clone()).or_else(|| files.last().cloned())
 }
 
+/// (the short name the simulator and the launcher use, how its firmware files begin) of a chip
+/// as the configuration names it
+fn chip_names(name: &str) -> (&str, &str) {
+    match name {
+        "mcu" => ("mcu", "mcu0_"),
+        "nozzle_mcu" => ("nozzle", "noz0_"),
+        "leveling_mcu" | "bed_mcu" => ("bed", "bed0_"),
+        n => (n, n),
+    }
+}
+
+/// What a stand-in firmware is called while it runs. Creality's boot loader says its board and
+/// firmware by the file's name ("noz0_110_G30-noz0_019_000"), and the printer looks for an
+/// update by it: so the donor's name with the chip's own beginning and a version of zeroes
+/// ("bed0_110_G30-bed0_000_000-standin.bin"), which no update matches.
+pub fn stand_in_name(donor_file: &str, donor_prefix: &str, prefix: &str) -> String {
+    let stem = donor_file.strip_suffix(".bin").unwrap_or(donor_file);
+    let own = |part: &str| part.strip_prefix(donor_prefix).map(|rest| format!("{prefix}{rest}"));
+    match stem.split_once('-').and_then(|(board, version)| Some((own(board)?, own(version)?))) {
+        Some((board, version)) => {
+            let zeroes: String = version.chars().enumerate().map(|(i, c)| if i >= prefix.len() && c.is_ascii_digit() { '0' } else { c }).collect();
+            format!("{board}-{zeroes}-standin.bin")
+        }
+        None => format!("{prefix}standin.bin"),
+    }
+}
+
+/// What a model knows that its configuration does not say.
+#[derive(Default, Clone, Debug)]
+pub struct Hints {
+    /// A chip the firmware package has no firmware for (as the configuration names it:
+    /// "bed_mcu") -> the chip whose firmware runs in its place ("nozzle_mcu"). Klipper wants
+    /// every chip of the configuration to answer; such a chip answers with another's firmware
+    /// until its own can be read out of a real printer.
+    pub stand_in: IndexMap<String, String>,
+}
+
+impl Hints {
+    /// From a model of models.json ("stand_in": {"bed_mcu": "nozzle_mcu"}).
+    pub fn of_model(model: &Value) -> Hints {
+        let stand_in = model["stand_in"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+        Hints { stand_in }
+    }
+}
+
 /// printer.cfg at `path` (its includes beside it) and the directory with the chips' firmware
 /// -> (the description, what was guessed)
 pub fn describe(path: &Path, fw: Option<&Path>) -> Result<(Value, Vec<String>)> {
+    describe_with(path, fw, &Hints::default())
+}
+
+pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(Value, Vec<String>)> {
     let cfg = read(path);
     let mcus: Vec<String> = cfg
         .keys()
@@ -221,26 +270,28 @@ pub fn describe(path: &Path, fw: Option<&Path>) -> Result<(Value, Vec<String>)> 
     let mut chips = Vec::new();
     let mut absent: Vec<String> = Vec::new();
     for name in &p.mcus {
-        let short = match name.as_str() {
-            "nozzle_mcu" => "nozzle",
-            "leveling_mcu" | "bed_mcu" => "bed",
-            n => n,
-        };
-        let prefix = match name.as_str() {
-            "mcu" => "mcu0_",
-            "nozzle_mcu" => "noz0_",
-            "leveling_mcu" | "bed_mcu" => "bed0_",
-            n => n,
-        };
+        let (short, prefix) = chip_names(name);
         let section = if name == "mcu" { "mcu".to_string() } else { format!("mcu {name}") };
         let mut m = Map::new();
         m.insert("name".into(), json!(short));
         m.insert("family".into(), json!("gd32f303"));
         m.insert("serial".into(), json!(cfg.get(&section).and_then(|s| s.get("serial"))));
         if let Some(fw) = fw {
-            let Some(f) = newest_firmware(fw, prefix) else {
-                // a chip the firmware has nothing for is one the printer can do without (the
-                // Hi's accelerometer board on the bed): not there, as when it is unplugged
+            let mut found = newest_firmware(fw, prefix);
+            if found.is_none() {
+                // nothing for this chip in the package: another chip's firmware in its place, where the model says which
+                let donor = hints.stand_in.get(name).filter(|d| p.mcus.contains(d));
+                if let Some((donor, f)) = donor.and_then(|d| Some((d, newest_firmware(fw, chip_names(d).1)?))) {
+                    let file = f.file_name().unwrap().to_string_lossy().to_string();
+                    m.insert("stand_in".into(), json!({"of": chip_names(donor).0, "as": stand_in_name(&file, chip_names(donor).1, prefix)}));
+                    m.insert("cfg_name".into(), json!(name));
+                    guesses.push(format!("chip \"{name}\" has no firmware in the package: the firmware of \"{donor}\" runs in its place"));
+                    found = Some(f);
+                }
+            }
+            let Some(f) = found else {
+                // a chip the firmware has nothing for is one the printer can do without:
+                // not there, as when it is unplugged
                 absent.push(name.clone());
                 continue;
             };

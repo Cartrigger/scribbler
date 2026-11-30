@@ -516,14 +516,17 @@ private:
         // the network: where the printer's own servers are on this computer
         QString net = s["settings"].toObject()["network"].toString("none");
         int port = s["net_port"].toInt();
-        QString sig = net + QString::number(port) + (running ? "1" : "0");
+        const int adb = s["settings"].toObject()["adb"].toBool() ? s["adb_port"].toInt() : 0;
+        QString sig = net + QString::number(port) + (running ? "1" : "0") + QString::number(adb);
         if (sig != networkSig) {
             networkSig = sig;
             network->clear();
             if (net == "none" || !port) {
-                network->addAction(tr("This printer has no network (Settings in the manager)"))->setEnabled(false);
+                network->addAction(tr("This printer has no network (Settings in the launcher)"))->setEnabled(false);
             } else {
                 network->addAction(tr("Connected by %1").arg(networkName(net)))->setEnabled(false);
+                if (net == "wifi")      // the emulated chip finds one network; joining it is the printer's business
+                    network->addAction(tr("Join the network \"nocry-vm\" on the printer's own screen first"))->setEnabled(false);
                 network->addSeparator();
                 const QPair<QString, int> pages[] = {{tr("Open the printer's web page"), 0}, {tr("Open Fluidd (if installed on it)"), 2}, {tr("Open Moonraker (if installed on it)"), 3}};
                 for (const auto &pg : pages) {
@@ -535,13 +538,18 @@ private:
                 network->addSeparator();
                 network->addAction(tr("Creality Print reaches it at 127.0.0.1, port %1").arg(port + 1))->setEnabled(false);
             }
+            if (adb) {
+                // for development: the adb daemon that was put on this printer when it was made
+                network->addSeparator();
+                network->addAction(tr("adb connect 127.0.0.1:%1 (development)").arg(adb))->setEnabled(false);
+            }
         }
 
         hasNetwork = net != "none" && port;
         for (QAction *a : job->actions())
             if (a != jobNote)
                 a->setEnabled(running && hasNetwork);
-        jobNote->setText(hasNetwork ? tr("Sent over the printer's network, as Creality Print does") : tr("Needs a network: choose one in the manager's Settings"));
+        jobNote->setText(hasNetwork ? tr("Sent over the printer's network, as Creality Print does") : tr("Needs a network: choose one in the launcher's Settings"));
         if (!running || !hasNetwork)
             jobLabel->clear();
         handsPanel->setEnabled(running && !p.isEmpty());
@@ -654,7 +662,15 @@ public:
         models = new QListWidget;
         models->setMinimumWidth(190);
         models->setMaximumWidth(230);
-        top->addWidget(models);
+        auto *left = new QVBoxLayout;
+        left->addWidget(models, 1);
+        // only what has been seen to work, unless asked: untested printers, and those the
+        // emulator cannot run yet (shown with the reason, and not to be made)
+        untested = new QCheckBox(tr("Show untested printers"));
+        untested->setToolTip(tr("Also the printers that have never been run in emulation, and those that cannot be yet"));
+        untested->setChecked(QSettings().value("new-printer/untested", false).toBool());
+        left->addWidget(untested);
+        top->addLayout(left);
         about = new QLabel;
         about->setWordWrap(true);
         about->setAlignment(Qt::AlignTop | Qt::AlignLeft);
@@ -689,37 +705,78 @@ public:
         connect(name, &QLineEdit::textEdited, this, [this] { named = true; });
 
         const QJsonObject r = take(nvm_models_json());
-        list = r["models"].toArray();
+        all = r["models"].toArray();
         firmwareDir = r["firmware_dir"].toString();
-        for (const auto &v : list) {
-            const QJsonObject m = v.toObject();
-            auto *it = new QListWidgetItem(m["name"].toString());
-            if (m["state"].toString() != "works")
-                it->setText(tr("%1 (untested)").arg(m["name"].toString()));
-            models->addItem(it);
-        }
         for (const auto &v : r["images"].toArray())
             source->addItem(tr("A copy of %1").arg(QFileInfo(v.toString()).fileName()), v.toString());
-        models->setCurrentRow(0);
+        connect(untested, &QCheckBox::toggled, this, [this](bool on) {
+            QSettings().setValue("new-printer/untested", on);
+            fill();
+        });
+        fill();
     }
 
     QString made;       // the new printer's id
 
 private:
+    // the models to choose from: those seen to work, or all of them
+    void fill()
+    {
+        const QString was = models->currentRow() >= 0 && models->currentRow() < list.size() ? list.at(models->currentRow()).toObject()["id"].toString() : QString();
+        QSignalBlocker b(models);
+        models->clear();
+        list = QJsonArray();
+        int at = 0;
+        for (const auto &v : all) {
+            const QJsonObject m = v.toObject();
+            const QString state = m["state"].toString();
+            if (state != "works" && !untested->isChecked())
+                continue;
+            auto *it = new QListWidgetItem(m["name"].toString());
+            if (!m["can_make"].toBool(true)) {
+                it->setText(tr("%1 (not yet)").arg(m["name"].toString()));
+                it->setForeground(palette().brush(QPalette::Disabled, QPalette::Text));
+            } else if (state != "works") {
+                it->setText(tr("%1 (untested)").arg(m["name"].toString()));
+            }
+            if (m["id"].toString() == was)
+                at = list.size();
+            models->addItem(it);
+            list.append(m);
+        }
+        b.unblock();
+        models->setCurrentRow(at);
+        pick(at);
+    }
+
     void pick(int row)
     {
+        if (row < 0 || row >= list.size()) {
+            about->clear();
+            make->setEnabled(false);
+            return;
+        }
         const QJsonObject m = list.at(row).toObject();
         const QJsonArray b = m["bed"].toArray();
-        QString fw = m["firmware_at_hand"].toBool() ? tr("Its firmware is at hand.")
-                     : m["can_fetch"].toBool() ? tr("Its firmware will be fetched from Creality (about 150 MB).")
-                     : tr("<b>Its firmware is missing.</b> Put the file into %1").arg(firmwareDir.toHtmlEscaped());
-        about->setText(tr("<h3>%1 %2</h3><p>%3</p><p>Bed %4 x %5 mm, %6 mm high.</p><p><b>Tried so far:</b> %7</p><p>%8</p>")
-                           .arg(m["maker"].toString(), m["name"].toString(), m["about"].toString().toHtmlEscaped())
-                           .arg(b[0].toInt()).arg(b[1].toInt()).arg(b[2].toInt())
-                           .arg(m["proven"].toString().toHtmlEscaped(), fw));
+        const bool can = m["can_make"].toBool(true);
+        QString text = tr("<h3>%1 %2</h3><p>%3</p>").arg(m["maker"].toString(), m["name"].toString(), m["about"].toString().toHtmlEscaped());
+        if (b.size() == 3)
+            text += tr("<p>Bed %1 x %2 mm, %3 mm high.</p>").arg(b[0].toInt()).arg(b[1].toInt()).arg(b[2].toInt());
+        if (!can) {
+            text += tr("<p><b>Cannot be emulated yet.</b> %1</p>").arg(m["why"].toString().toHtmlEscaped());
+        } else {
+            if (!m["proven"].toString().isEmpty())
+                text += tr("<p><b>Tried so far:</b> %1</p>").arg(m["proven"].toString().toHtmlEscaped());
+            text += "<p>" + (m["firmware_at_hand"].toBool() ? tr("Its firmware is at hand.")
+                             : m["can_fetch"].toBool() ? tr("Its firmware will be fetched from Creality (about 150 MB).")
+                             : tr("<b>Its firmware is missing.</b> Put the file into %1").arg(firmwareDir.toHtmlEscaped())) + "</p>";
+        }
+        about->setText(text);
         if (!named)
             name->setText(tr("My %1").arg(m["name"].toString()));
-        make->setEnabled(m["firmware_at_hand"].toBool() || m["can_fetch"].toBool());
+        make->setEnabled(can && (m["firmware_at_hand"].toBool() || m["can_fetch"].toBool()));
+        name->setEnabled(can);
+        source->setEnabled(can);
     }
 
     static void line(const char *text, void *user)
@@ -731,8 +788,11 @@ private:
 
     void go()
     {
+        if (models->currentRow() < 0 || models->currentRow() >= list.size())
+            return;
         if (name->text().trimmed().isEmpty())
             return name->setFocus();
+        untested->setEnabled(false);
         QByteArray n = name->text().toUtf8(), m = list.at(models->currentRow()).toObject()["id"].toString().toUtf8(), s = source->currentData().toString().toUtf8();
         make->setEnabled(false);
         models->setEnabled(false);
@@ -752,6 +812,7 @@ private:
                       accept();
                   } else {
                       log->appendPlainText(tr("Failed: %1").arg(r["error"].toString()));
+                      untested->setEnabled(true);
                       make->setEnabled(true);
                       models->setEnabled(true);
                       name->setEnabled(true);
@@ -774,7 +835,8 @@ private:
     QProgressBar *bar;
     QDialogButtonBox *buttons;
     QPushButton *make;
-    QJsonArray list;
+    QCheckBox *untested;
+    QJsonArray all, list;       // every model; those shown
     QString firmwareDir;
     bool named = false, working = false;
 };
@@ -1210,7 +1272,8 @@ private:
         };
         auto pin = [&](const QJsonValue &v) { return pinName(v, chips); };
         auto *g = group(tr("Chips"));
-        new QTreeWidgetItem(g, {tr("Board"), status["model"].toString().startsWith("k1") ? tr("K1 mainboard") : tr("Nebula Pad"), tr("Ingenic X2000E, runs the firmware's Linux with Klipper")});
+        const QJsonObject board = status["board"].toObject();
+        new QTreeWidgetItem(g, {tr("Board"), board["name"].toString(tr("Mainboard")), tr("%1, runs the firmware's Linux with Klipper").arg(board["soc"].toString(tr("its processor")))});
         for (const auto &v : chips) {
             const QJsonObject c = v.toObject();
             new QTreeWidgetItem(g, {tr("Microcontroller \"%1\"").arg(c["name"].toString()), c["serial"].toString(), tr("%1, firmware %2").arg(c["chip"].toString().toUpper(), c["firmware"].toString())});

@@ -104,6 +104,26 @@ impl<'a> Fs<'a> {
         Ok(())
     }
 
+    /// Several debugfs commands in one go, for what the calls above cannot do (modes, links, nodes).
+    pub fn script(&self, commands: &[String]) -> Result<()> {
+        if !self.usable() {
+            bail!("debugfs (from e2fsprogs) is needed to put files into a printer's storage and was not found");
+        }
+        let file = std::env::temp_dir().join(format!("nocry-vm-debugfs-{}-{:x}.txt", std::process::id(), self.offset));
+        std::fs::write(&file, commands.join("\n") + "\n")?;
+        let mut c = Command::new(crate::paths::tool("debugfs"));
+        c.arg("-w").arg("-f").arg(&file).arg(format!("{}?offset={}", self.image.display(), self.offset));
+        let r = quiet(&mut c).output();
+        let _ = std::fs::remove_file(&file);
+        r.context("debugfs (from e2fsprogs) is needed to put files into a printer's storage and was not found")?;
+        Ok(())
+    }
+
+    /// Whether debugfs is there and reads this file system.
+    pub fn usable(&self) -> bool {
+        !self.list("/").is_empty()
+    }
+
     /// Makes a directory and those above it.
     pub fn mkdirs(&self, path: &str) -> Result<()> {
         let mut at = String::new();

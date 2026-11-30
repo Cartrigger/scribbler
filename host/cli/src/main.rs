@@ -7,20 +7,27 @@ use std::path::Path;
 
 const USAGE: &str = "usage: nocry-vm <command>
   list                               the printers
-  models                             the printers that can be made
-  create NAME MODEL [IMAGE]          make a printer (from MODEL's firmware, or a copy of the eMMC image IMAGE)
+  models [--all]                     the printers that can be made and have been seen to work; --all: also the
+                                     untested ones, and those the emulator cannot run yet, with the reason
+  create NAME MODEL [IMAGE] [shell=on] [adb=ADBD] [without=LINK,LINK...]
+                                     make a printer (from MODEL's firmware, or a copy of the eMMC image IMAGE).
+                                     For development, on boards that have it (the Hi): a shell on the spare UART
+                                     (the socket \"shell\" of the running printer), the adb daemon ADBD put on it
+                                     (adb connect 127.0.0.1:PORT, see status), start-up links switched off
   start ID | stop ID                 switch a printer on (it goes on running by itself) or off
   status ID                          what it is and what the simulated machine is doing
   control ID WORDS                   do something to the machine by hand: filament0=out, fan0=blocked,
                                      hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=-0.2 ...
   mods ID                            the parts that can be fitted, and the free pins
   mod ID MOD [key=value ...]         fit a part;  unmod ID MOD  takes it off
-  set ID key=value ...               settings: name, network (none|wifi|ethernet), slow, busy_slow, probe_slow, lag_slow
+  set ID key=value ...               settings: name, network (none|wifi|ethernet), rotate, slow, busy_slow, probe_slow, lag_slow
   log ID [WHICH [LINES]]             klippy, console, launch, pad, a chip's name, wire-<chip>
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
   lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N
                                      ask the running printer over its network, as Creality Print would
-  describe PRINTER.CFG [FW-DIR]      the simulator's description of a Klipper configuration
+  describe PRINTER.CFG [FW-DIR] [CHIP=DONOR ...]
+                                     the simulator's description of a Klipper configuration; bed_mcu=nozzle_mcu:
+                                     a chip without firmware of its own runs another's (as the Hi's does)
   delete ID
   run ID                             be the printer: start its emulators and stay until it is switched off
 Printers are kept in $NOCRY_VM_WORK (see `nocry-vm where`).";
@@ -68,15 +75,29 @@ fn go(args: &[String]) -> Result<()> {
             }
         }
         "models" => {
+            let all = args.iter().any(|a| a == "--all");
             for m in machine::models_listed().as_array().into_iter().flatten() {
+                if !all && m["state"] != "works" {
+                    continue;
+                }
+                if m["can_make"] != true {
+                    println!("{:<16} {:<16} {:<9} {}", m["id"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""), m["state"].as_str().unwrap_or(""), m["why"].as_str().unwrap_or(""));
+                    continue;
+                }
                 println!("{:<16} {:<16} {:<9} firmware {}", m["id"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""), m["state"].as_str().unwrap_or(""),
                     if m["firmware_at_hand"] == true { "at hand" } else if m["can_fetch"] == true { "can be fetched" } else { "missing" });
             }
         }
         "where" => println!("{}", nocry_vm_core::paths::work().display()),
         "create" => {
-            let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE]") };
-            let id = machine::create(name, model, args.get(3).map(Path::new), &|l| println!("{l}"))?;
+            let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE] [shell=on] [adb=ADBD] [without=LINK,LINK...]") };
+            let (options, image): (Vec<String>, Vec<String>) = args[3..].iter().cloned().partition(|a| a.contains('=') && !Path::new(a).exists());
+            let mut chosen = serde_json::json!({});
+            for o in &options {
+                let (k, v) = o.split_once('=').unwrap();
+                chosen[k] = serde_json::json!(v);
+            }
+            let id = machine::create_with(name, model, image.first().map(Path::new), &chosen, &|l| println!("{l}"))?;
             println!("made: {id}");
         }
         "start" => {
@@ -112,7 +133,15 @@ fn go(args: &[String]) -> Result<()> {
         }
         "describe" => {
             let Some(cfg) = args.get(1) else { bail!("describe PRINTER.CFG [FW-DIR]") };
-            let (d, guesses) = nocry_vm_core::cfg::describe(Path::new(cfg), args.get(2).map(Path::new))?;
+            let mut hints = nocry_vm_core::cfg::Hints::default();
+            let mut fw = None;
+            for a in &args[2..] {
+                match a.split_once('=') {
+                    Some((chip, donor)) if !Path::new(a).exists() => drop(hints.stand_in.insert(chip.to_string(), donor.to_string())),
+                    _ => fw = Some(Path::new(a)),
+                }
+            }
+            let (d, guesses) = nocry_vm_core::cfg::describe_with(Path::new(cfg), fw, &hints)?;
             for g in guesses {
                 eprintln!("guess: {g}");
             }

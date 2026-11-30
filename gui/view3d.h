@@ -326,22 +326,29 @@ protected:
             put({lo, ry + 27, rz + 150}, {hi, ry + 27, rz + 150}, 5, 168, plate);
             for (int i = 0; i < places; i++) {
                 const float px = float(rackX[i]);
-                const auto &tint = tints[i % 6];
-                const std::initializer_list<float> tube = {0.55f + 0.45f * tint.begin()[0], 0.55f + 0.45f * tint.begin()[1], 0.55f + 0.45f * tint.begin()[2]};
                 put({px - 12, ry + 24, rz + 96}, {px + 12, ry + 24, rz + 96}, 2, 70, {0.12f, 0.125f, 0.135f});  // its field on the plate
                 put({px - 6, ry + 12, rz + 92}, {px + 6, ry + 12, rz + 92}, 14, 54, arm);     // the arm
                 put({px - 5, ry + 4, rz + 40}, {px + 5, ry + 4, rz + 40}, 6, 3, arm);         // the hook the hot end hangs on
-                put({px - 11, ry + 12, rz + 99}, {px + 11, ry + 12, rz + 99}, 14, 5, white);  // the bracket
-                put({px, ry + 12, rz + 116}, {px, ry + 12, rz + 99}, 8, 8, white);            // the coupling
-                put({px, ry + 12, rz + 124}, {px, ry + 12, rz + 116}, 5, 5, white);
-                put({px, ry + 12, rz + 215}, {px, ry + 12, rz + 124}, 3, 3, tube);            // the tube
             }
+            // A hot end's filament guide - the white coupling on its bracket and the tube out
+            // of it - belongs to the hot end, not to the place: it goes with the hot end when
+            // the head takes it, and an emptied place keeps only its arm.  At (gx, gy), its
+            // foot at height gz.
+            auto guide = [&](float gx, float gy, float gz, std::initializer_list<float> tint) {
+                const std::initializer_list<float> tube = {0.55f + 0.45f * tint.begin()[0], 0.55f + 0.45f * tint.begin()[1], 0.55f + 0.45f * tint.begin()[2]};
+                put({gx - 11, gy, gz + 5}, {gx + 11, gy, gz + 5}, 14, 5, white);              // the bracket
+                put({gx, gy, gz + 22}, {gx, gy, gz + 5}, 8, 8, white);                        // the coupling
+                put({gx, gy, gz + 30}, {gx, gy, gz + 22}, 5, 5, white);
+                put({gx, gy, rz + 215}, {gx, gy, gz + 30}, 3, 3, tube);                       // the tube, up and out
+            };
             for (int n = 0; n < hotendAt.size(); n++) {
                 const auto &tint = tints[n % 6];
-                if (hotendAt[n] >= 0 && hotendAt[n] < places)
+                if (hotendAt[n] >= 0 && hotendAt[n] < places) {
                     cartridge(float(rackX[hotendAt[n]]), ry, rz, tint);
-                else if (hotendAt[n] == places) {
+                    guide(float(rackX[hotendAt[n]]), ry + 12, rz + 94, tint);
+                } else if (hotendAt[n] == places) {
                     cartridge(nx, ny, nz, tint);
+                    guide(nx, ny - 6, nz + 92, tint);       // on the head's top, in front of its cable
                     carried = true;
                 }
             }

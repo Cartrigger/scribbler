@@ -283,6 +283,10 @@ pub struct Hints {
     /// "x_stop": "direct" - the Hi, which passed its self-check described that way and has
     /// not been run the other way).
     pub x_stop_direct: bool,
+    /// One firmware file for every chip that has none under its own name, as a pattern
+    /// (models.json "chip_firmware": the SV08's two chips run the same build,
+    /// "Sv08_klipper_*.bin").
+    pub chip_firmware: Option<String>,
 }
 
 impl Hints {
@@ -290,7 +294,7 @@ impl Hints {
     pub fn of_model(model: &Value) -> Hints {
         let stand_in = model["stand_in"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
         let fans = model["fan_signals"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
-        Hints { stand_in, fans, x_stop_direct: model["x_stop"] == "direct" }
+        Hints { stand_in, fans, x_stop_direct: model["x_stop"] == "direct", chip_firmware: model["chip_firmware"].as_str().map(str::to_string) }
     }
 }
 
@@ -349,6 +353,10 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
                     found = Some(f);
                 }
             }
+            if found.is_none() {
+                // one build for all the printer's chips
+                found = hints.chip_firmware.as_ref().and_then(|pattern| matching(fw, pattern).pop());
+            }
             let Some(f) = found else {
                 // a chip the firmware has nothing for is one the printer can do without:
                 // not there, as when it is unplugged
@@ -359,13 +367,16 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             let chip = crate::firmware::dictionary(&f)
                 .and_then(|d| d["config"]["MCU"].as_str().map(str::to_string))
                 .unwrap_or_default();
-            if !chip.starts_with("gd32e23") && !chip.starts_with("gd32f30") && !chip.starts_with("gd32h737") {
-                bail!("{file} is for a \"{chip}\": the simulator has GD32F303, GD32E230 and GD32H737 chips only");
+            if !chip.starts_with("gd32e23") && !chip.starts_with("gd32f30") && !chip.starts_with("gd32h737") && !chip.starts_with("stm32f103") {
+                bail!("{file} is for a \"{chip}\": the simulator has GD32F303, GD32E230, GD32H737 and STM32F103 chips only");
             }
             if chip.starts_with("gd32h737") {
                 h737.insert(name.clone());
             }
-            m.insert("family".into(), json!(if chip.starts_with("gd32e23") { "gd32e230" } else if chip.starts_with("gd32h737") { "gd32h737" } else { "gd32f303" }));
+            // (an STM32F103 has the GD32F303's registers as far as Klipper uses them; what it has
+            // besides - its USB - is the chip model's to know by this name)
+            m.insert("family".into(), json!(if chip.starts_with("gd32e23") { "gd32e230" } else if chip.starts_with("gd32h737") { "gd32h737" }
+                                            else if chip.starts_with("stm32f103") { "stm32f103" } else { "gd32f303" }));
             m.insert("firmware".into(), json!(file));
         }
         chips.push(Value::Object(m));
@@ -943,7 +954,107 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             guesses.push("the eddy-current sensor: 1.2 MHz, 40 kHz more with a nozzle on it, falling off over 1.5 mm sideways and 1 mm of height".into());
         }
     }
+    sovol_gantry(&p, &mut d, &mut guesses);
     Ok((Value::Object(d), guesses))
+}
+
+/// A three-point [thermistor NAME] table and the pull-up it is read against, for a heater
+/// whose sensor_type names one: [[degrees, ohms] x 3], ohms.
+fn thermistor_table(p: &Printer, heater: &str) -> Option<Value> {
+    let h = p.sec(heater)?;
+    let t = p.sec(&format!("thermistor {}", h.get("sensor_type")?.trim()))?;
+    let points: Vec<Value> = (1..=3).filter_map(|i| {
+        Some(json!([t.get(&format!("temperature{i}"))?.trim().parse::<f64>().ok()?, t.get(&format!("resistance{i}"))?.trim().parse::<f64>().ok()?]))
+    }).collect();
+    (points.len() == 3).then(|| json!({"points": points, "pullup": num(Some(h), "pullup_resistor", 4700.0)}))
+}
+
+/// What a machine like the Sovol SV08 has that Creality's have not, each only where the
+/// configuration has its section (so that other printers' descriptions stay as they are):
+/// - [quad_gantry_level] with [stepper_z1..3]: four Z motors, each lifting a corner of the
+///   gantry - "z_motors", in Klipper's order (z: gantry_corners' first point, z1: the same X at
+///   the far Y, z2: the far corner, z3: the far X at the near Y), the first being the "axes"' Z;
+/// - a [probe] that is not at the nozzle: "probe_offset";
+/// - [probe_pressure] (Sovol's module, a switch the nozzle is pressed on) with
+///   [z_offset_calibration] endstop_xy_position: "pad";
+/// - heaters read through a [thermistor] table of the configuration's own: "thermistor_tables";
+/// - a hot-end fan with a tachometer_pin: a "fans" entry, where no other speed signal is given;
+/// - a filament switch that is high when filament is there: "held_high";
+/// - an [adxl345] on a hardware SPI bus: "accel_spi".
+fn sovol_gantry(p: &Printer, d: &mut Map<String, Value>, guesses: &mut Vec<String>) {
+    let pair = |text: Option<&String>| -> Vec<[f64; 2]> {
+        let v: Vec<f64> = text.map(|t| t.split([',', '\n']).filter_map(|v| v.trim().parse().ok()).collect()).unwrap_or_default();
+        v.chunks(2).filter(|c| c.len() == 2).map(|c| [c[0], c[1]]).collect()
+    };
+    if let Some(q) = p.sec("quad_gantry_level") {
+        let c = pair(q.get("gantry_corners"));
+        if c.len() == 2 && p.sec("stepper_z3").is_some() {
+            let at = [[c[0][0], c[0][1]], [c[0][0], c[1][1]], [c[1][0], c[1][1]], [c[1][0], c[0][1]]];
+            let mut motors = Vec::new();
+            for (i, name) in ["stepper_z", "stepper_z1", "stepper_z2", "stepper_z3"].iter().enumerate() {
+                let s = p.sec(name);
+                let get = |k: &str| s.and_then(|s| s.get(k));
+                // rotation_distance, gear_ratio and microsteps may be given for the first only
+                let z = p.sec("stepper_z");
+                let gear: f64 = get("gear_ratio").or(z.and_then(|z| z.get("gear_ratio"))).map(String::as_str).unwrap_or("").split(',')
+                    .filter_map(|g| { let (a, b) = g.split_once(':')?; Some(a.trim().parse::<f64>().ok()? / b.trim().parse::<f64>().ok()?) }).product();
+                let steps = num(s, "full_steps_per_rotation", num(z, "full_steps_per_rotation", 200.0)) * num(s, "microsteps", num(z, "microsteps", 16.0)) * gear
+                    / num(s, "rotation_distance", num(z, "rotation_distance", 40.0));
+                motors.push(json!({"step": pin_json(p.pin(get("step_pin"))), "dir": pin_json(p.pin(get("dir_pin"))), "dir_low_is_up": p.inverted(get("dir_pin")),
+                                   "steps_per_mm": steps, "x": at[i][0], "y": at[i][1]}));
+            }
+            d.insert("z_motors".into(), Value::Array(motors));
+            d.insert("gantry_points".into(), json!(pair(q.get("points"))));
+            guesses.push("four Z motors lift the gantry's corners; how far apart they start is the simulator's to say".into());
+        }
+    }
+    if let Some(t) = p.sec("probe").filter(|t| p.pin(t.get("pin")).is_some()) {
+        let (x, y) = (num(Some(t), "x_offset", 0.0), num(Some(t), "y_offset", 0.0));
+        if (x != 0.0 || y != 0.0) && p.sec("probe_pressure").is_some() {
+            d.insert("probe_offset".into(), json!([x, y]));
+        }
+    }
+    if let Some((t, pin)) = p.sec("probe_pressure").and_then(|t| Some((t, p.pin(t.get("pin"))?))) {
+        let at = pair(p.sec("z_offset_calibration").and_then(|z| z.get("endstop_xy_position")));
+        if let Some(at) = at.first() {
+            d.insert("pad".into(), json!({"pin": pin, "low": p.inverted(t.get("pin")), "x": at[0], "y": at[1], "reach": 5.0, "z": 0.0}));
+            guesses.push(format!("the nozzle's pressure switch stands at X {} Y {}, its top level with the bed, and closes when the nozzle touches it", at[0], at[1]));
+        }
+    }
+    let tables: Map<String, Value> = [("hotend", "extruder"), ("bed", "heater_bed")].iter()
+        .filter_map(|(key, section)| Some((key.to_string(), thermistor_table(p, section)?))).collect();
+    // (The K2, K2 Pro, K3 and Ender-3 V4 have such tables too, and the simulator answers them
+    // with its one built-in thermistor. Left so for them: their descriptions are compared
+    // byte for byte against what they were, and they pass their self-checks as they are.)
+    if !tables.is_empty() && p.sec("probe_pressure").is_some() {
+        d.insert("thermistor_tables".into(), Value::Object(tables));
+    }
+    if d.get("fans").and_then(Value::as_array).is_some_and(|f| f.is_empty()) {
+        let fans: Vec<Value> = p.cfg.iter().filter(|(n, _)| n.starts_with("heater_fan")).filter_map(|(_, s)| {
+            let (drive, tach) = (p.pin(s.get("pin"))?, p.pin(s.get("tachometer_pin"))?);
+            Some(json!({"drive0": drive, "drive1": Value::Null, "tach": tach, "drive_low": p.inverted(s.get("pin")), "ppr": num(Some(s), "tachometer_ppr", 2.0)}))
+        }).take(1).collect();
+        if !fans.is_empty() {
+            d.insert("fans".into(), Value::Array(fans));
+        }
+    }
+    let mut high = Map::new();
+    for (name, s) in p.cfg.iter() {
+        if name.starts_with("filament_switch_sensor") && !p.inverted(s.get("switch_pin")) && p.sec("probe_pressure").is_some() {
+            if let Some(pin) = p.pin(s.get("switch_pin")) {
+                high.insert(high.len().to_string(), json!(pin));
+            }
+        }
+    }
+    if !high.is_empty() {
+        d.insert("held_high".into(), Value::Object(high));
+    }
+    if let Some(s) = p.sec("adxl345").filter(|s| !s.contains_key("spi_software_sclk_pin") && p.sec("probe_pressure").is_some()) {
+        if let Some(cs) = p.pin(s.get("cs_pin")) {
+            d.insert("accel_spi".into(), json!({"type": "adxl345", "cs": cs, "bus": s.get("spi_bus").map(|b| b.trim().to_string()).unwrap_or_default(),
+                                               "axes_map": s.get("axes_map").map(|b| b.trim().to_string()).unwrap_or_else(|| "x,y,z".into())}));
+        }
+    }
 }
 
 // ---- filament boxes (CFS; see cfs.rs): only for a printer fitted with them
@@ -1056,6 +1167,50 @@ cut_pos_max:-10
         let (d, _) = describe(&path, None).unwrap();
         assert_eq!((d["axes"][0]["stop"].as_str(), d["axes"][0].get("stop_above")), (Some("0:PB11"), None));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_sovol_sv08() {
+        // the sections of Sovol's printer.cfg (image 2.3.3) that Creality's printers have not
+        let dir = std::env::temp_dir().join(format!("nocry-vm-sv08cfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("printer.cfg"), "[mcu]\nserial: /dev/ttyACM1\n[mcu extra_mcu]\nserial: /dev/ttyACM0\n[printer]\nkinematics: corexy\n\
+            [adxl345]\ncs_pin:extra_mcu:PB12\n[probe]\npin: extra_mcu:PB6\nx_offset: -17\ny_offset: 10\n[probe_pressure]\npin: ^!PE12\n\
+            [quad_gantry_level]\ngantry_corners:\n\t-60,-10\n\t410,420\npoints:\n\t36,10\n\t36,320\n\t346,320\n\t346,10\n\
+            [z_offset_calibration]\ncenter_xy_position:191,165\nendstop_xy_position:289,361\n\
+            [stepper_x]\nstep_pin: PE2\ndir_pin: !PE0\nendstop_pin: tmc2209_stepper_x:virtual_endstop\nposition_endstop: 355\nposition_max: 355\nrotation_distance: 40\n\
+            [tmc2209 stepper_x]\nuart_pin: PE1\ndiag_pin: PE15\n[stepper_y]\nstep_pin: PB8\ndir_pin: !PB6\nendstop_pin: tmc2209_stepper_y:virtual_endstop\nposition_endstop: 364\nposition_max: 364\n\
+            [tmc2209 stepper_y]\nuart_pin: PB7\ndiag_pin: PE13\n\
+            [stepper_z]\nstep_pin: PC0\ndir_pin: PE5\nrotation_distance: 40\ngear_ratio: 80:12\nendstop_pin: probe:z_virtual_endstop\nposition_max: 347\n[tmc2209 stepper_z]\nuart_pin: PE6\n\
+            [stepper_z1]\nstep_pin: PD3\ndir_pin: !PD1\nrotation_distance: 40\ngear_ratio: 80:12\n[tmc2209 stepper_z1]\nuart_pin: PD2\n\
+            [stepper_z2]\nstep_pin: PD7\ndir_pin: PD5\nrotation_distance: 40\ngear_ratio: 80:12\n[tmc2209 stepper_z2]\nuart_pin: PD6\n\
+            [stepper_z3]\nstep_pin: PD11\ndir_pin: !PD9\nrotation_distance: 40\ngear_ratio: 80:12\n[tmc2209 stepper_z3]\nuart_pin: PD10\n\
+            [thermistor my_thermistor_e]\ntemperature1:25\nresistance1:110000\ntemperature2:100\nresistance2:7008\ntemperature3:220\nresistance3:435\n\
+            [extruder]\nstep_pin: extra_mcu:PA8\ndir_pin: extra_mcu:PB8\nrotation_distance: 6.5\nheater_pin: extra_mcu:PB9\nsensor_type: my_thermistor_e\npullup_resistor: 11500\nsensor_pin: extra_mcu:PA5\n\
+            [tmc2209 extruder]\nuart_pin: extra_mcu:PB10\n\
+            [thermistor my_thermistor]\ntemperature1:25\nresistance1:100000\ntemperature2:50\nresistance2:18085.4\ntemperature3:100\nresistance3:5362.6\n\
+            [heater_bed]\nheater_pin:PA0\nsensor_type: my_thermistor\nsensor_pin: PC5\n\
+            [filament_switch_sensor filament_sensor]\nswitch_pin: PE9\n\
+            [heater_fan hotend_fan]\npin: extra_mcu:PA6\ntachometer_pin:extra_mcu:PA1\ntachometer_ppr: 1\n").unwrap();
+        let (d, _) = describe(&dir.join("printer.cfg"), None).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(d["mcus"].as_array().unwrap().len(), 2);
+        assert_eq!(d["drivers"].as_array().unwrap().len(), 7);
+        assert_eq!((&d["sensorless"], &d["travel"][0]), (&json!(true), &json!([-0.5, 355.2])));
+        // the four Z motors at the gantry's corners, in Klipper's order; 533.33 steps a millimetre
+        let z = d["z_motors"].as_array().unwrap();
+        assert_eq!(z.iter().map(|m| (m["step"].as_str().unwrap(), m["x"].as_f64().unwrap(), m["y"].as_f64().unwrap())).collect::<Vec<_>>(),
+                   vec![("0:PC0", -60.0, -10.0), ("0:PD3", -60.0, 420.0), ("0:PD7", 410.0, 420.0), ("0:PD11", 410.0, -10.0)]);
+        assert!((z[3]["steps_per_mm"].as_f64().unwrap() - 533.3333).abs() < 0.001 && z[1]["dir_low_is_up"] == true && z[2]["dir_low_is_up"] == false);
+        assert_eq!(d["gantry_points"], json!([[36.0, 10.0], [36.0, 320.0], [346.0, 320.0], [346.0, 10.0]]));
+        assert_eq!((&d["probe"]["pin"], &d["probe_offset"]), (&json!("1:PB6"), &json!([-17.0, 10.0])));
+        assert_eq!(d["pad"], json!({"pin": "0:PE12", "low": true, "x": 289.0, "y": 361.0, "reach": 5.0, "z": 0.0}));
+        assert_eq!(d["thermistor_tables"]["hotend"], json!({"points": [[25.0, 110000.0], [100.0, 7008.0], [220.0, 435.0]], "pullup": 11500.0}));
+        assert_eq!(d["thermistor_tables"]["bed"]["pullup"], json!(4700.0));
+        assert_eq!(d["fans"], json!([{"drive0": "1:PA6", "drive1": null, "tach": "1:PA1", "drive_low": false, "ppr": 1.0}]));
+        assert_eq!((&d["held_high"], &d["held_low"]), (&json!({"0": "0:PE9"}), &json!({})));
+        assert_eq!(d["accel_spi"]["cs"], json!("1:PB12"));
+        assert_eq!((&d["hotend"]["adc_channel"], &d["bed"]["adc_channel"]), (&json!(5), &json!(15)));
     }
 
     #[test]

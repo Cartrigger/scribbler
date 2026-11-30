@@ -55,7 +55,7 @@
 OBJECT_DECLARE_SIMPLE_TYPE(BoardState, BOARDS_MACHINE)
 
 #define NMCU            3
-#define NDRIVER         4
+#define NDRIVER         8           /* the Sovol SV08 has seven: X, Y, four on Z, the extruder */
 #define NFAN            3           /* the hot end's, the model's, and (the Hi) a second on the model fan's drive */
 #define NGAUGE          4
 #define NLED            2

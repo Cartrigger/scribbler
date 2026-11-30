@@ -2037,6 +2037,7 @@ Klipper's API; start.sh: start through the launcher with traces on). Printer "i7
   this board: its selector. (3) the Ender-3 V4 has its two rules now and was not started.
   (4) the bed chip's clock reads 36 MHz against its dictionary's 72 (its firmware sets the
   timer's prescaler so; Klipper here warns and re-syncs every 30 s; a real one probably too).
-  (5) the self-check was seen without the 2D accelerator's model; with it only the start to
-  the home screen and a few pages.
-  Not seen: the shell on ttyS2, a print, a filament load, the strip in the launcher's window.
+  The self-check passed from the screen both without the 2D accelerator's model (9 min 40 s)
+  and with it (a fresh image again: 8 min 53 s, no time-out).
+  The shell on ttyS2 answers (run/shell.sock). Not seen: a print, a filament load, the
+  strip in the launcher's window.

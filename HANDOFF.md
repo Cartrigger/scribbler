@@ -1982,13 +1982,14 @@ Klipper's API; start.sh: start through the launcher with traces on). Printer "i7
 - **`nocry-vm create NAME sparkx-i7`** (models.json state "works"). The same machine,
   `creality-t113`, with new properties, all defaulting to what the other boards have:
   `eeprom-twi=3` (the BL24C16F's bus; `touch-twi` may now be 1), `chip-id=6800`, `ledc=on`,
-  `can=1`; boards.json variant "i7" adds `"memory": 256` (`-m 256`; a new key) and puts the
+  `can=1`, `g2d=on`; boards.json variant "i7" adds `"memory": 256` (`-m 256`; a new key) and puts the
   development shell on ttyS2 (a UART that printer's tree has on and nothing uses; ttyS1 is
   its mainboard chip's - the shell's UART is the board's, `allwinner::shell_uart`).
 - **New QEMU files** `t113_ledc.c` (LED strip controller 0x02008000, SPI 20) and `t113_can.c`
-  (CAN controller, sun4i-can in the D1 layout, 0x02504000/0x02504400, SPI 21/22), linked into
-  ~/nocry-work/vm/qemu/hw/arm and named in hw/arm/meson.build there beside t113_dma.c - **the
-  patch file does not have that line yet**. Read while running: `qom-get /machine leds`,
+  (CAN controller, sun4i-can in the D1 layout, 0x02504000/0x02504400, SPI 21/22), and
+  `t113_g2d.c` (below), linked into ~/nocry-work/vm/qemu/hw/arm and named in
+  hw/arm/meson.build there beside t113_dma.c - **the patch file does not have those three
+  names yet**. Read while running: `qom-get /machine leds`,
   `can-status` (both also in `nocry-vm status`: "leds", "can"); `qom-set /machine trace
   can=1,ledc=2` prints frames (1) or every register access (2) into run/pad.err.
 - **The chip identity is checked twice.** OP-TEE hands the CAN controller to the kernel only
@@ -2024,11 +2025,18 @@ Klipper's API; start.sh: start through the launcher with traces on). Printer "i7
   Self-Check: nozzle heating, hot-end fan, model fan, bed heating, homing, cutter calibration,
   input shaping - "Self-Check Completed" in 9 min 40 s, home screen. `G29` by `nocry-vm
   gcode` afterwards: 9 x 9 mesh. Interface 65 s after power-on, Klipper ready at 92-130 s.
-- **Open**: (1) the chip's 2D accelerator (G2D, 0x05410000) is not emulated; the screen
-  program asks for it at every redraw, waits out a time-out (about 0.1 s) and draws without
-  it: the interface is slow in animations and the kernel log fills with "G2D irq pending
-  flag timeout". (2) the CAN bus hook and the units on it (nano, lite, mini). (3) the i8 on
-  this board: its selector. (4) the Ender-3 V4 has its two rules now and was not started.
-  (5) the bed chip's clock reads 36 MHz against its dictionary's 72 (its firmware sets the
+- **The 2D accelerator** (`t113_g2d.c`, 0x05410000, SPI 89, property `g2d=on`, in the i7's
+  variant): display-server has the chip copy each picture it has shown onto the frame
+  buffer's other one - the "rotate" block with no turn, 480 x 640 x 4 bytes between the
+  IOMMU's addresses 0 and 0x12c000. Only that job is done (a millisecond after its start);
+  any other, and everything given to the mixer's command queue, is left undone as before.
+  Without it the driver waited 0.1 s at every redraw ("G2D irq pending flag timeout", 8242
+  lines in the self-check run) and the interface made under ten pictures a second; with it,
+  no time-out and a job every 33 ms. `trace g2d=1` prints the jobs.
+- **Open**: (1) the CAN bus hook and the units on it (nano, lite, mini). (2) the i8 on
+  this board: its selector. (3) the Ender-3 V4 has its two rules now and was not started.
+  (4) the bed chip's clock reads 36 MHz against its dictionary's 72 (its firmware sets the
   timer's prescaler so; Klipper here warns and re-syncs every 30 s; a real one probably too).
+  (5) the self-check was seen without the 2D accelerator's model; with it only the start to
+  the home screen and a few pages.
   Not seen: the shell on ttyS2, a print, a filament load, the strip in the launcher's window.

@@ -279,10 +279,10 @@ and the tool head's chip copies it to the mainboard while X is homed (the chip's
 does that; the simulator only puts the switch where it is); and the filament cutter's place is
 found by the mainboard's chip stepping X against it until the X driver says "stalled".
 
-Not emulated: the filament units on the CAN bus (CFS nano, CFS lite, CFS mini - the printer
-runs without one), the camera, and the chip's 2D accelerator, which the screen program asks
-for at every redraw: it draws without it, but slowly, and the kernel log fills with
-"G2D irq pending flag timeout". Assumed: the chip's identity word (0x6800) and what the first
+The screen program has the chip's 2D accelerator copy every picture it shows onto the frame
+buffer's other one; that one job is emulated (without it each redraw waited out a tenth of a
+second). Not emulated: the filament units on the CAN bus (CFS nano, CFS lite, CFS mini - the
+printer runs without one) and the camera. Assumed: the chip's identity word (0x6800) and what the first
 loader tells the secure firmware about it (worked out from that firmware's own checks), where
 the cutter's lever stands, and that the X switch gives a high level when pressed.
 
@@ -394,6 +394,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/arm/t113_rs485.c` | the boards on a printer's RS-485 line: closed-loop motor drives, belt-tension modules, the RFID board - their boot loaders and their own protocol, from a description of which the printer has |
 | `qemu/hw/arm/t113_dma.c`, `t113_spi.c` | the T113's DMA controller, and its SPI controller with a SPI-NAND flash chip (the K3's storage) |
 | `qemu/hw/arm/t113_ledc.c`, `t113_can.c` | the T113's LED strip controller and its CAN controller (the SPARKX i7's light strip, and the bus its filament units hang on) |
+| `qemu/hw/arm/t113_g2d.c` | the T113's 2D accelerator, as far as the i7's screen program uses it: copying one picture onto another |
 | `qemu/hw/arm/t113_wifi.c` | the Hi's Wi-Fi chip (AIC8800DC on SDIO) at the level its driver talks to it |
 | `qemu/hw/arm/t113_rtl8189fs.c` | the K3's Wi-Fi chip (RTL8189FS on SDIO): registers, firmware download, and the air its driver expects |
 | `qemu/hw/arm/gd32h737.c` | the K3's main controller chip (GD32H737, Cortex-M7), on top of the GD32F303 model |

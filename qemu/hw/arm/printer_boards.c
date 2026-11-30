@@ -102,15 +102,30 @@ static void thermistor_coefficients(const double t[3], const double r[3], double
     }
     c[2] = ((it[0] - it[1]) - (it[0] - it[2]) * (l[0] - l[1]) / (l[0] - l[2])) /
            ((l3[0] - l3[1]) - (l3[0] - l3[2]) * (l[0] - l[1]) / (l[0] - l[2]));
+    if (c[2] <= 0) {
+        /*
+         * No such curve goes through the three points.  Klipper then takes the curve of one
+         * constant ("beta") through the first and the last ("Using thermistor beta ..." in its
+         * log), and so must what it reads: the Sovol SV08's table for its bed is one of these.
+         */
+        c[2] = 0;
+        c[1] = (it[0] - it[2]) / (l[0] - l[2]);
+        c[0] = it[0] - c[1] * l[0];
+        return;
+    }
     c[1] = ((it[0] - it[1]) - c[2] * (l3[0] - l3[1])) / (l[0] - l[1]);
     c[0] = it[0] - c[1] * l[0] - c[2] * l3[0];
 }
 
 static double thermistor_ohms(const double c[3], double temp)
 {
-    double y = (c[0] - 1 / (temp + 273.15)) / (2 * c[2]);
-    double x = sqrt(pow(c[1] / (3 * c[2]), 3) + y * y);
+    double y, x;
 
+    if (c[2] == 0) {
+        return exp((1 / (temp + 273.15) - c[0]) / c[1]);
+    }
+    y = (c[0] - 1 / (temp + 273.15)) / (2 * c[2]);
+    x = sqrt(pow(c[1] / (3 * c[2]), 3) + y * y);
     return exp(cbrt(x - y) - cbrt(x + y));
 }
 
@@ -296,6 +311,19 @@ int main(void)
         }
         CHECK(worst < 0.6, "thermistor table (110 k, 11.5 k pull-up): Klipper reads back within %.2f degrees from 25 to 250", worst);
         CHECK(fabs(thermistor_ohms(c, 100) - 7008) < 1, "thermistor table: 100 degrees is %.1f ohms", thermistor_ohms(c, 100));
+        {
+            /* the SV08's bed: no Steinhart-Hart curve through its three points; Klipper's beta is 4340.0 */
+            static const double bed_t[3] = { 25, 50, 100 }, bed_r[3] = { 100000, 18085.4, 5362.6 };
+            unsigned adc;
+            double res;
+
+            thermistor_coefficients(bed_t, bed_r, c);
+            adc = thermistor_reading(c, 4700, 60);
+            res = 4700.0 * adc / (4095.0 - adc);
+            CHECK(c[2] == 0 && fabs(1 / c[1] - 4340.0) < 1 && fabs(1 / (c[0] + c[1] * log(res)) - 273.15 - 60) < 0.2,
+                  "thermistor table without a curve (the SV08's bed): beta %.1f, 60 degrees read back as %.2f", 1 / c[1],
+                  1 / (c[0] + c[1] * log(res)) - 273.15);
+        }
         thermistor_coefficients(epcos_t, epcos_r, c);
         CHECK(thermistor_reading(c, 4700, 25) == 3911 && thermistor_reading(c, 4700, 250) == 188,
               "the built-in thermistor reads as before (%u at 25, %u at 250)", thermistor_reading(c, 4700, 25), thermistor_reading(c, 4700, 250));
@@ -394,6 +422,7 @@ typedef struct BoardDesc {
     const char *mcu_name[NMCU];
     const char *behind[NMCU];           /* RS-485 boards on the chip's second serial port, as t113_rs485.c describes them; or NULL */
     GD32Family family[NMCU];
+    bool stm32[NMCU];                   /* an STM32F103 on USB (the Sovol SV08's two): family GD32_F303 with stm32f103() */
     /*
      * CoreXY: the X and Y entries are the two belt motors, A = x + y and B = x - y.
      * Sensorless: no end switches; a motor that is driven against the end of its travel
@@ -1143,7 +1172,7 @@ static void driver_request(Driver *d, uint64_t end, bool listening)
     d->reply_at = end + 11 * bt + bt / 2;
     d->nbits = 80;
     d->sent = 0;
-    timer_mod(d->timer, muldiv64_round_up(d->reply_at, NANOSECONDS_PER_SECOND, mcu->hz));
+    timer_mod(d->timer, gd32_cycles_time(mcu, d->reply_at));
 }
 
 static void driver_timer(void *opaque)
@@ -1167,7 +1196,7 @@ static void driver_timer(void *opaque)
     }
     pin_set(s, d->rx_pin, d->bits[d->sent / 64] >> (d->sent % 64) & 1);
     d->sent++;
-    timer_mod(d->timer, muldiv64_round_up(d->reply_at + d->sent * d->bit_cycles, NANOSECONDS_PER_SECOND, mcu->hz));
+    timer_mod(d->timer, gd32_cycles_time(mcu, d->reply_at + d->sent * d->bit_cycles));
 }
 
 static void driver_pin(Driver *d, int level)
@@ -3349,7 +3378,7 @@ static char *boards_get_description(Object *obj, Error **errp)
     g_string_append_printf(o, "\"name\": \"%s\", \"mcus\": [", d->desc);
     for (i = 0; i < d->nmcu; i++) {
         g_string_append_printf(o, "%s{\"name\": \"%s\", \"family\": \"%s\"}", i ? ", " : "", d->mcu_name[i],
-                               d->family[i] == GD32_E230 ? "gd32e230" : d->family[i] == GD32_H737 ? "gd32h737" : "gd32f303");
+                               d->stm32[i] ? "stm32f103" : d->family[i] == GD32_E230 ? "gd32e230" : d->family[i] == GD32_H737 ? "gd32h737" : "gd32f303");
     }
     g_string_append_printf(o, "], \"corexy\": %s, \"sensorless\": %s, \"travel\": [[%g, %g], [%g, %g]], \"start\": [%g, %g, %g], ",
                            d->corexy ? "true" : "false", d->sensorless ? "true" : "false", d->travel[0][0], d->travel[0][1],
@@ -3631,6 +3660,7 @@ static const BoardDesc *desc_load(const char *path)
             if (sub && d->nmcu < NMCU) {
                 d->behind[d->nmcu] = g_strdup(qdict_get_try_str(sub, "behind"));
                 d->mcu_name[d->nmcu] = g_strdup(qdict_get_try_str(sub, "name") ?: "mcu");
+                d->stm32[d->nmcu] = !g_strcmp0(qdict_get_try_str(sub, "family"), "stm32f103");
                 d->family[d->nmcu++] = !g_strcmp0(qdict_get_try_str(sub, "family"), "gd32e230") ? GD32_E230 :
                                        !g_strcmp0(qdict_get_try_str(sub, "family"), "gd32h737") ? GD32_H737 : GD32_F303;
             }
@@ -4007,7 +4037,11 @@ static void boards_init(MachineState *machine)
     mcu->adc_read = board_adc_read;
     mcu->motor_sense = board_motor_sense;
     mcu->capture_hz = board_capture_hz;
-    gd32_init(mcu, OBJECT(machine), d->mcu_name[s->chip], d->family[s->chip], serial_hd(0));
+    if (d->stm32[s->chip]) {
+        /* its line to the printer is its USB port: the first "serial" is that cable (usb_chip_link.h), no UART */
+        stm32f103(mcu, s->chip, serial_hd(0));
+    }
+    gd32_init(mcu, OBJECT(machine), d->mcu_name[s->chip], d->family[s->chip], d->stm32[s->chip] ? NULL : serial_hd(0));
     if (d->behind[s->chip]) {
         /* RS-485 boards on this chip's second serial port (the K2's extruder drive) */
         char *bad = NULL;
@@ -4017,7 +4051,9 @@ static void boards_init(MachineState *machine)
             exit(1);
         }
     }
-    if (machine->kernel_filename) {
+    if (machine->kernel_filename && d->stm32[s->chip]) {
+        stm32_load(mcu, machine->kernel_filename);
+    } else if (machine->kernel_filename) {
         gd32_load_app(mcu, machine->kernel_filename);
     }
     gd32_line_rate(mcu, s->line_rate);

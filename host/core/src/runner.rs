@@ -42,10 +42,19 @@ pub struct Chip {
     pub n: usize,
     pub name: String,
     pub firmware: String,
-    /// which of the SoC's UARTs it is on
+    /// which of the SoC's UARTs it is on (`NO_UART`: on none)
     pub uart: u32,
+    /// its line to the board is its own USB port (the SV08's chips, /dev/ttyACM<n> to Klipper)
+    pub usb: bool,
     /// it runs another chip's firmware, having none of its own: under this file name
     pub stand_in_as: Option<String>,
+}
+
+pub const NO_UART: u32 = u32::MAX;
+
+/// Klipper's name for a chip on USB: the kernel's own (ttyACM<n>) or udev's by the chip's number.
+fn usb_serial(serial: &str) -> bool {
+    serial.strip_prefix("/dev/ttyACM").is_some_and(|n| n.parse::<u32>().is_ok()) || serial.starts_with("/dev/serial/by-id/usb-")
 }
 
 pub fn chips(desc: &Value) -> Result<Vec<Chip>> {
@@ -54,11 +63,12 @@ pub fn chips(desc: &Value) -> Result<Vec<Chip>> {
         let name = m["name"].as_str().unwrap_or("mcu").to_string();
         let Some(firmware) = m["firmware"].as_str() else { bail!("chip \"{name}\": no firmware") };
         let serial = m["serial"].as_str().unwrap_or("");
-        let Some(uart) = serial.strip_prefix("/dev/ttyS").and_then(|u| u.parse().ok()) else {
-            bail!("chip \"{name}\": not on one of the SoC's UARTs ({serial})");
+        let usb = usb_serial(serial);
+        let Some(uart) = serial.strip_prefix("/dev/ttyS").and_then(|u| u.parse().ok()).or(usb.then_some(NO_UART)) else {
+            bail!("chip \"{name}\": neither on one of the SoC's UARTs nor on USB ({serial})");
         };
         let stand_in_as = m["stand_in"]["as"].as_str().filter(|n| !n.is_empty() && !n.contains(['/', '\\'])).map(str::to_string);
-        out.push(Chip { n, name, firmware: firmware.to_string(), uart, stand_in_as });
+        out.push(Chip { n, name, firmware: firmware.to_string(), uart, usb, stand_in_as });
     }
     // (a printer whose controllers are not emulated yet runs its board alone: `Machine::prepare`)
     if out.is_empty() && desc["controllers"] != "absent" {
@@ -399,6 +409,19 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
             }
         }
     }
+    // Chips on USB: each chip's own USB port is a device in a port of the board's host controller,
+    // its cable a socket to the chip's emulator (qemu/hw/arm/usb_chip_link.h). In the board's order
+    // of ports: which chip the system finds first decides which is ttyACM0.
+    if let Some((bus, order)) = board.usb_chips() {
+        let mut usb: Vec<&Chip> = s.chips.iter().filter(|c| c.usb).collect();
+        usb.sort_by_key(|c| order.iter().position(|n| *n == c.name).unwrap_or(order.len()));
+        for (port, c) in usb.iter().enumerate() {
+            add("-chardev");
+            add(&ends.get(&format!("pad-{}", c.name)).qemu_chardev(&format!("usb-{}", c.name), board.chips_reconnect_ms().unwrap_or(500)));
+            add("-device");
+            add(&format!("nocry-usb-chip,chardev=usb-{},bus={bus},port={}", c.name, port + 1));
+        }
+    }
     add("-monitor");
     add(&ends.get("pad-mon").qemu_server());
     add("-qmp");
@@ -598,7 +621,7 @@ mod tests {
     }
 
     fn chip(n: usize, name: &str, uart: u32) -> Chip {
-        Chip { n, name: name.into(), firmware: format!("{name}.bin"), uart, stand_in_as: None }
+        Chip { n, name: name.into(), firmware: format!("{name}.bin"), uart, usb: false, stand_in_as: None }
     }
 
     /// The command lines as they were before the boards became data (written out from that
@@ -811,6 +834,21 @@ mod tests {
         let (_, args) = start(r#"{"network": "none", "shell": true}"#, &mut ends);
         assert!(line(&args).ends_with("-serial file:console.log -serial null -serial null -serial unix:shell.sock,server=on,wait=off \
                    -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none"), "{}", line(&args));
+        // its two controller chips are on USB: each chip's port a device on the first host's full-speed
+        // controller, the tool head's in the first port (the system must find it first: ttyACM0)
+        let d = json!({"mcus": [{"name": "mcu", "serial": "/dev/ttyACM1", "firmware": "Sv08_klipper_7.22.bin"},
+                                {"name": "extra_mcu", "serial": "/dev/serial/by-id/usb-Klipper_stm32f103xe_6E6F6372792D766D00000001-if00", "firmware": "Sv08_klipper_7.22.bin"}]});
+        let c = chips(&d).unwrap();
+        assert!(c.iter().all(|c| c.usb && c.uart == NO_UART));
+        let settings = json!({"network": "none"});
+        let (_, args) = board_args(&sv08, &BoardStart { name: "SV08", dir: &dir, image: &image, settings: &settings, net_port: None, adb_port: None, chips: &c, unwired: &[] }, &mut ends);
+        assert!(line(&args).contains("-serial file:console.log -serial null -serial null -serial null \
+                   -chardev socket,id=usb-extra_mcu,path=pad-extra_mcu.sock,reconnect-ms=500 -device nocry-usb-chip,chardev=usb-extra_mcu,bus=usb-bus.5,port=1 \
+                   -chardev socket,id=usb-mcu,path=pad-mcu.sock,reconnect-ms=500 -device nocry-usb-chip,chardev=usb-mcu,bus=usb-bus.5,port=2 -monitor"), "{}", line(&args));
+        assert_eq!(line(&chip_args(&sv08, &c[1], Path::new("/m/fw/Sv08_klipper_7.22.bin"), &mut ends)),
+                   "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=1,world=world -kernel /m/fw/Sv08_klipper_7.22.bin \
+                    -serial unix:extra_mcu.sock,server=on,wait=off -monitor unix:extra_mcu-mon.sock,server=on,wait=off -qmp unix:extra_mcu-qmp.sock,server=on,wait=off");
+        assert!(chips(&json!({"mcus": [{"name": "mcu", "serial": "/dev/ttyUSB0", "firmware": "x.bin"}]})).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -13,8 +13,16 @@
 
 It speaks Klipper's protocol through klipper-proto.py (beside this file).  Started against
 `qemu-system-arm -M printer-boards,desc=...,chip=N -serial unix:SOCKET,server=on,wait=off ...`.
+
+A chip whose line to the printer is its USB port (an STM32F103, as on the Sovol SV08) has the
+USB cable on that socket instead of a serial line: it is found out by itself, the chip's device
+is enumerated as a computer would (usb_chip_host.py, beside this file), `basics` prints what it
+says it is, and Klipper's protocol then goes over its two bulk endpoints.
 """
 import importlib.util, json, os, re, socket, sys, time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import usb_chip_host
 
 _spec = importlib.util.spec_from_file_location('klipper_proto', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'klipper-proto.py'))
 kp = importlib.util.module_from_spec(_spec)
@@ -22,6 +30,25 @@ _spec.loader.exec_module(kp)
 
 class Mcu(kp.Mcu):
     """klipper-proto's, but an answer is taken as soon as it is there."""
+    def __init__(self, path):
+        s = socket.socket(socket.AF_UNIX); s.connect(path)
+        self.s = usb_chip_host.wrap(s)
+        self.usb = self.s if isinstance(self.s, usb_chip_host.UsbHost) else None
+        self.s.settimeout(0.05)
+        self.buf, self.seq, self.dict, self.acked = bytearray(), 0, kp.Dictionary(), 0
+        self.hello()
+
+    def hello(self):
+        """An empty block: the answer names the sequence number expected."""
+        self.s.sendall(kp.block(0, b''))
+        if self.usb:
+            # Klipper's USB driver for this chip holds its first packet back until it has a second
+            # (its bulk endpoint is double buffered, and "two packets are always sent when
+            # starting"): asked twice, as Klipper's host does when no answer comes
+            self.s.sendall(kp.block(0, b''))
+        self.poll(0.3)
+        self.seq = self.acked
+
     def poll(self, wait=0.2, until_ack=None):
         end, out = time.time() + wait, []
         while time.time() < end:
@@ -75,6 +102,15 @@ class Mcu(kp.Mcu):
     def restart(self):
         """Klipper's "reset": the chip starts over; then begin again as the host does, with an empty block."""
         self.s.sendall(kp.block(self.seq, self.dict.encode('reset')))
+        if self.usb:
+            # the chip's USB port goes away with it and comes back: found and set up anew, as a computer does
+            self.usb._pump(1.0)
+            self.usb.rx.clear()
+            self.usb.enumerate()
+            self.buf.clear()
+            self.s.settimeout(0.05)
+            self.hello()
+            return
         time.sleep(1.0)
         self.buf.clear()
         try:
@@ -101,6 +137,15 @@ def connect(path, tries=50):
 def basics(path, dict_file):
     ok = True
     m = connect(path)
+    if m.usb:
+        u = m.usb
+        print('USB: device %s:%s release %s, USB %s, class %d, endpoint 0 of %d bytes' % (u.device['vendor'], u.device['product'], u.device['release'],
+                                                                                 u.device['usb'], u.device['class'], u.device['max_packet_0']))
+        print('USB: manufacturer "%s", product "%s", serial number "%s"' % (u.strings['manufacturer'], u.strings['product'], u.strings['serial']))
+        for i in u.interfaces:
+            print('USB: interface %d class %d/%d/%d: %s' % (i['number'], i['class'], i['subclass'], i['protocol'],
+                                                         ', '.join('%s %s %d' % (e['address'], e['type'], e['max_packet']) for e in i['endpoints'])))
+        ok &= u.device['vendor'] == '1d50' and u.device['product'] == '614e' and len(u.strings['serial']) == 24
     d = m.identify()
     print('identify: version %s, MCU %s, %d commands, %d responses' % (d['version'], d['config'].get('MCU'), len(d['commands']), len(d['responses'])))
     if dict_file:

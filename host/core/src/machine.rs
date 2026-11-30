@@ -217,14 +217,19 @@ impl Machine {
         let mut own = false;
         let image = self.data_image();
         if let Some(fs) = self.data_fs(&image) {
-            let names: Vec<String> = fs.list(&format!("{}/printer_data/config", self.data_dir())).into_iter().filter(|e| !e.dir).map(|e| e.name).collect();
+            let entries: Vec<disk::Entry> = fs.list(&format!("{}/printer_data/config", self.data_dir())).into_iter().filter(|e| !e.dir).collect();
+            // (Sovol's includes mainsail.cfg and timelapse.cfg are links into those programs' own directories)
+            let links: Vec<String> = entries.iter().filter(|e| e.link).map(|e| e.name.clone()).collect();
+            let names: Vec<String> = entries.into_iter().map(|e| e.name).collect();
             if names.iter().any(|n| n == "printer.cfg") {
                 own = true;
                 for n in names {
                     // printer-20260101_120000.cfg: Klipper's copies from before each SAVE_CONFIG
                     let backup = n.strip_prefix("printer-").map(|r| r.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(false);
                     if n.ends_with(".cfg") && !backup {
-                        files.insert(n.clone(), String::from_utf8_lossy(&fs.read(&format!("{}/printer_data/config/{n}", self.data_dir()))).to_string());
+                        let path = format!("{}/printer_data/config/{n}", self.data_dir());
+                        let data = if links.contains(&n) { fs.read_following(&path) } else { fs.read(&path) };
+                        files.insert(n.clone(), String::from_utf8_lossy(&data).to_string());
                     }
                 }
             }
@@ -393,6 +398,8 @@ impl Machine {
             std::fs::write(self.dir.join("printer.json"), serde_json::to_vec_pretty(&json!({"mcus": [], "controllers": "absent"}))?)?;
             return Ok(note);
         }
+        // chips whose firmware is a file of the maker's beside the image (the SV08's): into the printer's directory
+        crate::sovol::chip_firmware(&self.model(), &self.dir.join("fw"))?;
         let (d, guesses) = cfg::describe_with(&now.join("printer.cfg"), Some(&self.dir.join("fw")), &cfg::Hints::of_model(&self.model()))?;
         let mut d = d;
         // boards that hang behind one of the chips (the board's "behind"): into that chip's entry

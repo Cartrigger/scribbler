@@ -317,6 +317,82 @@ index dc83f3b..229a3e8 100644
  }
  
  /*
+diff --git a/accel/tcg/icount-common.c b/accel/tcg/icount-common.c
+index b1b6c00..dd6c9f2 100644
+--- a/accel/tcg/icount-common.c
++++ b/accel/tcg/icount-common.c
+@@ -45,6 +45,8 @@
+  * is TCG-specific, and does not need to be built for other accels.
+  */
+ static bool icount_sleep = true;
++/* nocry: see icount_start_warp_timer() */
++bool icount_idle_catch_up;
+ /* Arbitrarily pick 1MIPS as the minimum allowable speed.  */
+ #define MAX_ICOUNT_SHIFT 10
+ 
+@@ -232,6 +234,7 @@ static void icount_warp_rt(void)
+ {
+     unsigned seq;
+     int64_t warp_start;
++    int64_t to_timer = -1;
+ 
+     /*
+      * The icount_warp_timer is rescheduled soon after vm_clock_warp_start
+@@ -246,6 +249,21 @@ static void icount_warp_rt(void)
+         return;
+     }
+ 
++    /*
++     * nocry (icount_idle_catch_up): the guest's time does not pass the next timer while
++     * its processor sleeps.  The host wakes us later than asked, by tens of microseconds
++     * and now and then by milliseconds, and as it stands all of that is added to the
++     * guest's time: a timer the guest set is then late by as much in the guest's own time -
++     * a firmware that sleeps between its timers sees them come late (Klipper: bits of an
++     * irregular length on a bit-banged line, and "Rescheduled timer in the past" after a
++     * millisecond).  The guest is behind the host's clock by it instead, and makes that up
++     * in its next sleeps (icount_start_warp_timer()).
++     */
++    if (icount_idle_catch_up) {
++        to_timer = qemu_clock_deadline_ns_all(QEMU_CLOCK_VIRTUAL,
++                                              ~QEMU_TIMER_ATTR_EXTERNAL);
++    }
++
+     seqlock_write_lock(&timers_state.vm_clock_seqlock,
+                        &timers_state.vm_clock_lock);
+     if (runstate_is_running()) {
+@@ -254,6 +272,9 @@ static void icount_warp_rt(void)
+         int64_t warp_delta;
+ 
+         warp_delta = clock - timers_state.vm_clock_warp_start;
++        if (to_timer >= 0) {
++            warp_delta = MIN(warp_delta, to_timer);
++        }
+         if (icount_enabled() == ICOUNT_ADAPTATIVE) {
+             /*
+              * In adaptive mode, do not let QEMU_CLOCK_VIRTUAL run too far
+@@ -350,7 +371,21 @@ void icount_start_warp_timer(void)
+          * the vCPU isn't running any insns and thus doesn't advance the
+          * QEMU_CLOCK_VIRTUAL.
+          */
+-        if (!icount_sleep) {
++        /*
++         * nocry (icount_idle_catch_up): a guest that is behind the host's clock makes it up
++         * while its processor has nothing to do - this wait is as much shorter, or none.
++         * As it stands, QEMU only ever lets idle time pass at the host's rate, minus what
++         * each round here costs: an idle guest never makes up for anything, and loses about
++         * 20 microseconds at every timer (2 % with a timer every millisecond) - and with
++         * icount_warp_rt() not passing the next timer, what the host was late by as well.
++         */
++        int64_t behind = icount_sleep && icount_idle_catch_up ?
++                         clock - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) : 0;
++
++        if (behind > 0 && behind < deadline) {
++            clock -= behind;
++        }
++        if (!icount_sleep || behind >= deadline) {
+             /*
+              * We never let VCPUs sleep in no sleep icount mode.
+              * If there is a pending QEMU_CLOCK_VIRTUAL timer we just advance
 diff --git a/accel/tcg/internal-common.h b/accel/tcg/internal-common.h
 index 9e7be2d..9a678dd 100644
 --- a/accel/tcg/internal-common.h
@@ -459,7 +535,7 @@ index 6f5b2ad..d291760 100644
 +    select UNIMP
 +    select SD
 diff --git a/hw/arm/meson.build b/hw/arm/meson.build
-index 4233a80..5610130 100644
+index 4233a80..f0b21a5 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
 @@ -15,6 +15,11 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
@@ -467,10 +543,10 @@ index 4233a80..5610130 100644
  arm_common_ss.add(when: 'CONFIG_STELLARIS', if_true: files('stellaris.c'))
  arm_common_ss.add(when: 'CONFIG_STM32VLDISCOVERY', if_true: files('stm32vldiscovery.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_T113', if_true: files('t113.c', 't113_wifi.c', 't113_rtl8189fs.c', 't113_dma.c', 't113_spi.c', 't113_ledc.c', 't113_can.c', 't113_g2d.c', '../misc/nocry_jpeg.c'))
-+arm_common_ss.add(when: 'CONFIG_SOVOL_SV08', if_true: files('h616.c'))
++arm_common_ss.add(when: 'CONFIG_SOVOL_SV08', if_true: files('h616.c', 'usb_chip_link.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('t113_rs485.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('creality_cfs.c', 'creality_nano.c'))
-+arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'gd32h737.c', 'printer_boards.c', 'nano_unit.c'))
++arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'gd32h737.c', 'printer_boards.c', 'nano_unit.c', 'stm32_usbfs.c'))
  arm_common_ss.add(when: 'CONFIG_ZYNQ', if_true: files('xilinx_zynq.c'))
  arm_common_ss.add(when: 'CONFIG_SABRELITE', if_true: files('sabrelite.c'))
  
@@ -964,16 +1040,18 @@ index 758c7ac..c04f627 100644
   * qht_resize - resize a QHT
   * @ht: QHT to be resized
 diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
-index a1abed0..90a0a7c 100644
+index a1abed0..440093b 100644
 --- a/include/system/cpu-timers.h
 +++ b/include/system/cpu-timers.h
-@@ -35,6 +35,11 @@ int64_t cpu_get_ticks(void);
+@@ -35,6 +35,13 @@ int64_t cpu_get_ticks(void);
   * the time between vm_start and vm_stop
   */
  int64_t cpu_get_clock(void);
 +extern int cpu_clock_slow_pct;     /* guest time runs this many per cent slower than the host's: 100 and up */
 +/* nocry: with -icount align=on, how far the guest may run ahead of the host's clock before it waits (3 ms unless set) */
 +extern int64_t icount_align_advance_ns;
++/* nocry: with -icount sleep=on, a guest that is behind the host's clock catches up while its processor is idle */
++extern bool icount_idle_catch_up;
 +void cpu_clock_set_slow(int pct);   /* change that, for all emulators sharing the factor; 0: back to the start's */
 +void *cpu_clock_share_file(const char *path, size_t size);
  

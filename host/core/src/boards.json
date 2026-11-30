@@ -53,6 +53,7 @@
   "image": "sovol-disk",
   "data": {"dir": "/home/sovol", "mbr_partition": 2, "journal_guard": true},
   "networks": {"wifi": {"nic": "user,model=sv08-wifi", "stick": "wifi-stick.img"}},
-  "shell": {"uart": 3, "option": ""}
+  "shell": {"uart": 3, "option": ""},
+  "chips": {"reconnect_ms": 500, "usb": {"bus": "usb-bus.5", "order": ["extra_mcu", "mcu"]}}
  }
 }

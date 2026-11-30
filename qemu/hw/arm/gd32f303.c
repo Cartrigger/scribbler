@@ -71,6 +71,12 @@ static int64_t cycles_at(GD32State *s, uint64_t cyc)
     return muldiv64_round_up(cyc, NANOSECONDS_PER_SECOND, s->hz);
 }
 
+/* for the board: when a count of gd32_cycles() is reached (a whole chip's clock changes speed: not the count over the speed) */
+int64_t gd32_cycles_time(GD32State *s, uint64_t cyc)
+{
+    return cycles_at(s, cyc);
+}
+
 static void systick_arm(GD32State *s)
 {
     if (s->st_armed && (s->st_ctrl & 1)) {
@@ -831,6 +837,7 @@ static void usart_send(GD32State *s, uint8_t ch)
         if (s->us_tx_len < sizeof(s->us_tx)) {
             s->us_tx[s->us_tx_len++] = ch;
         }
+        s->us_sent++;
         qemu_bh_schedule(s->us_tx_bh);
     }
 }
@@ -1374,6 +1381,7 @@ static void whole_reset(GD32State *s)
     s->hz = rcu_sys_hz(s);
     s->us_clk = s->hz;
     s->us_ctl3 = s->us_rt = s->us_stat1 = 0;
+    s->us_sent = 0;
     s->rxq_len = 0;
     timer_del(s->us_rt_timer);
     s->fmc_locked = true;
@@ -1570,6 +1578,9 @@ static uint64_t periph_read(void *opaque, hwaddr addr, unsigned size)
         }
         return reg < 0x10 ? s->fmc[reg / 4] : 0;
     }
+    if (s->stm32 && stm32_periph_read(s, page, reg, &v)) {
+        return v;
+    }
     if (s->whole && whole_read(s, page, reg, &v)) {
         return v;
     }
@@ -1632,6 +1643,9 @@ static void periph_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
         } else if (reg < 0x10) {
             s->fmc[reg / 4] = val;
         }
+        return;
+    }
+    if (s->stm32 && stm32_periph_write(s, page, reg, val)) {
         return;
     }
     if (s->whole && whole_write(s, page, reg, val)) {
@@ -1761,6 +1775,9 @@ void gd32_reset(GD32State *s)
     if (s->whole) {
         whole_reset(s);
     }
+    if (s->stm32) {
+        stm32_reset(s);
+    }
     if (s->family == GD32_E230) {
         s->t2_ctl0 = s->t2_inten = s->t2_intf = s->t2_psc = 0;
         s->t2_car = 0xffff;
@@ -1869,6 +1886,9 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     }
     if (s->whole) {
         whole_init(s, owner, name, armv7m);
+    }
+    if (s->stm32) {
+        stm32_connect(s, armv7m);
     }
     if (e230) {
         s->t2_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, t2_expired, s);

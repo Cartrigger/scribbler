@@ -60,6 +60,8 @@ pub struct Entry {
     pub name: String,
     pub dir: bool,
     pub bytes: u64,
+    /// a symbolic link (`Fs::read_following` reads what it points to)
+    pub link: bool,
 }
 
 fn quiet(cmd: &mut Command) -> &mut Command {
@@ -93,13 +95,53 @@ impl<'a> Fs<'a> {
                 if p.len() < 7 || p[5] == "." || p[5] == ".." || p[5].is_empty() {
                     return None;
                 }
-                Some(Entry { name: p[5].to_string(), dir: p[2].starts_with("04"), bytes: p[6].parse().unwrap_or(0) })
+                Some(Entry { name: p[5].to_string(), dir: p[2].starts_with("04"), bytes: p[6].parse().unwrap_or(0), link: p[2].starts_with("12") })
             })
             .collect()
     }
 
     pub fn read(&self, path: &str) -> Vec<u8> {
         self.run(&format!("cat {path}"), false).unwrap_or_default()
+    }
+
+    /// Where a symbolic link points, as written in it; None: not a link.
+    pub fn link_target(&self, path: &str) -> Option<String> {
+        let text = String::from_utf8_lossy(&self.run(&format!("stat {path}"), false).unwrap_or_default()).to_string();
+        if !text.contains("Type: symlink") {
+            return None;
+        }
+        // a short one is in the inode ("Fast link dest: "..."), a long one is the file's contents
+        match text.lines().find_map(|l| l.trim().strip_prefix("Fast link dest: ")) {
+            Some(t) => Some(t.trim().trim_matches('"').to_string()),
+            None => Some(String::from_utf8_lossy(&self.read(path)).trim_end_matches('\0').to_string()),
+        }
+    }
+
+    /// A file's contents, through symbolic links inside this file system (a few of them at most).
+    pub fn read_following(&self, path: &str) -> Vec<u8> {
+        let mut at = path.to_string();
+        for _ in 0..8 {
+            let Some(target) = self.link_target(&at) else { return self.read(&at) };
+            if target.is_empty() || target.contains(char::is_whitespace) {
+                break;
+            }
+            at = if target.starts_with('/') {
+                target
+            } else {
+                // beside the link; ".." steps are taken here, debugfs is given a plain path
+                let mut parts: Vec<&str> = at.split('/').filter(|p| !p.is_empty()).collect();
+                parts.pop();
+                for p in target.split('/') {
+                    match p {
+                        "" | "." => {}
+                        ".." => drop(parts.pop()),
+                        p => parts.push(p),
+                    }
+                }
+                format!("/{}", parts.join("/"))
+            };
+        }
+        Vec::new()
     }
 
     /// Stores a file, in place of one of that name.

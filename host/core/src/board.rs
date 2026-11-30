@@ -272,6 +272,13 @@ impl Board {
         self.v["chips"]["reconnect_ms"].as_u64()
     }
 
+    /// Chips on USB: the host controller's bus they are plugged into, and their names in the
+    /// order of its ports ("chips": {"usb": {"bus": ..., "order": [...]}}).
+    pub fn usb_chips(&self) -> Option<(&str, Vec<&str>)> {
+        let u = self.v["chips"].get("usb")?;
+        Some((u["bus"].as_str()?, u["order"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect()))
+    }
+
     /// Machine options that name a file in the printer's directory: (option, file).
     pub fn file_options(&self) -> Vec<(String, String)> {
         self.v["options"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()

@@ -88,6 +88,7 @@ struct GD32State {
     CharFrontend chr;
     uint8_t us_tx[65536];           /* sent by the chip, not yet taken by whoever listens */
     uint32_t us_tx_len;
+    unsigned us_sent;               /* bytes the chip has sent since its reset (a whole chip: gd32_whole()) */
     QEMUBH *us_tx_bh;
     unsigned us_tx_watch;
     uint32_t us_stat, us_ctl[3], us_baud;
@@ -151,6 +152,11 @@ struct GD32State {
     QEMUTimer *us_rt_timer;
     uint8_t rxq[4096];              /* USART1: what has come and waits its turn (usart_feed()) */
     unsigned rxq_head, rxq_len;
+
+    /* an STM32F103 (stm32f103(); stm32_usbfs.c): such a whole chip with ST's USB device controller and SPI2 */
+    bool stm32;
+    struct Stm32Usb *usb;
+    uint8_t (*spi_byte)(void *board, uint8_t out);      /* SPI2 sent a byte: what came back on the bus */
 };
 
 /*
@@ -172,10 +178,24 @@ bool gd32_behind(GD32State *s, const char *description, char **bad);
 /* bytes come in no faster than the line's baud rate carries them (see usart_rx_timer()) */
 void gd32_line_rate(GD32State *s, bool on);
 uint64_t gd32_cycles(GD32State *s);                     /* CPU cycles since power-on */
+int64_t gd32_cycles_time(GD32State *s, uint64_t cyc);   /* when that count is (or was) `cyc`, in the machine's time */
 void gd32_set_pin(GD32State *s, int pin, int level);    /* the board drives a pin; -1: lets go */
 void gd32_set_idle(GD32State *s, int pin, int level);
 int gd32_get_pin(GD32State *s, int pin);                /* the level on a pin */
 int gd32_pin_pull(GD32State *s, int pin);               /* the chip's own pull resistor there: 1 up, 0 down, -1 none */
+
+/*
+ * An STM32F103 (stm32_usbfs.c).  Before gd32_init(), in place of gd32_whole(): chip number
+ * `index` of its printer (its unique number is made from it), its USB port on `usb`.
+ * The family given to gd32_init() is GD32_F303, whose registers the two chips share.
+ */
+typedef struct Stm32Usb Stm32Usb;
+void stm32f103(GD32State *s, int index, Chardev *usb);
+void stm32_load(GD32State *s, const char *file);        /* the firmware: the chip's flash from its start */
+void stm32_connect(GD32State *s, DeviceState *armv7m);
+void stm32_reset(GD32State *s);
+bool stm32_periph_read(GD32State *s, unsigned page, unsigned reg, uint32_t *v);
+bool stm32_periph_write(GD32State *s, unsigned page, unsigned reg, uint32_t val);
 
 /* register layouts the H737 shares with the E230, for gd32h737.c */
 uint32_t gd32_gpio_e230_read(GD32State *s, int n, unsigned reg);

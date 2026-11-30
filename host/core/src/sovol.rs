@@ -240,3 +240,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+/// The controller chips' firmware, which is not in the image: Sovol publishes one file for
+/// both chips beside it (the model's "chip_firmware": its name's pattern). Looked for where
+/// the image is - in its directory, the one above, and the directories beside its own - and
+/// copied into the printer's `fw` directory, where it is found from then on.
+pub fn chip_firmware(model: &serde_json::Value, fw: &Path) -> Result<()> {
+    let Some(pattern) = model["chip_firmware"].as_str() else { return Ok(()) };
+    if !crate::cfg::matching(fw, pattern).is_empty() {
+        return Ok(());
+    }
+    let whence = model["chip_firmware_where"].as_str().unwrap_or("");
+    let files: Vec<String> = model["firmware"]["files"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
+    let mut dirs: Vec<std::path::PathBuf> = crate::paths::firmware_dirs();
+    if let Some(image) = crate::firmware::find(&files) {
+        let own = image.parent().map(Path::to_path_buf).unwrap_or_default();
+        if let Some(above) = own.parent() {
+            dirs.insert(0, above.to_path_buf());
+            let mut beside: Vec<std::path::PathBuf> = std::fs::read_dir(above).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir() && *p != own).collect();
+            beside.sort();
+            dirs.extend(beside);
+        }
+        dirs.insert(0, own);
+    }
+    let Some(found) = dirs.iter().find_map(|d| crate::cfg::matching(d, pattern).pop()) else {
+        bail!("the {}'s controller chips need their firmware, a file {pattern}, and it is not in the image: put it beside the image ({}). {whence}",
+              model["name"].as_str().unwrap_or("printer"), dirs.first().map(|d| d.display().to_string()).unwrap_or_default());
+    };
+    std::fs::create_dir_all(fw)?;
+    std::fs::copy(&found, fw.join(found.file_name().unwrap_or_default())).with_context(|| format!("copying {}", found.display()))?;
+    Ok(())
+}

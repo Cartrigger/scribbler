@@ -114,6 +114,7 @@ typedef struct BoardDesc {
     int held_low[4];                /* switches that say "filament is there" */
     struct {
         int drive[2];               /* the pins that switch it on (either), NOPIN: none */
+        bool drive_low;             /* it runs while its pin is low (the Hi's model fan: "!PA11") */
         int tach;                   /* its speed signal: two pulses a turn */
     } fan[2];
     int wire[2];                    /* two pins joined by a trace (the probe's step/pressure line), or NOPIN */
@@ -1316,8 +1317,10 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
     }
     for (i = 0; i < 4; i++) {
         if (pin == d->fan[i / 2].drive[i % 2]) {
-            s->fan_high[i / 2] = level > 0;
-            if (level > 0) {
+            bool on = (level > 0) != d->fan[i / 2].drive_low;
+
+            s->fan_high[i / 2] = on;
+            if (on) {
                 s->fan_on_at[i / 2] = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
             }
             return;
@@ -1565,7 +1568,7 @@ static char *boards_get_description(Object *obj, Error **errp)
         desc_put_pin(o, "drive0", d->fan[i].drive[0]);
         desc_put_pin(o, "drive1", d->fan[i].drive[1]);
         desc_put_pin(o, "tach", d->fan[i].tach);
-        g_string_append(o, "\"\": 0}");
+        g_string_append_printf(o, "\"drive_low\": %s}", d->fan[i].drive_low ? "true" : "false");
     }
     g_string_append(o, "], \"z_limits\": {");
     desc_put_pin(o, "0", d->zlimit_pin[0]);
@@ -1758,6 +1761,7 @@ static const BoardDesc *desc_load(const char *path)
             if (sub && i < 2) {
                 d->fan[i].drive[0] = desc_pin(sub, "drive0");
                 d->fan[i].drive[1] = desc_pin(sub, "drive1");
+                d->fan[i].drive_low = qdict_get_try_bool(sub, "drive_low", false);
                 d->fan[i++].tach = desc_pin(sub, "tach");
             }
         }

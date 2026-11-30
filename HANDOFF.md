@@ -1074,3 +1074,10 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   on the printer (its Linux-side "rpi" MCU stays shut down otherwise: key298).
 - The K1's Wi-Fi model (x2000_wifi.c) has both networks and the key agreement too now: built,
   not yet tried with the K1's firmware.
+- Hi fans: the second speed signal (fan_feedback fan1_pin, nozzle PA10) is the model fan's,
+  which [output_pin fan0] drives on an inverted pin (!nozzle_mcu:PA11); the generator tied
+  every speed signal to a hot-end fan (right for the K1, which has two). Now: where there are
+  more speed signals than hot-end fans the next is the model fan's, and a fan can be driven
+  low (`drive_low`). Checked: SET_PIN PIN=fan0 VALUE=64 -> fan1_speed 4800, VALUE=0 -> 0.
+  The simulated fan has one speed (4800 turns a minute) whatever the setting; a third fan
+  (fan2_pin, PB9, "model 2") is not simulated - two fans is what the simulator has.

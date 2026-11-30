@@ -487,10 +487,21 @@ pub fn describe(path: &Path, fw: Option<&Path>) -> Result<(Value, Vec<String>)> 
     }
     tachs.sort();
     let mut fans = Vec::new();
+    // Where there are more speed signals than hot-end fans (the Hi: one hot-end fan, then
+    // the model fan), the next signal is the model fan's: [output_pin fan0], else [fan].
+    let model = cfg.get("output_pin fan0").or(cfg.get("fan")).and_then(|s| s.get("pin"));
     for (i, (_, tach)) in tachs.iter().take(2).enumerate() {
-        let drive = drives.get(i).or(drives.first()).cloned();
+        let (mut drive, mut low) = (drives.get(i).cloned(), false);
+        if drive.is_none() {
+            if let Some(pin) = model.and_then(|m| pins_of(Some(m)).into_iter().next()) {
+                low = p.inverted(model);
+                drive = Some(pin);
+            } else {
+                drive = drives.first().cloned();
+            }
+        }
         guesses.push(format!("speed signal {tach} belongs to the fan switched by {}", drive.as_deref().unwrap_or("nothing")));
-        fans.push(json!({"drive0": pin_json(drive), "drive1": Value::Null, "tach": tach}));
+        fans.push(json!({"drive0": pin_json(drive), "drive1": Value::Null, "tach": tach, "drive_low": low}));
     }
     d.insert("fans".into(), Value::Array(fans));
 

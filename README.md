@@ -236,7 +236,9 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/misc/nocry_jpeg.c` | a baseline JPEG decoder for the T113's video engine |
 | `qemu/hw/arm/gd32f303.c` | the printers' microcontrollers: GD32F303 (KE, K1 and Hi mainboards and tool heads) and GD32E230 (K1 bed) - clocks, GPIO, ADC, USART, timers; Creality's boot loader protocol where the printer asks for it |
 | `qemu/hw/arm/printer_boards.c` | the simulated printer on the chips' pins, from a description file made from the printer's own Klipper configuration: axes, end and limit switches, stepper drivers' serial lines, heaters and thermistors, fans with their speed signals, CR-Touch, strain gauges and load cells (HX711, CS1237), accelerometers (ADXL345, LIS2DW), the filament cutter's lever |
-| `patches/` | the changes to QEMU's own files: build entries, the `XBurst2` CPU, position-independent translation for MIPS32, a translation-cache flush that does not stop the CPUs for 100 ms |
+| `patches/qemu-11.1.3.patch` | the changes to QEMU's own files: see "Changes to QEMU itself" |
+
+### The XBurst2 CPU
 
 The `XBurst2` CPU is QEMU's MIPS32 release 5 core with a 64-bit FPU and MSA, plus what this
 chip does differently, each found by running Creality's code:
@@ -260,6 +262,77 @@ two minutes. `-global mips-cpu.pcrel=off` gives the old behaviour.
 Register layouts come from Ingenic's GPL kernel and U-Boot sources and from the traces made for
 nocry (`tools/rtos-analysis`, `tools/nocryboot-analysis` there). Where the hardware's behaviour
 was inferred from what the software waits for, the source file says so.
+
+## Changes to QEMU itself
+
+The machine models are new files; `patches/qemu-11.1.3.patch` is what had to change in
+QEMU 11.1.3's own code for them, 47 files. Each change was made because Creality's firmware
+ran into it, and is commented where it stands. They are this project's own; nothing here
+has been offered to QEMU.
+
+**Faults met in QEMU's code**
+
+- *ARM, `SEV`/`WFE`* (`target/arm/tcg/op_helper.c`): a processor going to sleep in `WFE`
+  could miss the `SEV` that was to wake it, because the wake-up was sent without the lock
+  the sleeper waits under. Linux executes `SEV` in every `spin_unlock`: the Hi's two cores
+  hung for ever, one holding a spinlock asleep with interrupts off. The event is now set
+  for all processors and only one that sleeps in `WFE` is woken, under that lock.
+- *MIPS, the Cause register* (`target/mips/system/cp0.c`): a guest's write to Cause was not
+  under the lock that other threads raise interrupt lines under, so a line raised in
+  between was lost. Creality's boot-logo program on the X2000's second core slept for ever
+  on a timer interrupt.
+- *USB, OHCI* (`hw/usb/hcd-ohci.c`): more than 32 packets on one endpoint in one frame was
+  taken for a fault of the guest's and the controller declared dead. Two queued network
+  frames at full speed are 48 packets: a USB network adapter died under its first large
+  transfer. The rest now waits for the next frame.
+- *Allwinner SD host* (`hw/sd/allwinner-sdhost.c`): no answer from a card is reported as a
+  timeout as well (loaders tell that from a bad answer); the DMA part's reset bit clears
+  itself; "SDIO interrupt" was raised at the end of every DMA transfer and is now the card's
+  own line (a new input, which the Wi-Fi chip drives).
+- *Allwinner I2C* (`hw/i2c/allwinner-i2c.c`): the soft-reset bit stayed set, and every later
+  write was ignored. It resets the transfer and clears itself, as Allwinner's driver expects.
+- *Allwinner timer* (`hw/timer/allwinner-a10-pit.c`): the reload bit clears itself once the
+  count is loaded; loaders wait for that.
+- *The GMAC's PHY* (`hw/net/npcm_gmac.c`, also made buildable apart from the board it came
+  with): after auto-negotiation the other end was said to offer nothing; it now offers 10 and
+  100 Mbit/s, both duplexes.
+
+**Speed**
+
+- *ARM, the domain access register and the process ID* (`target/arm/helper.c`, `ptw.c`,
+  `cpu.h`, `accel/tcg/cputlb.c`): Linux for ARMv7 without LPAE switches the user domain's
+  access off and on around every system call, and writes CONTEXTIDR at every change of
+  process; QEMU emptied all its address caches each time. Now what the caches hold is
+  tracked: a domain gaining access costs nothing, one losing it takes out only its few
+  pages, and a change of process leaves the kernel's cache alone while it holds global
+  pages only. `NOCRY_DACR_STATS=1` counts the cases.
+- *ARM, finding the next block* (`target/arm/tcg/translate.c`, `hflags.c`,
+  `accel/tcg/cpu-exec.c`, `tcg/tcg-op.c`): a jump through a register - every return from a
+  function - and every call to another page went through a helper that looks the next
+  translated block up, tens of millions of times a second. The look in the processor's jump
+  cache is now in the translated code itself. `NOCRY_TB_INLINE=0` switches it off,
+  `NOCRY_TB_VERIFY=1` checks every prediction it makes.
+- *MIPS, position-independent translation* (`target/mips/tcg/translate.c` and others; see
+  "The XBurst2 CPU" above).
+- *MIPS, the guest's TLB* (`target/mips/tcg/system/tlb_helper.c`): its 288 entries were
+  searched one by one for every address; now through an index. `NOCRY_TLB_INDEX=0` gives the
+  search back, `NOCRY_TLB_CHECK=1` compares the two.
+- *Emptying the translation cache* (`tcg/region.c`, `util/qht.c`, `accel/tcg/tb-maint.c`):
+  it is done with every processor stopped, and freeing the trees and the hash table of a
+  full cache took 100 ms of that. They are replaced by new ones and freed elsewhere.
+- *SD cards* (`hw/sd/sd.c`): a multi-block transfer was handed over a byte at a call; now a
+  block at a call.
+
+**Added**
+
+- *Slowed time* (`system/cpu-timers.c`, `util/qemu-timer.c`): the machine's clock can pass
+  slower than the host's by a factor that may change while it runs and that several
+  emulators share through a file (`NOCRY_SLOW`, `NOCRY_CLOCK_FILE`) - a printer is several
+  emulators with deadlines to keep against each other. The file must be the same one for
+  all of them for as long as any runs.
+- *The XBurst2 CPU* (`target/mips/cpu-defs.c.inc` and others; described above).
+- `tcg_gen_goto_ptr` for a front end that has found the next block itself, a variant of the
+  TLB flush that keeps chosen jump-cache entries, and the build entries for the new files.
 
 ## Network
 

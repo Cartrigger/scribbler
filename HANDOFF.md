@@ -39,7 +39,7 @@ cd ~/my-projects/nocry-vm
   symlinked into the QEMU tree by `build.sh`; **edit them in this repo, not in the QEMU tree**).
 - Changes to QEMU's own files (the `XBurst2` CPU, build glue) live in
   `patches/0001-*.patch`. After changing them in `~/nocry-work/vm/qemu`, regenerate with:
-  `git -C ~/nocry-work/vm/qemu diff > patches/0001-x2000e-machine-and-xburst2-cpu.patch`.
+  `git -C ~/nocry-work/vm/qemu diff > patches/qemu-11.1.3.patch`.
 - Test images: `~/nocry-work/vm/images/`. `pristine-nebula-ke.img` is untouched; **copy it
   before each run** (`cp --reflink=auto --sparse=always pristine-nebula-ke.img nebula-ke.img`),
   or run with `-drive ...,snapshot=on` for throwaway boots. First boot formats the data

@@ -1407,3 +1407,39 @@ the K3's kernel and U-Boot as ELF files with symbols).
   development services; usb-net.
 - Not known: which NAND chip and volumes a real K3 has (ours are reconstructions; on a
   printer: ubinfo -a, /proc/mtd, /proc/cmdline, fw_printenv).
+
+## The K3 (F039): its controller and motion (study, 2026-11-30; nothing built yet)
+
+~/nocry-work/src/k3-controller.md (with ~/nocry-work/src/k3-work/: both chips' Klipper
+dictionaries, disassembly listings, nozzle-changer notes).
+- **X, Y and Z are plain two-phase steppers without driver chips.** The GD32H737 (Cortex-M7,
+  600 MHz, Klipper firmware mcu0_110_G41-...) switches four half-bridges a motor from timer PWM
+  pins and measures two coil currents on ADC pins; no encoder. **Klipper still sends ordinary
+  steps**, on "pins" PJ0..PJ15 of a port the board does not have: the firmware's GPIO
+  functions catch them - a rising edge on a step pin moves the commanded electrical angle by
+  one microstep, the enable pin switches the bridge, reading the "endstop" pin gives the
+  motor's stall flag. Only the current is closed-loop (20 kHz a motor, two PI controllers:
+  2.0 A X/Y, 0.8 A Z); position is open loop.
+- X/Y home by stall: a back-EMF observer, the flag when current x back-EMF falls under 1.7,
+  counted only after 17 full steps above 33 mm/s. The tool head's LSM6DSOE only refines the
+  home (0.3-1.0 mm) from the impact; without an impact it retries, then takes a default.
+  Z homes on the pressure probe. No faults in the motor code at all.
+- So the cheap first stage of a simulation is the step edges on port J; the motor model
+  (PWM compare registers -> coil voltages -> two R-L coils every 50 us -> 14-bit currents,
+  1862 counts/A around 8192, back-EMF gone when the axis is blocked) is needed for homing.
+- The chip model needs: RAM at 0 (the code runs there) and 0x24000000, application at
+  0x08003000, **the option bytes right (0x5200201c bits 22-24, 0x52002050 low byte 0x88) or
+  the firmware reprograms them and resets for ever**, USART2 on PD8/PD9 in the E230's register
+  layout, ten GPIO ports with J as real registers, ADC2 (12 bit) and ADC0 (14 bit), TRIGSEL
+  with six fixed routes, a PCF8574 on bit-banged I2C at PA8/PD15 (a NACK on its first read
+  shuts the chip down). About 1.3-1.6 times gd32f303.c.
+- The "tool changer" is four hot ends in a rack at the back (X 34/92/150/208, Y 312), one
+  head; the clamp is worked by the extruder motor (switch on the tool head's PA10); four
+  heaters and thermistors on the main chip; rack switches; three calibration buttons; an eddy
+  sensor that is a frequency measured by TIMER1 (1.0-1.5 MHz accepted), not an LDC1612.
+- The extruder's drive is behind the tool head's USART2, as on the K2.
+- `nocry-vm describe` stops at the first chip ("gd32h737xg": cfg.rs 308).
+- Work, in units of about one LIS2DW model: "Klipper ready" 17, homing 14, a nozzle change 12.
+- Not known: the bridge polarity and composite PWM decoding (from the firmware's arithmetic
+  only), whether the emulator keeps up with 60,000 floating-point interrupts a second, how a
+  hot end gets its heater current in rack and head, the clamp's mechanics.

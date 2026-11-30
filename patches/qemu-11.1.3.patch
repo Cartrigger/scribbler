@@ -459,7 +459,7 @@ index 6f5b2ad..d291760 100644
 +    select UNIMP
 +    select SD
 diff --git a/hw/arm/meson.build b/hw/arm/meson.build
-index 4233a80..0446044 100644
+index 4233a80..5610130 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
 @@ -15,6 +15,11 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
@@ -470,7 +470,7 @@ index 4233a80..0446044 100644
 +arm_common_ss.add(when: 'CONFIG_SOVOL_SV08', if_true: files('h616.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('t113_rs485.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('creality_cfs.c', 'creality_nano.c'))
-+arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'gd32h737.c', 'printer_boards.c'))
++arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'gd32h737.c', 'printer_boards.c', 'nano_unit.c'))
  arm_common_ss.add(when: 'CONFIG_ZYNQ', if_true: files('xilinx_zynq.c'))
  arm_common_ss.add(when: 'CONFIG_SABRELITE', if_true: files('sabrelite.c'))
  

@@ -24,6 +24,15 @@ typedef struct GD32H7 GD32H7;
  */
 typedef enum { GD32_F303, GD32_E230, GD32_H737 } GD32Family;
 
+typedef struct GD32Timer {
+    struct GD32State *chip;
+    int n;
+    uint32_t reg[0x50 / 4];
+    int64_t t0;                     /* when the count was 0, in the machine's time */
+    QEMUTimer *timer;
+    qemu_irq irq;
+} GD32Timer;
+
 typedef struct GD32Port {
     uint64_t ctl;                   /* four mode bits a pin (F303) */
     uint32_t mode, pud, omode;      /* E230: two mode bits and two pull bits a pin, open-drain pins */
@@ -114,7 +123,43 @@ struct GD32State {
     qemu_irq t2_irq;
 
     struct GD32H7 *h7;              /* H737: the rest of the chip (gd32h737.c) */
+
+    /* an F303 that runs a whole program of its own (gd32_whole(); gd32f303.c says what that adds) */
+    bool whole;
+    uint32_t flash_size;
+    uint8_t uid[12];
+    MemoryRegion sysmem;
+    uint64_t cyc_base;              /* CPU cycles counted up to cyc_t0; since then at `hz` */
+    int64_t cyc_t0;
+    void (*flash_changed)(void *board);                 /* the firmware has erased or written flash */
+    void (*dma_frame)(void *board, int channel, const uint16_t *data, int n);   /* what a DMA0 channel has sent, at its end */
+    bool fmc_locked;
+    int fmc_key;
+    uint32_t fmc_stat, fmc_ctl, fmc_addr;
+    unsigned flash_writes;
+    GD32Timer tim[6];               /* TIMER1 to TIMER6 */
+    struct GD32Dma {
+        uint32_t ctl, cnt, paddr, maddr;
+        unsigned done;
+    } dma_ch[7];
+    uint32_t dma_intf;
+    qemu_irq dma_irq[7];
+    uint16_t dma_buf[256];
+    uint32_t can[0x400 / 4];
+    bool us_cut;                    /* USART1's cable is out: nothing comes, nothing goes */
+    uint32_t us_ctl3, us_rt, us_stat1;      /* USART1's receiver timeout */
+    QEMUTimer *us_rt_timer;
+    uint8_t rxq[4096];              /* USART1: what has come and waits its turn (usart_feed()) */
+    unsigned rxq_head, rxq_len;
 };
+
+/*
+ * Before gd32_init(): this F303 is a whole chip - clock by its RCU, flash that can be written,
+ * its number and flash size readable, timers, DMA0, CAN0's registers.
+ */
+void gd32_whole(GD32State *s, const uint8_t uid[12], uint32_t flash_size);
+void gd32_usart_cut(GD32State *s, bool cut);
+uint8_t *gd32_flash(GD32State *s);  /* the flash's contents, from 0x08000000 */
 
 void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family, Chardev *usart);
 /* Klipper firmware as Creality ships it: the application, started the way their boot loader does */

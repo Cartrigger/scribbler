@@ -54,6 +54,10 @@
  * The board that reads the tags of a K3's four spools (address 11) is here: "tag" lines in
  * that file, rs485_tags_answer() for its frames, the properties tags-control and tags-status.
  *
+ * A feed unit can also be an emulator of its own that runs the unit's real program
+ * (nano_unit.c): the machine's rs485-unit=ID names the character device (a socket) that is the
+ * line to it - t113_rs485_far(); the description then has no "unit" line.
+ *
  * The machine gives this to its RS-485 UART when no -serial is given for it; a -serial there takes its
  * place (tools/hi/bus485.py on a socket, for experiments).  NOCRY_RS485_DEBUG=1 prints every
  * frame with its direction and the machine's time.  Not in saved states.
@@ -86,6 +90,7 @@
 #include "qemu/error-report.h"
 #include "qapi/error.h"
 #include "chardev/char.h"
+#include "chardev/char-fe.h"
 #include "qom/object.h"
 #include "system/cpu-timers.h"
 #include "t113_rs485.h"
@@ -167,6 +172,7 @@ typedef struct Rs485Frame {
     int len;
     int64_t delay;                      /* ns from the end of the question to this answer's first byte */
     uint16_t can_id;                    /* on a CAN bus: the identifier of who says it; 0: RS485_CAN_UNITS */
+    bool far;                           /* said by the unit at the line's far end (rs485_far_receive()), not by a board here */
     uint8_t data[RS485_FRAME_MAX];
 } Rs485Frame;
 
@@ -378,6 +384,12 @@ static int rs485_boot_answer(Rs485Boards *b, uint8_t addr, uint8_t cmd, const ui
         }
         reply[0] = 0x21;                /* a new program: not taken */
         if (data[0] == 3) {
+            /*
+             * "Sector size".  With a byte below 0x80 the printer's tool sends a new program's
+             * length and then no data (its frame length comes out as 0; cfs-nano-firmware.md 3.1):
+             * right for a loader that could not take them.  A loader that can (the feed unit's
+             * own, firmware/nano-boot) says c1.
+             */
             reply[0] = 0x04;
         } else if (data[0] == 2) {
             b->boot_addr[addr] = 0;     /* its program runs: from now on it answers as a drive */
@@ -927,6 +939,11 @@ struct T113Rs485 {
     CfsLink *cfs_link;                  /* what they share with the simulated machine; NULL: nothing */
     char *cfs_store;                    /* the file that keeps how they were left; NULL: none */
     char cfs_stored[512];               /* what is in it */
+    CharFrontend far;                   /* the line goes on to a unit in an emulator of its own (t113_rs485_far()) */
+    bool has_far;
+    uint8_t far_in[2 * RS485_FRAME_MAX];
+    int far_have;
+    int64_t far_at;                     /* when the first of those bytes came */
     T113Can *can;                       /* not a UART's line but this CAN controller's bus */
     int64_t in_at;                      /* CAN: when the last piece came from the printer */
     int64_t stuck;                      /* CAN: since when the controller has had no room; 0: it has */
@@ -935,6 +952,7 @@ struct T113Rs485 {
 Chardev *t113_rs485_new(const char *boards_file, bool hi_boards, const char *store);
 void t113_rs485_cfs(Chardev *chr, const char *boxes_file, const char *link_file, const char *store_file);
 void t113_rs485_can(Chardev *chr, T113Can *can);
+void t113_rs485_far(Chardev *chr, Chardev *unit);
 
 static void rs485_say(T113Rs485 *s, char mark, const uint8_t *f, int len, const char *note)
 {
@@ -1056,7 +1074,10 @@ static void rs485_send(T113Rs485 *s)
             return;
         }
         if (!s->sent) {
-            rs485_say(s, '<', f->data, f->len, "");
+            rs485_say(s, '<', f->data, f->len, f->far ? "  (unit)" : "");
+            if (s->has_far && !f->far) {
+                qemu_chr_fe_write(&s->far, f->data, f->len);    /* a line: the unit hears the other boards */
+            }
         }
         room = MIN(room, f->len - s->sent);
         qemu_chr_be_write(chr, f->data + s->sent, room);
@@ -1232,6 +1253,9 @@ static int rs485_write(Chardev *chr, const uint8_t *buf, int len)
     T113Rs485 *s = CHARDEV_T113_RS485(chr);
     int at;
 
+    if (s->has_far) {
+        qemu_chr_fe_write(&s->far, buf, len);
+    }
     for (at = 0; at < len; at++) {
         if (s->have == sizeof(s->in)) {
             s->have = 0;
@@ -1240,6 +1264,59 @@ static int rs485_write(Chardev *chr, const uint8_t *buf, int len)
         rs485_frames_in(s);
     }
     return len;
+}
+
+/*
+ * The line's far end: a unit that is not a board in here but an emulator of its own - the
+ * feed unit's chip running its real program (nano_unit.c).  Everything the printer says goes
+ * to it as well, and what the boards in here answer (it is one line); what it says comes to
+ * the printer's UART through the queue of answers, a whole frame at a time (the printer's
+ * power-on tool loses a frame that reaches it in pieces), at the time its last byte would
+ * have come in at 230400 baud.  Bytes that never become a frame are dropped after 50 ms.
+ */
+#define RS485_BYTE_NS   43403
+
+static int rs485_far_can_receive(void *opaque)
+{
+    T113Rs485 *s = opaque;
+
+    return sizeof(s->far_in) - s->far_have;
+}
+
+static void rs485_far_receive(void *opaque, const uint8_t *buf, int size)
+{
+    T113Rs485 *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int skip, flen;
+
+    if (s->far_have && now - s->far_at > 50 * SCALE_MS) {
+        s->far_have = 0;
+    }
+    if (!s->far_have) {
+        s->far_at = now;
+    }
+    memcpy(s->far_in + s->far_have, buf, size);
+    s->far_have += size;
+    while ((flen = rs485_next_frame(s->far_in, s->far_have, &skip)) > 0 || skip) {
+        if (flen) {
+            Rs485Frame f = { .len = flen, .far = true, .delay = (int64_t)flen * RS485_BYTE_NS };
+
+            memcpy(f.data, s->far_in + skip, flen);
+            rs485_queue(s, &f, 1, now - RS485_TURN_NS);
+        }
+        memmove(s->far_in, s->far_in + skip + flen, s->far_have - skip - flen);
+        s->far_have -= skip + flen;
+        s->far_at = now;
+    }
+}
+
+void t113_rs485_far(Chardev *chr, Chardev *unit)
+{
+    T113Rs485 *s = CHARDEV_T113_RS485(chr);
+
+    qemu_chr_fe_init(&s->far, unit, &error_fatal);
+    qemu_chr_fe_set_handlers(&s->far, rs485_far_can_receive, rs485_far_receive, NULL, NULL, s, NULL, true);
+    s->has_far = true;
 }
 
 /* what the printer's CAN controller has put on the bus: a frame at a time */

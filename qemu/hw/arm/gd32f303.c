@@ -55,13 +55,26 @@
 
 uint64_t gd32_cycles(GD32State *s)
 {
+    if (s->whole) {
+        /* the clock's speed is what the firmware has set (rcu_changed()): counted from when it last changed */
+        return s->cyc_base + muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - s->cyc_t0, s->hz, NANOSECONDS_PER_SECOND);
+    }
     return muldiv64(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), s->hz, NANOSECONDS_PER_SECOND);
+}
+
+/* when the count of cycles reaches `cyc`, in the machine's time */
+static int64_t cycles_at(GD32State *s, uint64_t cyc)
+{
+    if (s->whole) {
+        return s->cyc_t0 + muldiv64_round_up(cyc > s->cyc_base ? cyc - s->cyc_base : 0, NANOSECONDS_PER_SECOND, s->hz);
+    }
+    return muldiv64_round_up(cyc, NANOSECONDS_PER_SECOND, s->hz);
 }
 
 static void systick_arm(GD32State *s)
 {
     if (s->st_armed && (s->st_ctrl & 1)) {
-        timer_mod(s->st_timer, muldiv64_round_up(s->st_zero_at, NANOSECONDS_PER_SECOND, s->hz));
+        timer_mod(s->st_timer, cycles_at(s, s->st_zero_at));
     } else {
         timer_del(s->st_timer);
     }
@@ -443,6 +456,17 @@ void gd32_gpio_e230_write(GD32State *s, int n, unsigned reg, uint32_t val)
  * the header was not at hand).  Here a byte written is sent at once: the FIFO is always empty.
  */
 #define US_FCS_TX_FLAGS (1u << 24 | 1u << 25)
+/*
+ * F303, "receiver timeout" (control register 3 at +0x80, the time at +0x84, status register 1
+ * at +0x88): when the line has been still for so many bit times after a byte, a flag is set
+ * and, if asked for, an interrupt comes.  The CFS nano's program ends every frame by it (0xe6
+ * bit times, a millisecond): its receive routine takes a frame's bytes only until then, and
+ * its reader thread looks at them only after [0x0800b594, 0x0800b7b4 in cfs4_326_000].
+ * Only a whole chip (gd32_whole()) has it here.
+ */
+#define US_RTEN     (1 << 0)
+#define US_RTIE     (1 << 4)
+#define US_RTF      (1 << 11)
 #define US_FCS_TX_IE    (1u << 29 | 1u << 31)
 
 static void usart_update(GD32State *s)
@@ -450,7 +474,8 @@ static void usart_update(GD32State *s)
     bool on = s->us_ctl[0] & (1 << 13);
 
     /* an H737's USART also asks for more to send through its FIFO's interrupts (us_fcs: 0 on the other chips) */
-    qemu_set_irq(s->us_irq, on && ((s->us_ctl[0] & s->us_stat & (US_RBNE | US_TC | US_TBE)) || (s->us_fcs & US_FCS_TX_IE)));
+    qemu_set_irq(s->us_irq, on && ((s->us_ctl[0] & s->us_stat & (US_RBNE | US_TC | US_TBE)) || (s->us_fcs & US_FCS_TX_IE) ||
+                                   ((s->us_ctl3 & US_RTEN) && (s->us_ctl3 & US_RTIE) && (s->us_stat1 & US_RTF))));
 }
 
 /*
@@ -557,10 +582,54 @@ void gd32_boot_loader(GD32State *s, const char *version)
     s->boot_cmd = -1;
 }
 
+/*
+ * A whole chip's USART1 takes what comes from the other end at once and keeps it: the bytes
+ * reach the firmware one after another, each a byte's time after the one before, in the
+ * machine's time.  (Taken from the socket a byte at a time, as below, two bytes of one frame
+ * can be a millisecond apart in the machine's time when the emulator is busy - and to the
+ * CFS nano's program a millisecond of silence is the end of a frame.)
+ */
+static void usart_feed(GD32State *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t bit = s->us_baud && s->us_clk ? (int64_t)(s->us_baud & 0xffff) * NANOSECONDS_PER_SECOND / s->us_clk : 4340;
+
+    if (!s->rxq_len) {
+        return;
+    }
+    if ((s->us_ctl[0] & (1 << 13 | 1 << 2)) != (1 << 13 | 1 << 2)) {
+        s->rxq_len = 0;                     /* nobody listens: lost */
+        return;
+    }
+    if (now < s->us_rx_free_at) {
+        timer_mod(s->us_rx_timer, s->us_rx_free_at);
+        return;
+    }
+    if (s->us_stat & US_RBNE) {
+        return;                             /* the last one has not been read: usart_read() comes back here */
+    }
+    s->us_rx = s->rxq[s->rxq_head];
+    s->rxq_head = (s->rxq_head + 1) % sizeof(s->rxq);
+    s->rxq_len--;
+    s->us_stat |= US_RBNE;
+    s->us_rx_free_at = now + 10 * bit;
+    timer_mod(s->us_rx_timer, s->us_rx_free_at);
+    if (s->us_ctl3 & US_RTEN) {
+        timer_mod(s->us_rt_timer, s->us_rx_free_at + (s->us_rt & 0xffffff) * bit);
+    }
+    usart_update(s);
+    if (sizeof(s->rxq) - s->rxq_len == 1) {
+        qemu_chr_fe_accept_input(&s->chr);
+    }
+}
+
 static int usart_can_receive(void *opaque)
 {
     GD32State *s = opaque;
 
+    if (s->whole) {
+        return sizeof(s->rxq) - s->rxq_len;
+    }
     if (s->boot) {
         return 1;
     }
@@ -587,6 +656,10 @@ static void usart_rx_timer(void *opaque)
 {
     GD32State *s = opaque;
 
+    if (s->whole) {
+        usart_feed(s);
+        return;
+    }
     qemu_chr_fe_accept_input(&s->chr);
 }
 
@@ -599,6 +672,15 @@ static void usart_receive(void *opaque, const uint8_t *buf, int size)
 {
     GD32State *s = opaque;
 
+    if (s->whole) {
+        int i;
+
+        for (i = 0; i < size && !s->us_cut && s->rxq_len < sizeof(s->rxq); i++) {    /* (cut: the cable is out) */
+            s->rxq[(s->rxq_head + s->rxq_len++) % sizeof(s->rxq)] = buf[i];
+        }
+        usart_feed(s);
+        return;
+    }
     if (s->boot_have) {
         if (s->boot && boot_byte(s, buf[0])) {
             return;
@@ -643,20 +725,51 @@ static void usart_receive(void *opaque, const uint8_t *buf, int size)
     usart_update(s);
 }
 
+static void usart_rt_expired(void *opaque)
+{
+    GD32State *s = opaque;
+
+    s->us_stat1 |= US_RTF;
+    usart_update(s);
+}
+
 static uint32_t usart_read(GD32State *s, unsigned reg)
 {
     switch (reg) {
     case 0x00:
         return s->us_stat;
     case 0x04:
-        s->us_stat &= ~US_RBNE;
-        usart_update(s);
-        qemu_chr_fe_accept_input(&s->chr);
-        return s->us_rx;
+        {
+            uint8_t byte = s->us_rx;
+
+            s->us_stat &= ~US_RBNE;
+            usart_update(s);
+            if (s->whole) {
+                /*
+                 * The next byte not before half a byte's time from now.  A handler reads a byte and
+                 * then clears the flag (the CFS nano's program does); a byte that came in between
+                 * would be lost - on a chip that takes a byte's time over it, and here when the
+                 * emulator was a little late with the handler.
+                 */
+                int64_t bit = s->us_baud && s->us_clk ? (int64_t)(s->us_baud & 0xffff) * NANOSECONDS_PER_SECOND / s->us_clk : 4340;
+
+                s->us_rx_free_at = MAX(s->us_rx_free_at, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 5 * bit);
+                usart_feed(s);
+            } else {
+                qemu_chr_fe_accept_input(&s->chr);
+            }
+            return byte;
+        }
     case 0x08:
         return s->us_baud;
     case 0x0c: case 0x10: case 0x14:
         return s->us_ctl[(reg - 0x0c) / 4];
+    case 0x80:
+        return s->us_ctl3;
+    case 0x84:
+        return s->us_rt;
+    case 0x88:
+        return s->us_stat1;
     }
     return 0;
 }
@@ -710,8 +823,8 @@ static void usart_tx_bh(void *opaque)
 
 static void usart_send(GD32State *s, uint8_t ch)
 {
-    if (s->boot) {
-        return;                     /* the boot loader has the line */
+    if (s->boot || s->us_cut) {
+        return;                     /* the boot loader has the line; or the cable is out */
     }
     if (s->us_ctl[0] & (1 << 3)) {
         /* sent at once as far as the chip is concerned: the register is free again */
@@ -850,8 +963,469 @@ static void usart_write(GD32State *s, unsigned reg, uint32_t val)
     case 0x0c: case 0x10: case 0x14:
         s->us_ctl[(reg - 0x0c) / 4] = val;
         break;
+    case 0x80:
+        s->us_ctl3 = s->whole ? val : 0;
+        break;
+    case 0x84:
+        s->us_rt = val;
+        break;
+    case 0x88:
+        s->us_stat1 &= val;                             /* cleared by writing 0 */
+        break;
     }
     usart_update(s);
+}
+
+/*
+ * ---- the rest of an F303, for a chip that runs a whole program of its own (gd32_whole()) ----
+ * Creality's Klipper firmware needs none of this; the firmware of their CFS nano filament unit
+ * (nano_unit.c is its board) does, and so does a boot loader in front of it:
+ * - a clock that is what the RCU's registers say (8 MHz from the internal oscillator after a
+ *   reset, 120 MHz once the firmware has set its PLL up), so that SysTick and the timers count
+ *   as the program reckons;
+ * - flash that the FMC erases a 2 KiB page of and writes a word into (the program keeps
+ *   settings in its last pages; the loader writes a new program);
+ * - the chip's own words above the flash: its size and the 12-byte number;
+ * - TIMER1 to TIMER6 as counters with an "update" at the end of each period: an interrupt
+ *   (the program steps its two motors from TIMER3 and TIMER4, an edge a period), or a request
+ *   to DMA0 (TIMER1: the program sends its light chain's bits as compare values, one a period);
+ * - DMA0: a channel fed by a timer's updates takes a half-word from memory for each, and at
+ *   the end of its count raises "transfer complete" and hands the board the lot;
+ * - CAN0 as far as its set-up looks (the unit has a CAN bus that a K3 does not use).
+ * Register layouts: GigaDevice's GD32F30x firmware library, which both programs are built on.
+ */
+
+static uint32_t rcu_sys_hz(GD32State *s)
+{
+    static const uint8_t ahb_shift[8] = { 1, 2, 3, 4, 6, 7, 8, 9 };
+    uint32_t cfg0 = s->rcu[0x04 / 4], hz = 8000000;
+
+    if ((cfg0 & 3) == 2) {
+        unsigned mf = (cfg0 >> 18 & 15) | (cfg0 >> 27 & 1) << 4 | (cfg0 >> 30 & 1) << 5;
+        unsigned factor = mf < 13 ? mf + 2 : mf == 13 ? 15 : mf < 16 ? 16 : mf + 1;
+
+        hz = (cfg0 & (1 << 16) ? 8000000 / ((cfg0 >> 17 & 1) + 1) : 4000000) * factor;
+    }
+    if (cfg0 & 0x80) {
+        hz >>= ahb_shift[cfg0 >> 4 & 7];
+    }
+    return hz;
+}
+
+/* the clock of TIMER1 to TIMER6: APB1's, doubled when APB1 is divided */
+static uint32_t tim_clk(GD32State *s)
+{
+    unsigned div = s->rcu[0x04 / 4] >> 8 & 7;
+
+    return div & 4 ? (s->hz >> (div - 3)) * 2 : s->hz;
+}
+
+static void rcu_changed(GD32State *s)
+{
+    uint32_t hz = rcu_sys_hz(s);
+    unsigned div = s->rcu[0x04 / 4] >> 8 & 7;
+
+    s->us_clk = div & 4 ? hz >> (div - 3) : hz;         /* USART1 is on APB1 */
+
+    if (hz != s->hz) {
+        s->cyc_base = gd32_cycles(s);
+        s->cyc_t0 = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        s->hz = hz;
+        systick_arm(s);
+    }
+}
+
+/* flash and the FMC */
+
+#define FMC_PAGE    0x800
+#define FMC_BUSY    (1 << 0)
+#define FMC_PGERR   (1 << 2)
+#define FMC_WPERR   (1 << 4)
+#define FMC_ENDF    (1 << 5)
+#define FMC_PG      (1 << 0)
+#define FMC_PER     (1 << 1)
+#define FMC_START   (1 << 6)
+#define FMC_LK      (1 << 7)
+
+static void flash_touched(GD32State *s, hwaddr at, hwaddr len)
+{
+    memory_region_flush_rom_device(&s->flash, at, len);     /* code translated from there is no longer what is there */
+    s->flash_writes++;
+    if (s->flash_changed) {
+        s->flash_changed(s->board);
+    }
+}
+
+static uint64_t flash_read(void *opaque, hwaddr addr, unsigned size)
+{
+    GD32State *s = opaque;
+
+    return ldn_le_p((uint8_t *)memory_region_get_ram_ptr(&s->flash) + addr, size);
+}
+
+static void flash_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    GD32State *s = opaque;
+    uint8_t *p = (uint8_t *)memory_region_get_ram_ptr(&s->flash) + addr;
+    unsigned i;
+
+    if (s->fmc_locked || !(s->fmc_ctl & FMC_PG) || size < 2) {
+        s->fmc_stat |= FMC_WPERR;
+        return;
+    }
+    for (i = 0; i < size; i++) {
+        if (p[i] != 0xff) {
+            s->fmc_stat |= FMC_PGERR;           /* not erased: nothing is written */
+            return;
+        }
+    }
+    stn_le_p(p, size, val);
+    s->fmc_stat |= FMC_ENDF;
+    flash_touched(s, addr, size);
+}
+
+static const MemoryRegionOps flash_ops = {
+    .read = flash_read, .write = flash_write, .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 1, .valid.max_access_size = 4,
+};
+
+static uint32_t fmc_read(GD32State *s, unsigned reg)
+{
+    switch (reg) {
+    case 0x00: return s->fmc[0];
+    case 0x0c: return s->fmc_stat;
+    case 0x10: return s->fmc_ctl | (s->fmc_locked ? FMC_LK : 0);
+    case 0x14: return s->fmc_addr;
+    case 0x50: return FMC_LK;                   /* the second bank, which a chip of 256 KiB has not */
+    }
+    return 0;
+}
+
+static void fmc_write(GD32State *s, unsigned reg, uint32_t val)
+{
+    switch (reg) {
+    case 0x00:
+        s->fmc[0] = val;
+        break;
+    case 0x04:                                  /* two keys, one after the other, open it */
+        if (val == 0x45670123) {
+            s->fmc_key = 1;
+        } else {
+            if (s->fmc_key == 1 && val == 0xcdef89ab) {
+                s->fmc_locked = false;
+            }
+            s->fmc_key = 0;
+        }
+        break;
+    case 0x0c:
+        s->fmc_stat &= ~(val & (FMC_PGERR | FMC_WPERR | FMC_ENDF));
+        break;
+    case 0x10:
+        if (s->fmc_locked) {
+            break;
+        }
+        s->fmc_ctl = val & 0x3f;
+        if ((val & FMC_START) && (val & FMC_PER)) {
+            hwaddr at = (s->fmc_addr - FLASH_BASE) & ~(hwaddr)(FMC_PAGE - 1);
+
+            if (s->fmc_addr >= FLASH_BASE && at < s->flash_size) {
+                memset((uint8_t *)memory_region_get_ram_ptr(&s->flash) + at, 0xff, FMC_PAGE);
+                s->fmc_stat |= FMC_ENDF;
+                flash_touched(s, at, FMC_PAGE);
+            } else {
+                s->fmc_stat |= FMC_WPERR;
+            }
+        }
+        if (val & FMC_LK) {
+            s->fmc_locked = true;
+        }
+        break;
+    case 0x14:
+        s->fmc_addr = val;
+        break;
+    }
+}
+
+/* DMA0 */
+
+static void dma_irqs(GD32State *s)
+{
+    int ch;
+
+    for (ch = 0; ch < 7; ch++) {
+        qemu_set_irq(s->dma_irq[ch], (s->dma_intf >> (4 * ch) & s->dma_ch[ch].ctl & 0xe) != 0);
+    }
+}
+
+/* a request to a channel: one item goes from memory to the peripheral */
+static void dma_request(GD32State *s, int ch)
+{
+    struct GD32Dma *c = &s->dma_ch[ch];
+    hwaddr at = c->maddr + 2 * c->done - SRAM_BASE;
+
+    if (!(c->ctl & 1) || !c->cnt) {
+        return;
+    }
+    if (c->maddr >= SRAM_BASE && at + 2 <= SRAM_SIZE && c->done < ARRAY_SIZE(s->dma_buf)) {
+        s->dma_buf[c->done] = lduw_le_p((uint8_t *)memory_region_get_ram_ptr(&s->sram) + at);
+    }
+    c->done++;
+    if (--c->cnt == 0) {
+        s->dma_intf |= 3 << (4 * ch);           /* something happened; the transfer is complete */
+        if (s->dma_frame) {
+            s->dma_frame(s->board, ch, s->dma_buf, MIN(c->done, ARRAY_SIZE(s->dma_buf)));
+        }
+        dma_irqs(s);
+    }
+}
+
+static uint32_t dma_read(GD32State *s, unsigned reg)
+{
+    int ch = (reg - 8) / 0x14;
+
+    if (reg == 0) {
+        return s->dma_intf;
+    }
+    if (reg < 8 || ch >= 7) {
+        return 0;
+    }
+    switch ((reg - 8) % 0x14) {
+    case 0x00: return s->dma_ch[ch].ctl;
+    case 0x04: return s->dma_ch[ch].cnt;
+    case 0x08: return s->dma_ch[ch].paddr;
+    case 0x0c: return s->dma_ch[ch].maddr;
+    }
+    return 0;
+}
+
+static void dma_write(GD32State *s, unsigned reg, uint32_t val)
+{
+    int ch = (reg - 8) / 0x14;
+
+    if (reg == 4) {
+        int i;
+
+        for (i = 0; i < 7; i++) {               /* a channel's first bit clears its four */
+            if (val >> (4 * i) & 1) {
+                val |= 0xf << (4 * i);
+            }
+        }
+        s->dma_intf &= ~val;
+    } else if (reg >= 8 && ch < 7) {
+        struct GD32Dma *c = &s->dma_ch[ch];
+
+        switch ((reg - 8) % 0x14) {
+        case 0x00:
+            if ((val & 1) && !(c->ctl & 1)) {
+                c->done = 0;
+            }
+            c->ctl = val;
+            break;
+        case 0x04: c->cnt = val & 0xffff; break;
+        case 0x08: c->paddr = val; break;
+        case 0x0c: c->maddr = val; break;
+        }
+    }
+    dma_irqs(s);
+}
+
+/* TIMER1 to TIMER6 */
+
+#define TIM_CTL0    (0x00 / 4)
+#define TIM_DMAINTEN (0x0c / 4)
+#define TIM_INTF    (0x10 / 4)
+#define TIM_SWEVG   (0x14 / 4)
+#define TIM_CNT     (0x24 / 4)
+#define TIM_PSC     (0x28 / 4)
+#define TIM_CAR     (0x2c / 4)
+
+static int64_t tim_tick_ns(GD32Timer *t, uint64_t ticks)
+{
+    return muldiv64_round_up(ticks * ((t->reg[TIM_PSC] & 0xffff) + 1), NANOSECONDS_PER_SECOND, tim_clk(t->chip));
+}
+
+static int64_t tim_period_ns(GD32Timer *t)
+{
+    return MAX(tim_tick_ns(t, (t->reg[TIM_CAR] & 0xffff) + 1), 500);
+}
+
+static void tim_update(GD32Timer *t)
+{
+    qemu_set_irq(t->irq, t->reg[TIM_INTF] & t->reg[TIM_DMAINTEN] & 1);
+    if (t->reg[TIM_CTL0] & 1) {
+        timer_mod(t->timer, t->t0 + tim_period_ns(t));
+    } else {
+        timer_del(t->timer);
+    }
+}
+
+static void tim_expired(void *opaque)
+{
+    GD32Timer *t = opaque;
+
+    t->t0 += tim_period_ns(t);
+    t->reg[TIM_INTF] |= 1;
+    if (t->reg[TIM_CTL0] & (1 << 3)) {
+        t->reg[TIM_CTL0] &= ~1;                 /* a single pulse: the counter stops */
+    }
+    if (t->n == 0 && (t->reg[TIM_DMAINTEN] & (1 << 8))) {
+        dma_request(t->chip, 1);                /* TIMER1's update asks DMA0's channel 1 */
+    }
+    tim_update(t);
+}
+
+static uint32_t tim_read(GD32Timer *t, unsigned reg)
+{
+    if (reg / 4 == TIM_CNT && (t->reg[TIM_CTL0] & 1)) {
+        int64_t tick = tim_tick_ns(t, 1);
+
+        return ((qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) - t->t0) / MAX(tick, 1)) % ((t->reg[TIM_CAR] & 0xffff) + 1);
+    }
+    return reg < sizeof(t->reg) ? t->reg[reg / 4] : 0;
+}
+
+static void tim_write(GD32Timer *t, unsigned reg, uint32_t val)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (reg >= sizeof(t->reg)) {
+        return;
+    }
+    switch (reg / 4) {
+    case TIM_CTL0:
+        if ((val & 1) && !(t->reg[TIM_CTL0] & 1)) {
+            t->t0 = now - tim_tick_ns(t, t->reg[TIM_CNT]);
+        }
+        t->reg[TIM_CTL0] = val;
+        break;
+    case TIM_INTF:
+        t->reg[TIM_INTF] &= val;                /* a flag is cleared by writing 0 to it */
+        break;
+    case TIM_SWEVG:
+        if (val & 1) {                          /* an update by hand: the count starts anew */
+            t->reg[TIM_CNT] = 0;
+            t->t0 = now;
+        }
+        break;
+    case TIM_CNT:
+        t->reg[TIM_CNT] = val & 0xffff;
+        t->t0 = now - tim_tick_ns(t, val & 0xffff);
+        break;
+    default:
+        t->reg[reg / 4] = val;
+        break;
+    }
+    tim_update(t);
+}
+
+void gd32_usart_cut(GD32State *s, bool cut)
+{
+    s->us_cut = cut;
+}
+
+/* the pages of the peripheral area that only such a chip has; false: not one of them */
+
+#define TIMER1      0x00000         /* TIMER1 to TIMER6, a page each */
+#define CAN0        0x06400
+#define DMA0        0x20000
+
+static bool whole_read(GD32State *s, unsigned page, unsigned reg, uint32_t *v)
+{
+    switch (page) {
+    case TIMER1 ... TIMER1 + 0x400 * 5:
+        *v = tim_read(&s->tim[page / 0x400], reg);
+        return true;
+    case DMA0:
+        *v = dma_read(s, reg);
+        return true;
+    case CAN0:
+        /* its state is the one asked for; nothing waits to be sent, nothing has come */
+        *v = reg == 0x04 ? (s->can[0] & 3) : reg == 0x08 ? 0x1c000000 : reg == 0x0c || reg == 0x10 ? 0 : s->can[reg / 4];
+        return true;
+    }
+    return false;
+}
+
+static bool whole_write(GD32State *s, unsigned page, unsigned reg, uint32_t val)
+{
+    switch (page) {
+    case TIMER1 ... TIMER1 + 0x400 * 5:
+        tim_write(&s->tim[page / 0x400], reg, val);
+        return true;
+    case DMA0:
+        dma_write(s, reg, val);
+        return true;
+    case CAN0:
+        s->can[reg / 4] = reg == 0 ? val & ~0x8000 : val;
+        return true;
+    }
+    return false;
+}
+
+static void whole_reset(GD32State *s)
+{
+    int i;
+
+    if (!s->tim[0].timer) {
+        return;
+    }
+    s->cyc_base = gd32_cycles(s);
+    s->cyc_t0 = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    s->hz = rcu_sys_hz(s);
+    s->us_clk = s->hz;
+    s->us_ctl3 = s->us_rt = s->us_stat1 = 0;
+    s->rxq_len = 0;
+    timer_del(s->us_rt_timer);
+    s->fmc_locked = true;
+    s->fmc_key = 0;
+    s->fmc_stat = s->fmc_ctl = s->fmc_addr = 0;
+    for (i = 0; i < 6; i++) {
+        memset(s->tim[i].reg, 0, sizeof(s->tim[i].reg));
+        tim_update(&s->tim[i]);
+    }
+    memset(s->dma_ch, 0, sizeof(s->dma_ch));
+    s->dma_intf = 0;
+    dma_irqs(s);
+    memset(s->can, 0, sizeof(s->can));
+    s->can[0] = 0x00010002;
+}
+
+static void whole_init(GD32State *s, Object *owner, const char *name, DeviceState *armv7m)
+{
+    static const int tim_irqn[6] = { 28, 29, 30, 50, 54, 55 };
+    g_autofree char *n_sys = g_strdup_printf("%s.sysmem", name);
+    uint8_t *sys;
+    int i;
+
+    for (i = 0; i < 6; i++) {
+        s->tim[i].chip = s;
+        s->tim[i].n = i;
+        s->tim[i].timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tim_expired, &s->tim[i]);
+        s->tim[i].irq = qdev_get_gpio_in(armv7m, tim_irqn[i]);
+    }
+    for (i = 0; i < 7; i++) {
+        s->dma_irq[i] = qdev_get_gpio_in(armv7m, 11 + i);
+    }
+    /* the chip's own words: how much flash it has (KiB), and its number */
+    memory_region_init_rom(&s->sysmem, NULL, n_sys, 0x1000, &error_fatal);
+    memory_region_add_subregion(&s->mem, 0x1ffff000, &s->sysmem);
+    sys = memory_region_get_ram_ptr(&s->sysmem);
+    memset(sys, 0xff, 0x1000);
+    stw_le_p(sys + 0x7e0, s->flash_size / KiB);
+    stw_le_p(sys + 0x7e2, 48);
+    memcpy(sys + 0x7e8, s->uid, 12);
+}
+
+void gd32_whole(GD32State *s, const uint8_t uid[12], uint32_t flash_size)
+{
+    s->whole = true;
+    s->flash_size = flash_size;
+    memcpy(s->uid, uid, 12);
+}
+
+uint8_t *gd32_flash(GD32State *s)
+{
+    return memory_region_get_ram_ptr(&s->flash);
 }
 
 /*
@@ -991,7 +1565,13 @@ static uint64_t periph_read(void *opaque, hwaddr addr, unsigned size)
         }
         return v;
     case FMC:
+        if (s->whole) {
+            return fmc_read(s, reg);
+        }
         return reg < 0x10 ? s->fmc[reg / 4] : 0;
+    }
+    if (s->whole && whole_read(s, page, reg, &v)) {
+        return v;
     }
     qemu_log_mask(LOG_UNIMP, "gd32: read  %08x\n", (unsigned)(PERIPH_BASE + addr));
     return 0;
@@ -1041,12 +1621,20 @@ static void periph_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     case RCU:
         if (reg < 0x40) {
             s->rcu[reg / 4] = val;
+            if (s->whole) {
+                rcu_changed(s);
+            }
         }
         return;
     case FMC:
-        if (reg < 0x10) {
+        if (s->whole) {
+            fmc_write(s, reg, val);
+        } else if (reg < 0x10) {
             s->fmc[reg / 4] = val;
         }
+        return;
+    }
+    if (s->whole && whole_write(s, page, reg, val)) {
         return;
     }
     qemu_log_mask(LOG_UNIMP, "gd32: write %08x = %08x\n", (unsigned)(PERIPH_BASE + addr), (unsigned)val);
@@ -1170,6 +1758,9 @@ void gd32_reset(GD32State *s)
     if (s->family == GD32_H737) {
         gd32h737_reset(s);
     }
+    if (s->whole) {
+        whole_reset(s);
+    }
     if (s->family == GD32_E230) {
         s->t2_ctl0 = s->t2_inten = s->t2_intf = s->t2_psc = 0;
         s->t2_car = 0xffff;
@@ -1219,7 +1810,12 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     if (h737) {
         gd32h737_map(s, owner, name);
     } else {
-        memory_region_init_rom(&s->flash, NULL, n_flash, FLASH_SIZE, &error_fatal);
+        if (s->whole) {
+            /* flash that the firmware can erase and write through the FMC: reads are the memory's, writes come to flash_write() */
+            memory_region_init_rom_device(&s->flash, NULL, &flash_ops, s, n_flash, FLASH_SIZE, &error_fatal);
+        } else {
+            memory_region_init_rom(&s->flash, NULL, n_flash, FLASH_SIZE, &error_fatal);
+        }
         memory_region_init_alias(&s->flash_alias, owner, n_alias, &s->flash, 0, FLASH_SIZE);
         memory_region_add_subregion(&s->mem, FLASH_BASE, &s->flash);
         memory_region_add_subregion(&s->mem, 0, &s->flash_alias);
@@ -1271,6 +1867,9 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
             s->exti_irq[i] = qdev_get_gpio_in(armv7m, exti_irqn[i]);
         }
     }
+    if (s->whole) {
+        whole_init(s, owner, name, armv7m);
+    }
     if (e230) {
         s->t2_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, t2_expired, s);
         s->t2_irq = qdev_get_gpio_in(armv7m, 16);
@@ -1278,5 +1877,6 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     qemu_chr_fe_init(&s->chr, usart1, &error_abort);
     s->us_tx_bh = qemu_bh_new(usart_tx_bh, s);
     s->us_rx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_rx_timer, s);
+    s->us_rt_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_rt_expired, s);
     qemu_chr_fe_set_handlers(&s->chr, usart_can_receive, usart_receive, NULL, NULL, s, NULL, true);
 }

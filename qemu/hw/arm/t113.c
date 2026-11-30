@@ -161,6 +161,7 @@ struct T113State {
     uint8_t panel_id[3];                /* what a DSI panel answers when asked who it is (registers 0xda, 0xdb, 0xdc) */
     int32_t rs485_uart;                 /* which UART is the RS-485 line; -1: none */
     char *rs485_boards;                 /* a file describing the boards on it (t113_rs485.c) */
+    char *rs485_unit;                   /* the character device that is the line to a unit in an emulator of its own */
     bool rs485_hi;                      /* ... or the Creality Hi's boards, which are built in */
     bool debug_uart;                    /* the unused second UART switched on in the device tree */
     uint32_t rotate;                    /* the window shows the picture turned clockwise by 0, 90, 180 or 270 degrees */
@@ -672,6 +673,7 @@ void rtl8189fs_init(BusState *sdbus, qemu_irq sdio_irq, const char *nic_alias);
 Chardev *t113_rs485_new(const char *boards_file, bool hi_boards, const char *store);
 void t113_rs485_cfs(Chardev *chr, const char *boxes_file, const char *link_file, const char *store_file);
 void t113_rs485_can(Chardev *chr, T113Can *can);
+void t113_rs485_far(Chardev *chr, Chardev *unit);
 
 #define TYPE_T113_GT9XX "t113-gt9xx"
 OBJECT_DECLARE_SIMPLE_TYPE(T113TouchState, T113_GT9XX)
@@ -1626,6 +1628,15 @@ static void t113_init(MachineState *machine)
             /* nothing given for the RS-485 line (a -serial there takes its place): the boards on it */
             chr = t113_rs485_new(s->rs485_boards, s->rs485_hi, s->rs485_store);
             t113_rs485_cfs(chr, s->cfs, s->cfs_link, s->cfs_store);
+            if (s->rs485_unit && *s->rs485_unit) {
+                Chardev *unit = qemu_chr_find(s->rs485_unit);
+
+                if (!unit) {
+                    error_report("rs485-unit: no character device \"%s\" (-chardev socket,id=%s,...)", s->rs485_unit, s->rs485_unit);
+                    exit(1);
+                }
+                t113_rs485_far(chr, unit);
+            }
         }
         serial_mm_init(sysmem, T113_UART0 + i * 0x400, 2, qdev_get_gpio_in(s->gic, T113_IRQ_UART0 + i),
                        115200, chr, DEVICE_LITTLE_ENDIAN);
@@ -1939,6 +1950,17 @@ static void t113_set_rs485_boards(Object *obj, const char *value, Error **errp)
     T113_MACHINE(obj)->rs485_hi = false;
 }
 
+static char *t113_get_rs485_unit(Object *obj, Error **errp)
+{
+    return g_strdup(T113_MACHINE(obj)->rs485_unit);
+}
+
+static void t113_set_rs485_unit(Object *obj, const char *value, Error **errp)
+{
+    g_free(T113_MACHINE(obj)->rs485_unit);
+    T113_MACHINE(obj)->rs485_unit = g_strdup(value);
+}
+
 /* filament boxes (creality_cfs.c) */
 static char *t113_get_cfs(Object *obj, Error **errp)
 {
@@ -2225,6 +2247,9 @@ static void t113_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "rs485-boards", t113_get_rs485_boards, t113_set_rs485_boards);
     object_class_property_set_description(oc, "rs485-boards", "A file describing the boards on the RS-485 line "
                                           "(hw/arm/t113_rs485.c has the format); without it nothing answers there");
+    object_class_property_add_str(oc, "rs485-unit", t113_get_rs485_unit, t113_set_rs485_unit);
+    object_class_property_set_description(oc, "rs485-unit", "The character device (its id) that is the RS-485 line to a unit "
+                                          "in an emulator of its own (hw/arm/nano_unit.c)");
     object_class_property_add_str(oc, "cfs", t113_get_cfs, t113_set_cfs);
     object_class_property_set_description(oc, "cfs", "A file describing filament boxes (CFS) on the RS-485 line "
                                           "(hw/arm/creality_cfs.c has the format); without it there is none");

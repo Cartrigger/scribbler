@@ -40,6 +40,7 @@ the firmware is replaced or patched.
 | mBox (F038) | Allwinner T113 | not started; its storage (SPI-NAND) and Wi-Fi chip are there now, from the K3 |
 | **K3 (F039)** | **Allwinner T113** | boots from its NAND flash to the interface, Wi-Fi, both controller chips run Creality's firmware, homing, nozzle changes, the first-start self-check through to the home screen (not every item read), its feed unit (CFS nano) with load and unload, a four-colour print with nozzle changes to its end (below) |
 | Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | blocked: its update carries no firmware for its controller chips |
+| Sovol SV08 | Allwinner H616 (64-bit, BigTreeTech CB1 design) | the Linux side only: Sovol's own image boots through its TF-A and U-Boot, Wi-Fi joins, Mainsail and Moonraker answer; its two controller chips (STM32F103 on USB) and its knob LCD are not emulated yet, so Klipper waits and nothing moves (below) |
 
 Which printers are Allwinner was read from Creality's public firmware catalogue and from the
 packages themselves (2026-11-29), and what each needs from its device tree and its Klipper
@@ -299,6 +300,57 @@ bus, not their own firmware; the nano's geometry and the lite's way of feeding a
 loader tells the secure firmware about it (worked out from that firmware's own checks), where
 the cutter's lever stands, and that the X switch gives a high level when pressed.
 
+### The Sovol SV08 (image 2.3.3): the Linux side so far
+
+The first printer here that is not Creality's and the first with a 64-bit board: an Allwinner
+H616 with four Cortex-A53 (BigTreeTech's CB1 design on Sovol's main board), Debian 11 with
+Klipper, Moonraker and Mainsail, and two STM32F103 controller chips on USB. Machine
+`-M sovol-sv08` in a third emulator, `qemu-system-aarch64` (`qemu/hw/arm/h616.c`).
+
+**You supply the image.** Sovol publishes the eMMC image
+(`H616_2.3.3_debian_sovol-2.3.3.img`, 5.2 GB) in a Google Drive folder linked from
+wiki.sovol3d.com/en/SV08, which a program cannot fetch from. Download it and put it into the
+work directory's `firmware` folder; `nocry-vm create "My SV08" sovol-sv08` copies it for the
+printer and gives the copy the size of the 8 GB eMMC module. The image is Sovol's and is not
+part of this project.
+
+What was seen (2026-11-30), started from the launcher:
+
+- The machine starts from the image alone: it does the boot ROM's and the SPL's part (there is
+  no memory controller for the SPL to train), then the image's own TF-A and U-Boot run,
+  U-Boot reads `boot.scr`, the device tree and its two overlays, and Linux comes up with four
+  processors and Sovol's unchanged device tree. The file system grows into the module at the
+  first start. About a minute to the login prompt.
+- Wi-Fi (the RTL8189FS model of the K3) is joined the way Sovol documents: a USB stick with
+  `wifi.cfg`. The launcher makes the stick for the emulator's network and puts it in once the
+  printer is up - a stick that is in from power-on is read before the Wi-Fi is ready.
+- Mainsail (port 80) and Moonraker (7125) answer on the forwarded ports (`nocry-vm status`:
+  `net_port`, and three above it for Moonraker); `nocry-vm gcode` goes through Moonraker.
+  Klipper says it cannot reach its chips, which is true.
+- Speed: on an emulated core Klipper's own batch mode plans Sovol's sample Benchy about eight
+  times faster than it prints. The board's emulator runs free on four host threads, as the
+  T113's does; only controller chips count instructions.
+
+Not there yet: the two controller chips and with them everything of the machine (four Z motors
+and the gantry levelling, the probe, heating), and the knob LCD, which the main controller
+chip draws - so the window shows nothing and the printer is used from a browser. No
+Ethernet, camera, sound or HDMI screen.
+
+Settings of its own: `screen=knob` (the default: the standard printer, without the optional
+HDMI touch screen; Sovol's system starts KlipperScreen and an X server anew every second for
+ever when there is no screen, so its start link is taken out of this printer's copy of the
+image) or `screen=stock` (the copy untouched); `touch` and `both` are named and not emulated.
+For development, `create ... shell=on` adds a unit of our own with a root shell on the
+board's spare serial port (the printer's "shell" socket); nobody logs in.
+
+Things the image does by itself, seen here and left as they are: `/etc/rc.local` runs
+`make flash` in Klipper's source at every start, which fails to compile (a link in its build
+directory points into the computer the image was made on) and takes the scripts rc.local
+started down with it; `hostapd` restarts every two seconds for want of a configuration.
+
+Notes: `~/nocry-work/src/sv08-board.md` (the study), `sv08-derisk.md` (speed, the 64-bit
+build), `sv08-bringup.md` (the machine).
+
 ### The CFS filament box
 
     nocry-vm set my-hi cfs=on                    # a box with four PLA colours; cfs=2: two boxes
@@ -403,6 +455,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
 | `qemu/hw/arm/t113.c` | the Allwinner T113 board (Hi, K2): what the first loader does, clock controller, pins, timer, real-time clock, IOMMU, display engine and panel timing with the window, the MIPI-DSI host and a panel that says what it is, Goodix touch, eMMC and SDIO hosts, USB, the video engine's JPEG decoder |
+| `qemu/hw/arm/h616.c` | the Sovol SV08's Linux board (Allwinner H616, 64-bit): what boot ROM and SPL do, the power chip, identity and temperature, USB hosts, the SD hosts and the Wi-Fi chip from the T113; plain read-back registers for the rest |
 | `qemu/hw/arm/creality_cfs.c` | Creality's CFS filament box as the printer's bus sees it, with the filament's way to the tool head; also the SPARKX i7's CFS lite |
 | `qemu/hw/arm/creality_nano.c` | the filament feed unit (CFS nano) as the printer's bus sees it: four filaments, each to its own hot end (K3) or joining before one tool head (SPARKX i7) |
 | `qemu/hw/arm/t113_rs485.c` | the boards on a printer's RS-485 line (and the same frames cut up for the i7's CAN bus): closed-loop motor drives, belt-tension modules, the RFID board - their boot loaders and their own protocol, from a description of which the printer has |
@@ -613,3 +666,7 @@ printer's image; the model starts the application the way that loader does.
 ## Licence
 
 GPL-2.0-or-later, as QEMU (`LICENSE`).
+
+Firmware is not part of this project and not in this repository. Creality's is fetched from
+Creality's servers when a printer is made; Sovol's SV08 image is published by Sovol on Google
+Drive only and has to be downloaded by the user.

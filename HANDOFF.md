@@ -2212,5 +2212,65 @@ units.py ID trace on | get PROP | set PROP VALUE; liteload.sh).
   aarch64-softmmu unchanged; Sovol's image boots on a throw-away machine; Klipper plans its
   Benchy about 8 times faster than real time on one emulated core with the host free-running
   (MTTCG, no icount). The H616 needs an "a100" kind of the SD host, and our SD-host patch's
-  timeout without "command done" hangs mainline Linux's driver. The H616 machine is being
-  built in a private tree, ~/nocry-work/vm/qemu-sv08. Downloads in ~/nocry-work/firmware/sv08/.
+  timeout without "command done" hangs mainline Linux's driver. The H616 machine is in the
+  repository now (the section at the end). Downloads in ~/nocry-work/firmware/sv08/.
+
+## The Sovol SV08: a 64-bit board, the Linux side in the launcher (2026-11-30)
+
+Notes: ~/nocry-work/src/sv08-board.md (study), sv08-derisk.md (step 0), sv08-bringup.md (the
+machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The private tree
+~/nocry-work/vm/qemu-sv08 is merged and no longer needed.
+
+- **Three emulators now**: build.sh configures `mipsel-softmmu,arm-softmmu,aarch64-softmmu`
+  and builds `qemu-system-aarch64` too (the release workflow packs it; not run there). The
+  aarch64 binary also contains creality-t113 and printer-boards - one binary for both ARM
+  families is possible, not tried with a printer.
+- **qemu/hw/arm/h616.c**, machine `sovol-sv08`: four A53 with EL3/EL2, GIC with its two
+  worlds, the SD hosts as the new a100 kind, AXP1530 on R_TWI (the eMMC's supply), SID read-out,
+  THS (property `temperature`; the CB1 kernel's offset 271690 found by trial), four stock
+  EHCI/OHCI pairs, the RTL8189FS on MMC1 (`-nic user,model=sv08-wifi`), the Ethernet's
+  management bus answering "no PHY" (plain registers there hang NetworkManager for ever in the
+  vendor driver), the processors' reset register for TF-A's PSCI. Everything else from
+  0x01000000 to 0x0a000000 reads back what was written, PLL lock following enable
+  (`-d unimp` lists it). Without -kernel it starts from the eMMC image alone (`h616_boot`:
+  SPL to SRAM with the boot ROM's note, TF-A and U-Boot out of the FIT at 0xC000); with
+  -kernel/-initrd/-dtb QEMU's PSCI is used. No migration state.
+- **SD host** (in the patch): `allwinner-sdhost-sun50i-a100` / `-a100-emmc`, descriptor
+  addresses shifted by 2; `cmd_done_on_timeout` for those two only. Mainline Linux waits for
+  "command done" after a response timeout; our earlier timeout bit alone hung it. Raising both
+  for every kind is probably right and **has not been tried on a T113 printer**.
+- **Speed**: host free-running on four threads (MTTCG, `-accel tcg,tb-size=1024`), no icount;
+  Klipper batch on Sovol's Benchy 8.4 times real time on one core; single-threaded TCG (what
+  icount would force) loses all multi-core scaling. The slow-clock file works on this target
+  (200 -> exactly half speed).
+- **Launcher**: board "h616", model "sovol-sv08" (state untested, `"controllers": "absent"`),
+  image kind "sovol-disk" (`host/core/src/sovol.rs`): the user's own download, copied sparse
+  and set to the 8 GB module's size; `disk::mbr_partition`; printer_data is in the system
+  partition (`data.dir`, `data.mbr_partition`). The Wi-Fi stick: a FAT16 writer of our own
+  (`sovol::fat_stick`), plugged in by `runner::plug_stick` 15 s after the console shows
+  "login:". Settings `screen` (knob | stock; touch and both named only) and create-time
+  `shell=on` (unit nocry-shell.service on ttyS3). Port forwards are the usual four (80, 9999,
+  4408, 7125): **the camera's 8080 is not forwarded** (a fifth port would move every printer's
+  ports).
+- **The window**: the model says screen 128 x 64 (the knob LCD), and nothing draws there yet.
+  Until the LCD exists the window should say so and give the Mainsail address as a link
+  (`http://127.0.0.1:<net_port>/`) - not done; the GUI was only rebuilt. A launcher window
+  that was open before this build does not know the model: `nocry-vm-gui --start sv08-work`
+  through it did nothing; the test printer was started with `nocry-vm start`.
+- **Descriptions** (`cfg.rs` `sovol_gantry`): z_motors, gantry_points, probe_offset, pad,
+  thermistor_tables, fans with ppr, held_high, accel_spi; family "stm32f103"; model key
+  "chip_firmware" (one file for all chips). **printer_boards.c reads none of these yet**
+  (NDRIVER is 8). Other printers' descriptions are unchanged, checked with
+  ~/nocry-work/src/i7-work/regress/describe-all.sh before and after.
+- **Next**: (1) the simulator's side of those keys - per-motor Z and the gantry plane, the
+  probe's offset, the pad, tables, tach by ppr; (2) the STM32F103: USB device controller in the
+  chip model, firmware at 0x08000000 without a loader, chip-ID words, SPI2; a CDC-ACM device
+  on the board's side on a named OHCI bus so that the tool head becomes ttyACM0 (stock
+  usb-serial needs `always-plugged=on`; devices without a bus land on USB0's pair);
+  `runner::chips` takes chips on ttyS only; the chip firmware comes from Sovol's Drive folder
+  too (`Sv08_klipper_7.22.bin`), not from the image; (3) the knob LCD in the window.
+- Found in the image, left alone: rc.local's `make flash` cannot compile (out/board links to a
+  path on the build computer) and its failure ends connect_wifi.sh with it, so system.cfg is
+  not a way to give the network; hostapd loops without a configuration; janus took a whole
+  core after the clock was stepped by NTP (seen once).
+- Sovol's kernel has SocketCAN (CONFIG_CAN=y, can-raw as a module) and gs_usb as a module.

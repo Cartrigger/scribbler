@@ -183,6 +183,11 @@ pub fn run(m: &Machine) -> Result<()> {
     }
     let run = m.run_dir();
     std::fs::create_dir_all(&run)?;
+    // The description is made here once more: the launcher that prepared this start may be a
+    // window opened before this program was built, with older rules and an older list of models.
+    if let Err(e) = m.prepare() {
+        eprintln!("the printer's description could not be made anew ({e:#}): going on with the one there is");
+    }
     let mut desc: Value = serde_json::from_slice(&std::fs::read(m.dir.join("printer.json")).context("the printer has no description")?)?;
     // The fitted parts on the RS-485 line are this start's (the settings as they are now): the
     // description may be from a launcher that is still open and older than this program.
@@ -308,6 +313,10 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
         // boot0's work is the emulator's; what it loads is the update's boot package
         add("-bios");
         add(&s.dir.join(bios).display().to_string());
+    }
+    if let Some(mib) = board.memory() {
+        add("-m");
+        add(&mib.to_string());
     }
     let tb = setting(s.settings, "tb_size", &board.tb_size().map(|t| t.to_string()).unwrap_or_default());
     if !tb.is_empty() {
@@ -638,6 +647,30 @@ mod tests {
         assert!(line(&args).contains("-nic user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15,hostfwd=tcp:127.0.0.1:8401-:80,"), "{}", line(&args));
         // without its controllers (not emulated yet) the board runs alone
         assert!(chips(&json!({"mcus": [], "controllers": "absent"})).unwrap().is_empty());
+    }
+
+    #[test]
+    fn i7_command_line() {
+        // the same machine once more: 256 MiB, the touch chip and the memory chip on each other's buses, the chip's
+        // identity, its LED strip and CAN controllers; chips on UARTs 1, 3 and 4, the development shell on UART 2
+        let mut ends = Endpoints::new(Path::new("/run/x"));
+        let i7 = Board::of_model(&json!({"pad": "t113", "variant": "i7"})).unwrap();
+        let chips = vec![chip(0, "mcu", 1), chip(1, "nozzle", 3), chip(2, "bed", 4)];
+        let settings = json!({"network": "none", "shell": true});
+        let (machine, args) = board_args(&i7, &BoardStart { name: "i7", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                            net_port: None, adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+        assert_eq!(machine, "creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,rotate=90");
+        assert_eq!(line(&args),
+                   "-M creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,rotate=90 \
+                    -bios /m/uboot -m 256 -name nocry-vm: i7 -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
+                    -display none -vnc unix:vnc.sock -serial file:console.log \
+                    -chardev socket,id=uart1,path=pad-mcu.sock,reconnect-ms=500 -serial chardev:uart1 \
+                    -serial unix:shell.sock,server=on,wait=off \
+                    -chardev socket,id=uart3,path=pad-nozzle.sock,reconnect-ms=500 -serial chardev:uart3 \
+                    -chardev socket,id=uart4,path=pad-bed.sock,reconnect-ms=500 -serial chardev:uart4 \
+                    -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none");
+        // the other boards get no -m: the machine's own 512 MiB
+        assert!(Board::of_model(&json!({"pad": "t113", "variant": "k2"})).unwrap().memory().is_none());
     }
 
     #[test]

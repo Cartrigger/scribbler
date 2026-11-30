@@ -24,6 +24,8 @@
 //!   their order, except where the console is ttyS0 anyway. A UART beyond "uarts" is left to
 //!   the machine itself (the Hi's ttyS5: its RS-485 line, with the boards on it modelled in
 //!   the emulator).
+//! - "memory": MiB of memory, where it is not the emulated machine's own default (the
+//!   SPARKX i7's T113-S4 has 256 in its package).
 //! - "rotate": how far the screen is turned when the printer's settings do not say (null:
 //!   the machine's own default); "tb_size": MiB of translation cache (null: the emulator's).
 //! - "image": how a firmware becomes an eMMC image, "creality-ingenic" (nocry's way) or
@@ -51,6 +53,8 @@
 //!   printer, off unless chosen when it is made).
 //!   "adb" with a "stick": the daemon is not put into the printer's storage but onto a USB
 //!   stick of that file name, plugged in at each start (`nand::development`).
+//!   "shell" with an empty "option": the UART is one the printer's device tree has switched
+//!   on and nothing uses (the SPARKX i7's ttyS2), so the machine needs no telling.
 //!   (The K3 has no "shell": its U-Boot hands the kernel the device tree that is inside the
 //!   kernel's boot image, in the flash chip, not the boot package's that the emulator's
 //!   debug-uart switches the second UART on in. Its way in is adb.)
@@ -179,6 +183,11 @@ impl Board {
 
     pub fn tb_size(&self) -> Option<u64> {
         self.v["tb_size"].as_u64()
+    }
+
+    /// MiB of memory, where the board has not the machine's own default.
+    pub fn memory(&self) -> Option<u64> {
+        self.v["memory"].as_u64()
     }
 
     pub fn bios(&self) -> Option<&str> {

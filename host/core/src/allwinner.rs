@@ -274,7 +274,7 @@ pub struct Options {
     /// as the firmware names the printer and its mainboard: "F018", "CR4NU200360C20"
     pub model: String,
     pub board: String,
-    /// development: a shell on the second UART
+    /// development: a shell on the board's spare UART (`shell_uart`)
     pub shell: bool,
     /// development: this adb daemon (a program for the printer) on port 5555
     pub adb: Option<PathBuf>,
@@ -368,6 +368,17 @@ pub fn new_image(image: &Path, update: &Path, o: &Options, say: &dyn Fn(&str)) -
     Ok(id)
 }
 
+/// Which UART the development shell goes on: the spare one of the board that the printer with
+/// this identity has (boards.json "shell": ttyS1 on the Hi and the K2, which the emulator
+/// switches on; ttyS2 on the SPARKX i7, whose ttyS1 is its mainboard chip's).
+fn shell_uart(o: &Options) -> u32 {
+    crate::machine::models().as_array().into_iter().flatten()
+        .find(|m| m["identity"]["model"] == o.model.as_str() && m["identity"]["board"] == o.board.as_str())
+        .and_then(crate::board::Board::of_model)
+        .and_then(|b| b.shell().map(|(uart, _)| uart))
+        .unwrap_or(1)
+}
+
 /// The development services and the switched-off start-up links, into the overlay partition
 /// of an image that has never been started.
 fn development(image: &Path, o: &Options, say: &dyn Fn(&str)) -> Result<()> {
@@ -406,8 +417,9 @@ fn development(image: &Path, o: &Options, say: &dyn Fn(&str)) -> Result<()> {
         say(&format!("without the start-up links: {}", o.without.join(" ")));
     }
     if o.shell {
-        service("nocry-shell", 11, SHELL_SERVICE)?;
-        say("shell: a service on the printer runs a shell on its second UART");
+        let uart = shell_uart(o);
+        service("nocry-shell", 11, &SHELL_SERVICE.replace("ttyS1", &format!("ttyS{uart}")))?;
+        say(&format!("shell: a service on the printer runs a shell on its spare UART (ttyS{uart})"));
     }
     if let Some(adbd) = &o.adb {
         if !adbd.is_file() {
@@ -517,6 +529,10 @@ pub(crate) mod tests {
         assert_eq!(u32::from_le_bytes(item[96..100].try_into().unwrap()), 4);
         assert_eq!(&item[100..104], b"F018");
         assert_eq!(u32::from_le_bytes(item[3172..3176].try_into().unwrap()), crc32(&item[..3172]));
+
+        // the development shell's UART is the board's spare one
+        let of = |model: &str, board: &str| shell_uart(&Options { model: model.into(), board: board.into(), ..Default::default() });
+        assert_eq!((of("F018", "CR4NU200360C20"), of("F021", "CR0CN200400C10"), of("F022", "CR3CN250101C13"), of("", "")), (1, 1, 2, 1));
 
         let id = made_up_identity();
         assert_eq!(id.serial.len(), 14);

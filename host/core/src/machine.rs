@@ -299,6 +299,14 @@ impl Machine {
     /// settings fit it with one; from the configuration `prepare` left in cfg-now.
     pub fn box_member(&self) -> Option<Value> {
         let cfg = self.dir.join("cfg-now").join("printer.cfg");
+        if let Some(text) = crate::runner::units_test(&self.dir) {
+            // a development test (runner.rs, UNITS_TEST): coupled as the units in the file want it
+            let mut b = cfg::box_coupling(&cfg);
+            if text.lines().any(|l| l.starts_with("unit ")) && !text.lines().any(|l| l.trim() == "heads 1") {
+                b["paths"] = json!(4);
+            }
+            return Some(b);
+        }
         if cfs::count(&self.model(), &self.meta["settings"]) > 0 {
             Some(cfg::box_coupling(&cfg))
         } else if nano::fitted(&self.model(), &self.meta["settings"]) {

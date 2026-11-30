@@ -476,6 +476,19 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         machine += &crate::nano::machine_options(&m.model(), &m.meta["settings"], &m.dir, run);
         args[1] = machine.clone().into();
     }
+    // A development test, not a feature: a hand-written description of what hangs on the
+    // filament line, in the printer's directory, takes the place of the one made above (any
+    // boxes and units on any printer, e.g. a filament box on a K3). See `units_test`.
+    if let Some(text) = units_test(&m.dir) {
+        eprintln!("{UNITS_TEST} is there: the filament units are as it says, not as the printer's settings say");
+        std::fs::write(m.dir.join(crate::cfs::FILE), text).context("writing the test's description of the filament units")?;
+        if !machine.contains(",cfs=") {
+            let comma = |p: &Path| p.display().to_string().replace(',', ",,");
+            machine += &format!(",cfs={},cfs-link={},cfs-store={}", comma(&m.dir.join(crate::cfs::FILE)), comma(&run.join(crate::cfs::LINK)),
+                                comma(&m.dir.join(crate::cfs::STORE)));
+            args[1] = machine.clone().into();
+        }
+    }
     let board = machine;
     let mut cmd = emulator(m.board()?.emulator(), run)?;
     cmd.args(args);
@@ -717,4 +730,18 @@ mod tests {
         assert_eq!((c[1].uart, c[1].firmware.as_str(), c[1].stand_in_as.as_deref()), (4, "noz0.bin", Some("bed0-standin.bin")));
         assert!(chips(&json!({"mcus": []})).is_err());
     }
+}
+
+/// A file a developer may put into a printer's directory to try filament units the printer's
+/// model is not sold with (does a K3 know a filament box on its line?). While it is there its
+/// text is the emulator's description of the units (the lines of creality_cfs.c,
+/// creality_nano.c and t113_rs485.c: box, slot, unit, inlet, boot, tag ...) at every start, in
+/// place of the one made from the settings, and the simulated machine is coupled to them
+/// (`Machine::box_member`). No setting, no command and no window knows of it: take the file
+/// away (and cfs-state.txt, which then holds the test's units) to have the printer as before.
+pub const UNITS_TEST: &str = "units-test.txt";
+
+/// The test file's text, if the printer's directory has one.
+pub fn units_test(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(UNITS_TEST)).ok()
 }

@@ -513,6 +513,7 @@ private:
             filamentActs << hand(n, QStringLiteral("filament%1=out").arg(i), QStringLiteral("filament%1=in").arg(i));
         }
         buildBoxes();
+        buildUnit();
         for (qsizetype i = 0; i < fans.size(); i++) {
             if (i == 0)
                 heading(tr("Fans"));
@@ -595,6 +596,60 @@ private:
         }
     }
 
+    // The filament feed unit (CFS nano) of a printer that has one: for each inlet, what one can do to its filament.
+    void buildUnit()
+    {
+        if (unit.isEmpty())
+            return;
+        heading(tr("Filament feed unit"));
+        auto *g = new QGridLayout;
+        const QString columns[] = {tr("Inlet"), tr("Pulled out"), tr("Run empty"), tr("Stuck")};
+        for (int c = 0; c < 4; c++)
+            g->addWidget(new QLabel(columns[c]), 0, c);
+        auto check = [this](const QString &on, const QString &off) {
+            auto *box = new QCheckBox;
+            connect(box, &QCheckBox::clicked, this, [this, on, off](bool yes) {
+                if (on.endsWith("=empty") || on.endsWith("=out")) {
+                    const int inlet = on[5].toLatin1() - 'a';
+                    if (yes && on.endsWith("=empty"))
+                        unitEmptied.insert(inlet);
+                    else
+                        unitEmptied.remove(inlet);
+                }
+                control(yes ? on : off);
+            });
+            unitChecks << box;
+            return box;
+        };
+        for (int k = 0; k < 4; k++) {
+            const QString inlet = QStringLiteral("nano_%1").arg(QChar('a' + k));
+            g->addWidget(new QLabel(QString(QChar('A' + k))), k + 1, 0);
+            g->addWidget(check(inlet + "=out", inlet + "=in"), k + 1, 1);
+            g->addWidget(check(inlet + "=empty", inlet + "=in"), k + 1, 2);
+            g->addWidget(check(inlet + "=jam", inlet + "=ok"), k + 1, 3);
+        }
+        g->setColumnStretch(4, 1);
+        handsLayout->addLayout(g);
+        auto *cable = check(QStringLiteral("nano=off"), QStringLiteral("nano=on"));
+        cable->setText(tr("Its cable pulled"));
+        handsLayout->addWidget(cable);
+    }
+
+    void syncUnit()
+    {
+        const QJsonArray inlets = unit["slots"].toArray();
+        if (unitChecks.size() < 13)
+            return;
+        for (int k = 0; k < 4 && k < inlets.size(); k++) {
+            const QJsonObject inlet = inlets[k].toObject();
+            const bool spool = inlet["spool"].toBool(), empty = !spool && unitEmptied.contains(k);
+            unitChecks[k * 3]->setChecked(!spool && !empty);
+            unitChecks[k * 3 + 1]->setChecked(empty);
+            unitChecks[k * 3 + 2]->setChecked(inlet["jam"].toBool());
+        }
+        unitChecks[12]->setChecked(!unit["connected"].toBool());
+    }
+
     void display(const QJsonObject &s)
     {
         title = s["name"].toString();
@@ -664,9 +719,11 @@ private:
             return;
         }
         boxes = s["cfs"].toObject();
+        unit = s["feed_unit"].toObject();
         if (!built)
             buildHands(p);
         syncBoxes();
+        syncUnit();
         {
             // the checkboxes follow the actions' toggled(); block only the triggering
             auto sync = [](const QList<QAction *> &acts, const QJsonArray &v, bool invert) {
@@ -766,6 +823,9 @@ private:
     QJsonObject boxes;                  // the printer's filament boxes, as its status has them
     QList<QCheckBox *> boxChecks;       // 13 for each box: its four slots' three, and its cable
     QSet<int> emptied;                  // slots whose spool was run empty here (and not taken out)
+    QJsonObject unit;                   // the printer's filament feed unit (CFS nano), as its status has it
+    QList<QCheckBox *> unitChecks;      // 13: its four inlets' three, and its cable
+    QSet<int> unitEmptied;
 };
 
 // ---------------------------------------------------------------------------------------------

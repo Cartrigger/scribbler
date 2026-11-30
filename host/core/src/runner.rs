@@ -593,30 +593,34 @@ mod tests {
 
     #[test]
     fn k3_command_line() {
-        // the same machine again: started from a flash chip, with an SD card, no Wi-Fi chip, the touch chip elsewhere
+        // the same machine again: started from a flash chip, with an SD card, its own Wi-Fi chip (RTL8189FS), the touch chip elsewhere
         let mut ends = Endpoints::new(Path::new("/run/x"));
         let k3 = Board::of_model(&json!({"pad": "t113", "variant": "k3"})).unwrap();
         let settings = json!({"network": "none"});
         let (machine, args) = board_args(&k3, &BoardStart { name: "K3", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
                                                             net_port: None, adb_port: None, chips: &[], unwired: &[] }, &mut ends);
-        assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=none,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt");
+        assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt");
         assert_eq!(line(&args),
-                   "-M creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=none,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt \
+                   "-M creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt \
                     -bios /m/uboot -name nocry-vm: K3 -drive file=/m/disk.img,format=raw,if=mtd,cache=writeback -drive file=/m/sdcard.img,format=raw,if=sd,cache=writeback \
                     -display none -vnc unix:vnc.sock -serial file:console.log -serial null -serial null -serial null -serial null \
                     -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none");
-        assert!(k3.nand() && k3.networks().is_empty() && k3.shell().is_none());
+        assert!(k3.nand() && k3.networks() == ["wifi"] && k3.shell().is_none());
         // development: adb on a network adapter, the daemon on a USB stick the firmware runs a script from
         let settings = json!({"network": "none", "adb": true});
         let (_, args) = board_args(&k3, &BoardStart { name: "K3", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
                                                       net_port: None, adb_port: Some(5555), chips: &[], unwired: &[] }, &mut ends);
         assert!(line(&args).ends_with("-nic none -netdev user,id=adb,hostfwd=tcp:127.0.0.1:5555-:5555 -device usb-net,netdev=adb,id=adbnet \
                                        -drive file=/m/dev-stick.img,format=raw,if=none,id=devstick,cache=writeback -device usb-storage,drive=devstick,id=devstickdev"), "{}", line(&args));
-        // with its Wi-Fi chip, chosen in the printer's settings: the chip in the place of "none", and its network
-        let settings = json!({"network": "wifi", "wifi": "rtl8189fs"});
+        // on its Wi-Fi network (the launcher's default for a K3)
+        let settings = json!({"network": "wifi"});
         let (machine, args) = board_args(&k3, &BoardStart { name: "K3", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
                                                             net_port: Some(8401), adb_port: None, chips: &[], unwired: &[] }, &mut ends);
-        assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,touch-twi=2,touch-pin=PD15,wifi=rtl8189fs,rotate=270,rs485-store=/m/drives.txt");
+        assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt");
+        // and without the chip, where a printer's settings say so
+        let (machine, _) = board_args(&k3, &BoardStart { name: "K3", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &json!({"network": "none", "wifi": "none"}),
+                                                         net_port: None, adb_port: None, chips: &[], unwired: &[] }, &mut ends);
+        assert!(machine.contains(",wifi=none,"), "{machine}");
         assert!(line(&args).contains("-nic user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15,hostfwd=tcp:127.0.0.1:8401-:80,"), "{}", line(&args));
         // without its controllers (not emulated yet) the board runs alone
         assert!(chips(&json!({"mcus": [], "controllers": "absent"})).unwrap().is_empty());

@@ -1815,3 +1815,7 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
   NOCRY_VM_VIEW=0|1|2 with --selftest-window takes the machine's picture from the corner,
   front or top (the 3D panel is only drawn on a real display, not with QT_QPA_PLATFORM=
   offscreen).
+- **A K3 has its Wi-Fi by default** (boards.json k3: `wifi=rtl8189fs`, the T113's Wi-Fi
+  network; models.json k3: network "wifi"). Before, a K3 was made with no network and its
+  Network page showed only "Other". A printer made earlier keeps "network": "none" until
+  `nocry-vm set ID network=wifi` and a restart; `wifi=none` in its settings takes the chip out.

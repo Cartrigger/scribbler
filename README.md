@@ -35,7 +35,7 @@ the firmware is replaced or patched.
 | **K2 (F021)** | **Allwinner T113** | boots to its 480 x 800 interface, Wi-Fi list, Klipper ready, and the whole first-start self-check (below) |
 | K2 Pro (F012) | Allwinner T113 (the K2's firmware) | boots, Klipper ready, the self-check to its end in one run with the cutter's lever misplaced; the cutter item passed after that was put right |
 | K2 Plus (F008) | Allwinner T113 | not started; its screen and belt-tension modules are there now; missing are its Wi-Fi chip (Broadcom) on this board and closed-loop Z motors |
-| **SPARKX i7 (F022)** | **Allwinner T113-S4** | boots to its 640 x 480 interface, Wi-Fi, LED strip and CAN controllers, three controller chips with Creality's firmware, Klipper ready, the first-start pages and the whole self-check from the screen; no filament unit on its CAN bus yet (below) |
+| **SPARKX i7 (F022)** | **Allwinner T113-S4** | boots to its 640 x 480 interface, Wi-Fi, LED strip and CAN controllers, three controller chips with Creality's firmware, Klipper ready, the first-start pages and the whole self-check from the screen; a CFS nano or a CFS lite on its CAN bus: found, shown, filament loaded, changed and unloaded from the screen (below) |
 | SPARKX i8 (F030) | Allwinner T113 | not started; on the i7's board it lacks the filament selector on its tool head in the simulator; on its own board also writable NAND data, and its controller is the T113's RISC-V core |
 | mBox (F038) | Allwinner T113 | not started; its storage (SPI-NAND) and Wi-Fi chip are there now, from the K3 |
 | **K3 (F039)** | **Allwinner T113** | boots from its NAND flash to the interface, Wi-Fi, both controller chips run Creality's firmware, homing, nozzle changes, the first-start self-check through to the home screen (not every item read), its feed unit (CFS nano) with load and unload, a four-colour print with nozzle changes to its end (below) |
@@ -262,11 +262,22 @@ Seen in runs through the launcher:
 - Boot pictures and Creality's interface, upright at 640 x 480 (the panel is 480 x 640 on its
   side; U-Boot finds it among ten candidates by asking for its identity), in about 65 seconds;
   touch; the Wi-Fi list, joining, DHCP.
-- The LED strip is driven without errors (it breathes white while the printer starts); what
-  it shows can be read from the emulator (`qom-get /machine leds`), not yet in the window.
+- The LED strip is driven without errors (it breathes white while the printer starts); its
+  twenty lights are drawn in the printer's window under the machine's picture.
 - `can0` comes up at 500 kbit/s; the printer's power-on tool looks for filament units (three
   frames, nobody answers) and is done in under four seconds; Klipper then polls the bus once
   a second. The bus acknowledges every frame, which a real bus with no unit on it would not.
+- With `nocry-vm set ID feed_unit=on` a CFS nano is on the bus (off by default; four inlets
+  that join before the one tool head): the power-on tool and Klipper find it, the screen's
+  "CFS nano" tab shows its four slots (to be set by hand), and from the screen a filament was
+  loaded, changed for another slot's with the cut and the pull-back, and unloaded. A short
+  hand-made job with three slots, started by G-code, changed filament twice and finished; the
+  firmware ships no multi-colour job, and the screen refuses a file without the slicer's
+  colour table. `nocry-vm control ID nano_a=out` and the like are the person at the unit.
+- With `set ID cfs=on` instead a CFS lite: found by the tool and by Klipper, the "CFS lite"
+  tab with four spools and the humidity, one slot loaded and unloaded from the screen. Its
+  way of feeding is assumed to be the filament box's, its slots have to be set by hand, and
+  no change between slots or print was tried with it.
 - All three controller chips (two GD32F303, one GD32E230 under the bed, each with the
   firmware Creality ships) pass the printer's update tool; Klipper is ready after about a
   minute and a half.
@@ -283,8 +294,8 @@ found by the mainboard's chip stepping X against it until the X driver says "sta
 
 The screen program has the chip's 2D accelerator copy every picture it shows onto the frame
 buffer's other one; that one job is emulated (without it each redraw waited out a tenth of a
-second). Not emulated: the filament units on the CAN bus (CFS nano, CFS lite, CFS mini - the
-printer runs without one) and the camera. Assumed: the chip's identity word (0x6800) and what the first
+second). Not emulated: the CFS mini and the camera. The two filament units are boards that answer the
+bus, not their own firmware; the nano's geometry and the lite's way of feeding are assumed. Assumed too: the chip's identity word (0x6800) and what the first
 loader tells the secure firmware about it (worked out from that firmware's own checks), where
 the cutter's lever stands, and that the X switch gives a high level when pressed.
 
@@ -365,7 +376,8 @@ Not there yet, in the order planned:
 1. The
    filament box's own firmware in an emulated chip. Then the other T113 printers one by one: the
    Ender-3 V4 (the Hi's mainboard, listed, not run), the K2 Plus, the mBox; the SPARKX i7's
-   filament units on its CAN bus, and the i8 on the i7's board.
+   third filament unit (the CFS mini) and a sliced multi-colour print with the two it has,
+   and the i8 on the i7's board.
    A whole print on the Hi and the K2.
 2. More Ingenic printers from their descriptions: the K1C, Ender-5 Max; CoreXZ
    (Ender-3 V3) in simulator and view; the bed's size in the view.
@@ -391,9 +403,9 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
 | `qemu/hw/arm/t113.c` | the Allwinner T113 board (Hi, K2): what the first loader does, clock controller, pins, timer, real-time clock, IOMMU, display engine and panel timing with the window, the MIPI-DSI host and a panel that says what it is, Goodix touch, eMMC and SDIO hosts, USB, the video engine's JPEG decoder |
-| `qemu/hw/arm/creality_cfs.c` | Creality's CFS filament box as the printer's bus sees it, with the filament's way to the tool head |
-| `qemu/hw/arm/creality_nano.c` | the K3's filament feed unit (CFS nano) as the printer's bus sees it: four filaments, each to its own hot end |
-| `qemu/hw/arm/t113_rs485.c` | the boards on a printer's RS-485 line: closed-loop motor drives, belt-tension modules, the RFID board - their boot loaders and their own protocol, from a description of which the printer has |
+| `qemu/hw/arm/creality_cfs.c` | Creality's CFS filament box as the printer's bus sees it, with the filament's way to the tool head; also the SPARKX i7's CFS lite |
+| `qemu/hw/arm/creality_nano.c` | the filament feed unit (CFS nano) as the printer's bus sees it: four filaments, each to its own hot end (K3) or joining before one tool head (SPARKX i7) |
+| `qemu/hw/arm/t113_rs485.c` | the boards on a printer's RS-485 line (and the same frames cut up for the i7's CAN bus): closed-loop motor drives, belt-tension modules, the RFID board - their boot loaders and their own protocol, from a description of which the printer has |
 | `qemu/hw/arm/t113_dma.c`, `t113_spi.c` | the T113's DMA controller, and its SPI controller with a SPI-NAND flash chip (the K3's storage) |
 | `qemu/hw/arm/t113_ledc.c`, `t113_can.c` | the T113's LED strip controller and its CAN controller (the SPARKX i7's light strip, and the bus its filament units hang on) |
 | `qemu/hw/arm/t113_g2d.c` | the T113's 2D accelerator, as far as the i7's screen program uses it: copying one picture onto another |

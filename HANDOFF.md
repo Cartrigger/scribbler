@@ -2102,3 +2102,51 @@ and the regression runs: ~/nocry-work/src/k3-rfid.md; scripts, traces, logs, pic
   rfd0_000_010: their `[filament_rack]` asks `f7 11 03 ff 02 64` five times at start,
   unanswered); used-up tags and read errors (key1251..1253, key890); the window's new column
   looked at; a real board to compare with.
+
+## Filament units on the i7's CAN bus; the Hi's key840; the strip in the window (2026-11-30 / 12-01)
+
+Notes with the frames and log lines: ~/nocry-work/src/i7-can-bringup.md; traces, logs, pictures
+~/nocry-work/src/i7-work/can/runs/ (r*: nano, l*: lite, hi-*: the Hi); scripts
+~/nocry-work/src/i7-work/can/tools/ (start.sh ID: start visibly with the units' trace on;
+units.py ID trace on | get PROP | set PROP VALUE; liteload.sh).
+- **The CAN hook is the RS-485 units' device on another transport** (t113_rs485.c): the
+  machine makes it when it has `cfs=FILE`, a CAN controller and no RS-485 line, and joins it
+  to the controller (`t113_rs485_can()`). Printer's 0x3a1 frames in -> f7 frames; answers out
+  in pieces of 8 on 0x435 (feed unit) or 0x431, a frame time apart, never into a full
+  controller, nothing echoed. Same options, saved state file and QMP properties at
+  `/chardevs/rs485` (cfs-control, nano-control, trace: lines begin "canf7"). The controller's
+  receive path worked at the first frame.
+- **`nocry-vm set ID feed_unit=on`** on an i7: the CFS nano with one tool head
+  (creality_nano.c, description line `heads 1`; models.json feed_unit "heads": 1, "path":
+  550). **Seen**: mcu_util_can finds it ("dev: cfsnano", address 35, update done), Klipper
+  connects (0a and 08 in turn every second; no 20 / 21 / 22 / a2 as on the K3), the screen's
+  "CFS nano" tab with four slots (1 bottom right, 2 top right, 3 top left, 4 bottom left;
+  set by hand: no tags), from the screen load, change (cut, `1f` pull-back with the extruder
+  turning back, feed) and unload; a hand-made three-slot job by G-code after a G28 (T1A, T1B,
+  T1D): finished, state complete. From the screen that job is cancelled before it starts
+  ("manualTcmd fail code:1": the page wants the slicer's colour table); the firmware ships no
+  multi-colour job.
+- **`set ID cfs=on`** on an i7: a CFS lite - creality_cfs.c with a `box` whose version begins
+  "cfs2" (class fa, kind 5, address 31, 4-byte state answer, four odometers, 59, its own feed
+  stages 3 and 4). **Seen**: found by the tool (address 90, `f0 06` asked) and by Klipper
+  (a3 to 31 is enough: no a0), tab "CFS lite" with four spools and "35%RH", load and unload of
+  slot 1 from the screen. Open: the tags' text reaches Klipper ("vender") but the slots stay
+  "?" (set by hand); change between slots, print; its feeding is the box's by assumption.
+  A printer asked for both units gets the lite. **Both stay off by default** (the notes' 7).
+- **Feed unit model, both flavours**: a filament the unit has pushed against extruder gears
+  that stand is no longer "in the gears": the unit can pull it back. Before, a filament put
+  in again with its hot end mounted (K3) stayed at the gears, in the head's switch, after
+  its pre-load ("stands at 512 mm" of the tag-board job) - which is also what made that job's
+  second Benchy differ: the printer took B, C, D for loaded and flushed each at its first use
+  inside the print (+90, +457, +230, +160 mm; 284 s) instead of loading and flushing all four
+  before it (698 mm, not counted). The printing phases of the two runs agree within 0.5 s;
+  nothing miscounts (log comparison: ~/nocry-work/src/k3-work/benchy-compare/).
+- **The Hi's key840 is fixed** (creality_cfs.c box_starts()): a box started with a filament
+  left in the tool head counts the spools it finds as read. Seen on "hi-with-cfs": 1A -> 1B
+  from the screen as the first thing after the start, feed accepted 2.66 s after A was back,
+  seven items ticked, no key8xx.
+- **The i7's light strip is in the window** (gui/main.cpp: status "leds" under the machine's
+  picture). An open launcher window from before the build does not have it.
+- Stand-alone test: 506 checks (`cc -DT113_RS485_TEST ... && ./t`): the kept box, CAN cutting,
+  the one-head unit, the K3 unit's pre-load with its hot end mounted, the lite.
+- "i7 work" is left off with `feed_unit=on`; "hi-with-cfs" off with 1B loaded.

@@ -417,8 +417,12 @@ static void nano_move(Nano *n, double dt, double de)
         bool mounted = n->gripped && n->in_head == i;
         double push = n->cam == i && c->present && !c->jam ? n->cog * n->cog_speed * dt : 0, moved = 0, e = mounted ? de : 0;
 
-        if (mounted && c->tip >= gears - 0.01) {
-            /* in the extruder's gears: they move it, whatever the unit does */
+        /*
+         * In the extruder's gears they move it, whatever the unit does.  A filament the unit has
+         * pushed up against gears that stand (or turn back) is not in them yet: the unit can pull
+         * it away again, as its pre-load does after running against the stop.
+         */
+        if (mounted && c->tip >= gears - 0.01 && (c->tip > gears + 0.01 || e > 0 || push >= 0)) {
             if (c->jam && e > 0) {
                 e = 0;                          /* it cannot be pulled out of the unit: the gears slip */
             }
@@ -436,7 +440,7 @@ static void nano_move(Nano *n, double dt, double de)
             if (n->single && n->in_head >= 0 && n->in_head != i && to > nano_merge(n)) {
                 /* another filament is where the ways join: this one stops against it */
                 to = c->tip > nano_merge(n) ? c->tip : nano_merge(n);
-            } else if (to > gears) {
+            } else if (to > gears && push > 0) {
                 /* the gears take it only while they turn forward */
                 to = e > 0 ? (to < gears + e ? to : gears + e) : gears;
                 if (to < c->tip) {

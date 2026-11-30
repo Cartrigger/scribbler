@@ -1912,6 +1912,21 @@ static void unit_tests(void)
     unit_expect("unit: how it stands", nano_save(boards.nano, text, sizeof(text)) && strstr(text, "at A 3") && strstr(text, "at D 0\n") &&
                 strstr(json, "\"mode\": \"idle\"") && rs485_describe(&boards, "at A 512"));
     unit_expect("unit: ... taken again: A at the switch", nano_loaded(boards.nano) == 1);
+    /*
+     * A filament pulled out and pushed in again while its hot end is in the head: pre-loaded,
+     * it runs against the gears, which stand, and is pulled back by the "back" distance.
+     */
+    unit_head = 1;
+    nano_control(boards.nano, test_now, "nano_b=out");
+    unit_later("unit: B out", 3000, 0, 0, 0);
+    nano_control(boards.nano, test_now, "nano_b=in");
+    unit("unit: state: B was taken out and put in", 0x35, 0x0a, "", 0x35, 0x30, NULL);
+    unit_later("unit: B is pre-loaded with its hot end in the head", 30000, 0, 0, 0);
+    unit("unit: state: B pre-loaded", 0x35, 0x0a, "", 0x35, 0x30, "00030000");
+    nano_status(boards.nano, json, sizeof(json));
+    unit_expect("unit: ... and stands 95 mm back from the gears, not in the head's switch",
+                !(nano_loaded(boards.nano) & 2) && strstr(json, "{\"spool\": true, \"tip\": 417.0"));
+    unit_head = -1;
     /* its cable pulled and put back */
     nano_control(boards.nano, test_now, "nano=off");
     unit_silent("unit: cable out", 0x35, 0x0a, "");
@@ -2166,6 +2181,77 @@ static void can_tests(void)
     unit("one head: stop", 0x35, 0x10, "020200", 0x35, 0, "");
     unit_later("one head: stopped", 200, 0, 0, 0);
     unit_expect("one head: how it stands can be written down", nano_save(boards.nano, json, sizeof(json)) && strstr(json, "at B 5"));
+}
+
+/* ---- a CFS lite (creality_cfs.c with a "cfs2" version), as on the SPARKX i7's CAN bus ---- */
+
+static void lite_tests(void)
+{
+    static const char *const lines[] = {
+        "box 4c4954450000000000000001 cfs2_030_G31-cfs2_000_054 NOCRYVMLITE00000001", "tube 550",
+        "slot 1 A AB1240276A21010010E539350330000001000000 100", "slot 1 B unknown", "slot 1 C none", "slot 1 D none",
+    };
+    char json[2048];
+    int i;
+
+    memset(&boards, 0, sizeof(boards));
+    for (i = 0; i < (int)(sizeof(lines) / sizeof(lines[0])); i++) {
+        if (!rs485_describe(&boards, lines[i])) {
+            printf("FAILED: description line: %s\n", lines[i]);
+            failed++;
+        }
+    }
+    can_have = 0;
+    test_now += 1000000000ll;
+    /* its boot loader, for the printer's power-on tool: class fa, kind 5; the tool gives it address 90 */
+    can_check("lite: who is there, class fe: not its class", 0x3a1, "f7fe0500a1fefef8", "");
+    can_check("lite: who is there, class fa: kind 5, boot loader, on 431", 0x3a1, "f7fa0500a1fafab0",
+              "431:f7fa1100a105014c 431:4954450000000000 431:00000102");
+    unit("lite: address 90", 0xfa, 0xa0, "904c4954450000000000000001", 0x90, 0, "05014c4954450000000000000001");
+    unit("lite: version", 0x90, 0xf0, "00", 0x90, 0, "636673325f3033305f4733312d636673325f3030305f303534");
+    unit("lite: erase private flash: done", 0x90, 0xf0, "06", 0x90, 0, "20");
+    unit("lite: start the program", 0x90, 0xf0, "02", 0x90, 0, "75");
+    /* its program: address 31 from the start */
+    unit_silent("lite: the loader's address is gone", 0x90, 0x0a, "");
+    unit("lite: who holds 31 (a3)", 0x31, 0xa3, "", 0x31, 0, "05004c4954450000000000000001");
+    unit("lite: who is there, a range that holds fa: from 31, kind 5, program", 0xfa, 0xa1, "fafa", 0x31, 0, "05004c4954450000000000000001");
+    unit_silent("lite: who is there, class f9", 0xf9, 0xa1, "f9f9");
+    unit("lite: address 31 given", 0xfa, 0xa0, "314c4954450000000000000001", 0x31, 0, "05004c4954450000000000000001");
+    unit("lite: online check", 0x31, 0xa2, "", 0x31, 0, "05004c4954450000000000000001");
+    unit("lite: version and serial number", 0x31, 0x14, "", 0x31, 0, "3035344e4f435259564d4c4954453030303030303031");
+    unit("lite: state: pre-loading (4 bytes: temperature, humidity, changed, mode)", 0x31, 0x0a, "", 0x31, 0, "19230001");
+    unit("lite: a command of the wrong length: status 1", 0x31, 0x0e, "0f", 0x31, 1, "");
+    later("lite: two spools", 4200, "");
+    unit("lite: state: A and B have changed", 0x31, 0x0a, "", 0x31, 0, "19230300");
+    unit("lite: ... said once", 0x31, 0x0a, "", 0x31, 0, "19230000");
+    unit("lite: connect sync, start", 0x31, 0x01, "01", 0x31, 0, "");
+    unit("lite: state in the sync: A and B pre-loaded", 0x31, 0x0a, "", 0x31, 0x30, "03030000");
+    unit("lite: ... then the plain state", 0x31, 0x0a, "", 0x31, 0, "19230000");
+    unit("lite: connect sync, finished", 0x31, 0x01, "00", 0x31, 0, "");
+    unit("lite: the tags", 0x31, 0x02, "0f", 0x31, 0, NULL);
+    unit("lite: inlets and buffers (08): A and B in, all buffers empty", 0x31, 0x08, "", 0x31, 0, "0302020202");
+    unit("lite: buffers (05)", 0x31, 0x05, "", 0x31, 0, "02020202");
+    unit("lite: mode", 0x31, 0x0c, "", 0x31, 0, "00");
+    unit("lite: the odometers: four floats", 0x31, 0x0e, "0f01", 0x31, 0, "00000000000000000000000000000000");
+    unit("lite: pre-load on", 0x31, 0x0d, "0f01", 0x31, 0, "");
+    unit("lite: 0f, 16, 17 are taken", 0x31, 0x0f, "00", 0x31, 0, "");
+    unit("lite: ... 16", 0x31, 0x16, "00", 0x31, 0, "");
+    unit("lite: ... 17", 0x31, 0x17, "0100", 0x31, 0, "");
+    unit("lite: used length written", 0x31, 0x0b, "000105", 0x31, 0, "");
+    /* the staged feed, as the filament box's */
+    unit_send(0x31, 0x10, "010000");
+    unit_expect("lite: feed A, stage 0: takes its time", unit_replies == 0);
+    later("lite: ... A past the hub", 6000, "f731040010000f");
+    cfs_status(boards.cfs, json, sizeof(json));
+    unit_expect("lite: how it stands", strstr(json, "\"kind\": \"lite\", \"address\": 49") && strstr(json, "\"out\": 0"));
+    unit("lite: inlets and buffers with A out", 0x31, 0x08, "", 0x31, 0, NULL);
+    unit_send(0x31, 0x11, "0101");
+    later("lite: A back in its slot", 12000, "f731030011ca");
+    /* restart into the boot loader, to all (the tool's -B) */
+    unit("lite: 56 to ff", 0xff, 0x56, "", 0x31, 0, "");
+    later("lite: 100 ms", 150, "");
+    unit_silent("lite: its program is gone", 0x31, 0x0a, "");
+    can_check("lite: the boot loader again", 0x3a1, "f7fa0500a1fafab0", "431:f7fa1100a105014c 431:4954450000000000 431:00000102");
 }
 
 int main(void)
@@ -2444,6 +2530,7 @@ int main(void)
     unit_tests();
     tags_tests();
     can_tests();
+    lite_tests();
     printf(failed ? "%d FAILED\n" : "all passed\n", failed);
     return failed != 0;
 }

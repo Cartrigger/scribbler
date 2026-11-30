@@ -11,6 +11,9 @@
 //!   name and the box firmware that this printer's firmware ships for it
 //!   (/usr/share/klipper/fw/cfs/version.json), so that the tool finds nothing to write.
 //! Its board must take the machine options "cfs" and "cfs-link" (the T113 mainboards do).
+//! A version that begins "cfs2" makes it a CFS lite (the SPARKX i7's four-channel feeder on its
+//! CAN bus: one at most; the emulator's creality_cfs.c has what is different). "tube": mm from
+//! the box to the tool head's filament switch.
 //!
 //! The printer's settings (`nocry-vm set ID ...`):
 //! - cfs=on | off | 1..4       no box, or so many (on: one). From the next start.
@@ -135,6 +138,10 @@ pub fn description(model: &Value, settings: &Value) -> Option<String> {
     let version = model["cfs"]["version"].as_str()?;
     let given = slots(settings).unwrap_or_default();
     let mut out = String::from("# Filament boxes (CFS). Made by the launcher from the printer's settings at each start: do not edit.\n");
+    // the tube from the box to the tool head's filament switch, where the model says it (mm; without: the emulator's 1100)
+    if let Some(tube) = model["cfs"]["tube"].as_u64() {
+        out += &format!("tube {tube}\n");
+    }
     for b in 0..n {
         // the chip's number and the serial number are made up: the printer only wants them to differ
         let uid: Vec<u8> = [b"CFS".as_slice(), &[b'A' + b as u8, 0, 0, 0, 0, 0, 0, 0, 0x0a + b as u8]].concat();

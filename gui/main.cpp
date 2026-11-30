@@ -1,6 +1,7 @@
 // nocry-vm: emulated Creality printers. A manager window with the printers, and for each
 // running printer a window of its own with its screen and what one can do to the machine.
 // Everything that knows about printers is in the Rust library (host/core) behind host/ffi.
+#include <cmath>
 #include "widgets.h"
 #include "view3d.h"
 
@@ -809,6 +810,24 @@ private:
             strips[i]->set(c);
             strips[i]->setVisible(!c.isEmpty());
         }
+        // ... and the strip on the board's own LED controller (the SPARKX i7's twenty): "rrggbb" a light
+        const QJsonArray own = s["leds"].toObject()["rgb"].toArray();
+        if (!own.isEmpty() && !boardStrip) {
+            boardStrip = new LedStrip;
+            boardStrip->setToolTip(tr("The printer's light strip, as its board drives it"));
+            ledLayout->addWidget(boardStrip);
+        }
+        if (boardStrip) {
+            QVector<QColor> c;
+            // a light's value is its power; on a screen it is shown as bright as it looks (a dim light is not black)
+            auto look = [](int v) { return int(255 * std::pow(v / 255.0, 0.45) + 0.5); };
+            for (const auto &v : own) {
+                const QColor q("#" + v.toString());
+                c << QColor(look(q.red()), look(q.green()), look(q.blue()));
+            }
+            boardStrip->set(c);
+            boardStrip->setVisible(!c.isEmpty());
+        }
     }
 
     std::function<void()> changed;
@@ -831,6 +850,7 @@ private:
     QAction *pauseAct;
     QList<QAction *> filamentActs, fanActs, sensorActs, heaterActs;
     QList<LedStrip *> strips;
+    LedStrip *boardStrip = nullptr;
     QSlider *tiltX = nullptr, *tiltY = nullptr, *bow = nullptr;
     QLabel *nozzle, *bed, *head, *fed, *probe, *timeLabel, *tempLabel;
     QString title, networkSig;

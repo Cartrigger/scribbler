@@ -410,9 +410,11 @@ protected:
         QPainter p(this);
         p.setRenderHint(QPainter::Antialiasing);
         p.setPen(QPen(palette().mid().color(), 1));
+        // 17 pixels a light, closer together when the strip is longer than the widget is wide
+        const double step = colours.isEmpty() ? 17.0 : qMin(17.0, (width() - 2.0) / colours.size());
         for (qsizetype i = 0; i < colours.size(); i++) {
             p.setBrush(colours[i]);
-            p.drawEllipse(QRectF(1 + i * 17.0, 2, 13, 13));
+            p.drawEllipse(QRectF(1 + i * step, 2, qMin(13.0, step - 1), 13));
         }
     }
 

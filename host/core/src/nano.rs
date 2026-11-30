@@ -44,8 +44,8 @@ pub fn supported(model: &Value) -> bool {
 
 /// The printer's settings fit it with the unit.
 pub fn fitted(model: &Value, settings: &Value) -> bool {
-    if !supported(model) {
-        return false;
+    if !supported(model) || crate::cfs::count(model, settings) > 0 {
+        return false;   // (a printer that can have either has the filament box when both are asked for)
     }
     match &settings["feed_unit"] {
         Value::Bool(b) => *b,
@@ -240,10 +240,11 @@ mod tests {
         assert!(fitted(k3, &json!({})));
         assert!(!fitted(k3, &json!({"feed_unit": "off"})));
         assert!(description(k3, &json!({})).unwrap().contains(" cfs4_300_G31-cfs4_326_000\n"));
-        // the SPARKX i7 can have one, and no other model; none has both a unit and filament boxes
+        // the SPARKX i7 can have one, and no other model; only it can have a unit or a filament box (never both at once)
         for m in models.as_array().unwrap() {
             assert!(m["id"] == "k3" || m["id"] == "sparkx-i7" || !supported(m));
-            assert!(!(supported(m) && crate::cfs::supported(m)));
+            assert!(m["id"] == "sparkx-i7" || !(supported(m) && crate::cfs::supported(m)));
+            assert!(!(fitted(m, &json!({"feed_unit": "on", "cfs": "on"})) && crate::cfs::count(m, &json!({"feed_unit": "on", "cfs": "on"})) > 0));
         }
     }
 

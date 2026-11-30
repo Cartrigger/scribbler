@@ -11,6 +11,16 @@
  * A frame: f7, address, length (of what follows), a flag, the command, data, CRC-8
  * (polynomial 7) from the length on.  The flag of an answer is its status: 0 for "done".
  *
+ * A box whose version begins "cfs2" is a CFS lite - the four-channel feeder of the SPARKX
+ * i7, on its CAN bus (t113_rs485.c cuts the frames; answers on identifier 431): "the lite"
+ * below, with what is known of it (its program cfs2_000_054 read statically:
+ * ~/nocry-work/src/cfs-work/can-lite-mini-notes.txt 2 and 4.1; the printer's side is the
+ * filament box's compiled module with a few branches for it).  It is this box with other
+ * numbers and a few other answers - class fa, kind 5, address 31 from the start; the state
+ * answer of 4 bytes; "connect sync" (01); the odometers as four floats; 05 and 08 with a
+ * byte a channel - and the same staged feed and pull.  That its feed stages, its buffer and
+ * its timing are the box's is assumed: its own state machine was not read.
+ *
  * A box is in its boot loader or in its program:
  * - The boot loader is what the printer's /usr/bin/mcu_util_485 finds when the printer
  *   starts: "who is there" (a1 to the class fe) is answered with kind 1, mode 1 and the
@@ -130,6 +140,10 @@ typedef struct CfsBox {
     char version[26];
     char sn[20];
     bool off;                   /* its cable is pulled */
+    bool lite;                  /* a CFS lite (head comment) */
+    bool sync;                  /* the lite: a "connect sync" is open - the state answer tells the slots' events */
+    uint8_t changed;            /* the lite: a bit a slot with an event not yet said to have changed */
+    int wheel_slot;             /* the lite: the channel the odometer's count belongs to */
     bool loader;
     uint8_t loader_addr;        /* given by the printer's tool; 0: none yet */
     uint8_t addr;               /* the program's: fe until given one */
@@ -265,7 +279,8 @@ bool cfs_describe(Cfs *c, const char *line)
         memset(box->sn, '0', 19);               /* the box says 19 characters: zeros before a shorter one */
         memcpy(box->sn + 19 - strlen(d), d, strlen(d));
         box->loader = true;                     /* as switched on */
-        box->addr = 0xfe;
+        box->lite = !strncmp(b, "cfs2", 4);
+        box->addr = box->lite ? 0x31 : 0xfe;
         box->out = -1;
         box->temp = 25;
         box->humidity = 35;
@@ -347,6 +362,17 @@ static int box_buffer(const CfsBox *b)
 {
     /* as the two switches say it: 1 full, 2 empty, 0 between */
     return b->buf >= CFS_BUFFER - 0.01 ? 1 : b->buf <= 0.01 ? 2 : 0;
+}
+
+/* the class a box answers "who is there" in, and the kind it says it is */
+static uint8_t box_class(const CfsBox *b)
+{
+    return b->lite ? 0xfa : 0xfe;
+}
+
+static uint8_t box_kind(const CfsBox *b)
+{
+    return b->lite ? 5 : 1;
 }
 
 static uint8_t box_mode(const CfsBox *b)
@@ -618,7 +644,8 @@ static void cfs_advance(Cfs *c, int64_t now)
             b->reset_at = 0;
             b->loader = true;
             b->loader_addr = 0;
-            b->addr = 0xfe;
+            b->addr = b->lite ? 0x31 : 0xfe;
+            b->sync = false;
             b->printing = false;
             b->hub = 0;
             b->hub_by_hand = false;
@@ -719,7 +746,8 @@ static void box_starts(CfsBox *b)
     int i;
 
     b->loader = false;
-    b->addr = 0xfe;                     /* no address yet */
+    b->addr = b->lite ? 0x31 : 0xfe;    /* no address yet; the lite's is its own from the start */
+    b->sync = false;
     for (i = 0; i < 4 && b->out >= 0; i++) {
         b->slot[i].read = b->slot[i].present;
     }
@@ -727,13 +755,13 @@ static void box_starts(CfsBox *b)
 
 static void box_loader(Cfs *c, CfsBox *b, int nth, uint8_t addr, uint8_t cmd, const uint8_t *data, int len)
 {
-    uint8_t reply[14] = { 1, 1 };       /* a filament box; in its boot loader */
+    uint8_t reply[14] = { box_kind(b), 1 };     /* a filament box; in its boot loader */
 
     memcpy(reply + 2, b->uid, 12);
-    if (cmd == 0xa1 && addr == 0xfe) {
+    if (cmd == 0xa1 && addr == box_class(b)) {
         /* one after another, as the other boards' loaders are played (the tool keeps one at a time) */
-        cfs_say(c, 0xfe, 0, 0xa1, reply, 14, nth * 60 * MS);
-    } else if (cmd == 0xa0 && addr == 0xfe && len >= 13 && !memcmp(data + 1, b->uid, 12)) {
+        cfs_say(c, box_class(b), 0, 0xa1, reply, 14, nth * 60 * MS);
+    } else if (cmd == 0xa0 && addr == box_class(b) && len >= 13 && !memcmp(data + 1, b->uid, 12)) {
         b->loader_addr = data[0];
         cfs_say(c, data[0], 0, 0xa0, reply, 14, 0);
     } else if (cmd == 0xf0 && b->loader_addr && addr == b->loader_addr && len) {
@@ -792,6 +820,23 @@ static void box_state(Cfs *c, CfsBox *b)
         d[i] = b->slot[i].event;
         status |= d[i];
     }
+    if (b->lite && !(b->sync && status)) {
+        /* the lite: temperature, humidity, a bit a slot that has changed since this was last asked, the mode */
+        for (i = 0; i < 4; i++) {
+            if (b->slot[i].event && !(b->changed >> i & 1)) {
+                d[5] |= 1 << i;
+                b->changed |= 1 << i;
+            }
+        }
+        d[0] = b->temp;
+        d[1] = b->humidity;
+        d[2] = d[5];
+        d[3] = box_mode(b);
+        status = d[3] == MODE_ERROR ? b->error : d[3] == MODE_PRINTING && !b->slot[b->print_slot & 3].present ? 0x50 : 0;
+        cfs_say(c, b->addr, status, 0x0a, d, 4, 0);
+        return;
+    }
+    b->changed = 0;
     if (status) {
         for (i = 0; i < 4; i++) {
             b->slot[i].event = 0;
@@ -814,8 +859,24 @@ static void box_state(Cfs *c, CfsBox *b)
 }
 
 /* the lengths (data + 3) the box's dispatcher insists on, by command; 0: no such command */
-static int cmd_len(uint8_t cmd)
+static int cmd_len(uint8_t cmd, bool lite)
 {
+    if (lite) {
+        /* the lite's own table (can-lite-mini-notes.txt 4.1) */
+        switch (cmd) {
+        case 0x05: case 0x08: case 0x0a: case 0x0c: case 0x14: case 0x56:
+            return 3;
+        case 0x01: case 0x02: case 0x03: case 0x0f: case 0x16: case 0x51: case 0x55:
+            return 4;
+        case 0x04: case 0x0d: case 0x0e: case 0x11: case 0x17:
+            return 5;
+        case 0x0b: case 0x10:
+            return 6;
+        case 0x31:
+            return 9;
+        }
+        return 0;
+    }
     switch (cmd) {
     case 0x01: case 0x05: case 0x0a: case 0x0c: case 0x14: case 0x15: case 0x52: case 0x56: case 0x5b: case 0x5d:
         return 3;
@@ -837,7 +898,7 @@ static void box_command(Cfs *c, CfsBox *b, bool answer, uint8_t cmd, const uint8
 {
     uint8_t d[64] = { 0 }, status = 0;
     char text[4 * 44 + 1];
-    int n = 0, i, slot, want = cmd_len(cmd);
+    int n = 0, i, slot, want = cmd_len(cmd, b->lite);
     uint8_t mode = box_mode(b);
     bool busy = b->op.kind != OP_NONE && b->op.kind != OP_INSERT;
 
@@ -847,6 +908,59 @@ static void box_command(Cfs *c, CfsBox *b, bool answer, uint8_t cmd, const uint8
             cfs_say(c, b->addr, 1, cmd, NULL, 0, 0);
         }
         return;
+    }
+    if (b->lite) {
+        /* what the lite answers otherwise than the box */
+        switch (cmd) {
+        case 0x01:
+            b->sync = data[0] == 1;     /* "connect sync": start, or finished */
+            cfs_say(c, b->addr, 0, cmd, NULL, 0, 0);
+            return;
+        case 0x05:
+        case 0x08:
+            /* a byte a channel for its buffer (as the box's one: 1 full, 2 empty, 0 between; a channel not out: empty), after the inlets' mask */
+            for (i = 0; i < 4; i++) {
+                d[0] |= b->slot[i].present << i;
+                d[1 + i] = b->out == i ? box_buffer(b) : 2;
+            }
+            if (answer) {
+                cfs_say(c, b->addr, 0, cmd, cmd == 0x05 ? d + 1 : d, cmd == 0x05 ? 4 : 5, 0);
+            }
+            return;
+        case 0x0c:
+            d[0] = mode;
+            if (answer) {
+                cfs_say(c, b->addr, 0, cmd, d, 1, 0);
+            }
+            return;
+        case 0x0e:
+            /* the odometers: a mask, then 0 to clear or else to read - four floats, a channel each */
+            if (b->out >= 0 && b->out != b->wheel_slot) {
+                b->wheel_slot = b->out; /* (one count is kept: it is the channel's whose filament is out) */
+            }
+            if (data[1] == 0) {
+                if (data[0] >> (b->wheel_slot & 3) & 1) {
+                    b->wheel = 0;
+                }
+            } else {
+                put_float(d + 4 * (b->wheel_slot & 3), b->wheel);
+                n = 16;
+            }
+            if (answer) {
+                cfs_say(c, b->addr, 0, cmd, d, n, 0);
+            }
+            return;
+        case 0x0b:                      /* "write consumed length": channel, sequence, length */
+        case 0x16:
+        case 0x17:
+        case 0x31:
+            if (answer) {
+                cfs_say(c, b->addr, 0, cmd, NULL, 0, 0);
+            }
+            return;
+        case 0x51:
+            return;
+        }
     }
     switch (cmd) {
     case 0x01:
@@ -1126,10 +1240,29 @@ static void box_command(Cfs *c, CfsBox *b, bool answer, uint8_t cmd, const uint8
 
 static void box_program(Cfs *c, CfsBox *b, int nth, bool crc_ok, uint8_t addr, uint8_t cmd, const uint8_t *data, int len)
 {
-    uint8_t reply[14] = { 1, 0 };       /* a filament box; its program runs */
+    uint8_t reply[14] = { box_kind(b), 0 };     /* a filament box; its program runs */
     int i;
 
     memcpy(reply + 2, b->uid, 12);
+    if (b->lite && cmd >= 0xa0 && cmd <= 0xa3) {
+        /* the lite: at its own address, ff and its class; "who is there" when the range asked holds fa, from its address */
+        if (!crc_ok || (addr != 0xff && addr != 0xfa && addr != b->addr)) {
+            return;
+        }
+        if (cmd == 0xa1) {
+            if (len >= 2 && data[0] <= 0xfa && data[1] >= 0xfa) {
+                cfs_say(c, b->addr, 0, cmd, reply, 14, 0);
+            }
+        } else if (cmd == 0xa0) {
+            if (len >= 13 && !memcmp(data + 1, b->uid, 12)) {
+                b->addr = data[0];
+                cfs_say(c, b->addr, 0, cmd, reply, 14, 0);
+            }
+        } else if (addr == b->addr) {
+            cfs_say(c, b->addr, 0, cmd, reply, 14, 0);
+        }
+        return;
+    }
     if (cmd >= 0xa0 && cmd <= 0xa3) {
         /* the address commands take the frame at its own address and at ff and fe */
         if (!crc_ok || (addr != 0xff && addr != 0xfe && addr != b->addr)) {
@@ -1153,8 +1286,8 @@ static void box_program(Cfs *c, CfsBox *b, int nth, bool crc_ok, uint8_t addr, u
         }
         return;
     }
-    /* ea: all boxes, no answer; eb: all boxes, answer */
-    if (addr != b->addr && addr != 0xea && addr != 0xeb) {
+    /* ea: all boxes, no answer; eb: all boxes, answer (the lite also takes ff and its class) */
+    if (addr != b->addr && addr != 0xea && addr != 0xeb && !(b->lite && (addr == 0xff || addr == 0xfa))) {
         return;
     }
     if (!crc_ok) {
@@ -1312,9 +1445,9 @@ void cfs_status(const Cfs *c, char *out, int max)
         static const char *const modes[] = { "idle", "pre-loading", "printing", "feeding", "error", "test" };
         static const char *const buffers[] = { "between", "full", "empty" };
 
-        PUT("%s{\"address\": %d, \"connected\": %s, \"state\": \"%s\", \"mode\": \"%s\", \"buffer\": \"%s\", \"buffer_mm\": %.1f, "
+        PUT("%s{\"kind\": \"%s\", \"address\": %d, \"connected\": %s, \"state\": \"%s\", \"mode\": \"%s\", \"buffer\": \"%s\", \"buffer_mm\": %.1f, "
             "\"wheel\": %.1f, \"temp\": %d, \"humidity\": %d, \"out\": %d, \"tip\": %.1f, \"slots\": [",
-            i ? ", " : "", b->addr, b->off ? "false" : "true", b->off ? "off" : b->loader ? "boot loader" : b->addr == 0xfe ? "no address" : "running",
+            i ? ", " : "", b->lite ? "lite" : "cfs", b->addr, b->off ? "false" : "true", b->off ? "off" : b->loader ? "boot loader" : b->addr == 0xfe ? "no address" : "running",
             modes[box_mode(b)], buffers[box_buffer(b)], b->buf, b->wheel, b->temp, b->humidity, b->out, b->out >= 0 ? b->tip : 0.0);
         for (k = 0; k < 4; k++) {
             const CfsSlot *s = &b->slot[k];

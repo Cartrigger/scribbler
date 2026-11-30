@@ -1368,3 +1368,42 @@ the patch file matches the QEMU tree. Not re-run here: any printer.
   it on first (a printer started with `nocry-vm start` has no window of its own). For jobs
   that run a printer: the owner wants every emulated printer visible on the desktop, in the
   normal work directory, never headless in a private one. Built; run only without a display.
+
+## The K3 (F039): what its board needs (study, 2026-11-30; nothing built yet)
+
+~/nocry-work/src/k3-board.md (859 lines; work files in ~/nocry-work/src/k3-work/board, with
+the K3's kernel and U-Boot as ELF files with symbols).
+- Boots from **one SPI-NAND chip on SPI0** (0x04025000), no eMMC: blocks 0-7 boot0 (left
+  erased here), 8-31 the boot package in copies, 32-39 secure storage (the identity, blocks 32
+  and 33, pages with spare bytes ff, aa 5c, sum), from 40 one UBI device. No partition table
+  outside UBI: U-Boot adds `aw-ubi-spinand.ubootblks=24` for the kernel. Both drivers pair
+  blocks ("super pages"): to UBI a page is 4096 bytes and an erase block 256 KiB, VID header
+  at 2048, data from 4096.
+- Partitions are UBI volumes by name; U-Boot reads a volume `mbr` (Allwinner's "softw411"
+  table) and numbers volumes by it. Used: env, env-redund, boot, rootfs (squashfs through
+  ubiblock), recovery, rootfs_data and UDISK (UBIFS - **the firmware formats those itself**,
+  so the image builder writes no UBIFS). One system and a recovery, not two slots.
+  `bootcmd` must be exactly `run setargs_nand boot_normal`; `nand_root` must start with
+  /dev/ubiblock. U-Boot header 0xe4 = 5 for NAND.
+- **Three new models to boot at all**: the SPI controller, the **DMA controller** (0x03002000,
+  SPI 50: every transfer over 64 bytes goes through it; ~/nocry-work/src/hi-audio.md has its
+  registers and descriptor format too), and a SPI-NAND chip - proposed GD5F2GM7UEYI (ID c8 92,
+  256 MiB), in both drivers' tables and the plainest.
+- SDC0 is an SD card without card detect: /mnt/SDCARD, ext4 on the whole device, G-code and
+  all logs (a card of 58.0-62.6 million sectors is reformatted at start: use another size).
+  SDC1 is an RTL8189FS (SDIO; not modelled - network by usb-net, the kernel has CDC Ethernet
+  and RNDIS; usb0 needs a service of ours for its address).
+- Screen: the K2's panel exactly (identity 54 05 01), backlight PWM0. Touch GT9xx at 0x14 on
+  TWI2, interrupt PD15. UARTs: 0 console, 2 the GD32H737, 3 the tool head, 5 RS-485.
+- User space: the K2's servers still run; `22_AppUi` (LVGL 8 on /dev/fb0) takes
+  display-server's place and ends the boot pictures. Whether it does so without Klipper
+  connected is not known.
+- Development access cannot use the eMMC printers' way (the overlay is UBIFS): the firmware
+  itself offers /mnt/SDCARD/overlay/enable.txt + overlay.img (overlayfs over /etc and /usr),
+  and a USB stick's .test/auto_exec.sh.
+- Order proposed: DMA controller; SPI + NAND + a machine option for NAND boot; the image
+  builder in Rust (raw layout, UBI writer with the pairing, mbr volume, secure storage,
+  environment, the SD card's ext4); board variant k3; user space to the interface;
+  development services; usb-net.
+- Not known: which NAND chip and volumes a real K3 has (ours are reconstructions; on a
+  printer: ubinfo -a, /proc/mtd, /proc/cmdline, fw_printenv).

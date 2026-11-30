@@ -6,8 +6,8 @@ modelled, each as a QEMU machine:
 
 - **Ingenic X2000E** (MIPS): the Nebula Pad and the K1 mainboards - Ender-3 V3 KE, CR-10 SE,
   K1, K1 Max.
-- **Allwinner T113** (ARM): the Creality Hi. Nine more Creality printers are built on the same
-  chip (see "Printers") and are next.
+- **Allwinner T113** (ARM): the Creality Hi, the K2 and the K2 Pro. Seven more Creality
+  printers are built on the same chip (see "Printers").
 
 A printer is more than its Linux board. Its microcontrollers are emulated too, each running
 **Creality's own firmware binary**, and around them the machine is simulated at the level of
@@ -31,22 +31,23 @@ the firmware is replaced or patched.
 | K1C | Ingenic X2000E | listed, not tried |
 | **Creality Hi (F018)** | **Allwinner T113** | first start, Wi-Fi, and the whole self-check except the camera (below) |
 | Ender-3 V4 (F009) | Allwinner T113 (the Hi's mainboard) | not started; needs nothing new on the Linux side (its device tree is the Hi's, byte for byte) |
-| K2 Plus (F008) | Allwinner T113 | not started; its 480 x 800 screen is driven as the Hi's; its Wi-Fi chip (Broadcom) is not modelled on this board |
-| K2 (F021), K2 Pro (F012) | Allwinner T113 | not started; needs a MIPI-DSI screen |
-| SPARKX i7 (F022) | Allwinner T113 | not started; needs a MIPI-DSI screen |
+| **K2 (F021)** | **Allwinner T113** | boots to its 480 x 800 interface, Wi-Fi list, Klipper ready, and the whole first-start self-check (below) |
+| K2 Pro (F012) | Allwinner T113 (the K2's firmware) | boots, Klipper ready, the self-check to its end in one run with the cutter's lever misplaced; the cutter item passed after that was put right |
+| K2 Plus (F008) | Allwinner T113 | not started; its screen and belt-tension modules are there now; missing are its Wi-Fi chip (Broadcom) on this board and closed-loop Z motors |
+| SPARKX i7 (F022) | Allwinner T113 | not started; its screen kind (MIPI-DSI) is there now; its serial ports and touch chip are wired differently, and it has an LED strip controller and keys |
 | SPARKX i8 (F030) | Allwinner T113 | not started; on the i7's board as the i7; on its own board also NAND storage, and its controller is the T113's RISC-V core |
-| mBox (F038) | Allwinner T113 | not started; needs SPI-NAND storage and a MIPI-DSI screen |
-| K3 (F039) | Allwinner T113 | not started; needs SPI-NAND, MIPI-DSI, a controller chip that is not emulated (GD32H737, which drives the motors itself) and its changer of four nozzles |
+| mBox (F038) | Allwinner T113 | not started; needs SPI-NAND storage |
+| K3 (F039) | Allwinner T113 | not started; needs SPI-NAND, a controller chip that is not emulated (GD32H737, which drives the motors itself) and its changer of four nozzles |
 | Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | blocked: its update carries no firmware for its controller chips |
 
 Which printers are Allwinner was read from Creality's public firmware catalogue and from the
 packages themselves (2026-11-29), and what each needs from its device tree and its Klipper
-configuration. None of them has been run. Not Allwinner, and not Ingenic X2000E either: the
+configuration. Those marked "not started" have not been run. Not Allwinner, and not Ingenic X2000E either: the
 Ender-3 V3 Neo and the "2025" K1 Max and K1C are Ingenic X2600, which is not modelled. The
 K2 SE's update is a password-protected archive and was not looked into.
 
-The Ingenic printers are in the launcher (below). The Hi is started by scripts for now
-(`tools/hi`); bringing the Allwinner family into the launcher is in progress.
+All of them are in the launcher's list (below); it shows only the printers seen to work
+unless "Show untested printers" is ticked, and for those it cannot run yet it says why.
 
 ## The launcher
 
@@ -61,8 +62,8 @@ There is no release to download yet. `.github/workflows/release.yml` builds an A
 Windows folder and a macOS disk image when it is run; until one is published, build as above.
 
 A program for the printers, as VirtualBox has for its machines: make one from its firmware
-(Ender-3 V3 KE, CR-10 SE, K1, K1 Max; the K1C is listed and not yet tried; the Allwinner
-printers are not in it yet), start it, and it
+(Ender-3 V3 KE, CR-10 SE, K1, K1 Max, the Hi, K2 and K2 Pro; others are listed as untested
+or not yet possible), start it, and it
 gets a window of its own with its screen (the mouse is the finger), a picture of the machine
 from above with the plastic it lays, and what one can do to it while it runs. Qt Widgets on
 a Rust library, as [nocry](https://github.com/destinal/nocry)'s window is built: `host/core`
@@ -118,17 +119,22 @@ made from a firmware file with nocry (7457 MiB is the size of the boards' eMMC; 
 `-bios FILE` starts a first-stage loader from a file instead of the one on the image (like
 `nocry run-spl` on a board). `-d unimp` logs every access to a register that has no model.
 
-## The Creality Hi (Allwinner T113)
+## The Allwinner printers: the Creality Hi, the K2
 
-`-M creality-hi` in `qemu-system-arm`; firmware 1.1.0.79 as Creality offers it for download.
+One machine, `-M creality-t113` in `qemu-system-arm`, with what differs between printers as
+its settings (screen size and kind, the panel's identity, which serial port carries what, the
+boards on the RS-485 line); `-M creality-hi` is the same with the Hi's. The launcher makes a
+printer from Creality's update as offered for download and starts board and chips together:
 
-    tools/hi-image.py CR4NU200360C20_ota_img_V1.1.0.79.img hi.img    # an eMMC image from the update
-    tools/hi/chips.sh                                                 # the controller chips on one simulated machine
-    tools/hi/win.sh                                                   # the printer, in a window
+    nocry-vm create "My Hi" hi          # or: k2, k2-pro
+    nocry-vm start my-hi                # gui/build/nocry-vm-gui --start my-hi: with its window
 
-(The scripts expect their files in `/tmp/nocry-hi`; `HANDOFF.md` has the details. An update
-does not carry the first loader, the partition table or U-Boot's environment: the image
-builder makes those up, and they have not been compared with a real printer.)
+An update does not carry the first loader, the partition table or U-Boot's environment: the
+image builder makes those up, and they have not been compared with a real printer. The
+printer's web pages are forwarded from its Wi-Fi network: join "nocry-vm" on its screen first.
+(`tools/hi` holds the scripts the Hi was first brought up with; the launcher has taken over.)
+
+### The Creality Hi (F018, firmware 1.1.0.79)
 
 What works (2026-11-29):
 
@@ -153,9 +159,37 @@ What works (2026-11-29):
   accelerometers, and an 81-point bed mesh. The camera check fails: there is no camera.
 
 Not there: a camera, the filament box (CFS), sound (the printer's device tree switches its
-sound card off; it has a buzzer), a print from start to end (not tried yet), and the Hi in
-the launcher. Measured on one computer the emulated T113 runs at about a quarter of a real
-one's speed.
+sound card off; it has a buzzer), a print from start to end (not tried yet). Measured on one
+computer the emulated T113 runs at about a quarter of a real one's speed. Started from the
+launcher the Hi reaches its interface with Klipper ready; the self-check above was run with
+the scripts.
+
+### The K2 (F021) and K2 Pro (F012), firmware 1.1.7.1
+
+Seen in runs through the launcher (2026-11-30):
+
+- U-Boot reads the panel's identity over MIPI-DSI and tells the kernel which panel it is;
+  Creality's interface appears at 480 x 800 about 105 seconds after power-on. The boot
+  pictures play; touch works; the network page lists both Wi-Fi networks.
+- Both controller chips go through the printer's update tool, and so do the two closed-loop
+  motors and the RFID board on the RS-485 line. The extruder's closed-loop drive hangs behind
+  the tool head's chip, on a serial port of its own, and is answered there. Klipper: "All
+  motors are normal", "Printer is ready".
+- The first-start self-check runs to "Self-Check Completed", all seven items: nozzle and bed
+  heating, both fans, cutter calibration with the first homing (X against its drive's stall
+  line, the nozzle wiped on a silicone wiper while its strain gauge is checked), input
+  shaping, and auto leveling with Z alignment and the bed mesh.
+- The K2 Pro, from the same update: boot, Klipper ready, and the self-check to its end in one
+  run in which the cutter's lever stood 0.1 mm off; with that put right the cutter item
+  passed in a second run, which was not taken to the end.
+
+Belt-tension modules are a part that can be fitted (`nocry-vm set k2 belt_modules=on`), left
+off for the K2 and K2 Pro: their configuration names the modules, but they are, as far as we
+know, only on the K2 Plus. Without them the firmware starts and checks itself as above.
+
+Not there: the chamber camera (the firmware looks for it on the USB port every ten seconds),
+Ethernet (the driver finds no PHY and gives up), the filament box, a print. The resonances
+input shaping finds are the simulator's own, not a K2's.
 
 ## What works on the Ingenic boards (2026-11-28)
 
@@ -216,9 +250,9 @@ also describes the K1C, K1 Max and K1 Max SE; those have not been run.
 
 Not there yet, in the order planned:
 
-1. The Allwinner family in the launcher, then the other T113 printers one by one (the Ender-3
-   V4 and V3 Mega share the Hi's mainboard; the K2s, K3, SPARKX and mBox have hardware of
-   their own).
+1. The other T113 printers one by one: the Ender-3 V4 (the Hi's mainboard, listed, not run),
+   the K2 Plus, the SPARKX i7; then those on NAND storage (mBox, K3 - the K3 with a controller
+   chip and a nozzle changer of its own). A whole print on the Hi and the K2.
 2. More Ingenic printers from their descriptions: the K1C, Ender-5 Max; CoreXZ
    (Ender-3 V3) in simulator and view; the bed's size in the view.
 3. Network for the K1 (its Wi-Fi chip), and Creality Print itself against an emulated printer.
@@ -242,7 +276,8 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_vpu.c` | the video unit's JPEG decoder (baseline, 4:2:0), which the boot animation is played with |
 | `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
-| `qemu/hw/arm/t113.c` | the Allwinner T113 board (Creality Hi): what the first loader does, clock controller, pins, timer, real-time clock, IOMMU, display engine and panel timing with the window, Goodix touch, eMMC and SDIO hosts, USB, the video engine's JPEG decoder |
+| `qemu/hw/arm/t113.c` | the Allwinner T113 board (Hi, K2): what the first loader does, clock controller, pins, timer, real-time clock, IOMMU, display engine and panel timing with the window, the MIPI-DSI host and a panel that says what it is, Goodix touch, eMMC and SDIO hosts, USB, the video engine's JPEG decoder |
+| `qemu/hw/arm/t113_rs485.c` | the boards on a printer's RS-485 line: closed-loop motor drives, belt-tension modules, the RFID board - their boot loaders and their own protocol, from a description of which the printer has |
 | `qemu/hw/arm/t113_wifi.c` | the Hi's Wi-Fi chip (AIC8800DC on SDIO) at the level its driver talks to it |
 | `qemu/hw/misc/nocry_wifi_ap.c` | the access points both Wi-Fi models offer: an open network and a WPA2 one, with the four-way handshake |
 | `qemu/hw/misc/nocry_jpeg.c` | a baseline JPEG decoder for the T113's video engine |

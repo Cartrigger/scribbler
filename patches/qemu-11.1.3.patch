@@ -446,14 +446,14 @@ index 6f5b2ad..da83c94 100644
 +    select UNIMP
 +    select SD
 diff --git a/hw/arm/meson.build b/hw/arm/meson.build
-index 4233a80..d2ebd5f 100644
+index 4233a80..6016536 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
 @@ -15,6 +15,10 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
  arm_common_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa-ref.c'))
  arm_common_ss.add(when: 'CONFIG_STELLARIS', if_true: files('stellaris.c'))
  arm_common_ss.add(when: 'CONFIG_STM32VLDISCOVERY', if_true: files('stm32vldiscovery.c'))
-+arm_common_ss.add(when: 'CONFIG_CREALITY_T113', if_true: files('t113.c', 't113_wifi.c', 't113_rtl8189fs.c', 't113_dma.c', 't113_spi.c', '../misc/nocry_jpeg.c'))
++arm_common_ss.add(when: 'CONFIG_CREALITY_T113', if_true: files('t113.c', 't113_wifi.c', 't113_rtl8189fs.c', 't113_dma.c', 't113_spi.c', 't113_ledc.c', 't113_can.c', 't113_g2d.c', '../misc/nocry_jpeg.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('t113_rs485.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('creality_cfs.c', 'creality_nano.c'))
 +arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'gd32h737.c', 'printer_boards.c'))

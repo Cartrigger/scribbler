@@ -232,7 +232,10 @@ Seen in runs through the launcher (2026-11-30):
   (`nocry-vm set my-k3 feed_unit=off`). It is a model of the unit on the printer's RS-485 line -
   what it answers, four filaments each on its own way to a hot end, their odometers - not the
   unit's own processor. The printer finds it at power-on and the Filament page shows four
-  spools; what is on them is set on the screen (the unit has no tag reader). Loading and
+  spools. The unit has no tag reader; the K3's separate board that reads the spools' tags is
+  emulated beside it, so a tagged spool shows with its colour and material when its filament is
+  pushed into the unit (`nocry-vm set my-k3 feed_unit_tags=A=petg/00FF00/40,B=none`), and a
+  spool without a tag is set on the screen. Loading and
   unloading a slot from the screen ran to "completed", the cut included.
   `nocry-vm control my-k3 nano_a=out` (in, empty, jam, ok; `nano=off`) is the person at the unit.
 
@@ -243,8 +246,7 @@ Seen in runs through the launcher (2026-11-30):
 
 The changer's mechanics are partly assumed: the firmware shows what it expects of the clamp and
 the sensors, not how they are built. So is the feed unit's geometry (how far a filament has to
-go, where the head's switch and the gears are) and its timing. Not emulated: the board that
-reads the spools' tags (the unit connects a good minute late for want of it), the camera.
+go, where the head's switch and the gears are) and its timing. Not emulated: the camera.
 
 ### The SPARKX i7 (F022), firmware 1.1.5.10
 
@@ -360,7 +362,7 @@ also describes the K1C, K1 Max and K1 Max SE; those have not been run.
 
 Not there yet, in the order planned:
 
-1. The board that reads the K3's spool tags. The
+1. The
    filament box's own firmware in an emulated chip. Then the other T113 printers one by one: the
    Ender-3 V4 (the Hi's mainboard, listed, not run), the K2 Plus, the mBox; the SPARKX i7's
    filament units on its CAN bus, and the i8 on the i7's board.

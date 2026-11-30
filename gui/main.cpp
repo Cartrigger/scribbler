@@ -1775,8 +1775,58 @@ int main(int argc, char **argv)
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/nocry-vm.png")));
     QApplication::setDesktopFileName(QStringLiteral("nocry-vm"));
     QApplication::setQuitOnLastWindowClosed(false);
+    // One launcher for a place of printers.  A second start (a shortcut clicked again, or
+    // "--show ID" / "--start ID" from a script) hands its request to the one that is open and
+    // ends: each launcher opens windows of its own on the same printers, and with several the
+    // desk fills with doubles.  The request is a line in a file beside the lock; the open
+    // launcher watches the directory.  Not for the picture-taking modes (--selftest...).
+    const QStringList args0 = app.arguments();
+    const QString work = take(nvm_about_json())["work"].toString();
+    const QString requestFile = work + "/launcher-request";
+    QLockFile only(work + "/launcher.lock");
+    only.setStaleLockTime(0);
+    if (!work.isEmpty() && !args0.value(1).startsWith("--selftest") && !only.tryLock(0)) {
+        QFile f(requestFile);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Append)) {
+            f.write((args0.mid(1, 2).join(' ') + "\n").toUtf8());
+            f.close();
+            return 0;
+        }
+    }
+
     Manager m;
     m.show();
+
+    auto request = [&m](const QString &what, const QString &id) {
+        if ((what == "--show" || what == "--start") && !id.isEmpty()) {
+            m.selectId(id);
+            if (what == "--start")
+                QTimer::singleShot(900, [&m] { m.startSelected(); });
+            else
+                QTimer::singleShot(900, [&m, id] { m.openWindow(id); });
+        } else {
+            m.showNormal();
+            m.raise();
+            m.activateWindow();
+        }
+    };
+    QFileSystemWatcher asked;
+    if (only.isLocked()) {
+        QFile::remove(requestFile);
+        asked.addPath(work);
+        QObject::connect(&asked, &QFileSystemWatcher::directoryChanged, &m, [&] {
+            QFile f(requestFile);
+            if (!f.open(QIODevice::ReadOnly))
+                return;
+            const QStringList lines = QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
+            f.close();
+            QFile::remove(requestFile);
+            for (const QString &l : lines)
+                request(l.section(' ', 0, 0), l.section(' ', 1));
+            if (lines.isEmpty())
+                request(QString(), QString());
+        });
+    }
 
     // --show PRINTER: with that printer's window open (a printer started from the command line
     // has no window of its own);  --start PRINTER: switch it on first, as the Start button does
@@ -1784,11 +1834,7 @@ int main(int argc, char **argv)
     // --selftest-window PRINTER OUT.png [SECONDS [X Y]]: a printer's window (the printer is not started)
     const QStringList args = app.arguments();
     if ((args.value(1) == "--show" || args.value(1) == "--start") && args.size() >= 3) {
-        m.selectId(args[2]);
-        if (args[1] == "--start")
-            QTimer::singleShot(900, [&] { m.startSelected(); });
-        else
-            QTimer::singleShot(900, [&] { m.openWindow(args[2]); });
+        request(args[1], args[2]);
     } else if (args.value(1) == "--selftest" && args.size() >= 3) {
         m.quiet = true;
         if (args.size() >= 4)

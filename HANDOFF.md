@@ -1639,3 +1639,9 @@ who saw it work on both printers. Checked here: launcher builds, 21 tests pass.
   data_dir. Seen on a switched-off K3: `nocry-vm files` lists the card's G-code (Creality's
   "4-Color Benchy_PLA.gcode" among it), `nocry-vm log ID klippy` reads the log. Writing is
   refused while the card's journal is unreplayed, as for the Hi. Upload not tried.
+- **One launcher at a time** (gui/main.cpp): a second start hands its request ("--show ID",
+  "--start ID", or nothing: come to the front) to the open one through a line in
+  <work>/launcher-request and ends; <work>/launcher.lock says one is open. Before, each
+  `nocry-vm-gui --start ID` a job ran left another launcher with windows of its own on the same
+  printers (four at once, two on "K3 work"). Seen: second start exits 0, one launcher left.
+  The printers do not depend on the launcher that started them (`nocry-vm run` is reparented).

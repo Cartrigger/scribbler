@@ -1860,7 +1860,10 @@ int main(int argc, char **argv)
     const QString requestFile = work + "/launcher-request";
     QLockFile only(work + "/launcher.lock");
     only.setStaleLockTime(0);
-    if (!work.isEmpty() && !args0.value(1).startsWith("--selftest") && !only.tryLock(0)) {
+    // "--view ID": only that printer's window, beside whatever launcher is open - a second
+    // look at a running printer, nothing more; it ends when the window is closed.
+    const bool viewer = args0.value(1) == "--view" && args0.size() >= 3;
+    if (!work.isEmpty() && !viewer && !args0.value(1).startsWith("--selftest") && !only.tryLock(0)) {
         QFile f(requestFile);
         if (f.open(QIODevice::WriteOnly | QIODevice::Append)) {
             f.write((args0.mid(1, 2).join(' ') + "\n").toUtf8());
@@ -1870,7 +1873,13 @@ int main(int argc, char **argv)
     }
 
     Manager m;
-    m.show();
+    if (viewer) {
+        m.quiet = true;
+        QApplication::setQuitOnLastWindowClosed(true);
+        m.openWindow(args0[2]);
+    } else {
+        m.show();
+    }
 
     auto request = [&m](const QString &what, const QString &id) {
         if ((what == "--show" || what == "--start") && !id.isEmpty()) {

@@ -310,7 +310,9 @@ pub fn describe(path: &Path, fw: Option<&Path>) -> Result<(Value, Vec<String>)> 
                                 "diag": pin_json(p.pin(t.get("diag_pin"))), "version": version}));
         }
         axes.push(json!({"step": pin_json(p.pin(get("step_pin"))), "dir": pin_json(p.pin(get("dir_pin"))), "stop": stop,
-                         "dir_low_is_up": p.inverted(get("dir_pin")), "steps_per_mm": steps, "driver": driver, "stop_at": stop_at}));
+                         "dir_low_is_up": p.inverted(get("dir_pin")), "steps_per_mm": steps, "driver": driver, "stop_at": stop_at,
+                         // Klipper's "!" before the pin: the switch pulls its line low; without, high (the Hi's Y)
+                         "stop_high": !stop.is_null() && !p.inverted(get("endstop_pin"))}));
     }
     // A second (third, ...) motor on an axis - the Hi's bed hangs on two - moves nothing of its
     // own in the simulation, but its driver chip is there and is asked: Creality's self-check
@@ -405,6 +407,27 @@ pub fn describe(path: &Path, fw: Option<&Path>) -> Result<(Value, Vec<String>)> 
             }
         }
         break;
+    }
+    // The Hi's newer probe ([prtouch_v3]): its pressure sensor is not simulated yet, but the
+    // trace between the two chips that it tests before every use is the same.
+    if d.get("wire").is_none() {
+        if let Some(t) = p.sec("prtouch_v3") {
+            if let (Some(a), Some(b)) = (p.pin(t.get("step_swap_pin")), p.pin(t.get("pres_swap_pin"))) {
+                if a != b {
+                    d.insert("wire".into(), json!({"0": a, "1": b}));
+                }
+            }
+        }
+    }
+    // [z_align] (the Hi): a light barrier for each of the two Z motors at the far end of Z.
+    // Where on the way down they switch is not in the configuration: taken as 10 mm before
+    // the end of travel, where Klipper then says "real_zmax".
+    if let Some(t) = p.sec("z_align") {
+        if let (Some(a), Some(b)) = (p.pin(t.get("endstop_pin_z")), p.pin(t.get("endstop_pin_z1"))) {
+            let zmax = num(p.sec("stepper_z"), "position_max", 250.0);
+            d.insert("z_limits".into(), json!({"0": a, "1": b, "at": zmax - 10.0, "high": num(Some(t), "zes_untrig", 0.0) == 0.0}));
+            guesses.push(format!("where the Z limit switches trip: {} mm", zmax - 10.0));
+        }
     }
     d.insert("gauges".into(), Value::Array(gauges));
 

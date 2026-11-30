@@ -69,6 +69,7 @@ typedef struct Axis {
     int driver;                     /* its driver; -1: none that matters (steps on rising edges) */
     int stop_pin;                   /* end switch, NOPIN: none */
     double stop_at;                 /* pressed at and below this coordinate */
+    bool stop_high;                 /* pressed, the switch's line is high (the Hi's Y); else low */
 } Axis;
 
 typedef struct Heater {
@@ -116,6 +117,14 @@ typedef struct BoardDesc {
         int tach;                   /* its speed signal: two pulses a turn */
     } fan[2];
     int wire[2];                    /* two pins joined by a trace (the probe's step/pressure line), or NOPIN */
+    /*
+     * Switches at the far end of Z, one for each of two Z motors (the Hi: light barriers the
+     * bed is let down onto, by a routine of the chip's firmware that sets the bed level by
+     * them - "z_align").  Only one Z motor is simulated: both switch at the same height.
+     */
+    int zlimit_pin[2];
+    double zlimit_at;               /* pressed at this height of the nozzle over the bed, and above */
+    bool zlimit_high;               /* pressed, the line is high */
     double bed_size[2];             /* the bed's size, mm */
     struct {                        /* thermistors that only feel the room, or mcu -1 */
         int mcu, channel;
@@ -1214,7 +1223,17 @@ static void axis_stop_update(BoardState *s, int axis)
 {
     Axis *a = &s->axis[axis];
 
-    pin_set(s, a->stop_pin, coordinate(s, axis) <= a->stop_at ? 0 : 1);
+    pin_set(s, a->stop_pin, (coordinate(s, axis) <= a->stop_at) == a->stop_high);
+}
+
+static void zlimit_update(BoardState *s)
+{
+    const BoardDesc *d = s->d;
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        pin_set(s, d->zlimit_pin[i], (coordinate(s, AXIS_Z) >= d->zlimit_at) == d->zlimit_high);
+    }
 }
 
 static void axis_step(BoardState *s, int axis, int level)
@@ -1239,6 +1258,7 @@ static void axis_step(BoardState *s, int axis, int level)
     }
     axis_stop_update(s, axis);
     if (axis == AXIS_Z) {
+        zlimit_update(s);
         touch_check(s);
         probe_check(s);
     }
@@ -1352,6 +1372,7 @@ static void board_init(BoardState *s)
     for (i = 0; i < NAXIS; i++) {
         axis_stop_update(s, i);
     }
+    zlimit_update(s);
     s->hotend = d->hotend;
     s->bed = d->bed;
     s->hotend.temp = s->bed.temp = s->room;
@@ -1499,8 +1520,10 @@ static char *boards_get_description(Object *obj, Error **errp)
         desc_put_pin(o, "step", a->step_pin);
         desc_put_pin(o, "dir", a->dir_pin);
         desc_put_pin(o, "stop", a->stop_pin);
-        g_string_append_printf(o, "\"dir_low_is_up\": %s, \"steps_per_mm\": %.6g, \"driver\": %d, \"stop_at\": %g}",
-                               a->dir_low_is_up ? "true" : "false", a->steps_per_mm, a->driver, a->stop_at);
+        g_string_append_printf(o, "\"dir_low_is_up\": %s, \"steps_per_mm\": %.6g, \"driver\": %d, \"stop_at\": %g, "
+                               "\"stop_high\": %s}",
+                               a->dir_low_is_up ? "true" : "false", a->steps_per_mm, a->driver, a->stop_at,
+                               a->stop_high ? "true" : "false");
     }
     g_string_append(o, "], \"drivers\": [");
     for (i = 0; i < d->ndriver; i++) {
@@ -1544,7 +1567,10 @@ static char *boards_get_description(Object *obj, Error **errp)
         desc_put_pin(o, "tach", d->fan[i].tach);
         g_string_append(o, "\"\": 0}");
     }
-    g_string_append(o, "], \"wire\": {");
+    g_string_append(o, "], \"z_limits\": {");
+    desc_put_pin(o, "0", d->zlimit_pin[0]);
+    desc_put_pin(o, "1", d->zlimit_pin[1]);
+    g_string_append_printf(o, "\"at\": %g, \"high\": %s}, \"wire\": {", d->zlimit_at, d->zlimit_high ? "true" : "false");
     desc_put_pin(o, "0", d->wire[0]);
     desc_put_pin(o, "1", d->wire[1]);
     g_string_append(o, "\"\": 0}, \"accel\": {");
@@ -1678,7 +1704,7 @@ static const BoardDesc *desc_load(const char *path)
             if (sub && i < NAXIS) {
                 d->axis[i++] = (Axis){ desc_pin(sub, "step"), desc_pin(sub, "dir"), qdict_get_try_bool(sub, "dir_low_is_up", false),
                                        desc_num(sub, "steps_per_mm", 80), desc_num(sub, "driver", -1), desc_pin(sub, "stop"),
-                                       desc_num(sub, "stop_at", 0) };
+                                       desc_num(sub, "stop_at", 0), qdict_get_try_bool(sub, "stop_high", false) };
             }
         }
     }
@@ -1739,6 +1765,11 @@ static const BoardDesc *desc_load(const char *path)
     sub = qdict_get_qdict(o, "wire");
     d->wire[0] = desc_pin(sub, "0");
     d->wire[1] = desc_pin(sub, "1");
+    sub = qdict_get_qdict(o, "z_limits");
+    d->zlimit_pin[0] = desc_pin(sub, "0");
+    d->zlimit_pin[1] = desc_pin(sub, "1");
+    d->zlimit_at = desc_num(sub, "at", 1e9);
+    d->zlimit_high = sub ? qdict_get_try_bool(sub, "high", true) : true;
     sub = qdict_get_qdict(o, "accel");
     d->accel.cs = desc_pin(sub, "cs");
     d->accel.clk = desc_pin(sub, "clk");
@@ -1883,8 +1914,9 @@ static char *boards_get_state(Object *obj, Error **errp)
                     coordinate(s, AXIS_X), coordinate(s, AXIS_Y), coordinate(s, AXIS_Z), coordinate(s, AXIS_E),
                     s->hotend.temp, s->bed.temp, s->hotend.on, s->bed.on);
     if (pin_here(s, s->axis[AXIS_X].stop_pin)) {
-        g_string_append_printf(out, " x_stop=%d y_stop=%d", !pin_get(s, s->axis[AXIS_X].stop_pin),
-                               !pin_get(s, s->axis[AXIS_Y].stop_pin));
+        g_string_append_printf(out, " x_stop=%d y_stop=%d",
+                               !!pin_get(s, s->axis[AXIS_X].stop_pin) == s->axis[AXIS_X].stop_high,
+                               !!pin_get(s, s->axis[AXIS_Y].stop_pin) == s->axis[AXIS_Y].stop_high);
     }
     for (i = 0; i < d->ndriver; i++) {
         if (pin_here(s, s->driver[i].diag_pin)) {

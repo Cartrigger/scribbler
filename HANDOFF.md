@@ -1058,3 +1058,19 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   motors; the description had only the first (Klipper: "Unable to read tmc uart 'stepper_z1'
   register IFCNT", shutdown, the screen's XS2001). host/core/src/cfg.rs now lists the driver
   chips of second motors (stepper_z1 ...) too.
+- **Hi homing, as far as it gets (2026-11-30).** The screen's self-check item "Z-axis limit
+  detection" is G28. Found and put right on the way: Y's end switch says "pressed" with a
+  high line (`endstop_pin: ^PB13`; the simulator took every switch as pulling low - axis
+  field `stop_high`, from the missing "!" in Klipper's pin); the light barriers at the far end
+  of Z that the firmware's z_align routine lets the bed down onto (`z_limits` in the
+  description, from [z_align] endstop_pin_z/_z1; taken to trip 10 mm before position_max);
+  the trace between the two chips that [prtouch_v3] tests (`wire`, as for prtouch_v2). Now:
+  Z line check ok, X and Y home, ZDOWN ends after 24 s, the trace test passes, and the probing
+  itself ends with "Communication timeout during homing z". Not done: the pressure sensor of
+  prtouch_v3 (pres_cs0_pin nozzle_mcu:PB13, PB14 - another interface than the K1's), and
+  whether that timeout is the missing sensor or the chips' emulators falling behind (the
+  slow-downs are off). Mainboard PC7 is both X's end switch and one end of that trace.
+  After restarting the chips: `/etc/init.d/klipper_mcu restart; /etc/init.d/klipper restart`
+  on the printer (its Linux-side "rpi" MCU stays shut down otherwise: key298).
+- The K1's Wi-Fi model (x2000_wifi.c) has both networks and the key agreement too now: built,
+  not yet tried with the K1's firmware.

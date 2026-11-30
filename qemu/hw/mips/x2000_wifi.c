@@ -11,9 +11,13 @@
  *                  commands and their answers, events, and network packets
  *
  * The firmware the driver downloads is stored and never run; this file plays its part.  A scan
- * finds one open network, "nocry-vm"; after joining it, network packets go to and from the
- * emulator's network backend ("-nic user" by default), so the board is on a network without any
- * other network hardware.
+ * finds the networks of ../misc/nocry_wifi_ap.c: "nocry-vm", open, and "nocry-vm-pass" with the
+ * password "nocry111" (WPA2, AES).  The key agreement for that one is between the system's
+ * wpa_supplicant and that file's access point, in packets through here (the driver is told
+ * that the chip does not do it by itself: "sup_wpa" reads 0); a wrong password ends as on a
+ * real network, with the access point letting the client go.  After joining, network packets
+ * go to and from the emulator's network backend ("-nic user" by default), so the board is on
+ * a network without any other network hardware.
  *
  * Layouts and numbers: the kernel's brcmfmac driver (chip.c, sdio.c, bcdc.c, fweh.h, fwil_types.h).
  *
@@ -27,6 +31,8 @@
 #include "hw/sd/sd.h"
 #include "hw/sd/sdmmc-internal.h"
 #include "x2000.h"
+#include "qemu/timer.h"
+#include "../misc/nocry_wifi_ap.h"
 
 #define WIFI_RAM_SIZE   0x80000
 #define CORE_CC         0x18000000      /* chip common, with the power management registers */
@@ -48,8 +54,6 @@
 #define BCME_UNSUPPORTED    (-23)
 
 #define WIFI_GPIO_HOST_WAKE (4 * 32 + 2)    /* PE2: the chip's interrupt line to the SoC */
-#define WIFI_SSID       "nocry-vm"
-#define WIFI_CHANNEL    6
 
 typedef struct X2000Wifi {
     X2000State *m;
@@ -72,6 +76,11 @@ typedef struct X2000Wifi {
     GHashTable *regs;
     uint32_t erom[64];
     bool running;                   /* the driver has loaded and started the firmware */
+    const NocryAP *ap;              /* the network joined; before any, the open one */
+    const NocryAP *want;            /* the network the driver asked for last, NULL: none of ours */
+    NocryAPLink link;               /* the key agreement with it */
+    QEMUTimer *eapol_timer;
+    uint32_t reason;                /* of the next event */
     uint32_t intstatus, hostintmask;
 
     /* function 2 */
@@ -83,7 +92,9 @@ typedef struct X2000Wifi {
 } X2000Wifi;
 
 static X2000Wifi *the_wifi;         /* one chip per board; the card object carries no state of its own */
-static const uint8_t ap_mac[6] = { 0x02, 0x6e, 0x6f, 0x63, 0x72, 0x79 };
+#define ap_mac          (w->ap->bssid)
+#define WIFI_SSID       (w->ap->ssid)
+#define WIFI_CHANNEL    (w->ap->channel)
 
 /* ---- frames to the host ---- */
 
@@ -135,6 +146,8 @@ static void wifi_event(X2000Wifi *w, uint32_t type, uint32_t status, uint16_t fl
     stw_be_p(e + 2, flags);
     stl_be_p(e + 4, type);
     stl_be_p(e + 8, status);
+    stl_be_p(e + 12, w->reason);
+    w->reason = 0;
     stl_be_p(e + 20, len);
     memcpy(e + 24, ap_mac, 6);
     strcpy((char *)e + 30, "wl0");
@@ -164,52 +177,94 @@ struct bss_info {                   /* struct brcmf_bss_info_le, version 109 */
     int16_t snr;
 };
 
-static size_t wifi_bss_info(uint8_t *out)
+static size_t wifi_bss_info(const NocryAP *ap, uint8_t *out)
 {
     static const uint8_t rates[8] = { 0x82, 0x84, 0x8b, 0x96, 0x24, 0x30, 0x48, 0x6c };
     struct bss_info b = {
         .version = cpu_to_le32(109),
-        .beacon_period = cpu_to_le16(100), .capability = cpu_to_le16(0x0401),  /* an open access point */
-        .ssid_len = strlen(WIFI_SSID),
+        .beacon_period = cpu_to_le16(100), .capability = cpu_to_le16(nocry_ap_capability(ap)),
+        .ssid_len = strlen(ap->ssid),
         .rateset.count = cpu_to_le32(8),
-        .chanspec = cpu_to_le16(0x1000 | WIFI_CHANNEL), .dtim_period = 1,
-        .rssi = cpu_to_le16(-40), .phy_noise = -95, .ctl_ch = WIFI_CHANNEL,
-        .ie_offset = cpu_to_le16(sizeof(b)), .snr = cpu_to_le16(55),
+        .chanspec = cpu_to_le16(0x1000 | ap->channel), .dtim_period = 1,
+        .rssi = cpu_to_le16(ap->rssi), .phy_noise = -95, .ctl_ch = ap->channel,
+        .ie_offset = cpu_to_le16(sizeof(b)), .snr = cpu_to_le16(95 + ap->rssi),
     };
-    uint8_t ie[64], *p = ie;
+    uint8_t ie[96];
+    size_t n = nocry_ap_ies(ap, ie);
 
-    memcpy(b.bssid, ap_mac, 6);
-    memcpy(b.ssid, WIFI_SSID, b.ssid_len);
+    memcpy(b.bssid, ap->bssid, 6);
+    memcpy(b.ssid, ap->ssid, b.ssid_len);
     memcpy(b.rateset.rates, rates, 8);
-    *p++ = 0; *p++ = b.ssid_len; memcpy(p, WIFI_SSID, b.ssid_len); p += b.ssid_len;
-    *p++ = 1; *p++ = 8; memcpy(p, rates, 8); p += 8;
-    *p++ = 3; *p++ = 1; *p++ = WIFI_CHANNEL;
-    b.ie_length = cpu_to_le32(p - ie);
-    b.length = cpu_to_le32(sizeof(b) + (p - ie));
+    b.ie_length = cpu_to_le32(n);
+    b.length = cpu_to_le32(sizeof(b) + n);
     memcpy(out, &b, sizeof(b));
-    memcpy(out + sizeof(b), ie, p - ie);
-    return sizeof(b) + (p - ie);
+    memcpy(out + sizeof(b), ie, n);
+    return sizeof(b) + n;
 }
 
 static void wifi_scan(X2000Wifi *w, uint16_t sync_id)
 {
     uint8_t r[12 + 256];
-    size_t n = wifi_bss_info(r + 12);
+    int i;
 
-    stl_le_p(r, 12 + n);
+    for (i = 0; i < NOCRY_AP_COUNT; i++) {
+        size_t n = wifi_bss_info(nocry_ap(i), r + 12);
+
+        stl_le_p(r, 12 + n);
+        stl_le_p(r + 4, 109);
+        stw_le_p(r + 8, sync_id);
+        stw_le_p(r + 10, 1);
+        wifi_event(w, 69, 8, 0, r, 12 + n); /* scan result, more to come */
+    }
+    stl_le_p(r, 12);
     stl_le_p(r + 4, 109);
     stw_le_p(r + 8, sync_id);
-    stw_le_p(r + 10, 1);
-    wifi_event(w, 69, 8, 0, r, 12 + n);     /* scan result, more to come */
-    stl_le_p(r, 12);
     stw_le_p(r + 10, 0);
     wifi_event(w, 69, 0, 0, r, 12);         /* scan finished */
 }
 
+/* ---- the access point's side of joining ---- */
+
+static void wifi_eapol_out(void *opaque, const uint8_t *eapol, size_t len)
+{
+    X2000Wifi *w = opaque;
+    g_autofree uint8_t *p = g_malloc0(4 + 14 + len);
+
+    p[0] = 0x20;
+    memcpy(p + 4, w->mac, 6);
+    memcpy(p + 10, w->ap->bssid, 6);
+    p[16] = 0x88; p[17] = 0x8e;
+    memcpy(p + 18, eapol, len);
+    wifi_queue(w, CH_DATA, p, 4 + 14 + len);
+}
+
+static void wifi_eapol_start(void *opaque)
+{
+    X2000Wifi *w = opaque;
+
+    if (w->joined) {
+        nocry_ap_link_start(&w->link, w->ap, w->mac, wifi_eapol_out, w);
+    }
+}
+
 static void wifi_join(X2000Wifi *w, bool up)
 {
+    if (up && !w->want) {
+        /* no network of that name here */
+        w->joined = false;
+        wifi_event(w, 0, 3, 0, NULL, 0);    /* "set SSID": no networks */
+        return;
+    }
     if (up) {
+        w->ap = w->want;
         w->joined = true;
+        w->link.state = 0;
+        if (w->ap->password) {
+            /* the access point opens the key agreement, a moment after it has said yes */
+            timer_mod(w->eapol_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 30);
+        } else {
+            nocry_ap_link_start(&w->link, w->ap, w->mac, wifi_eapol_out, w);
+        }
         wifi_event(w, 3, 0, 0, NULL, 0);    /* authenticated */
         wifi_event(w, 7, 0, 0, NULL, 0);    /* associated */
         wifi_event(w, 16, 0, 1, NULL, 0);   /* link up */
@@ -217,6 +272,8 @@ static void wifi_join(X2000Wifi *w, bool up)
         qemu_flush_queued_packets(qemu_get_queue(w->nic));
     } else if (w->joined) {
         w->joined = false;
+        w->link.state = 0;
+        timer_del(w->eapol_timer);
         wifi_event(w, 16, 0, 0, NULL, 0);   /* link down */
     }
 }
@@ -307,7 +364,10 @@ static void wifi_command(X2000Wifi *w, const uint8_t *req, size_t reqlen)
             memcpy(out + 4, WIFI_SSID, strlen(WIFI_SSID));
         }
         break;
-    case 26: do_join = true; break;                             /* join a network */
+    case 26:                                                    /* join a network: length, name */
+        w->want = inlen >= 4 ? nocry_ap_by_ssid((const uint8_t *)in + 4, MIN(ldl_le_p(in), 32)) : NULL;
+        do_join = true;
+        break;
     case 29: stl_le_p(out, WIFI_CHANNEL); stl_le_p(out + 4, WIFI_CHANNEL); break;
     case 50: do_scan = true; break;
     case 52: do_leave = true; break;
@@ -316,10 +376,10 @@ static void wifi_command(X2000Wifi *w, const uint8_t *req, size_t reqlen)
         stl_le_p(out + 20, 0x0726); stl_le_p(out + 24, 0x14e4); stl_le_p(out + 28, 0x1101);
         stl_le_p(out + 44, 43430);
         break;
-    case 127: stl_le_p(out, -40); break;                        /* signal strength */
+    case 127: stl_le_p(out, w->ap->rssi); break;                 /* signal strength */
     case 136:                                                   /* the joined network's record */
         if (w->joined && len >= 260) {
-            stl_le_p(out, 4 + wifi_bss_info(out + 4));
+            stl_le_p(out, 4 + wifi_bss_info(w->ap, out + 4));
         } else {
             status = BCME_NOTASSOCIATED;
         }
@@ -345,6 +405,7 @@ static void wifi_command(X2000Wifi *w, const uint8_t *req, size_t reqlen)
             sync_id = lduw_le_p(val + 6);
             do_scan = true;
         } else if (!strcmp(name, "join")) {
+            w->want = nocry_ap_by_ssid((const uint8_t *)val + 4, MIN(ldl_le_p(val), 32));
             do_join = true;
         } else if (!strcmp(name, "bus:txglom") || !strcmp(name, "bus:rxglom")) {
             status = BCME_UNSUPPORTED;                          /* frames are sent one by one */
@@ -392,7 +453,20 @@ static void wifi_frame(X2000Wifi *w, const uint8_t *f, size_t len)
     case CH_DATA:
         doff += 4 + f[doff + 3] * 4;        /* packet header, and what it says follows it */
         if (w->joined && doff + 14 <= flen) {
-            qemu_send_packet(qemu_get_queue(w->nic), f + doff, flen - doff);
+            if (f[doff + 12] == 0x88 && f[doff + 13] == 0x8e) {
+                int r = nocry_ap_eapol(&w->link, f + doff + 14, flen - doff - 14);
+
+                if (r < 0) {
+                    /* a wrong password: the access point lets the client go ("4-way handshake timeout") */
+                    w->reason = 15;
+                    wifi_event(w, 6, 0, 0, NULL, 0);
+                    wifi_join(w, false);
+                } else if (r > 0) {
+                    qemu_flush_queued_packets(qemu_get_queue(w->nic));
+                }
+            } else if (w->link.state == 3) {
+                qemu_send_packet(qemu_get_queue(w->nic), f + doff, flen - doff);
+            }
         }
         break;
     }
@@ -404,7 +478,7 @@ static bool wifi_can_receive(NetClientState *nc)
 {
     X2000Wifi *w = qemu_get_nic_opaque(nc);
 
-    return w->joined && g_queue_get_length(&w->rxq) < 64;
+    return w->joined && w->link.state == 3 && g_queue_get_length(&w->rxq) < 64;
 }
 
 static ssize_t wifi_receive(NetClientState *nc, const uint8_t *buf, size_t size)
@@ -412,7 +486,7 @@ static ssize_t wifi_receive(NetClientState *nc, const uint8_t *buf, size_t size)
     X2000Wifi *w = qemu_get_nic_opaque(nc);
     g_autofree uint8_t *p = g_malloc0(4 + size);
 
-    if (!w->joined || size > 2000) {
+    if (!w->joined || w->link.state != 3 || size > 2000) {
         return size;
     }
     p[0] = 0x20;
@@ -772,6 +846,7 @@ static void wifi_reset(DeviceState *dev)
     memset(&w->xfer, 0, offsetof(typeof(w->xfer), buf));
     g_hash_table_remove_all(w->regs);
     w->running = w->joined = false;
+    w->link.state = 0;
     w->intstatus = w->hostintmask = 0;
     w->f0[0x00] = 0x32;                         /* card register layout 2, SDIO 2.0 */
     w->f0[0x08] = 0x02;                         /* can do multi-block transfers */
@@ -832,6 +907,8 @@ void x2000_wifi_init(X2000State *m, BusState *sdbus)
     w->regs = g_hash_table_new(NULL, NULL);
     g_queue_init(&w->rxq);
     wifi_build_erom(w);
+    w->ap = nocry_ap(0);
+    w->eapol_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, wifi_eapol_start, w);
     if (nd) {
         w->conf.macaddr = nd->macaddr;
         w->conf.peers.ncs[0] = nd->netdev;

@@ -1149,3 +1149,22 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   once. The printer's sounds are a buzzer on PWM6 (PF4, /usr/bin/buzzer.sh). boot.mp3
   (7.7 s, 44.1 kHz stereo) looks like a leftover of Allwinner's boot-play package. The study
   has what a codec + DMA controller model would take if it were wanted as an option.
+- **Allwinner sound, kept for a later printer** (the Hi does not use it, but another T113 /
+  sun8iw20 Creality may). The whole of it is ~/nocry-work/src/hi-audio.md (802 lines), with
+  the work behind it in ~/nocry-work/src/hi-audio-work (the Hi's kernel with its symbols
+  recovered - vmlinux.elf, syms.txt - and the drivers' disassembly, k_*.s). In short:
+  - First look at the device tree: codec@2030000, dummy_cpudai@203034c and sound@2030340
+    must be "okay" for a card to exist at all. Then /proc/asound/cards in the printer.
+  - Three pieces make sound: the codec (0x02030000; a register file that keeps what is
+    written; DAC_FIFOC 0x10 with flush, DRQ enable, sample size, rate code; TX FIFO 0x20;
+    DAC enable 0x00 bit 31, line-out 0x310), the DMA controller (0x03002000, SPI 50, 8
+    channels at 0x100 + n * 0x40; descriptors of six words in memory, a ring for a cyclic
+    transfer, "package end" interrupt per period; DRQ 7 is the codec) and the clock
+    controller's audio PLLs (already answered by the lock-bit model). The DMA channel sets
+    the pace, from the machine's clock, never the host's.
+  - To the host only through QEMU's audio layer (audio_be_open_out / audio_be_write, an
+    "audiodev" property): Linux, macOS and Windows alike; what the host does not take is
+    dropped, so the printer's timing is the same with no sound device.
+  - User space on the Hi: /sbin/music-play is "tinyplayer", libmad, ALSA "default" -> dmix
+    -> hw:audiocodec, S16 48 kHz stereo, 20 ms periods. As shipped every output is muted
+    and nothing un-mutes it.

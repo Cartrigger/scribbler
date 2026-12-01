@@ -35,7 +35,7 @@
   "stand_in": {"bed_mcu": "nozzle_mcu"}, "x_stop": "direct",
   "state": "works", "about": "Bed slinger on an Allwinner T113 mainboard with a small screen, Wi-Fi only. Three chips (mainboard, tool head, one under the bed), closed-loop motors for X and Y on an RS-485 line, two Z motors, a pressure sensor in the nozzle. No camera is emulated. A filament box (CFS) can be fitted, one to four: `set cfs=on` (see `set` and `control`). The chip under the bed runs the tool head's firmware (Creality ships none for it); partition table, boot environment and identity are made up, as an update does not carry them.",
   "proven": "The whole first-start self-check except its camera item: heating, fans, homing, the nozzle probe, the 81-point mesh, the filament cutter's position, input shaping. Wi-Fi with and without a password. The boot picture. All of that with the project's scripts; started from this program it reaches its interface with Klipper ready and all motors normal, and with a filament box fitted: load, change of filament (also as the first thing after a start with a filament left loaded), unload, a two-colour job."},
- {"id": "ender3-v4", "name": "Ender-3 V4", "maker": "Creality", "pad": "t113", "variant": "hi", "kinematics": "cartesian",
+ {"id": "ender3-v4", "name": "Ender-3 V4", "maker": "Creality", "pad": "t113", "variant": "v4", "kinematics": "cartesian",
   "screen": [320, 240], "bed": [220, 220, 240], "config": "F009_CR4NU200360C20", "fwdir": "F009", "network": "wifi", "networks": ["wifi", "none"],
   "firmware": {"files": ["CR4NU200360C20_ota_img_*.img_GJ", "????????????????????????????????_CR4NU200360C20_ota_img_*.img_GJ", "survey/F009.img"],
                "fetch": {"series": "2", "internal": "F009", "prefix": "CR4NU200360C20_"}},

@@ -918,9 +918,12 @@ mod tests {
                     -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off \
                     -nic user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15,hostfwd=tcp:127.0.0.1:8401-:80,hostfwd=tcp:127.0.0.1:8402-:9999,hostfwd=tcp:127.0.0.1:8403-:4408,hostfwd=tcp:127.0.0.1:8404-:7125");
         // a printer on this board without the motor drives: nothing on its RS-485 line
-        let (_, args) = board_args(&hi, &BoardStart { name: "V4", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &json!({}),
-                                                      net_port: None, adb_port: None, chips: &chips, unwired: &[5] }, &mut ends);
+        // (the Ender-3 V4: also its panel, mounted the other way round - its pictures are the Hi's turned by 180 degrees)
+        let v4 = Board::of_model(&json!({"pad": "t113", "variant": "v4"})).unwrap();
+        let (machine, args) = board_args(&v4, &BoardStart { name: "V4", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &json!({}),
+                                                            net_port: None, adb_port: None, chips: &chips, unwired: &[5] }, &mut ends);
         assert!(line(&args).contains("reconnect-ms=500 -serial chardev:uart4 -serial null -monitor"), "{}", line(&args));
+        assert_eq!(machine, "creality-hi,rotate=90,rs485-store=/m/drives.txt");
         // the development services: the second UART and a shell on it, a network adapter for adb
         let settings = json!({"network": "none", "shell": true, "adb": true, "rotate": 90});
         let (machine, args) = board_args(&hi, &BoardStart { name: "Hi", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,

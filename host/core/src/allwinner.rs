@@ -287,6 +287,39 @@ pub fn update_version(description: &str) -> Option<String> {
     (!v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c))).then(|| v.to_string())
 }
 
+/// The members an update's sw-description writes as they are into a partition by name
+/// (`filename = "X"; device = "/dev/by-name/Y"`), other than the system slots, which are
+/// written anyway: (member, partition). The Ender-3 V4's update has one, "new_logo", a small FAT
+/// file system with U-Boot's start-up picture (bootlogo.bmp) for boot-resource. Commented-out
+/// entries (the boot0 of some updates) are left out.
+pub fn direct_writes(description: &str) -> Vec<(String, String)> {
+    let mut text = String::new();
+    let mut rest = description;
+    while let Some(i) = rest.find("/*") {
+        text.push_str(&rest[..i]);
+        rest = rest[i..].find("*/").map(|j| &rest[i + j + 2..]).unwrap_or("");
+    }
+    text.push_str(rest);
+    let value = |entry: &str, key: &str| -> Option<String> {
+        let at = entry.find(key)? + key.len();
+        let v = entry[at..].trim_start().strip_prefix('=')?.trim_start().strip_prefix('"')?;
+        Some(v[..v.find('"')?].to_string())
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    for entry in text.split('{') {
+        let entry = entry.split('}').next().unwrap_or("");
+        if let (Some(file), Some(dev)) = (value(entry, "filename"), value(entry, "device")) {
+            if let Some(part) = dev.strip_prefix("/dev/by-name/") {
+                let slot = ["bootA", "bootB", "rootfsA", "rootfsB"].contains(&part);
+                if !slot && !out.iter().any(|(f, p)| *f == file && p == part) {
+                    out.push((file, part.to_string()));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// What a new image is to be.
 #[derive(Default, Clone, Debug)]
 pub struct Options {
@@ -368,6 +401,17 @@ pub fn new_image(image: &Path, update: &Path, o: &Options, say: &dyn Fn(&str)) -
     for slot in ["A", "B"] {
         put(&mut f, part(&format!("boot{slot}")).first * SECTOR, files["kernel"])?;
         put(&mut f, part(&format!("rootfs{slot}")).first * SECTOR, files["rootfs"])?;
+    }
+    // what else the update itself writes into a partition (the V4's start-up picture)
+    let description = files.get("sw-description").map(|d| String::from_utf8_lossy(d).to_string()).unwrap_or_default();
+    for (member, name) in direct_writes(&description) {
+        match (files.get(member.as_str()), parts.iter().find(|p| p.name == name)) {
+            (Some(bytes), Some(p)) if bytes.len() as u64 <= p.sectors * SECTOR => {
+                put(&mut f, p.first * SECTOR, bytes)?;
+                say(&format!("{member}: written into {name}, as the update does"));
+            }
+            _ => say(&format!("{member}: not written into {name} (no such member, partition or room)")),
+        }
     }
     for name in FORMATTED {
         let p = part(name);
@@ -477,6 +521,20 @@ pub(crate) mod tests {
         assert_eq!(update_version("software =\n{\n    version = \"1.1.7.1\";\n    description = \"x\";").as_deref(), Some("1.1.7.1"));
         assert_eq!(update_version("software = { description = \"x\"; }"), None);
         assert_eq!(update_version("version = \"a b; rm\";"), None);
+    }
+
+    #[test]
+    fn what_an_update_writes_into_partitions() {
+        // as the Ender-3 V4's 1.1.0.57 has it (both of its two halves), with the boot0 entry commented out
+        let half = "images: ( { filename = \"kernel\"; device = \"/dev/by-name/bootB\"; installed-directly = true; },
+            { filename = \"rootfs\"; device = \"/dev/by-name/rootfsB\"; installed-directly = true; },
+            { filename = \"uboot\"; type = \"awuboot\"; },/*
+            { filename = \"boot0\"; device = \"/dev/by-name/boot0\"; }*/
+            { filename= \"new_logo\"; device=\"/dev/by-name/boot-resource\"; installed-directly= true; } );";
+        let d = format!("software = {{ version = \"1.1.0.57\"; {half} {} }}", half.replace("bootB", "bootA").replace("rootfsB", "rootfsA"));
+        assert_eq!(direct_writes(&d), [("new_logo".to_string(), "boot-resource".to_string())]);
+        // the Hi's and the others': nothing besides the slots
+        assert!(direct_writes(&half.replace("{ filename= \"new_logo\"; device=\"/dev/by-name/boot-resource\"; installed-directly= true; }", "")).is_empty());
     }
 
     fn entry(name: &str, data: &[u8]) -> Vec<u8> {

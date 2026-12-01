@@ -30,6 +30,7 @@
   "adb": {"device": "usb-net", "guest_port": 5555},
   "variants": {
    "hi": {"name": "Hi mainboard", "machine": "creality-hi"},
+   "v4": {"name": "Hi mainboard (Ender-3 V4)", "machine": "creality-hi", "rotate": 90},
    "k2": {"name": "K2 mainboard", "rotate": 270, "machine_options": "screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5",
           "data_options": {"rs485-boards": "rs485-k2.txt"},
           "fitted": {"belt_modules": {"rs485-boards": "rs485-k2-belts.txt"}}, "behind": {"nozzle_mcu": "rs485-k2-extruder.txt"}},

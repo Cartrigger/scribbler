@@ -783,6 +783,11 @@ static void unit_init(MachineState *machine)
     for (i = 0; i < ARRAY_SIZE(s->level); i++) {
         s->level[i] = -1;
     }
+    /*
+     * The boot loader sleeps between interrupts (and so may a program): under -icount a sleeping
+     * chip's time must not fall behind for the sleeps' rounding (the loader ran 4 % slow without).
+     */
+    icount_idle_catch_up = true;
     armv7m_load_kernel(s->chip.armv7m.cpu, NULL, 0, 0);
     qemu_register_reset(unit_reset, s);
     s->tick = timer_new_ns(QEMU_CLOCK_VIRTUAL, unit_tick, s);

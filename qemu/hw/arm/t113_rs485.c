@@ -1229,6 +1229,15 @@ static void rs485_frames_in(T113Rs485 *s)
             int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
             rs485_say(s, '>', f, flen, good ? "" : "  (bad crc)");
+            if (s->has_far) {
+                /*
+                 * To the unit at the far end, the frame in one piece: the printer's UART is given
+                 * its bytes one by one as the printer's program gets to them, and a millisecond
+                 * between two of them is to the unit's program the end of a frame (seen: a state
+                 * question in four hundred unanswered).  A real UART sends without such gaps.
+                 */
+                qemu_chr_fe_write(&s->far, f, flen);
+            }
             if (s->boards.cfs || s->boards.nano) {
                 rs485_cfs_before(s);
             }
@@ -1253,9 +1262,6 @@ static int rs485_write(Chardev *chr, const uint8_t *buf, int len)
     T113Rs485 *s = CHARDEV_T113_RS485(chr);
     int at;
 
-    if (s->has_far) {
-        qemu_chr_fe_write(&s->far, buf, len);
-    }
     for (at = 0; at < len; at++) {
         if (s->have == sizeof(s->in)) {
             s->have = 0;
@@ -1268,8 +1274,8 @@ static int rs485_write(Chardev *chr, const uint8_t *buf, int len)
 
 /*
  * The line's far end: a unit that is not a board in here but an emulator of its own - the
- * feed unit's chip running its real program (nano_unit.c).  Everything the printer says goes
- * to it as well, and what the boards in here answer (it is one line); what it says comes to
+ * feed unit's chip running its real program (nano_unit.c).  Every frame the printer says goes
+ * to it as well (rs485_frames_in()), and what the boards in here answer (it is one line); what it says comes to
  * the printer's UART through the queue of answers, a whole frame at a time (the printer's
  * power-on tool loses a frame that reaches it in pieces), at the time its last byte would
  * have come in at 230400 baud.  Bytes that never become a frame are dropped after 50 ms.

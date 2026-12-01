@@ -90,6 +90,18 @@ the window is closed.
   bed. The firmware answers as it would: with the nozzle's thermistor unplugged the KE shows
   Creality's "key:2509 Sensor temperature exception". Also: pause and resume, restart, power
   off, screenshots, the printer's own web page.
+- **A terminal on the board's serial ports.** The middle of a printer's window has tabs:
+  **Screen**, **Console** (the board's Linux serial console: what it says as it starts, and
+  its login prompt) and, on a printer made with `shell=on` (the Hi, K2 and SPARKX i7's board,
+  the SV08), **Shell** - a root shell of our own on the board's spare UART. They are real
+  terminals: colours, full-screen programs (`vi`, `top`), scrollback (wheel, scroll bar,
+  Shift+PageUp), marking with the mouse, Ctrl+Shift+C / Ctrl+Shift+V, Shift+Insert. A serial
+  line is not told the window's size; the right-click menu's "Tell the far end this size"
+  types `stty rows R cols C` when asked. With the printer off, a tab shows the end of the
+  last log, greyed. `nocry-vm console ID [shell]` is the same port in one's own terminal
+  (Ctrl-] leaves). The emulator serves one terminal at a time on a port: the window takes a
+  port when its tab is first opened and keeps it until it is closed, and whoever comes second
+  is told who has it. Printers started before this was there get it at their next start.
 - **Network:** Ethernet on the boards that have the socket (K1 Max, the default there), and
   as a choice on the K1, whose firmware loads the same driver; Wi-Fi on the Nebula Pad. The
   printer's own web page is put on a port of this computer.

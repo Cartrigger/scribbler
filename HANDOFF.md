@@ -2290,3 +2290,76 @@ machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The priva
   not a way to give the network; hostapd loops without a configuration; janus took a whole
   core after the clock was stepped by NTP (seen once).
 - Sovol's kernel has SocketCAN (CONFIG_CAN=y, can-raw as a module) and gs_usb as a module.
+
+## A terminal on the board's serial ports: Console and Shell tabs, `nocry-vm console` (2026-11-30)
+
+- **The ports are sockets now** (`runner::board_args`, the launcher only - no QEMU source
+  changed): the console is `-chardev socket,id=console,path=console.sock,server=on,wait=off,
+  logfile=console.log -serial chardev:console` (`Endpoint::qemu_logged_server`; a port on
+  127.0.0.1 from endpoints.json on Windows), the shell's UART the same with id/socket "shell"
+  and shell.log (new; shell.sock is where it was). QEMU writes the log with a client or
+  without, so console.log is what it was: the Logs tab and the SV08's wait for "login:"
+  before its Wi-Fi stick go on as before (seen: Hi and SV08 boot with nobody attached, the
+  SV08's log reaches "login:"). The command-line tests changed in these serial arguments only.
+  A printer started by an older `nocry-vm run` has no console.sock: its Console tab shows
+  the log read-only and says so, until the printer is switched off and on.
+- **One client a socket.** QEMU's socket chardev accepts one connection and lets a second
+  wait unanswered. So: `term::attach` takes a lock first (`<printer dir>/<port>.hold`, a
+  `File::try_lock` that ends with its process; `<port>.holder` beside it says who, and may be
+  left stale after a kill - the lock decides, the note only names), then asks the board's
+  emulator (QMP `query-chardev`: a chardev's filename starts with "disconnected:" when
+  nobody is on it) for clients that are not ours (socat on shell.sock), and only then
+  connects. The window takes a port when its tab is first shown and keeps it until it is
+  closed; the CLI says "in use by the launcher's window of this printer (process N)".
+- **The terminal is in the library** (`host/core/src/term.rs`), the window paints cells:
+  `Engine` wraps the `vt100` crate (MIT; itoa, unicode-width, vte, arrayvec, memchr below it -
+  chosen over alacritty_terminal, which is Apache-2.0, would make the GPL-2.0-or-later
+  launcher GPLv3-only in effect, and brings a pty layer, polling, signal handling and
+  Windows ConPTY code that a socket has no use for). Around it: colours resolved to RGB,
+  answers to `ESC[6n` / `ESC[5n` / `ESC[c` (busybox vi and ash learn the terminal's size by
+  asking where the cursor is after going to 999;999 - without the answer vi draws for
+  80x24), xterm's key encodings with the application-cursor mode, bracketed paste, text
+  between two places for copying. vt100 does not rewrap on a width change, so `Engine` keeps
+  the last 512 KiB..1 MiB it was fed and takes it in anew at a new size (not while the
+  alternate screen is up). `Session` is a terminal kept on a port from a thread: log tail
+  first (the start-up so far; what is both in the log and already on the socket is shown
+  once, `overlap`), then the socket; writes go through a thread of their own; off or held,
+  it shows the log's end and follows it. FFI: `nvm_terminals_json`, `nvm_term_*`
+  (include/nocry_vm.h). Which terminals a printer has is `term::terminals`: "console" always,
+  "shell" when the board has one in boards.json and the printer's settings say shell.
+- **Which printers have a Shell**: boards with "shell" in boards.json, made with
+  `create ... shell=on`: the T113 board as Hi, K2, K2 Pro (ttyS1) and SPARKX i7 (ttyS2), the
+  SV08 (ttyS3). Console only: the Ingenic boards (KE, CR-10 SE, K1 family: no spare UART
+  entry) and the K3 (its device tree cannot be given the UART; its way in is adb).
+- **The Creality shell service** left its line raw and its shell without a controlling
+  terminal: output came with a bare line feed and Ctrl+C stopped nothing. New printers get
+  `stty sane` and /usr/bin/nocry-shell (Python: setsid, TIOCSCTTY, exec sh - the firmware's
+  busybox has no setsid/cttyhack/getty); seen on a new Hi: Ctrl+C ends `ping`. Printers made
+  before keep the raw service: for them boards.json's shell has "bare_lf", and the terminal
+  puts the carriage return before a lone line feed (`term::Newlines`; a switch in the
+  terminal's menu). Not run on a K2 or i7 (same service text, their Python assumed at
+  /usr/bin/python3 - without it the service falls back to the plain shell).
+- **The window** (`gui/terminal.h`, `PrinterWindow::addTerminals`): tabs Screen / Console /
+  Shell in the middle, the page remembered for each printer (QSettings
+  "printer-window/page/<id>"). While the terminal has the keyboard it accepts every
+  shortcut override, so Ctrl+P, Ctrl+S, Ctrl+C and Alt+letter go to the far end. The far end
+  is told no size; the menu's "Tell the far end this size" types `stty rows R cols C`.
+  For pictures: `NOCRY_VM_PAGE=console|shell` and `NOCRY_VM_TERM_PLAY="SECONDS WHAT ARG|..."`
+  (type TEXT with \r \e \cX, size, scroll N, page NAME, grab FILE.png) with
+  `--selftest-window`; the pictures of this job are in ~/nocry-work/src/terminal-work/.
+- **`nocry-vm console ID [shell]`** (host/cli/src/console.rs, crossterm - MIT): raw mode, the
+  port's bytes straight to the user's terminal, keys read as events and encoded by the same
+  `Engine` (which follows along for the modes and answers the port's questions); Ctrl-]
+  leaves. Seen on a Hi and an SV08 through a pty: uname, top, vi, a clean exit, the refusal
+  while the window has the port.
+- **Seen in windows** (Hi and SV08, each a printer of this job, deleted afterwards): boot
+  messages in Console down to the login prompt (nobody logged in); on Shell `uname -a`,
+  `top` and q, `vi` full-screen, a long `dmesg` and scrolling back; the printer stopped and
+  started under an open window - the tabs greyed with "The printer is off: the end of its
+  last log", then the new start's messages and a prompt that answers.
+- **Not tested / not done**: macOS and Windows (the library and CLI pass `cargo check
+  --target x86_64-pc-windows-gnu`; the Qt widget and the Mac's Control/Command handling are
+  written, never run); marking and pasting by hand with a real mouse (the code paths for
+  copying are unit-tested in the library only); no blinking cursor, no mouse reports to
+  programs, no input methods, one fixed dark colour scheme; characters that combine are
+  reduced to their first code point; vt100 needs Rust 1.85 or newer.

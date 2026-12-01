@@ -839,6 +839,13 @@ private:
                 sl.first->setValue(qRound(shape[sl.second].toDouble() * 20));
         settingBed = false;
 
+        {   // a gantry on four Z motors: its corners' heights, for the picture of the machine
+            QVector<double> corners;
+            for (const auto &v : p["gantry"].toArray())
+                corners.append(v.toDouble());
+            if (corners.size() == 4)
+                solid->setGantry(corners);
+        }
         {   // a nozzle changer's rack and hot ends, for the picture of the machine
             const QJsonObject ch = p["changer"].toObject();
             QVector<double> px;

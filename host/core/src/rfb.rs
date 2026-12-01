@@ -188,6 +188,25 @@ impl Screen {
         }
     }
 
+    /// The mouse wheel turned at x, y: `steps` notches, up if above zero (a screen with a knob takes
+    /// them as its turns). In this protocol a notch is a press and release of button 4 or 5.
+    pub fn wheel(&self, x: i32, y: i32, steps: i32) {
+        let (w, h) = self.size();
+        let x = (x.clamp(0, w.saturating_sub(1) as i32) as u16).to_be_bytes();
+        let y = (y.clamp(0, h.saturating_sub(1) as i32) as u16).to_be_bytes();
+        let mut m = Vec::new();
+        for _ in 0..steps.unsigned_abs().min(16) {
+            for mask in [if steps > 0 { 8u8 } else { 16 }, 0] {
+                m.extend([5u8, mask]);
+                m.extend(x);
+                m.extend(y);
+            }
+        }
+        if let Some(o) = self.out.lock().unwrap().as_mut() {
+            let _ = o.write_all(&m);
+        }
+    }
+
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         if let Some(o) = self.out.lock().unwrap().as_ref() {

@@ -55,6 +55,8 @@
 #include "hw/arm/machines-qom.h"
 #include "system/reset.h"
 #include "system/system.h"
+#include "ui/console.h"
+#include "ui/input.h"
 #include "gd32f303.h"
 #include "gd32h737.h"
 #include "creality_cfs.h"
@@ -518,6 +520,14 @@ typedef struct BoardDesc {
         bool low;                   /* closed, its line is low */
         double x, y, reach, top;
     } pad;
+    /*
+     * A small screen that one of the chips draws itself, with a knob to turn and press (the
+     * SV08's: a UC1701 of 128 x 64 dots on a software SPI bus; "lcd").  clk NOPIN: none.
+     */
+    struct {
+        int cs, a0, rst, clk, mosi, enc[2], click;
+        bool click_low;
+    } lcd;
     struct {                        /* strips of WS2812 lights ("NeoPixel"), or pin NOPIN */
         int pin, count;
     } led[NLED];
@@ -848,6 +858,16 @@ struct BoardState {
     /* fans' speed signals */
     int64_t fan_on_at[NFAN];           /* when its drive was last seen high */
     bool fan_high[NFAN], fan_tach[NFAN];
+    /* the screen a chip draws, and its knob (lcd_clock() and below) */
+    struct {
+        QemuConsole *con;
+        uint8_t ram[8][132];
+        uint8_t page, col, byte, nbits, want;   /* want: the next command byte is this command's value */
+        bool on, invert, mirror, upright, all, dirty;
+        QEMUTimer *knob_timer, *click_timer;
+        int knob_turns, knob_phase;             /* detents still to turn (minus: the other way); where in the four steps of one */
+        bool pressed;
+    } lcd;
     /* a descent of Z towards a switch probe that another chip reads (probe_descent()) */
     int64_t down_steps, down_at;
     bool down_slow;
@@ -909,6 +929,8 @@ static bool i2c_pin(I2cDev *d, int pin, int level);
 
 static void board_slow(BoardState *s, int reason, bool on, const char *why);
 static void probe_descent(BoardState *s, bool up);
+static void lcd_clock(BoardState *s, int level);
+static void lcd_reset(BoardState *s);
 static void probe_descent_rest(BoardState *s, int64_t now);
 static void changer_update(BoardState *s);
 static void changer_head(BoardState *s);
@@ -3068,6 +3090,16 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
     const BoardDesc *d = s->d;
     int pin = l->index << 8 | chip_pin, i, k;
 
+    if (pin == d->lcd.clk) {
+        lcd_clock(s, level);
+        return;
+    }
+    if (d->lcd.clk != NOPIN && (pin == d->lcd.mosi || pin == d->lcd.cs || pin == d->lcd.a0 || pin == d->lcd.rst)) {
+        if (pin == d->lcd.rst && level == 0) {
+            lcd_reset(s);
+        }
+        return;                                 /* looked at when the clock rises */
+    }
     for (i = 0; i < NAXIS; i++) {
         if (pin == s->axis[i].step_pin && level >= 0) {
             axis_step(s, i, level);
@@ -3186,6 +3218,203 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
     }
     qemu_log_mask(LOG_TRACE, "%s: P%c%d %s\n", d->mcu_name[l->index], 'A' + chip_pin / 16, chip_pin % 16,
                   level < 0 ? "released" : level ? "high" : "low");
+}
+
+/*
+ * ---- a screen the chip draws itself, and its knob ----
+ * The Sovol SV08's standard screen: a UC1701 LCD of 128 x 64 dots that the main controller
+ * chip writes over a software SPI bus (clock, data, chip select, and "A0": low for a command
+ * byte, high for a byte of picture), first by Sovol's start code (a boot picture) and then by
+ * Klipper's display code through its spi_send commands.  A byte is taken bit by bit on the
+ * clock's rising edges while chip select is low.
+ *   The controller's memory: 8 pages of 132 columns, a byte a column, bit 0 the top dot.
+ *   Commands: 0xb0+n page, 0x10+n and 0x00+n the column's high and low half, 0xa0/0xa1
+ *   columns left to right or mirrored, 0xc0/0xc8 rows bottom up or top down, 0xa6/0xa7 dark
+ *   on light or inverted, 0xa4/0xa5 normal or every dot on, 0xae/0xaf off or on, 0xe2 reset;
+ *   0x81, 0xf8, 0xac and 0xad take a second byte (contrast, booster, indicator), which is
+ *   ignored here.
+ *   Klipper sets it up with 0xa0 and 0xc8, and so does Sovol's start code: that is "upright".
+ * The picture is the emulator's display (a QEMU console, so "-vnc" shows it), four pixels a
+ * dot.  The knob: a turn of the mouse wheel is one detent - the two encoder lines go through
+ * their four steps, 5 ms apart (Klipper looks every 2 ms) - and the left button is the press.
+ */
+#define LCD_W       128
+#define LCD_H       64
+#define LCD_ZOOM    4
+#define LCD_DARK    0xff10206c      /* the panel: blue, its dots white */
+#define LCD_LIGHT   0xfff4f8ff
+#define LCD_OFF     0xff081030
+#define KNOB_STEP_NS (5 * SCALE_MS)
+
+static void lcd_reset(BoardState *s)
+{
+    memset(s->lcd.ram, 0, sizeof(s->lcd.ram));
+    s->lcd.page = s->lcd.col = s->lcd.nbits = s->lcd.want = 0;
+    s->lcd.on = s->lcd.invert = s->lcd.mirror = s->lcd.all = false;
+    s->lcd.upright = true;
+    s->lcd.dirty = true;
+}
+
+static void lcd_byte(BoardState *s, uint8_t b, bool picture)
+{
+    if (picture) {
+        s->lcd.ram[s->lcd.page & 7][MIN(s->lcd.col, 131)] = b;
+        s->lcd.col = MIN(s->lcd.col + 1, 131);
+        s->lcd.dirty = true;
+        return;
+    }
+    if (s->lcd.want) {
+        s->lcd.want = 0;
+        return;
+    }
+    switch (b) {
+    case 0x00 ... 0x0f: s->lcd.col = (s->lcd.col & 0xf0) | (b & 15); break;
+    case 0x10 ... 0x1f: s->lcd.col = (s->lcd.col & 0x0f) | (b & 15) << 4; break;
+    case 0xb0 ... 0xbf: s->lcd.page = b & 15; break;
+    case 0xa0: case 0xa1: s->lcd.mirror = b & 1; break;
+    case 0xc0: case 0xc8: s->lcd.upright = b & 8; break;
+    case 0xa6: case 0xa7: s->lcd.invert = b & 1; break;
+    case 0xa4: case 0xa5: s->lcd.all = b & 1; break;
+    case 0xae: case 0xaf: s->lcd.on = b & 1; break;
+    case 0xe2: lcd_reset(s); break;
+    case 0x81: case 0xf8: case 0xac: case 0xad: s->lcd.want = b; break;
+    }
+    s->lcd.dirty = true;
+}
+
+static void lcd_clock(BoardState *s, int level)
+{
+    const BoardDesc *d = s->d;
+
+    if (level != 1 || (d->lcd.cs != NOPIN && pin_get(s, d->lcd.cs))) {
+        if (d->lcd.cs != NOPIN && pin_get(s, d->lcd.cs)) {
+            s->lcd.nbits = 0;                   /* not selected: a byte half sent is forgotten */
+        }
+        return;
+    }
+    s->lcd.byte = s->lcd.byte << 1 | pin_get(s, d->lcd.mosi);
+    if (++s->lcd.nbits == 8) {
+        s->lcd.nbits = 0;
+        lcd_byte(s, s->lcd.byte, d->lcd.a0 != NOPIN && pin_get(s, d->lcd.a0));
+    }
+}
+
+static bool lcd_draw(void *opaque)
+{
+    BoardState *s = opaque;
+    DisplaySurface *surface = qemu_console_surface(s->lcd.con);
+    int x, y, i;
+
+    if (!s->lcd.dirty || surface_width(surface) != LCD_W * LCD_ZOOM || surface_height(surface) != LCD_H * LCD_ZOOM) {
+        return true;
+    }
+    s->lcd.dirty = false;
+    for (y = 0; y < LCD_H; y++) {
+        uint32_t *row = (uint32_t *)((uint8_t *)surface_data(surface) + y * LCD_ZOOM * surface_stride(surface));
+        int ry = s->lcd.upright ? y : LCD_H - 1 - y;
+
+        for (x = 0; x < LCD_W; x++) {
+            int col = s->lcd.mirror ? 131 - x : x;
+            bool dot = (s->lcd.ram[ry / 8][col] >> (ry % 8) & 1) || s->lcd.all;
+            uint32_t c = !s->lcd.on ? LCD_OFF : dot != s->lcd.invert ? LCD_LIGHT : LCD_DARK;
+
+            for (i = 0; i < LCD_ZOOM; i++) {
+                row[x * LCD_ZOOM + i] = c;
+            }
+        }
+        for (i = 1; i < LCD_ZOOM; i++) {
+            memcpy((uint8_t *)row + i * surface_stride(surface), row, LCD_W * LCD_ZOOM * 4);
+        }
+    }
+    qemu_console_update(s->lcd.con, 0, 0, LCD_W * LCD_ZOOM, LCD_H * LCD_ZOOM);
+    return true;
+}
+
+static void lcd_invalidate(void *opaque)
+{
+    BoardState *s = opaque;
+
+    s->lcd.dirty = true;
+}
+
+static const GraphicHwOps lcd_ops = {
+    .gfx_update = lcd_draw,
+    .invalidate = lcd_invalidate,
+};
+
+/* the encoder's two lines in the four steps of a detent, one way round */
+static void knob_step(void *opaque)
+{
+    static const uint8_t lines[4][2] = { { 0, 1 }, { 0, 0 }, { 1, 0 }, { 1, 1 } };
+    BoardState *s = opaque;
+    const BoardDesc *d = s->d;
+    bool back = s->lcd.knob_turns < 0;
+
+    if (!s->lcd.knob_turns) {
+        return;
+    }
+    pin_set(s, d->lcd.enc[back], lines[s->lcd.knob_phase][0]);
+    pin_set(s, d->lcd.enc[!back], lines[s->lcd.knob_phase][1]);
+    if (++s->lcd.knob_phase == 4) {
+        s->lcd.knob_phase = 0;
+        s->lcd.knob_turns += back ? 1 : -1;
+    }
+    if (s->lcd.knob_turns) {
+        timer_mod(s->lcd.knob_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + KNOB_STEP_NS);
+    }
+}
+
+static void knob_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
+{
+    BoardState *s = BOARDS_MACHINE(qdev_get_machine());
+    const BoardDesc *d = s->d;
+
+    if (evt->type != INPUT_EVENT_KIND_BTN) {
+        return;
+    }
+    if (evt->btn.button == INPUT_BUTTON_LEFT && d->lcd.click != NOPIN) {
+        pin_set(s, d->lcd.click, evt->btn.down != d->lcd.click_low);
+    } else if ((evt->btn.button == INPUT_BUTTON_WHEEL_UP || evt->btn.button == INPUT_BUTTON_WHEEL_DOWN) && evt->btn.down &&
+               d->lcd.enc[0] != NOPIN && d->lcd.enc[1] != NOPIN) {
+        /* a few detents may wait their turn; a wheel spun round does not go on for seconds */
+        int way = evt->btn.button == INPUT_BUTTON_WHEEL_UP ? -1 : 1;
+
+        if (!s->lcd.knob_turns) {
+            s->lcd.knob_turns = way;
+            knob_step(s);
+        } else if ((s->lcd.knob_turns > 0) == (way > 0) && abs(s->lcd.knob_turns) < 8) {
+            s->lcd.knob_turns += way;
+        }
+    }
+}
+
+static const QemuInputHandler knob_input = {
+    .name = "the printer's knob",
+    .mask = INPUT_EVENT_MASK_BTN,
+    .event = knob_event,
+};
+
+static void lcd_init(BoardState *s)
+{
+    const BoardDesc *d = s->d;
+    int i;
+
+    if (d->lcd.clk == NOPIN || !pin_here(s, d->lcd.clk)) {
+        return;
+    }
+    lcd_reset(s);
+    s->lcd.con = qemu_graphic_console_create(NULL, 0, &lcd_ops, s);
+    qemu_console_resize(s->lcd.con, LCD_W * LCD_ZOOM, LCD_H * LCD_ZOOM);
+    s->lcd.knob_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, knob_step, s);
+    for (i = 0; i < 2; i++) {
+        if (d->lcd.enc[i] != NOPIN) {
+            pin_set(s, d->lcd.enc[i], 1);
+        }
+    }
+    if (d->lcd.click != NOPIN) {
+        pin_set(s, d->lcd.click, d->lcd.click_low);
+    }
+    qemu_input_handler_activate(qemu_input_handler_register(DEVICE(&s->mcu[s->chip].armv7m), &knob_input));
 }
 
 static void board_init(BoardState *s)
@@ -4021,6 +4250,16 @@ static const BoardDesc *desc_load(const char *path)
     d->pad.y = desc_num(sub, "y", 0);
     d->pad.reach = desc_num(sub, "reach", 5);
     d->pad.top = desc_num(sub, "z", 0);
+    sub = qdict_get_qdict(o, "lcd");
+    d->lcd.clk = desc_pin(sub, "clk");
+    d->lcd.mosi = desc_pin(sub, "mosi");
+    d->lcd.cs = desc_pin(sub, "cs");
+    d->lcd.a0 = desc_pin(sub, "a0");
+    d->lcd.rst = desc_pin(sub, "rst");
+    d->lcd.enc[0] = desc_pin(sub, "encoder_a");
+    d->lcd.enc[1] = desc_pin(sub, "encoder_b");
+    d->lcd.click = desc_pin(sub, "click");
+    d->lcd.click_low = sub && qdict_get_try_bool(sub, "click_low", false);
     sub = qdict_get_qdict(o, "thermistor_tables");
     for (i = 0; i < 2; i++) {
         const QDict *t = sub ? qdict_get_qdict(sub, i ? "bed" : "hotend") : NULL;
@@ -4173,6 +4412,7 @@ static void boards_init(MachineState *machine)
         timer_mod(s->motion_timer, now + MOTION_NS);
     }
     box_init(s);
+    lcd_init(s);
 }
 
 /* the printer's state for whoever watches: "x=110.000 y=90.000 z=12.000 e=0.000 hotend=24.0 bed=24.0 ..." */

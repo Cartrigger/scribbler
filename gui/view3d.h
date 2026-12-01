@@ -74,6 +74,21 @@ public:
             applyView(view);
         update();
     }
+    // A gantry that hangs on four Z motors over a bed that stands still (the Sovol SV08, after
+    // the Voron 2.4): the heights of its four corners, in Klipper's order - front left, back
+    // left, back right, front right - as the simulator gives them for a printer whose
+    // description has four Z motors.  None: not such a machine.
+    void setGantry(const QVector<double> &corners)
+    {
+        if (corners == gantry)
+            return;
+        const bool was = flying();
+        gantry = corners;
+        if (was != flying() && !turned)
+            applyView(view);
+        update();
+    }
+    bool flying() const { return gantry.size() == 4; }
     // A nozzle changer (the K3): a rack of places along the back, each for one hot end, and
     // where each hot end is now - the number of its place, or the number of places when the
     // head carries it.  No places: the machine has none, and the head is drawn with its own.
@@ -233,6 +248,8 @@ protected:
         if (!showMachine)
             return {};
         const QVector3D p = head();
+        if (flying())
+            return {};              // the bed stands still: the head comes to it
         return box ? QVector3D(0, 0, float(tall) - p.z()) : QVector3D(0, float(bedY) / 2 - p.y(), 0);
     }
     // where the firmware has the nozzle; before anything is known: over the middle, a little up
@@ -248,7 +265,7 @@ protected:
         const float BX = float(bedX), BY = float(bedY), TOP = float(tall), YF = BY / 2;    // YF: the nozzle's line on a KE
         const float x = head().x(), y = head().y(), z = head().z();
         const QVector3D off = bedShift();
-        const float nx = x, ny = showMachine && !box ? YF : y, nz = showMachine && box ? TOP : z;
+        const float nx = x, ny = showMachine && !box ? YF : y, nz = showMachine && box && !flying() ? TOP : z;
         const float by = off.y(), bz = off.z();
         auto put = [&m](QVector3D a, QVector3D b, float w, float h, std::initializer_list<float> c) { m.add(a, b, w, h, c.begin(), -1); };
         const auto steel = {0.26f, 0.28f, 0.32f}, dark = {0.13f, 0.14f, 0.16f}, alu = {0.55f, 0.57f, 0.61f};
@@ -261,7 +278,34 @@ protected:
             put({0, by + v, bz}, {BX, by + v, bz}, 0.5f, 0.05f, line);
         put({0, by - 3, bz + 0.2f}, {14, by - 3, bz + 0.2f}, 2, 0.3f, {0.85f, 0.3f, 0.3f});     // X, at the origin
         put({-3, by, bz + 0.2f}, {-3, by + 14, bz + 0.2f}, 2, 0.3f, {0.3f, 0.75f, 0.4f});       // Y
-        if (showMachine && box) {
+        if (showMachine && flying()) {
+            // The frame, the bed standing in it, and the gantry at its height: a rail along each
+            // side between its two corners, the bridge across between them where the head is in
+            // Y, a belt up each corner.  How far the corners are out of level is drawn forty
+            // times over (a millimetre shows as four centimetres; a levelled gantry is flat).
+            const float lx = -45, hx = BX + 45, ly = -45, hy = BY + 45, floor = -70, roof = TOP + 150, up = 62, MORE = 40;
+            const float mean = float(gantry[0] + gantry[1] + gantry[2] + gantry[3]) / 4;
+            auto corner = [&](int i) { return z + up + MORE * (float(gantry[i]) - mean); };
+            put({lx - 10, BY / 2, floor}, {hx + 10, BY / 2, floor}, hy - ly + 20, 12, dark);    // the floor
+            put({lx + 30, BY / 2, -4}, {hx - 30, BY / 2, -4}, 60, 62, dark);                     // what the bed stands on
+            for (float px : {lx, hx}) {
+                for (float py : {ly, hy})
+                    put({px, py, roof}, {px, py, floor}, 20, 20, steel);                        // the four posts
+                put({px, ly, roof}, {px, hy, roof}, 20, 20, steel);                             // the frame on top
+            }
+            for (float py : {ly, hy})
+                put({lx, py, roof}, {hx, py, roof}, 20, 20, steel);
+            const float cx[4] = {lx + 18, lx + 18, hx - 18, hx - 18}, cy[4] = {ly + 14, hy - 14, hy - 14, ly + 14};
+            for (int i = 0; i < 4; i++) {
+                put({cx[i], cy[i], roof - 20}, {cx[i], cy[i], floor + 6}, 3, 3, {0.10f, 0.10f, 0.11f});   // its belt
+                put({cx[i] - 9, cy[i], corner(i) + 14}, {cx[i] + 9, cy[i], corner(i) + 14}, 22, 30, dark);  // the block that rides on it
+            }
+            put({cx[0], cy[0], corner(0)}, {cx[1], cy[1], corner(1)}, 14, 14, alu);            // the rail on the left
+            put({cx[3], cy[3], corner(3)}, {cx[2], cy[2], corner(2)}, 14, 14, alu);            // ... on the right
+            put({cx[1], cy[1], corner(1)}, {cx[2], cy[2], corner(2)}, 14, 14, alu);            // the bar at the back
+            const float t = qBound(0.f, (ny - cy[0]) / (cy[1] - cy[0]), 1.f);
+            put({cx[0], ny + 22, corner(0) + (corner(1) - corner(0)) * t}, {cx[3], ny + 22, corner(3) + (corner(2) - corner(3)) * t}, 16, 22, alu);   // the bridge
+        } else if (showMachine && box) {
             const float lx = -45, hx = BX + 45, ly = -45, hy = BY + 45, floor = -70, roof = TOP + 120, rail = TOP + 62;
             put({lx - 10, BY / 2, floor}, {hx + 10, BY / 2, floor}, hy - ly + 20, 12, dark);    // the floor
             for (float px : {lx, hx}) {
@@ -626,6 +670,7 @@ private:
     bool hasTail = false;
     double bedX = 220, bedY = 220, tall = 250;
     bool box = false, showMachine = true, byHeight = false;
+    QVector<double> gantry;                 // a gantry on four Z motors: its corners' heights (setGantry())
     double rackY = 0;                   // a nozzle changer's rack: see setChanger()
     QVector<double> rackX;
     QVector<int> hotendAt;

@@ -275,6 +275,11 @@ impl Board {
         self.v["chips"]["reconnect_ms"].as_u64()
     }
 
+    /// The chip that draws the printer's screen itself, where the board has none ("chips": {"screen": NAME}).
+    pub fn screen_chip(&self) -> Option<&str> {
+        self.v["chips"]["screen"].as_str()
+    }
+
     /// Chips on USB: the host controller's bus they are plugged into, and their names in the
     /// order of its ports ("chips": {"usb": {"bus": ..., "order": [...]}}).
     pub fn usb_chips(&self) -> Option<(&str, Vec<&str>)> {

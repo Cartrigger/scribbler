@@ -243,6 +243,11 @@ pub unsafe extern "C" fn nvm_screen_pointer(s: *const nvm_screen, x: c_int, y: c
     (*s).0.pointer(x, y, down != 0);
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn nvm_screen_wheel(s: *const nvm_screen, x: c_int, y: c_int, steps: c_int) {
+    (*s).0.wheel(x, y, steps);
+}
+
 // ---- the motion
 
 #[allow(non_camel_case_types)]

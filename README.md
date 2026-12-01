@@ -40,7 +40,7 @@ the firmware is replaced or patched.
 | mBox (F038) | Allwinner T113 | not started; its storage (SPI-NAND) and Wi-Fi chip are there now, from the K3 |
 | **K3 (F039)** | **Allwinner T113** | boots from its NAND flash to the interface, Wi-Fi, both controller chips run Creality's firmware, homing, nozzle changes, the first-start self-check through to the home screen (not every item read), its feed unit (CFS nano) with load and unload, a four-colour print with nozzle changes to its end (below) |
 | Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | blocked: its update carries no firmware for its controller chips |
-| Sovol SV08 | Allwinner H616 (64-bit, BigTreeTech CB1 design) | the Linux side only: Sovol's own image boots through its TF-A and U-Boot, Wi-Fi joins, Mainsail and Moonraker answer; its two controller chips (STM32F103 on USB) and its knob LCD are not emulated yet, so Klipper waits and nothing moves (below) |
+| Sovol SV08 | Allwinner H616 (64-bit, BigTreeTech CB1 design) | Sovol's own image and chip firmware: Klipper ready on both controller chips (STM32F103 on USB), homing, gantry levelling, Z-offset calibration, bed mesh, heating, the knob LCD's picture; a print does not run to its end yet (below) |
 
 Which printers are Allwinner was read from Creality's public firmware catalogue and from the
 packages themselves (2026-11-29), and what each needs from its device tree and its Klipper
@@ -318,7 +318,7 @@ bus, not their own firmware; the nano's geometry and the lite's way of feeding a
 loader tells the secure firmware about it (worked out from that firmware's own checks), where
 the cutter's lever stands, and that the X switch gives a high level when pressed.
 
-### The Sovol SV08 (image 2.3.3): the Linux side so far
+### The Sovol SV08 (image 2.3.3, chip firmware 7.22)
 
 The first printer here that is not Creality's and the first with a 64-bit board: an Allwinner
 H616 with four Cortex-A53 (BigTreeTech's CB1 design on Sovol's main board), Debian 11 with
@@ -332,6 +332,12 @@ work directory's `firmware` folder; `nocry-vm create "My SV08" sovol-sv08` copie
 printer and gives the copy the size of the 8 GB eMMC module. The image is Sovol's and is not
 part of this project.
 
+**And the chips' firmware.** It is not in the image: Sovol publishes one file for both
+controller chips (`Sv08_klipper_7.22.bin`) in the Drive folder "Burning Firmware" linked from
+wiki.sovol3d.com/en/How-to-burn-firmware-to-the-motherboard-adapter-board. Put it beside the
+image (the same folder, the one above, or a folder next to the image's); the printer's first
+start copies it. Sovol's files are never run on this computer, only inside the emulators.
+
 What was seen (2026-11-30), started from the launcher:
 
 - The machine starts from the image alone: it does the boot ROM's and the SPL's part (there is
@@ -344,15 +350,34 @@ What was seen (2026-11-30), started from the launcher:
   printer is up - a stick that is in from power-on is read before the Wi-Fi is ready.
 - Mainsail (port 80) and Moonraker (7125) answer on the forwarded ports (`nocry-vm status`:
   `net_port`, and three above it for Moonraker); `nocry-vm gcode` goes through Moonraker.
-  Klipper says it cannot reach its chips, which is true.
 - Speed: on an emulated core Klipper's own batch mode plans Sovol's sample Benchy about eight
   times faster than it prints. The board's emulator runs free on four host threads, as the
   T113's does; only controller chips count instructions.
-
-Not there yet: the two controller chips and with them everything of the machine (four Z motors
-and the gantry levelling, the probe, heating), and the knob LCD, which the main controller
-chip draws - so the window shows nothing and the printer is used from a browser. No
-Ethernet, camera, sound or HDMI screen.
+- **The two controller chips** are STM32F103 running Sovol's build of Klipper, each in an
+  emulator of its own (`qemu/hw/arm/stm32_usbfs.c`: the GD32F303 model with ST's USB device
+  controller). Each chip's USB port is a device in a port of the board's USB host
+  (`usb_chip_link.c`), the cable between the two emulators a socket: Sovol's kernel finds two
+  `1d50:614e` devices with the chips' numbers as serial numbers, the tool head's first, and
+  Sovol's start script writes them into printer.cfg as on a real printer. Klipper's clock
+  estimates of the chips stay within 400 ppm over a session, round trips 1 to 2 ms.
+- **The machine**: Klipper ready; `G28` (X and Y sensorless on the drivers' DIAG pins, Z on
+  the inductive probe); `QUAD_GANTRY_LEVEL` on a gantry that starts askew (0.74 mm between
+  the probe points, 0.03 mm after one round); Sovol's `Z_OFFSET_CALIBRATION` on the nozzle's
+  pressure switch; a 9 x 9 bed mesh; bed and hot end to temperature with the fan's speed read.
+  While Z comes down on the probe, time is slowed threefold (`probe_slow`): Klipper must pass
+  each chip's word on to the other within 25 ms then, and on the emulated board it is late
+  now and then.
+- **The knob LCD** is drawn by the main chip (a UC1701 on a bit-banged bus) and shown in the
+  window: Sovol's boot picture, then Klipper's status screen, and after a press of the knob
+  Sovol's menu (Back, Prepare, Levelling, Print). Mouse wheel on it: a turn of the knob;
+  click: its press. The machine's picture has the bed standing still and the gantry at its
+  height on its four corners, its tilt drawn forty times over until it is levelled.
+- **Not yet**: a print to its end. Sovol's sample Benchy heats, purges and prints a quarter,
+  then Klipper stops with "Move queue overflow": the main chip's emulator falls behind at
+  that print's speeds. The knob is not usable yet: after a press the menu comes up, but the
+  board's four processors are then busy at 90 % and turns were not taken (once the board
+  stopped answering altogether); not understood. No accelerometer (its bus is
+  there, nothing on it), Ethernet, camera, sound or HDMI screen.
 
 Settings of its own: `screen=knob` (the default: the standard printer, without the optional
 HDMI touch screen; Sovol's system starts KlipperScreen and an X server anew every second for
@@ -473,6 +498,8 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
 | `qemu/hw/arm/t113.c` | the Allwinner T113 board (Hi, K2): what the first loader does, clock controller, pins, timer, real-time clock, IOMMU, display engine and panel timing with the window, the MIPI-DSI host and a panel that says what it is, Goodix touch, eMMC and SDIO hosts, USB, the video engine's JPEG decoder |
+| `qemu/hw/arm/stm32_usbfs.c` | the STM32F103 as the SV08's two controller chips: the GD32F303 model as a whole chip, with ST's USB full-speed device controller (double-buffered bulk endpoints as Klipper uses them), SPI2, the firmware from the start of flash |
+| `qemu/hw/arm/usb_chip_link.c`, `usb_chip_link.h` | a chip's USB port as a device on the board's USB host, the two emulators joined by a socket: what crosses it, and the board's end |
 | `qemu/hw/arm/h616.c` | the Sovol SV08's Linux board (Allwinner H616, 64-bit): what boot ROM and SPL do, the power chip, identity and temperature, USB hosts, the SD hosts and the Wi-Fi chip from the T113; plain read-back registers for the rest |
 | `qemu/hw/arm/creality_cfs.c` | Creality's CFS filament box as the printer's bus sees it, with the filament's way to the tool head; also the SPARKX i7's CFS lite |
 | `qemu/hw/arm/creality_nano.c` | the filament feed unit (CFS nano) as the printer's bus sees it: four filaments, each to its own hot end (K3) or joining before one tool head (SPARKX i7) |

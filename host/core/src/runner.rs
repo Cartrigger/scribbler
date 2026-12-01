@@ -287,7 +287,20 @@ pub fn chip_args(board: &Board, c: &Chip, kernel: &Path, ends: &mut Endpoints) -
     add(&ends.get(&format!("{}-mon", c.name)).qemu_server());
     add("-qmp");
     add(&ends.get(&format!("{}-qmp", c.name)).qemu_server());
+    if board.screen_chip() == Some(c.name.as_str()) {
+        // the printer's screen is one this chip draws (the SV08's knob LCD): its emulator shows it
+        add("-vnc");
+        add(&vnc_arg(ends, "vnc"));
+    }
     a
+}
+
+/// Where an emulator shows its display: "-vnc"'s value for the endpoint of that name.
+fn vnc_arg(ends: &mut Endpoints, name: &str) -> String {
+    match ends.get(name) {
+        Endpoint::Unix(_) => format!("unix:{name}.sock"),
+        Endpoint::Tcp(p) => format!("127.0.0.1:{}", p.saturating_sub(5900)),
+    }
 }
 
 /// What the board's emulator is started with, besides the board itself.
@@ -383,10 +396,8 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
     add("-display");
     add("none");
     add("-vnc");
-    add(&match ends.get("vnc") {
-        Endpoint::Unix(_) => "unix:vnc.sock".to_string(),
-        Endpoint::Tcp(p) => format!("127.0.0.1:{}", p.saturating_sub(5900)),
-    });
+    // (the printer's screen is the endpoint "vnc": the board's own, unless one of the chips draws it - `chip_args`)
+    add(&vnc_arg(ends, if board.screen_chip().is_some() { "pad-vnc" } else { "vnc" }));
     // The SoC's serial ports as its emulator takes them: the console first, then the other UARTs in order.
     // The console is a socket a terminal can be attached to (`term`), and all it says goes to console.log.
     add("-chardev");
@@ -842,7 +853,7 @@ mod tests {
         assert_eq!(machine, "sovol-sv08");
         let d = dir.display();
         assert_eq!(line(&args), format!("-M sovol-sv08 -accel tcg,tb-size=1024 -name nocry-vm: SV08 -drive file={d}/disk.img,format=raw,if=sd,cache=writeback \
-                   -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial null -serial null \
+                   -display none -vnc unix:pad-vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial null -serial null \
                    -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off \
                    -nic user,model=sv08-wifi,hostfwd=tcp:127.0.0.1:8401-:80,hostfwd=tcp:127.0.0.1:8402-:9999,hostfwd=tcp:127.0.0.1:8403-:4408,hostfwd=tcp:127.0.0.1:8404-:7125"));
         assert!(!line(&args).contains("-icount") && !line(&args).contains("-bios") && !line(&args).contains("-kernel"));
@@ -865,6 +876,8 @@ mod tests {
         assert!(line(&args).contains("-chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial null -serial null \
                    -chardev socket,id=usb-extra_mcu,path=pad-extra_mcu.sock,reconnect-ms=500 -device nocry-usb-chip,chardev=usb-extra_mcu,bus=usb-bus.5,port=1 \
                    -chardev socket,id=usb-mcu,path=pad-mcu.sock,reconnect-ms=500 -device nocry-usb-chip,chardev=usb-mcu,bus=usb-bus.5,port=2 -monitor"), "{}", line(&args));
+        // the main chip draws the printer's screen: its emulator shows it where the launcher looks for the screen
+        assert!(line(&chip_args(&sv08, &c[0], Path::new("/m/fw/x.bin"), &mut ends)).ends_with("-qmp unix:mcu-qmp.sock,server=on,wait=off -vnc unix:vnc.sock"));
         assert_eq!(line(&chip_args(&sv08, &c[1], Path::new("/m/fw/Sv08_klipper_7.22.bin"), &mut ends)),
                    "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=1,world=world -kernel /m/fw/Sv08_klipper_7.22.bin \
                     -serial unix:extra_mcu.sock,server=on,wait=off -monitor unix:extra_mcu-mon.sock,server=on,wait=off -qmp unix:extra_mcu-qmp.sock,server=on,wait=off");

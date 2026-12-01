@@ -152,10 +152,25 @@ protected:
             finger(e, false);
         }
     }
+    // the wheel: on a printer whose screen has a knob (the SV08's LCD) each notch is a turn of it
+    void wheelEvent(QWheelEvent *e) override
+    {
+        if (img.isNull() || !interactive)
+            return;
+        wheelTurn += e->angleDelta().y();
+        int notches = wheelTurn / 120;
+        wheelTurn -= notches * 120;
+        QRectF r = target();
+        if (notches)
+            nvm_screen_wheel(screen, int((e->position().x() - r.x()) * img.width() / r.width()),
+                             int((e->position().y() - r.y()) * img.height() / r.height()), notches);
+        e->accept();
+    }
 
 private:
     nvm_screen *screen;
     QImage img;
+    int wheelTurn = 0;                  // eighths of a degree not yet made a notch of
     QSize fallback{480, 272};
     quint64 generation = ~quint64(0);
     double zoom = 1;

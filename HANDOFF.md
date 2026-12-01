@@ -2418,3 +2418,66 @@ machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The priva
   Handy places: `Board::data_home`, `data_card_dir`, `Machine::data_dir` (machine.rs) say
   where printer_data is. None of the sync protocol above has been run against the daemon
   by this job: it is from adb's protocol as documented, to be checked on a printer.
+
+## The Sovol SV08's two controller chips, on USB (2026-11-30): ready, homes, levels, meshes, heats; no print to its end yet
+
+Notes with every measurement: ~/nocry-work/src/sv08-bringup.md section 13 (13.7: what to do
+next). Scratch, logs, pictures, scripts: ~/nocry-work/src/sv08-work/chips/ (printer.sh
+start|stop: the test printer with one viewer; seq.sh GCODE...; print.sh FILE; tapdec.py and
+tapraw.py: Klipper's messages and the cable's own from the launcher's tap logs; knob.py;
+sh.py: the development shell - the viewer's Shell tab holds that socket while it is open).
+
+- **The chip** (`qemu/hw/arm/stm32_usbfs.c`): `stm32f103()` before `gd32_init()` makes a
+  GD32F303 a whole chip with ST's USB FS device controller, SPI2 (a master with nothing on
+  its bus: reads 0xff) and a unique number made of the chip's index; `stm32_load()` puts the
+  firmware at the start of flash. Hooks in gd32f303.c are four `if (s->stm32)` lines.
+  Klipper's bulk endpoints are double buffered; its IN endpoint sends nothing until two
+  packets are written, so the first answer after a connect comes with the second
+  (`bytes_retransmit=9` at every connect, and tools/chip-check.py says hello twice).
+- **The cable** (`usb_chip_link.h` is the protocol, `usb_chip_link.c` the board's end,
+  device `nocry-usb-chip,chardev=,bus=,port=`): the chip says beforehand what each endpoint
+  would answer, with a count of the events it has seen, so the board answers its guest at
+  once and never from a stale word. Both ends write with qemu_chr_fe_write_all (blocking).
+  boards.json `chips.usb`: the OHCI bus (`usb-bus.5` = USB1's; the names follow from the
+  order h616.c makes the controllers in) and the chips in the order of its ports - the tool
+  head first, or Sovol's auto_setmcu_id.sh swaps the two.
+- **In the patch** (all opt-in): `icount_idle_catch_up` (accel/tcg/icount-common.c) - with
+  -icount sleep=on a sleeping guest's time stops at its next timer and a guest behind the
+  host's clock makes it up in its sleeps; set by `stm32f103()` because Sovol's Klipper
+  sleeps between timers (Creality's never does): without it, late timers ("Rescheduled
+  timer in the past") and a clock 2 % slow. The CFS nano's own chip sleeps too and does NOT
+  set it - worth a look by whoever owns that. `prompt` (hw/usb/hcd-ohci*.c, a property of
+  sysbus-ohci) - control and bulk lists are served when filled and on usb_wakeup(), not
+  once a frame; h616.c sets it.
+- **h616.c**: `cntfrq` (Linux's time ran 2.6 times fast before: every earlier time measured
+  on this machine was in that time); prompt OHCIs.
+- **printer_boards.c**: `gd32_cycles_time()` for the stepper drivers' answers (a whole
+  chip's clock changes speed); thermistor tables with no curve through them use one beta, as
+  Klipper does (the SV08's bed read 0); `probe_descent()` slows time (NOCRY_PROBE_SLOW)
+  while Z comes down on a switch probe another chip reads; the "lcd" (UC1701 decoded from
+  the pins, a QEMU console in the chip's emulator, the knob from its input events).
+- **Launcher**: `runner::chips` takes /dev/ttyACM<n> and /dev/serial/by-id/usb-...;
+  `board_args` adds the cable devices; `chip_args` gives the chip that draws the screen
+  (boards.json `chips.screen`) the printer's "vnc" endpoint and the board "pad-vnc"; the
+  tap's log is written by its own thread (it held the line up for 100 ms once - for every
+  printer); models.json `chip_firmware`, `chip_firmware_where`, `probe_slow`;
+  `sovol::chip_firmware` copies the file from beside the image at a start;
+  `Fs::read_following` for includes that are links in the image; `rfb::Screen::wheel`,
+  `nvm_screen_wheel`, ScreenView::wheelEvent; view3d.h `setGantry` (a state with "gantry").
+- **Seen**: both chips enumerated and named by Sovol's own script; ready; G28;
+  QUAD_GANTRY_LEVEL 0.74 -> 0.03 mm; Z_OFFSET_CALIBRATION (-1.000 with the pad 0.75 mm up,
+  as Sovol's arithmetic takes it); a 9 x 9 mesh without a time-out; 65 / 220 degrees; Sovol's
+  boot picture and Klipper's status screen on the LCD; clock sync within 400 ppm, srtt 1-2 ms.
+- **Not working**: Sovol's Benchy stops at 25 % with "Move queue overflow" (the main chip's
+  emulator up to 48 ms behind, slow factor at 20; options in the notes, 13.6). After the
+  first knob press (through QMP) Sovol's menu came up on the LCD (Back / Prepare / Levelling /
+  Print), but the guest's four processors then stayed at 90 % and two detents were not
+  taken; in an earlier run the board stopped answering altogether (13.6, 13.7 item 2).
+  Klipper on the board is late by 12-26 ms now and then, cause not found
+  (probe_slow=3 carries homing and probing over it).
+- **Seen in pictures** (chips/): lcd-boot.png, lcd-ready.png, lcd-after-click.png;
+  window-askew-view0.png (the frame, the bed, the gantry askew). **Built, not seen**: the
+  window's wheel path to the knob (ScreenView::wheelEvent on); the gantry drawn flat after a
+  levelling; the ADXL345 is not there at all.
+- A `stop` followed within a second or two by `start` loses the new run's sockets (the old
+  run removes "*.sock" after `stop` has returned): wait a few seconds.

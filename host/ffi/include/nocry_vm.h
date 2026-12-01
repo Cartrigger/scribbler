@@ -94,6 +94,8 @@ void nvm_screen_size(const nvm_screen *s, int *width, int *height);
 int nvm_screen_copy(const nvm_screen *s, uint8_t *to, uint64_t cap);
 /* A finger at x, y (in the picture's pixels), on the glass or not. */
 void nvm_screen_pointer(const nvm_screen *s, int x, int y, int down);
+/* the mouse wheel at x, y: so many notches, up if above zero (a printer whose screen has a knob: its turns) */
+void nvm_screen_wheel(const nvm_screen *s, int x, int y, int steps);
 
 /* What the machine did: the head's place and the plastic laid, from the running printer's record. */
 typedef struct nvm_motion nvm_motion;

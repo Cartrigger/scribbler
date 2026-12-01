@@ -748,6 +748,16 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     }
     d.insert("leds".into(), Value::Array(leds));
 
+    // a small screen that a chip draws itself, with its knob (the SV08's UC1701 on a software SPI bus)
+    if let Some(s) = p.sec("display").filter(|s| s.get("lcd_type").map(|t| t.trim()) == Some("uc1701")) {
+        let enc: Vec<Option<String>> = s.get("encoder_pins").map(|e| e.split(',').map(|x| p.pin(Some(&x.to_string()))).collect()).unwrap_or_default();
+        if let (Some(cs), Some(a0), Some(clk), Some(mosi)) = (p.pin(s.get("cs_pin")), p.pin(s.get("a0_pin")), p.pin(s.get("spi_software_sclk_pin")), p.pin(s.get("spi_software_mosi_pin"))) {
+            d.insert("lcd".into(), json!({"type": "uc1701", "cs": cs, "a0": a0, "rst": pin_json(p.pin(s.get("rst_pin"))), "clk": clk, "mosi": mosi,
+                                          "encoder_a": pin_json(enc.first().cloned().flatten()), "encoder_b": pin_json(enc.get(1).cloned().flatten()),
+                                          "click": pin_json(p.pin(s.get("click_pin"))), "click_low": p.inverted(s.get("click_pin"))}));
+        }
+    }
+
     // switches that say "filament is there" by pulling their pin low
     let mut low = Map::new();
     for (name, s) in cfg.iter() {

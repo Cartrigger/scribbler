@@ -56,6 +56,7 @@ struct X2000MachineClass {
     bool ns2009;                    /* resistive touch panel (Nebula Pad) */
     bool gt9xx;                     /* capacitive touch panel (K1) */
     uint32_t rotate;                /* how the screen is mounted: the window's turn unless told otherwise */
+    int wifi_wake_gpio;             /* the Wi-Fi chip's interrupt line to the SoC (WL_HOST_WAKE): GPIO number */
 };
 
 typedef struct X2000Gpio {

@@ -53,10 +53,9 @@
 #define BCME_NOTASSOCIATED  (-38)
 #define BCME_UNSUPPORTED    (-23)
 
-#define WIFI_GPIO_HOST_WAKE (4 * 32 + 2)    /* PE2: the chip's interrupt line to the SoC */
-
 typedef struct X2000Wifi {
     X2000State *m;
+    int wake;                       /* the chip's interrupt line to the SoC: the board's GPIO (wifi_wake_gpio) */
     NICState *nic;
     NICConf conf;
     uint8_t mac[6];
@@ -103,7 +102,7 @@ static void wifi_irq(X2000Wifi *w)
     if (!g_queue_is_empty(&w->rxq)) {
         w->intstatus |= I_HMB_FRAME_IND;
     }
-    qemu_set_irq(w->m->gpio_in[WIFI_GPIO_HOST_WAKE], !!(w->intstatus & w->hostintmask));
+    qemu_set_irq(w->m->gpio_in[w->wake], !!(w->intstatus & w->hostintmask));
 }
 
 static void wifi_queue(X2000Wifi *w, int channel, const void *data, size_t len)
@@ -858,7 +857,7 @@ static void wifi_reset(DeviceState *dev)
     c[0] = 0x22; c[1] = 0x2a; c[2] = 1;         /* function description, 42 bytes */
     stw_le_p(c + 2 + 12, 512);                  /* largest block */
     c[2 + 0x2a] = 0xff;
-    qemu_set_irq(w->m->gpio_in[WIFI_GPIO_HOST_WAKE], 0);
+    qemu_set_irq(w->m->gpio_in[w->wake], 0);
 }
 
 static void wifi_realize(DeviceState *dev, Error **errp)
@@ -904,6 +903,7 @@ void x2000_wifi_init(X2000State *m, BusState *sdbus)
 
     the_wifi = w;
     w->m = m;
+    w->wake = X2000_MACHINE_GET_CLASS(m)->wifi_wake_gpio;
     w->regs = g_hash_table_new(NULL, NULL);
     g_queue_init(&w->rxq);
     wifi_build_erom(w);

@@ -240,6 +240,7 @@ static void nebula_class_init(ObjectClass *oc, const void *data)
     MACHINE_CLASS(oc)->desc = "Creality Nebula Pad (Ingenic X2000E)";
     X2000_MACHINE_CLASS(oc)->console_uart = 4;
     X2000_MACHINE_CLASS(oc)->ns2009 = true;
+    X2000_MACHINE_CLASS(oc)->wifi_wake_gpio = 4 * 32 + 2;      /* PE2 (130 in the device tree) */
 }
 
 static void k1_class_init(ObjectClass *oc, const void *data)
@@ -248,6 +249,7 @@ static void k1_class_init(ObjectClass *oc, const void *data)
     X2000_MACHINE_CLASS(oc)->console_uart = 2;
     X2000_MACHINE_CLASS(oc)->gt9xx = true;
     X2000_MACHINE_CLASS(oc)->rotate = 270;      /* a 480 x 800 panel on its side */
+    X2000_MACHINE_CLASS(oc)->wifi_wake_gpio = 3 * 32 + 5;      /* PD5 (101 in the K1's device tree) */
 }
 
 static void x2000_instance_init(Object *obj)

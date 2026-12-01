@@ -1259,7 +1259,9 @@ Open items that have a cause to find or a piece to build; the sections above hav
   anything like the printers they're supposed to be"). gui/view3d.h draws two generic shapes
   (`setKind(corexy)`: a box frame or a bed slinger) plus two special cases (the SV08's flying
   gantry, the K3's rack and head). Each printer should be recognisable: its frame and outline
-  (enclosed K1/K2/K3 with their doors and lids, the open i7/i8, the Hi and the V4 and KE bed
+  (the enclosed K1/K2/K3 drawn WITHOUT their outer panels, doors and lids - the owner: the
+  panels would hide the movement and the printing; their frame, corners, top and base outline
+  only, so they still read as those printers - the open i7/i8, the Hi and the V4 and KE bed
   slingers with their gantry and screen, the CR-10 SE, the SV08's Voron-style frame), the tool
   head's shape, the bed and its carriage, the screen where it sits, spool holders, the CFS on
   top or beside where fitted, the i8's selector on its head - in proportion to the model's real

@@ -177,6 +177,45 @@ void nvm_term_set_bare_lf(const nvm_term *t, int on);
 char *nvm_adb_connect_json(const char *id);
 void nvm_adb_disconnect(const char *id);
 char *nvm_adb_state_json(const char *id);
+/* adb's shell was left ("exit") while the connection lives: the terminal then opens no other by
+ * itself (nvm_term_ended says so) until nvm_term_again. A new connection has a new shell. */
+int nvm_term_ended(const nvm_term *t);
+void nvm_term_again(const nvm_term *t);
+
+/* Files on the printer, over that connection (adb's "sync:" service, and shell commands for
+ * what it lacks). Paths on the printer are absolute, UTF-8. These wait for the printer: not for
+ * the window's own thread.
+ *   list:   {"ok":true,"path":"/x","entries":[{"name":"a","name_ok":true,"kind":"dir|file|link|other",
+ *            "mode":16877,"mode_text":"drwxr-xr-x","size":0,"mtime":1750325160,"target":"where a link leads"}]}
+ *            (name_ok false: the name is no UTF-8 and cannot be named back to the printer)
+ *   places: {"ok":true,"places":[{"name":"G-code files","path":"/mnt/UDISK/printer_data/gcodes"}]} - the
+ *            board's data folders; while connected only those that are there
+ *   do:     what = "mkdir" a | "rename" a b (refused when b is there) | "delete" a (a folder with all
+ *            in it) | "count" a -> {"entries":N,"more":true if counting stopped} | "space" a ->
+ *            {"total":bytes,"free":bytes} | "stat" a -> {"there":false} or an entry with "there":true */
+char *nvm_files_list_json(const char *id, const char *path);
+char *nvm_files_places_json(const char *id);
+char *nvm_files_do_json(const char *id, const char *what, const char *a, const char *b);
+
+/* A copy of files and folders (with all in them) between this computer and the printer, on a
+ * thread of its own: upload != 0 - sources_json is a JSON array of paths of this computer, dest
+ * a folder of the printer; else the other way round. nvm_copy_start returns at once.
+ *   state: {"ok":true,"over":false,"phase":"looking|copying|done","current":"the file being copied",
+ *           "bytes":N,"bytes_total":N,"files":N,"files_total":N,
+ *           "items":[{"name":"a","state":"waiting|copying|done|failed|skipped|cancelled","bytes":N,
+ *                     "bytes_total":N,"files":N,"files_total":N,"skipped":N,"errors":["..."],"notes":["..."]}],
+ *           "asking":null or {"from":"...","to":"a file that is there already"},
+ *           "cancelled":false,"left":"what a cancel left, in words","fatal":"why it ended early",
+ *           "error":"why it could not begin"}   ("over": its thread is done, nothing changes any more)
+ * While "asking" is set the copy waits for nvm_copy_answer (0 replace, 1 leave, 2 stop the copy;
+ * for_all: the same answer to every later question). nvm_copy_cancel stops it (the stream is
+ * closed under it); nvm_copy_free also does, and ends the handle. */
+typedef struct nvm_copy nvm_copy;
+nvm_copy *nvm_copy_start(const char *id, int upload, const char *sources_json, const char *dest);
+char *nvm_copy_state_json(const nvm_copy *c);
+void nvm_copy_answer(const nvm_copy *c, int answer, int for_all);
+void nvm_copy_cancel(const nvm_copy *c);
+void nvm_copy_free(nvm_copy *c);
 
 #ifdef __cplusplus
 }

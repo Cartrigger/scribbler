@@ -115,9 +115,20 @@ pub unsafe extern "C" fn nvm_term_set_bare_lf(t: *const nvm_term, on: c_int) {
     (*t).0.set_bare_lf(on != 0);
 }
 
+/// adb's shell was left ("exit") while the connection lives: none is opened until nvm_term_again.
+#[no_mangle]
+pub unsafe extern "C" fn nvm_term_ended(t: *const nvm_term) -> c_int {
+    (*t).0.ended() as c_int
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_term_again(t: *const nvm_term) {
+    (*t).0.again();
+}
+
 // ---- the connection to a printer's adb service: one for each printer in this program
 
-fn adb_link(id: &str) -> std::sync::Arc<nocry_vm_core::adb::Link> {
+pub(crate) fn adb_link(id: &str) -> std::sync::Arc<nocry_vm_core::adb::Link> {
     static LINKS: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<nocry_vm_core::adb::Link>>>> = std::sync::Mutex::new(None);
     LINKS.lock().unwrap().get_or_insert_with(Default::default).entry(id.to_string()).or_insert_with(|| nocry_vm_core::adb::Link::new(id)).clone()
 }

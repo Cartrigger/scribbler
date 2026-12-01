@@ -5,6 +5,7 @@
 #include "widgets.h"
 #include "view3d.h"
 #include "terminal.h"
+#include "files.h"
 
 static QString human(double bytes)
 {
@@ -352,6 +353,7 @@ public:
             if (port == "adb") {
                 // a shell through the printer's adb service: connected when asked, not by itself
                 adbPage = new AdbPage(id);
+                adbPage->openTab = [this] { addShellTab(); };
                 terminals << adbPage->terminal;
                 pages->addTab(adbPage, tr("adb"));
                 continue;
@@ -360,6 +362,12 @@ public:
             terminals << t;
             pages->addTab(t, port == "console" ? tr("Console") : port == "shell" ? tr("Shell") : v.toObject()["name"].toString());
         }
+        if (adbPage) {
+            // the printer's files beside this computer's, over the same connection as the adb page's shell
+            filesPage = new FilesPage(id);
+            pages->addTab(filesPage, tr("Files"));
+            pages->setTabToolTip(pages->count() - 1, tr("Copy files between this computer and the printer through its adb service: connected when asked"));
+        }
         pages->setTabToolTip(0, tr("The printer's touch screen"));
         for (int i = 0; i < terminals.size(); i++)
             pages->setTabToolTip(i + 1, terminals[i]->port() == "adb" ? tr("A shell through the printer's adb service (the printer was made with it): connected when asked")
@@ -367,10 +375,32 @@ public:
                                                                            : tr("A root shell of our own on the board's spare serial port (the printer was made with it)"));
         showPage(QSettings().value("printer-window/page/" + id).toString());
         connect(pages, &QTabWidget::currentChanged, this, [this](int i) {
-            QSettings().setValue("printer-window/page/" + id, i >= 1 && i <= terminals.size() ? terminals[i - 1]->port() : QStringLiteral("screen"));
+            QSettings().setValue("printer-window/page/" + id, i >= 1 && i <= terminals.size() ? terminals[i - 1]->port()
+                                 : filesPage && pages->widget(i) == filesPage ? QStringLiteral("files") : QStringLiteral("screen"));
             if (i >= 1 && i <= terminals.size())
                 terminals[i - 1]->setFocus();
         });
+    }
+    // One more shell through the adb service, in a tab of its own ("adb 2", "adb 3", ...) that can be
+    // closed: its own stream on the connection the adb page keeps. A terminal has one shell.
+    void addShellTab()
+    {
+        auto *p = new AdbPage(id, true);
+        p->openTab = [this] { addShellTab(); };
+        const int i = pages->addTab(p, tr("adb %1").arg(++shellTabs + 1));
+        pages->setTabToolTip(i, tr("One more shell through the printer's adb service"));
+        auto *x = new QToolButton;
+        x->setAutoRaise(true);
+        x->setIcon(style()->standardIcon(QStyle::SP_TitleBarCloseButton));
+        x->setIconSize(QSize(12, 12));
+        x->setToolTip(tr("Close this shell"));
+        pages->tabBar()->setTabButton(i, QTabBar::RightSide, x);
+        connect(x, &QToolButton::clicked, this, [this, p] {
+            pages->removeTab(pages->indexOf(p));
+            p->deleteLater();
+        });
+        pages->setCurrentIndex(i);
+        p->terminal->setFocus();
     }
     void showPage(const QString &page)
     {
@@ -382,18 +412,28 @@ public:
             }
         if (page == "screen")
             pages->setCurrentIndex(0);
+        if (page == "files" && filesPage)
+            pages->setCurrentWidget(filesPage);
     }
     // For the selftest, on the terminal in front: "type" TEXT (with \r for Enter, \e Escape, \cX Ctrl+X),
     // "size" (tell the far end the window's size), "scroll" LINES, "page" NAME, "grab" FILE.png.
     void play(const QString &what, QString arg)
     {
         auto *t = pages->currentIndex() >= 1 ? terminals.value(pages->currentIndex() - 1) : nullptr;
+        if (auto *shell = dynamic_cast<AdbPage *>(pages->currentWidget()))     // (also a shell tab added later)
+            t = shell->terminal;
         if (what == "page") {
             showPage(arg);
+        } else if (filesPage && filesPage->play(what, arg)) {
+            // (the Files page's own words: remote, local, select, upload, download, drop, fill, press, ...)
         } else if (adbPage && what == "connect") {
             adbPage->connectNow();
         } else if (adbPage && what == "disconnect") {
             adbPage->disconnect();
+        } else if (adbPage && what == "newtab") {
+            addShellTab();
+        } else if (adbPage && what == "newshell") {
+            adbPage->newShell();
         } else if (what == "grab") {
             grab().save(arg);
         } else if (t && what == "type") {
@@ -919,6 +959,8 @@ private:
     QTabWidget *pages = nullptr;
     QList<TerminalView *> terminals;
     AdbPage *adbPage = nullptr;
+    FilesPage *filesPage = nullptr;
+    int shellTabs = 0;
     MachineView *plan;
     Machine3D *solid;
     TempGraph *graph;

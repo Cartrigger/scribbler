@@ -24,7 +24,7 @@ add_custom_target(nvm_ffi_build
   BYPRODUCTS ${NVM_FFI_LIB}
   COMMENT "cargo build nocry-vm-ffi" VERBATIM)
 
-set(SOURCES main.cpp widgets.h view3d.h terminal.h resources.qrc)
+set(SOURCES main.cpp widgets.h view3d.h terminal.h files.h resources.qrc)
 if(WIN32)
   list(APPEND SOURCES packaging/nocry-vm.rc)
 endif()

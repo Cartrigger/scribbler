@@ -51,6 +51,13 @@ public:
     bool connected() const { return state == 1; }
     std::function<QString()> whyNot;    // what to say while not connected, where the usual words do not fit (adb)
     QString port() const { return which; }
+    // adb: the shell was left ("exit") while the connection lives; shellAgain opens another
+    bool shellEnded() const { return term && nvm_term_ended(term); }
+    void shellAgain()
+    {
+        if (term)
+            nvm_term_again(term);
+    }
 
     // Keys as if typed (the selftest): the text's characters, with \r for Enter and \x1b for Escape.
     void type(const QString &text)
@@ -485,7 +492,9 @@ private:
 class AdbPage : public QWidget
 {
 public:
-    explicit AdbPage(const QString &id, QWidget *parent = nullptr) : QWidget(parent), id(id)
+    // `extra`: one more shell beside the first page's (a tab of its own, closed by the user): the
+    // connection is not this page's to end.
+    explicit AdbPage(const QString &id, bool extra = false, QWidget *parent = nullptr) : QWidget(parent), id(id), extra(extra)
     {
         auto *l = new QVBoxLayout(this);
         l->setContentsMargins(0, 0, 0, 0);
@@ -495,11 +504,28 @@ public:
         button = new QPushButton;
         label = new QLabel;
         label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        again = new QPushButton(tr("New shell"));
+        again->setVisible(false);
         row->addWidget(button);
+        row->addWidget(again);
         row->addWidget(label, 1);
+        // one shell a tab: another shell at the same time is another tab, on the same connection
+        auto *more = new QPushButton(tr("New shell tab"));
+        more->setToolTip(tr("One more shell on the printer, in a tab of its own (the same connection)"));
+        row->addWidget(more);
+        connect(more, &QPushButton::clicked, this, [this] {
+            if (openTab)
+                openTab();
+        });
         l->addLayout(row);
         terminal = new TerminalView(id, QStringLiteral("adb"));
-        terminal->whyNot = [this] { return state == 1 ? tr("Connecting…") : tr("Not connected to the printer's adb service. \"Connect\" above opens a shell here."); };
+        terminal->whyNot = [this] {
+            return state == 1 ? tr("Connecting…")
+                   : state == 2 && terminal->shellEnded() ? tr("The shell ended. \"New shell\" above opens another; the connection is still there.")
+                   : state == 2 ? tr("Opening a shell…")
+                                : tr("Not connected to the printer's adb service. \"Connect\" above opens a shell here.");
+        };
+        connect(again, &QPushButton::clicked, this, [this] { newShell(); });
         l->addWidget(terminal, 1);
         connect(button, &QPushButton::clicked, this, [this] { state == 2 ? disconnect() : connectNow(); });
         auto *t = new QTimer(this);
@@ -508,9 +534,14 @@ public:
         look();
     }
     // the window is closing: what it opened goes with it
-    ~AdbPage() override { nvm_adb_disconnect(id.toUtf8().constData()); }
+    ~AdbPage() override
+    {
+        if (!extra)
+            nvm_adb_disconnect(id.toUtf8().constData());
+    }
 
     TerminalView *terminal;
+    std::function<void()> openTab;      // "New shell tab": the window adds the tab
     void connectNow()
     {
         if (state != 0 || asking)
@@ -530,6 +561,13 @@ public:
         nvm_adb_disconnect(id.toUtf8().constData());
         look();
     }
+    // after the shell was left with "exit": another, on the connection that is still there
+    void newShell()
+    {
+        terminal->shellAgain();
+        terminal->setFocus();
+        look();
+    }
 
 private:
     void look()
@@ -539,18 +577,21 @@ private:
         const QString why = s["why"].toString();
         button->setText(state == 2 ? tr("Disconnect") : tr("Connect"));
         button->setEnabled(state != 1);
-        label->setText(state == 2 ? tr("Connected: a shell on the printer through its adb service")
+        const bool ended = state == 2 && terminal->shellEnded();
+        again->setVisible(ended);
+        label->setText(ended ? tr("Connected; the shell ended")
+                       : state == 2 ? tr("Connected: a shell on the printer through its adb service")
                        : state == 1 ? tr("Connecting…")
                        : why.isEmpty() ? tr("Not connected") : tr("Not connected: %1").arg(why));
-        if (state != shown) {
-            shown = state;
+        if (state * 2 + ended != shown) {
+            shown = state * 2 + ended;
             terminal->update();
         }
     }
 
     QString id;
-    QPushButton *button;
+    QPushButton *button, *again;
     QLabel *label;
     int state = 0, shown = -1;
-    bool asking = false;
+    bool asking = false, extra = false;
 };

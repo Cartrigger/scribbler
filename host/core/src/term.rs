@@ -569,6 +569,10 @@ struct Inner {
     closed: AtomicBool,
     out: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
     stream: Mutex<Option<Box<dyn Stream>>>,
+    /// adb's shell was left ("exit") while the connection lives: no new one until asked (`Session::again`)
+    ended: Arc<AtomicBool>,
+    /// something was connected here before (a port without a log then keeps its screen)
+    was_connected: AtomicBool,
 }
 
 impl Inner {
@@ -612,9 +616,20 @@ impl Inner {
         let before = tail(log, LOG_TAIL);
         {
             let mut e = self.engine.lock().unwrap();
-            e.reset();
-            e.replay(&before);
+            if !log.as_os_str().is_empty() {
+                e.reset();
+                e.replay(&before);
+            } else if self.was_connected.load(Ordering::SeqCst) {
+                // no log to show anew (adb): what the last shell showed stays, under a line. Its
+                // modes do not: out of the alternate screen, colours off, cursor shown, keys and paste plain.
+                // (leaving the alternate screen also puts the cursor where it was on entering: only when in it)
+                if e.parser.screen().alternate_screen() {
+                    e.feed(b"\x1b[?1049l");
+                }
+                e.feed(b"\x1b[0m\x1b[?25h\x1b[?1l\x1b[?2004l\r\n\x1b[2m\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80 a new shell \xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\x1b[0m\r\n");
+            }
         }
+        self.was_connected.store(true, Ordering::SeqCst);
         let mut buf = vec![0u8; 16384];
         s.set_timeout(Some(Duration::from_millis(60)))?;
         let first = s.read(&mut buf);
@@ -664,8 +679,12 @@ pub struct Session(Arc<Inner>);
 impl Session {
     /// `attach` is asked for the port again and again until it gives it; `log` is the port's log.
     pub fn open(attach: impl Fn() -> Attach + Send + 'static, log: PathBuf) -> Session {
+        Session::open_with(attach, log, Arc::new(AtomicBool::new(false)))
+    }
+
+    fn open_with(attach: impl Fn() -> Attach + Send + 'static, log: PathBuf, ended: Arc<AtomicBool>) -> Session {
         let inner = Arc::new(Inner { engine: Mutex::new(Engine::new(24, 80)), generation: AtomicU64::new(1), state: Mutex::new((STATE_OFF, String::new())),
-                                     closed: AtomicBool::new(false), out: Mutex::new(None), stream: Mutex::new(None) });
+                                     closed: AtomicBool::new(false), out: Mutex::new(None), stream: Mutex::new(None), ended, was_connected: AtomicBool::new(false) });
         let me = inner.clone();
         std::thread::spawn(move || {
             let mut shown = None;
@@ -713,13 +732,42 @@ impl Session {
         self.change(|e| e.set_bare_lf(on));
     }
 
-    /// A shell through a printer's adb service, on the window's connection to it: there
-    /// whenever that connection is, and a new one when a shell was left with "exit".
+    /// A shell through a printer's adb service, on the window's connection to it: one with
+    /// each new connection. When the shell is left ("exit") and the connection is still there,
+    /// no other is opened until asked (`ended`, `again`).
     pub fn on_adb(link: std::sync::Arc<crate::adb::Link>) -> Session {
-        Session::open(move || match link.connection().map(|c| c.open("shell:")) {
-            Some(Ok(s)) => Attach::Open(Box::new(s), None),
-            _ => Attach::Off,
-        }, PathBuf::new())
+        let ended = Arc::new(AtomicBool::new(false));
+        let (over, had) = (ended.clone(), AtomicBool::new(false));
+        Session::open_with(move || {
+            let Some(c) = link.connection() else {
+                had.store(false, Ordering::SeqCst);
+                over.store(false, Ordering::SeqCst);
+                return Attach::Off;
+            };
+            // asked again after a shell, and the connection is still there: the shell ended by itself
+            if had.swap(false, Ordering::SeqCst) {
+                over.store(true, Ordering::SeqCst);
+            }
+            if over.load(Ordering::SeqCst) {
+                return Attach::Off;
+            }
+            match c.open("shell:") {
+                Ok(s) => {
+                    had.store(true, Ordering::SeqCst);
+                    Attach::Open(Box::new(s), None)
+                }
+                Err(_) => Attach::Off,
+            }
+        }, PathBuf::new(), ended)
+    }
+
+    /// adb's shell ended while its connection lives; `again` opens another.
+    pub fn ended(&self) -> bool {
+        self.0.ended.load(Ordering::SeqCst)
+    }
+
+    pub fn again(&self) {
+        self.0.ended.store(false, Ordering::SeqCst);
     }
 
     pub fn generation(&self) -> u64 {

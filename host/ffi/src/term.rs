@@ -56,12 +56,7 @@ pub unsafe extern "C" fn nvm_term_resize(t: *const nvm_term, rows: c_int, cols: 
     (*t).0.change(|e| e.resize(rows.clamp(1, 1000) as u16, cols.clamp(1, 2000) as u16));
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn nvm_term_view(t: *const nvm_term, view: *mut View) {
-    *view = (*t).0.with(|e| e.view());
-}
-
-/// Fills `view` and, if `cap` cells are enough for it, `cells`; 0 if they are not.
+/// Fills `view` and, if `cap` cells are enough for it, `cells`; 0 if they are not (cells may be null).
 #[no_mangle]
 pub unsafe extern "C" fn nvm_term_snapshot(t: *const nvm_term, view: *mut View, cells: *mut Cell, cap: u64) -> c_int {
     (*t).0.with(|e| {

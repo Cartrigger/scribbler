@@ -180,19 +180,36 @@ impl Newlines {
 }
 
 /// The terminal: bytes in, a grid of cells out.
+///
+/// The grid does not rearrange its lines when its width changes, so the terminal keeps the last
+/// of what it was fed and, at another size, takes it in anew: long lines then wrap at the new
+/// width, in the scrollback too. (Not while a full-screen program has the screen: that one
+/// draws for the size it believes in, and is left what it drew.)
 pub struct Engine {
     parser: vt100::Parser<Answers>,
     newlines: Newlines,
+    history: Vec<u8>,
 }
 
 impl Engine {
     pub fn new(rows: u16, cols: u16) -> Engine {
         let (rows, cols) = clamp(rows, cols);
-        Engine { parser: vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Answers::default()), newlines: Newlines::default() }
+        Engine { parser: vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Answers::default()), newlines: Newlines::default(), history: Vec::new() }
     }
 
     /// Takes in what the port said; returns what the terminal answers to it (see `Answers`).
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        self.history.extend_from_slice(bytes);
+        if self.history.len() > 2 * LOG_TAIL as usize {
+            // the older half goes, up to the start of a line
+            let cut = self.history.len() - LOG_TAIL as usize;
+            let cut = cut + self.history[cut..].iter().position(|b| *b == b'\n').map(|p| p + 1).unwrap_or(0);
+            self.history.drain(..cut);
+        }
+        self.process(bytes)
+    }
+
+    fn process(&mut self, bytes: &[u8]) -> Vec<u8> {
         // a view scrolled back stays on the lines it shows while new ones arrive below
         let (offset, before) = (self.parser.screen().scrollback(), self.parser.screen().scrollback_len());
         let bytes = self.newlines.pass(bytes);
@@ -222,8 +239,13 @@ impl Engine {
         self.newlines.on
     }
 
+    /// Says so, and shows what was fed so far anew that way.
     pub fn set_bare_lf(&mut self, on: bool) {
-        self.newlines.on = on;
+        if self.newlines.on != on {
+            self.newlines.on = on;
+            let (rows, cols) = self.size();
+            self.redraw(rows, cols);
+        }
     }
 
     /// (rows, columns)
@@ -234,9 +256,23 @@ impl Engine {
 
     pub fn resize(&mut self, rows: u16, cols: u16) {
         let (rows, cols) = clamp(rows, cols);
-        if (rows, cols) != self.size() {
-            self.parser.screen_mut().set_size(nz(rows), nz(cols));
+        if (rows, cols) == self.size() {
+            return;
         }
+        if self.parser.screen().alternate_screen() {
+            self.parser.screen_mut().set_size(nz(rows), nz(cols));
+        } else {
+            self.redraw(rows, cols);
+        }
+    }
+
+    /// Everything anew from what was fed, at this size.
+    fn redraw(&mut self, rows: u16, cols: u16) {
+        let history = std::mem::take(&mut self.history);
+        self.parser = vt100::Parser::new_with_callbacks(nz(rows), nz(cols), SCROLLBACK, Answers::default());
+        self.newlines = Newlines::new(self.newlines.on);
+        self.process(&history);
+        self.history = history;
     }
 
     pub fn view(&self) -> View {
@@ -526,7 +562,6 @@ struct Inner {
     closed: AtomicBool,
     out: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
     stream: Mutex<Option<Box<dyn Stream>>>,
-    log: PathBuf,
 }
 
 impl Inner {
@@ -619,7 +654,7 @@ impl Session {
     /// `attach` is asked for the port again and again until it gives it; `log` is the port's log.
     pub fn open(attach: impl Fn() -> Attach + Send + 'static, log: PathBuf) -> Session {
         let inner = Arc::new(Inner { engine: Mutex::new(Engine::new(24, 80)), generation: AtomicU64::new(1), state: Mutex::new((STATE_OFF, String::new())),
-                                     closed: AtomicBool::new(false), out: Mutex::new(None), stream: Mutex::new(None), log: log.clone() });
+                                     closed: AtomicBool::new(false), out: Mutex::new(None), stream: Mutex::new(None) });
         let me = inner.clone();
         std::thread::spawn(move || {
             let mut shown = None;
@@ -662,16 +697,9 @@ impl Session {
         s
     }
 
-    /// Says whether a line feed alone starts a new line on this port, and shows what the port
-    /// said so far (its log) anew that way.
+    /// Says whether a line feed alone starts a new line on this port (`Engine::set_bare_lf`).
     pub fn set_bare_lf(&self, on: bool) {
-        self.change(|e| {
-            if e.bare_lf() != on {
-                e.set_bare_lf(on);
-                e.reset();
-                e.replay(&tail(&self.0.log, LOG_TAIL));
-            }
-        });
+        self.change(|e| e.set_bare_lf(on));
     }
 
     pub fn generation(&self) -> u64 {
@@ -776,8 +804,10 @@ mod tests {
         let mut e = Engine::new(5, 20);
         e.feed(b"one\ntwo\r\nthree");
         assert_eq!((row(&e, 0), row(&e, 1), row(&e, 2)), ("one".to_string(), "   two".to_string(), "three".to_string()));
-        e.reset();
+        // said afterwards: what was fed is shown anew
         e.set_bare_lf(true);
+        assert_eq!((row(&e, 0), row(&e, 1), row(&e, 2)), ("one".to_string(), "two".to_string(), "three".to_string()));
+        e.reset();
         // (a carriage return and its line feed may come in two pieces)
         e.feed(b"one\ntwo\r");
         e.feed(b"\nthree\n");
@@ -827,9 +857,17 @@ mod tests {
         e.feed(b"0123456789abcdef\r\nnext");
         assert_eq!(e.text((0, 0), (1, 9)), "0123456789abcdef");
         assert_eq!(e.text((0, 8), (2, 9)), "89abcdef\nnext");
-        // another size: the cells follow
+        // another size: the cells follow, and the long line is whole again where there is room for it
         e.resize(6, 30);
         assert_eq!((e.size(), e.view().rows, e.view().cols), ((6, 30), 6, 30));
+        assert_eq!((row(&e, 0), row(&e, 1)), ("0123456789abcdef".to_string(), "next".to_string()));
+        e.resize(6, 8);
+        assert_eq!((row(&e, 0), row(&e, 1), row(&e, 2)), ("01234567".to_string(), "89abcdef".to_string(), "next".to_string()));
+        // a full-screen program keeps what it drew
+        e.feed(b"\x1b[?1049h\x1b[2J\x1b[1;1Htop of vi");
+        e.resize(6, 30);
+        assert_eq!((e.size(), row(&e, 0)), ((6, 30), "top of v".to_string()));
+        e.feed(b"\x1b[?1049l");
         let mut small = vec![Cell::default(); 10];
         assert!(!e.cells(&mut small));
     }

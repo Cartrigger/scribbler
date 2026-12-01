@@ -143,8 +143,8 @@ typedef struct nvm_term_view {
 } nvm_term_view;
 /* The grid's size is the window's to choose (the far end is a serial line and is not told). */
 void nvm_term_resize(const nvm_term *t, int rows, int cols);
-void nvm_term_view(const nvm_term *t, nvm_term_view *view);
-/* The view and its rows*cols cells, row after row. Returns 0 (and only the view) if cap is too small. */
+/* The view and its rows*cols cells, row after row. Returns 0 (and only the view) if cap is too
+ * small; cells may be NULL to ask for the view alone. */
 int nvm_term_snapshot(const nvm_term *t, nvm_term_view *view, nvm_cell *cells, uint64_t cap);
 void nvm_term_scroll_to(const nvm_term *t, uint32_t offset);
 /* The text from (line0, col0) to (line1, col1), both included; lines are counted from the top

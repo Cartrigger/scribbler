@@ -4,6 +4,7 @@
 #include <cmath>
 #include "widgets.h"
 #include "view3d.h"
+#include "terminal.h"
 
 static QString human(double bytes)
 {
@@ -55,7 +56,13 @@ public:
         auto *hl = new QGridLayout(holder);
         hl->setContentsMargins(0, 0, 0, 0);
         hl->addWidget(screen);
-        setCentralWidget(holder);
+        // the middle of the window: the screen, and a terminal on each of the board's serial ports
+        screenPage = holder;
+        pages = new QTabWidget;
+        pages->setDocumentMode(true);
+        pages->addTab(holder, tr("Screen"));
+        addTerminals();
+        setCentralWidget(pages);
         screen->onResize = [this] { fitToScreen(); };
 
         // -- actions
@@ -274,10 +281,10 @@ public:
 
     void fitToScreen()
     {
-        if (zoom <= 0 || isMaximized() || isFullScreen())
+        if (zoom <= 0 || isMaximized() || isFullScreen() || pages->currentWidget() != screenPage)
             return;
         // the window as much larger or smaller as the screen is than the room it has now
-        resize(size() + screen->sizeHint() - centralWidget()->size());
+        resize(size() + screen->sizeHint() - screenPage->size());
     }
 
     // a finger on the screen for a moment, at x, y from 0 to 1 across it (the selftest)
@@ -333,6 +340,61 @@ protected:
 public:
     bool quiet = false;      // close without asking (the selftest)
     void lookFrom(int view) { solid->setView(view); }       // for a picture; the chooser and what it remembers stay
+
+    // The pages in the middle: "screen", and the board's serial ports the library names
+    // ("console"; "shell" on a printer made with it). Each printer's window comes back on the
+    // page it was left on.
+    void addTerminals()
+    {
+        const QJsonArray have = take(nvm_terminals_json(id.toUtf8().constData()))["terminals"].toArray();
+        for (const auto &v : have) {
+            const QString port = v.toObject()["id"].toString();
+            auto *t = new TerminalView(id, port);
+            terminals << t;
+            pages->addTab(t, port == "console" ? tr("Console") : port == "shell" ? tr("Shell") : v.toObject()["name"].toString());
+        }
+        pages->setTabToolTip(0, tr("The printer's touch screen"));
+        for (int i = 0; i < terminals.size(); i++)
+            pages->setTabToolTip(i + 1, terminals[i]->port() == "console" ? tr("The board's serial console: what Linux says as it starts, and its login prompt")
+                                                                           : tr("A root shell of our own on the board's spare serial port (the printer was made with it)"));
+        showPage(QSettings().value("printer-window/page/" + id).toString());
+        connect(pages, &QTabWidget::currentChanged, this, [this](int i) {
+            QSettings().setValue("printer-window/page/" + id, i >= 1 && i <= terminals.size() ? terminals[i - 1]->port() : QStringLiteral("screen"));
+            if (i >= 1 && i <= terminals.size())
+                terminals[i - 1]->setFocus();
+        });
+    }
+    void showPage(const QString &page)
+    {
+        for (int i = 0; i < terminals.size(); i++)
+            if (terminals[i]->port() == page) {
+                pages->setCurrentIndex(i + 1);
+                terminals[i]->setFocus();
+                return;
+            }
+        if (page == "screen")
+            pages->setCurrentIndex(0);
+    }
+    // For the selftest, on the terminal in front: "type" TEXT (with \r for Enter, \e Escape, \cX Ctrl+X),
+    // "size" (tell the far end the window's size), "scroll" LINES, "page" NAME, "grab" FILE.png.
+    void play(const QString &what, QString arg)
+    {
+        auto *t = pages->currentIndex() >= 1 ? terminals.value(pages->currentIndex() - 1) : nullptr;
+        if (what == "page") {
+            showPage(arg);
+        } else if (what == "grab") {
+            grab().save(arg);
+        } else if (t && what == "type") {
+            arg.replace("\\r", "\r").replace("\\e", QString(QChar(0x1b)));
+            for (int at = arg.indexOf("\\c"); at >= 0 && at + 2 < arg.size(); at = arg.indexOf("\\c", at + 1))
+                arg.replace(at, 3, QChar(arg[at + 2].unicode() & 0x1f));
+            t->type(arg);
+        } else if (t && what == "size") {
+            t->tellSize();
+        } else if (t && what == "scroll") {
+            t->scrollBy(arg.toInt());
+        }
+    }
 
     void powerOff(bool ask)
     {
@@ -670,6 +732,8 @@ private:
     {
         title = s["name"].toString();
         running = s["running"].toBool();
+        for (auto *t : terminals)
+            t->setRunning(running);
         const QJsonObject p = s["printer"].toObject();
         const bool paused = s["paused"].toBool();
         setWindowTitle(tr("%1 (%2)%3").arg(title, s["model_name"].toString(), !running ? tr(" - off") : paused ? tr(" - paused") : QString()));
@@ -832,6 +896,9 @@ private:
 
     std::function<void()> changed;
     ScreenView *screen;
+    QWidget *screenPage = nullptr;      // the middle of the window: the screen's page, and the terminals'
+    QTabWidget *pages = nullptr;
+    QList<TerminalView *> terminals;
     MachineView *plan;
     Machine3D *solid;
     TempGraph *graph;
@@ -2078,6 +2145,12 @@ int main(int argc, char **argv)
         w->quiet = true;
         if (qEnvironmentVariableIsSet("NOCRY_VM_VIEW"))    // the machine's picture from that view (0 corner, 1 front, 2 top)
             QTimer::singleShot(1500, [w] { w->lookFrom(qEnvironmentVariableIntValue("NOCRY_VM_VIEW")); });
+        // NOCRY_VM_PAGE=console|shell: with that page in front. NOCRY_VM_TERM_PLAY="SECONDS WHAT ARG|...":
+        // things done to its terminal at those moments (`PrinterWindow::play`: type, size, scroll, page, grab)
+        if (qEnvironmentVariableIsSet("NOCRY_VM_PAGE"))
+            QTimer::singleShot(200, [w] { w->showPage(qEnvironmentVariable("NOCRY_VM_PAGE")); });
+        for (const QString &step : qEnvironmentVariable("NOCRY_VM_TERM_PLAY").split('|', Qt::SkipEmptyParts))
+            QTimer::singleShot(int(step.section(' ', 0, 0).toDouble() * 1000), [w, step] { w->play(step.section(' ', 1, 1), step.section(' ', 2)); });
         if (args.size() >= 7)       // ... X Y: with a touch there, a second and a half after the start
             QTimer::singleShot(1500, [&, w] { w->tap(args[5].toDouble(), args[6].toDouble()); });
         QTimer::singleShot(int(args.value(4, "4").toDouble() * 1000), [&, w] { QApplication::exit(w->grab().save(args[3]) ? 0 : 1); });

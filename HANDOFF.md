@@ -3369,3 +3369,76 @@ selector are rebuilt per frame.
   here; Qt only, no platform calls, so macOS and Windows should build - not built).
 - gui/build/nocry-vm-gui was rebuilt (the open launcher's file moved aside to
   nocry-vm-gui.running-1502173): the new looks show from the launcher's next start.
+
+## The Ingenic printers re-tested (2026-12-01)
+
+The X2000E printers had not run since the shared changes of 11-29/12-01 (TCG lookup and TLB
+flushes, the launcher's runner and terminals, printer_boards.c, gd32f303.c, lag control).
+Each printer was made new (`nocry-vm create "<Name> check" MODEL`) and started visibly
+through the launcher. Pictures, logs and helper scripts (shot.sh, tap.sh, waitk.sh,
+ke-firststart.sh, k1-firststart.sh) are in ~/nocry-work/src/ingenic-regress/. The host
+was shared with other jobs' emulators for most of the K1-family runs (load 7 to 18).
+
+| Printer | Boots, interface | Klipper ready | G-code over its network | Self-check from the screen | Print |
+| --- | --- | --- | --- | --- | --- |
+| KE (1.1.0.12) | yes | yes (mcu + rpi) | G28, M104/M140 over the LAN protocol (Wi-Fi joined from the screen) | all: heating, nozzle cleaning, Z offset 1.696, 5 x 5 mesh all 0.000, no "Timer too close" | 8 layers of the KE Benchy sent over LAN: "Print complete" |
+| CR-10 SE (1.1.0.28) | yes | yes (2 chips + rpi) | G28 failed at default ("Communication timeout during homing z", load 11); with `probe_slow=3`: G28, heating | all, with `probe_slow=3`: heating, Z offset 1.744, 7 x 7 mesh (two probe timeouts retried by Creality's code), X shaping mzv 47.2 Hz at full speed | not tried |
+| K1 (1.3.3.5) | yes | yes (3 chips + rpi) | G28 (load cells) and heating over LAN on Wi-Fi | all, input shaping only with `busy_slow=3` (ei 52.4 Hz); 5 x 5 mesh | 600S-TEST-7m.gcode over LAN: finished, 0 "Timer too close" |
+| K1 Max (1.3.3.5) | yes | yes | G28 and heating over LAN on Ethernet | all with `busy_slow=3` (ei 52.6 Hz, 6 x 6 mesh); full speed not tried | 3DBenchy_HyperPLA_16m42s from the screen: "Print complete" (the LAN protocol's print request left it idle - not looked into) |
+| K1C (1.3.3.5, first run) | yes | yes (4 controllers) | none (network "none") | heating and fans (inferred: it reached input shaping), Auto Leveling alone (5 x 5); input shaping FAILED at full speed and twice at `busy_slow=3` | 600S-TEST-7m from the screen: "Print complete" |
+
+The launcher (Ender-3 V3 KE, a private copy of the GUI with `--selftest-window`): Screen and
+Console tabs; the Console shows the live console. The Ingenic boards have no Shell, adb or
+Files tab (boards.json gives them none; `create ... shell=on` is refused: "has no such
+development services"). Stop and an immediate start (K1, `nocry-vm stop` then `--start`):
+a fresh boot at once, all four emulators new.
+
+**What broke, and what was done**
+- **Wi-Fi on the K1 boards never worked** (not a regression): x2000_wifi.c raised the chip's
+  host-wake line on PE2, the Nebula Pad's pin; the K1's device tree has GPIO 101 (PD5). The
+  driver timed out every 5 s ("dhd_bus_rxctl: resumed on timeout"). Now a machine-class value
+  (`wifi_wake_gpio`; 3161fa8). A K1 scans, joins from the screen and reaches login 30 s sooner.
+  K1 and K1C now default to network "wifi"; Ethernet stays a choice and is a convenience of
+  the emulator (a real K1/K1C has no Ethernet socket).
+- **Scans raced the driver** (282f87c): results came in the same moment as the answer to
+  "escan", before the driver had marked its scan as running ("escan is not ready"), so a scan
+  could end in the driver's 10 s time-out with nothing; always with network "none" (the
+  K1C's network page never opened). Now results come 300 ms later; no networks without a NIC;
+  an escan abort and WLC_SCAN (which this driver sends only to give a scan up) cancel a
+  pending scan. Seen: K1C network page opens empty; K1 and KE list both networks, forget and
+  rejoin nocry-vm from the screen; no scan error line in their consoles since.
+- **Input shaping on the K1 family at full speed: "Move queue overflow".** K1: near 81 Hz
+  (KE printing beside it) and near 107 Hz (alone, 13 "Timer too close" from 80 Hz); with
+  `busy_slow=2` the sweep reached 133 Hz and then overflowed (664 "Timer too close", host load
+  12); with `busy_slow=3` it passed (0 "Timer too close"). K1 Max passed at 3. K1C failed at 1
+  (85 Hz) and at 3 twice (85 and 102 Hz; host load 7 to 15). The K1C moves X and Y 40 mm a
+  turn where the K1's move 72: 1.8 times the steps for the same shaking. **New or old:
+  inferred, not measured.** The klippy.log kept in ~/nocry-work/vm/images/k1-work.img (sweeps
+  of 11-29 morning, before 3033ee2 changed the lookup helper and cputlb.c) has 17 sweeps that
+  got going: 5 ended clean, 12 overflowed (some after recommending a shaper). The full-speed
+  sweep was marginal then too; whether the later TCG changes made it worse could not be A/B'd
+  on a shared host. No fixed slow-down was added (the owner's decision: dynamic only); the
+  `busy_slow` settings were set by hand per printer for these runs.
+  For the dynamic slow-down: the first sign each time is "Timer too close" on 'mcu' (the
+  mainboard chip that steps X and Y) at about 80 Hz, a second or two before the overflow;
+  the pad's emulator was at 100-137 % CPU (two vCPUs) during the sweep; mcu.err shows the
+  mainboard chip falling behind in bursts during sweeps and prints (K1 run: 150-177 "lag at"
+  lines per 30 s during the print, which still finished clean). When the overflow comes, the
+  accelerometer's slow-down ends a second later with "nobody reads" (a consequence, not the
+  cause: Klipper has stopped reading).
+- Not a regression, seen once a boot on the K1 and the CR-10 SE: "IRQ Error, cpu: N
+  Cause:0x...": an interrupt taken with no line pending in Cause (spurious); harmless so far.
+- The emulated printers reach Creality's update server through the user-mode network and
+  put up "New version is found" (1.3.5.22) on the K1 family; Cancel.
+
+Regression: four emulators build; cargo test (76 passed); stand-alone tests (printer_boards
+23 checks, RS-485 all passed); chip-check basics PASS on the K1's GD32F303 (0.9983 of
+CLOCK_FREQ); describe-all identical to ~/nocry-work/src/i7-work/regress/after except the i8 and
+V4 (their own earlier changes). Only x2000*.c changed of the shared code; no Allwinner printer
+needed re-running. patches/qemu-11.1.3.patch does not match the QEMU tree at the end: another
+job's uncommitted change there, not this one's.
+
+Printers: "K1C check" is kept, off (works but for input shaping). The KE, CR-10 SE, K1 and K1 Max
+check printers were deleted. Not done (left for a fresh job): our adb and Files for the
+Ingenic boards (nocry-adbd for mipsel NaN-2008, a service in rootfs_data, "adb" in
+boards.json's nebula and k1 with a hostfwd on the user NIC).

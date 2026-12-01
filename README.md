@@ -28,10 +28,10 @@ and "Not tested" below it.
 | Printer | Board | Status | Seen |
 | --- | --- | --- | --- |
 | Ender-3 V3 KE (F005) | Ingenic X2000E, Nebula Pad | **works** (re-tested 2026-12-01) | the first-start self-check, a print to "Print complete", G-code over Creality's LAN protocol, Wi-Fi joined from the screen |
-| CR-10 SE (F003) | Ingenic X2000E, Nebula Pad | works (2026-11-29; re-test pending) | the whole first-start self-check |
-| K1 | Ingenic X2000E | works, being re-tested | 2026-11-29: self-check, levelling, input shaping, Creality's sample Benchy. 2026-12-01: Klipper ready, heating and fans pass; input shaping overflows at full speed unless time is slowed - the dynamic slow-down is being extended to cover it; Wi-Fi now joins (fix not yet committed) |
-| K1 Max | Ingenic X2000E | partly | starts, homes; web page and LAN protocol over Ethernet; no self-check or print yet; re-test pending |
-| K1C | Ingenic X2000E | being tested (first time) | boots, Klipper ready with all four controllers, the first-start pages up to the self-check |
+| CR-10 SE (F003) | Ingenic X2000E, Nebula Pad | works (re-tested 2026-12-01) | Wi-Fi, Klipper ready, heating over the LAN protocol, the whole first-start self-check (Z offset, 7 x 7 mesh, input shaping) - with the probe's slow-down set by hand (`probe_slow=3`); no print tried |
+| K1 | Ingenic X2000E | works (re-tested 2026-12-01) | Wi-Fi joined from the screen (new: the chip's interrupt pin), G28 and heating over the LAN protocol, the whole first-start self-check, Creality's 7-minute test print to its end; input shaping only with time slowed by hand (`busy_slow=3`): at full speed it ended in "Move queue overflow" twice |
+| K1 Max | Ingenic X2000E | works (2026-12-01) | G28 and heating over the LAN protocol on Ethernet, the whole first-start self-check (input shaping with `busy_slow=3`), Creality's sample Benchy (16 min) started from the screen to "Print complete" |
+| K1C | Ingenic X2000E | works, but not input shaping (first run 2026-12-01) | Klipper ready with all four controllers, the first-start pages, Auto Leveling, Creality's 7-minute test print to "Print complete"; input shaping ended in "Move queue overflow" at full speed and twice with `busy_slow=3` on a busy host |
 | K1C on Creality's CFS-C firmware line (X2000E build 1.1.0.27) | Ingenic X2000E | in progress | boots to Creality's interface (Linux 5.10, on the K1 package's boot loader); Klipper ready with the three chips; the first-start pages by touch; the self-check's heating and fan items. Not yet: input shaping and levelling (Z homing on the four bed sensors does not end), a print, the CFS-C kit itself (below) |
 | **Creality Hi (F018)** | **Allwinner T113** | **works** | first start, Wi-Fi, the whole self-check except the camera; a CFS box fitted: load, change, unload, a two-colour job |
 | **Ender-3 V4 (F009)** | **Allwinner T113 (the Hi's mainboard)** | **works** | interface, Wi-Fi, three controller chips, Klipper ready, the first-start pages and the whole self-check except the camera, Creality's sample "Wheel logo" to "Print complete" |
@@ -70,9 +70,9 @@ unless "Show untested printers" is ticked, and for those it cannot run yet it sa
   unit; their mechanics (lengths, speeds, the cam) are partly assumed. The adb daemon nocry-adbd
   is tested against the stock adb client on TCP and in emulated printers; its USB side has not
   run on a real board yet.
-- **The Ingenic printers since the shared changes of 2026-11-30/12-01** are being re-tested
-  (the KE passed again; see the table). Until that is done, treat the CR-10 SE, K1 and K1 Max
-  rows as of 2026-11-29.
+- **The Ingenic printers** were re-tested on 2026-12-01 (see the table and HANDOFF, "The
+  Ingenic printers re-tested"); prints from the K1 family's screens and over the LAN protocol,
+  not a long print on the K1C or CR-10 SE.
 - **Timing on a busy computer.** The emulators keep real time with room to spare on a quiet
   computer for most printers; some (the K1's input shaping, homing across two chips on the i8
   and the CR-10 SE, the SV08's probing) run close to the edge. Since 2026-12-01 time slows by

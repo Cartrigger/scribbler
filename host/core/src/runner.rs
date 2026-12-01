@@ -341,7 +341,7 @@ fn tidy(dir: &Path, run: &Path, mine: &str) {
 /// The command line of a chip's emulator, after the program's name. One emulator for each
 /// chip, all on the same simulated printer (the file "world"); a chip's clock is its count of
 /// instructions, held to real time; the first chip's emulator also reports the motion.
-pub fn chip_args(board: &Board, c: &Chip, kernel: &Path, ends: &mut Endpoints) -> Vec<OsString> {
+pub fn chip_args(board: &Board, settings: &Value, c: &Chip, kernel: &Path, ends: &mut Endpoints) -> Vec<OsString> {
     let mut a: Vec<OsString> = Vec::new();
     let mut add = |s: &str| a.push(s.into());
     for s in ["-display", "none", "-icount", "shift=3,sleep=on,align=on", "-M"] {
@@ -364,12 +364,30 @@ pub fn chip_args(board: &Board, c: &Chip, kernel: &Path, ends: &mut Endpoints) -
     add(&ends.get(&format!("{}-mon", c.name)).qemu_server());
     add("-qmp");
     add(&ends.get(&format!("{}-qmp", c.name)).qemu_server());
-    if board.screen_chip() == Some(c.name.as_str()) {
+    if let (true, (Some(end), _)) = (board.screen_chip() == Some(c.name.as_str()), screen_ends(board, settings)) {
         // the printer's screen is one this chip draws (the SV08's knob LCD): its emulator shows it
         add("-vnc");
-        add(&vnc_arg(ends, "vnc"));
+        add(&vnc_arg(ends, end));
     }
     a
+}
+
+/// The endpoint of the SV08's HDMI touch screen when the knob LCD is the printer's screen beside it (screen=both).
+pub const TOUCH_VNC: &str = "touch-vnc";
+
+/// Where the screens are shown: (that of the chip that draws one, if it is connected; the
+/// board's). The printer's screen is the endpoint "vnc". On the SV08 the main chip draws the
+/// knob LCD and the board's display goes to "pad-vnc", where nothing is - unless the HDMI
+/// touch screen is connected: alone (screen=touch) it is the printer's screen, beside the LCD
+/// (screen=both) it is `TOUCH_VNC`.
+pub fn screen_ends(board: &Board, settings: &Value) -> (Option<&'static str>, &'static str) {
+    let touch = board.image_kind() == crate::sovol::KIND && crate::sovol::touch_screen(settings);
+    match (board.screen_chip().is_some(), touch) {
+        (false, _) => (None, "vnc"),
+        (true, false) => (Some("vnc"), "pad-vnc"),
+        (true, true) if crate::sovol::knob_screen(settings) => (Some("vnc"), TOUCH_VNC),
+        (true, true) => (None, "vnc"),
+    }
 }
 
 /// Where an emulator shows its display: "-vnc"'s value for the endpoint of that name.
@@ -433,6 +451,10 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
     if let Some((_, option)) = shell.filter(|(_, o)| !o.is_empty()) {
         machine += &format!(",{option}");
     }
+    if board.image_kind() == crate::sovol::KIND && crate::sovol::touch_screen(s.settings) {
+        // the SV08's optional HDMI touch screen (a framebuffer in place of the display engine; its touch on USB)
+        machine += ",touch-screen=on";
+    }
     for (option, file) in board.file_options() {
         machine += &format!(",{option}={}", comma(&s.dir.join(file)));
     }
@@ -473,8 +495,8 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
     add("-display");
     add("none");
     add("-vnc");
-    // (the printer's screen is the endpoint "vnc": the board's own, unless one of the chips draws it - `chip_args`)
-    add(&vnc_arg(ends, if board.screen_chip().is_some() { "pad-vnc" } else { "vnc" }));
+    // (the printer's screen is the endpoint "vnc": the board's own, unless one of the chips draws it - `screen_ends`)
+    add(&vnc_arg(ends, screen_ends(board, s.settings).1));
     // The SoC's serial ports as its emulator takes them: the console first, then the other UARTs in order.
     // The console is a socket a terminal can be attached to (`term`), and all it says goes to console.log.
     add("-chardev");
@@ -589,7 +611,7 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
             None => fw.join(&c.firmware),
         };
         let mut cmd = emulator("qemu-system-arm", run)?;
-        cmd.args(chip_args(&board, c, &kernel, ends))
+        cmd.args(chip_args(&board, &m.meta["settings"], c, &kernel, ends))
             .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
             .env("NOCRY_CLOCK_FILE", run.join("clock"))
             .stdout(Stdio::null())
@@ -740,7 +762,7 @@ mod tests {
         let mut ends = Endpoints::new(run);
         let nebula = Board::by_id("nebula").unwrap();
         let chips = [chip(0, "mcu", 1)];
-        assert_eq!(line(&chip_args(&nebula, &chips[0], Path::new("/m/fw/mcu.bin"), &mut ends)),
+        assert_eq!(line(&chip_args(&nebula, &Value::Null, &chips[0], Path::new("/m/fw/mcu.bin"), &mut ends)),
                    "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=0,world=world -kernel /m/fw/mcu.bin \
                     -serial unix:mcu.sock,server=on,wait=off -serial unix:motion.sock,server=on,wait=off \
                     -monitor unix:mcu-mon.sock,server=on,wait=off -qmp unix:mcu-qmp.sock,server=on,wait=off");
@@ -758,7 +780,7 @@ mod tests {
         let k1 = Board::by_id("k1").unwrap();
         // its console is ttyS2; a chip on the last UART too, to see the order
         let chips = [chip(0, "mcu", 1), chip(1, "nozzle", 3), chip(2, "bed", 4), chip(3, "spare", 9)];
-        assert_eq!(line(&chip_args(&k1, &chips[1], Path::new("/m/fw/nozzle.bin"), &mut ends)),
+        assert_eq!(line(&chip_args(&k1, &Value::Null, &chips[1], Path::new("/m/fw/nozzle.bin"), &mut ends)),
                    "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=1,world=world -kernel /m/fw/nozzle.bin \
                     -serial unix:nozzle.sock,server=on,wait=off -monitor unix:nozzle-mon.sock,server=on,wait=off -qmp unix:nozzle-qmp.sock,server=on,wait=off");
         let settings = json!({"network": "none", "tb_size": 512});
@@ -879,7 +901,7 @@ mod tests {
         let hi = Board::by_id("creality-hi").unwrap();
         let mut chips = vec![chip(0, "mcu", 2), chip(1, "nozzle", 3), chip(2, "bed", 4)];
         chips[2].stand_in_as = Some("bed0_110_G30-bed0_000_000-standin.bin".into());
-        assert_eq!(line(&chip_args(&hi, &chips[2], Path::new("/run/x/bed0_110_G30-bed0_000_000-standin.bin"), &mut ends)),
+        assert_eq!(line(&chip_args(&hi, &Value::Null, &chips[2], Path::new("/run/x/bed0_110_G30-bed0_000_000-standin.bin"), &mut ends)),
                    "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=2,world=world,bootloader=on,line-rate=on \
                     -kernel /run/x/bed0_110_G30-bed0_000_000-standin.bin -serial unix:bed.sock,server=on,wait=off \
                     -monitor unix:bed-mon.sock,server=on,wait=off -qmp unix:bed-qmp.sock,server=on,wait=off");
@@ -954,8 +976,18 @@ mod tests {
                    -chardev socket,id=usb-extra_mcu,path=pad-extra_mcu.sock,reconnect-ms=500 -device nocry-usb-chip,chardev=usb-extra_mcu,bus=usb-bus.5,port=1 \
                    -chardev socket,id=usb-mcu,path=pad-mcu.sock,reconnect-ms=500 -device nocry-usb-chip,chardev=usb-mcu,bus=usb-bus.5,port=2 -monitor"), "{}", line(&args));
         // the main chip draws the printer's screen: its emulator shows it where the launcher looks for the screen
-        assert!(line(&chip_args(&sv08, &c[0], Path::new("/m/fw/x.bin"), &mut ends)).ends_with("-qmp unix:mcu-qmp.sock,server=on,wait=off -vnc unix:vnc.sock"));
-        assert_eq!(line(&chip_args(&sv08, &c[1], Path::new("/m/fw/Sv08_klipper_7.22.bin"), &mut ends)),
+        assert!(line(&chip_args(&sv08, &settings, &c[0], Path::new("/m/fw/x.bin"), &mut ends)).ends_with("-qmp unix:mcu-qmp.sock,server=on,wait=off -vnc unix:vnc.sock"));
+        // the HDMI touch screen: the board's display, alone the printer's screen (the LCD is not
+        // connected and the chip shows it nowhere), beside the LCD on an endpoint of its own
+        for (screen, board_vnc, chip_vnc) in [("touch", "vnc", None), ("both", "touch-vnc", Some("vnc")), ("stock", "pad-vnc", Some("vnc"))] {
+            let settings = json!({"network": "none", "screen": screen});
+            let (machine, args) = board_args(&sv08, &BoardStart { name: "SV08", dir: &dir, image: &image, settings: &settings, net_port: None, adb_port: None, chips: &c, unwired: &[] }, &mut ends);
+            assert_eq!(machine, if screen == "stock" { "sovol-sv08" } else { "sovol-sv08,touch-screen=on" }, "{screen}");
+            assert!(line(&args).contains(&format!("-display none -vnc unix:{board_vnc}.sock -chardev")), "{screen}: {}", line(&args));
+            let chip = line(&chip_args(&sv08, &settings, &c[0], Path::new("/m/fw/x.bin"), &mut ends));
+            assert_eq!(chip.split_once(" -vnc ").map(|(_, v)| v.to_string()), chip_vnc.map(|v| format!("unix:{v}.sock")), "{screen}: {chip}");
+        }
+        assert_eq!(line(&chip_args(&sv08, &settings, &c[1], Path::new("/m/fw/Sv08_klipper_7.22.bin"), &mut ends)),
                    "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=1,world=world -kernel /m/fw/Sv08_klipper_7.22.bin \
                     -serial unix:extra_mcu.sock,server=on,wait=off -monitor unix:extra_mcu-mon.sock,server=on,wait=off -qmp unix:extra_mcu-qmp.sock,server=on,wait=off");
         assert!(chips(&json!({"mcus": [{"name": "mcu", "serial": "/dev/ttyUSB0", "firmware": "x.bin"}]})).is_err());

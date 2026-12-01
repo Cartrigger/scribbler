@@ -567,8 +567,17 @@ impl Machine {
                            "disk_bytes": disk_usage(&self.image())});
         // a small screen of the printer's own with a knob to turn and press (the description has one: the SV08's LCD)
         let lcd = &self.desc()["lcd"];
-        if lcd["encoder_a"].is_string() || lcd["click"].is_string() {
+        let sovol = self.board().map(|b| b.image_kind() == crate::sovol::KIND).unwrap_or(false);
+        if (lcd["encoder_a"].is_string() || lcd["click"].is_string()) && (!sovol || crate::sovol::knob_screen(&self.meta["settings"])) {
             s["knob"] = json!(true);
+        }
+        // the SV08's HDMI touch screen beside the knob LCD (screen=both): the endpoint it is shown at
+        if let Some(b) = self.board().ok().filter(|_| sovol) {
+            if let (Some(_), touch) = crate::runner::screen_ends(&b, &self.meta["settings"]) {
+                if touch == crate::runner::TOUCH_VNC {
+                    s["touch_screen"] = json!(touch);
+                }
+            }
         }
         // the description's strips of lights (names, colour order), in the order of the simulator's "leds"
         if let Some(l) = self.desc()["leds"].as_array().filter(|l| !l.is_empty()) {

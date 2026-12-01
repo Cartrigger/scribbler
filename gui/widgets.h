@@ -35,9 +35,11 @@ inline QIcon themed(const char *name, QStyle::StandardPixmap fallback)
 class ScreenView : public QWidget
 {
 public:
-    explicit ScreenView(const QString &id, QWidget *parent = nullptr) : QWidget(parent)
+    // (endpoint: another of the printer's screens than its own - the SV08's touch screen beside its LCD)
+    explicit ScreenView(const QString &id, QWidget *parent = nullptr, const QString &endpoint = QString()) : QWidget(parent)
     {
-        screen = nvm_screen_open(id.toUtf8().constData());
+        screen = endpoint.isEmpty() ? nvm_screen_open(id.toUtf8().constData())
+                                    : nvm_screen_open_at(id.toUtf8().constData(), endpoint.toUtf8().constData());
         setMinimumSize(160, 120);
         setCursor(Qt::PointingHandCursor);
         auto *t = new QTimer(this);
@@ -121,6 +123,24 @@ public:
             }
         }
     }
+    // A screen that takes the width it is given and is as high as its picture then is (the
+    // SV08's touch screen above its knob LCD): it does not make the window wider.
+    void setFitWidth(bool on)
+    {
+        fitWidth = on;
+        zoom = on ? 0 : zoom;
+        QSizePolicy sp = sizePolicy();
+        sp.setHeightForWidth(on);
+        setSizePolicy(sp);
+        updateGeometry();
+        update();
+    }
+    // the point of the widget at x, y from 0 to 1 across the picture (the selftest's finger)
+    QPointF pictureAt(double x, double y) const
+    {
+        QRectF r = target();
+        return r.topLeft() + QPointF(x * r.width(), y * r.height());
+    }
     bool connected() const { return nvm_screen_connected(screen); }
     QImage image() const { return img.copy(); }
     QSize screenSize() const { return img.isNull() ? fallback : img.size(); }
@@ -132,13 +152,19 @@ public:
         if (knob)       // (the window is not made wider for it: see target())
             return knobDots() * 2 + QSize(8, 8);
         QSize s = screenSize();
+        if (fitWidth)   // (nor for this one)
+            return QSize(264, 264 * s.height() / qMax(1, s.width()));
         return zoom > 0 ? s * zoom : s;
     }
     // a knob display is as high as its picture at the whole scale that the width allows (the
     // layout centres it, with its knob, in the room there is)
-    bool hasHeightForWidth() const override { return knob; }
+    bool hasHeightForWidth() const override { return knob || fitWidth; }
     int heightForWidth(int w) const override
     {
+        if (fitWidth) {
+            const QSize s = screenSize();
+            return w * s.height() / qMax(1, s.width());
+        }
         const QSize dots = knobDots();
         return knob ? dots.height() * qMax(1, (w - 8) / dots.width()) + 8 : -1;
     }
@@ -305,7 +331,7 @@ private:
     QSize fallback{480, 272};
     quint64 generation = ~quint64(0);
     double zoom = 1;
-    bool pressed = false, interactive = true, knob = false, knobDown = false;
+    bool pressed = false, interactive = true, knob = false, knobDown = false, fitWidth = false;
     QElapsedTimer knobHeld;             // since the knob was pressed
     bool lent = false;                  // the keys are here only while the mouse is (hover)
     QPointer<QWidget> keysFrom;         // ... and go back to this

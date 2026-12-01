@@ -293,10 +293,12 @@ public:
         if (knobPanel) {
             // a small screen with its knob under it: the window keeps its width, and is made as
             // high as the picture needs at the whole scale its width allows (up to four times),
-            // with the knob under it
+            // with the knob under it - and the touch screen above it, as wide as the window is
             const QSize dots = screen->knobDots();
             const int k = qBound(1, (screenPage->width() - 8) / dots.width(), 4);
-            const int want = dots.height() * k + 8 + knobPanel->sizeHint().height() + qMax(0, screenGrid->verticalSpacing());
+            const int gap = qMax(0, screenGrid->verticalSpacing());
+            const int want = dots.height() * k + 8 + knobPanel->sizeHint().height() + gap
+                             + (touchView ? touchView->heightForWidth(screenPage->width()) + gap : 0);
             resize(width(), height() + want - screenPage->height());
             return;
         }
@@ -313,16 +315,29 @@ public:
         if (!s["knob"].toBool())
             return;
         if (!knobPanel) {
-            // the picture and the knob under it, together in the middle of the room
+            // the picture and the knob under it, together in the middle of the room; with the
+            // SV08's HDMI touch screen as well (status "touch_screen": its endpoint), that above
+            // them, as wide as the room and as high as its picture then is - one column, so the
+            // window is no wider than with the LCD alone
             knobPanel = new KnobPanel(screen);
             screen->setKnob(true);
             screenGrid->removeWidget(screen);
-            screenGrid->addItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding), 0, 0);
-            screenGrid->addWidget(screen, 1, 0);
-            screenGrid->addWidget(knobPanel, 2, 0);
-            screenGrid->addItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding), 3, 0);
+            int row = 0;
+            screenGrid->addItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding), row++, 0);
+            if (s["touch_screen"].isString()) {
+                touchView = new ScreenView(id, nullptr, s["touch_screen"].toString());
+                touchView->setFallbackSize(QSize(800, 480));
+                touchView->setFitWidth(true);
+                touchView->setToolTip(tr("The HDMI touch screen (KlipperScreen); the mouse is the finger"));
+                touchView->onResize = [this] { fitToScreen(); };
+                screenGrid->addWidget(touchView, row++, 0);
+                pages->setTabToolTip(0, tr("The printer's HDMI touch screen, and its own small screen with the knob"));
+            }
+            screenGrid->addWidget(screen, row++, 0);
+            screenGrid->addWidget(knobPanel, row++, 0);
+            screenGrid->addItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding), row, 0);
             screenGrid->setRowStretch(0, 1);
-            screenGrid->setRowStretch(3, 1);
+            screenGrid->setRowStretch(row, 1);
             QTimer::singleShot(0, this, [this] { fitToScreen(); });
         }
         knobPanel->setRunning(running && !s["paused"].toBool());
@@ -545,6 +560,33 @@ public:
             } else if (how == "who") {          // who has the keyboard now, on stderr
                 QWidget *f = focusWidget();
                 fprintf(stderr, "keys go to: %s%s\n", f ? f->metaObject()->className() : "nobody", f == screen ? " (the screen)" : "");
+            }
+        } else if (what == "touch") {
+            // the touch screen, by the window's own mouse events (the SV08's HDMI screen: above the LCD
+            // with screen=both, else the printer's screen): "tap X Y", "drag X1 Y1 X2 Y2 [MS]" (X, Y from 0
+            // to 1 across its picture), "shot FILE" (its own picture)
+            ScreenView *v = touchView ? touchView : screen;
+            const QStringList n = arg.split(' ', Qt::SkipEmptyParts);
+            QPointer<ScreenView> to = v;
+            auto mouse = [to](QEvent::Type t, QPointF at, Qt::MouseButtons held) {
+                if (!to)
+                    return;
+                QMouseEvent e(t, at, to->mapToGlobal(at), t == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, held, Qt::NoModifier);
+                QApplication::sendEvent(to, &e);
+            };
+            if (n.value(0) == "tap" && n.size() >= 3) {
+                const QPointF at = v->pictureAt(n[1].toDouble(), n[2].toDouble());
+                mouse(QEvent::MouseButtonPress, at, Qt::LeftButton);
+                QTimer::singleShot(150, v, [mouse, at] { mouse(QEvent::MouseButtonRelease, at, Qt::NoButton); });
+            } else if (n.value(0) == "drag" && n.size() >= 5) {
+                const QPointF a = v->pictureAt(n[1].toDouble(), n[2].toDouble()), b = v->pictureAt(n[3].toDouble(), n[4].toDouble());
+                const int ms = n.value(5, "600").toInt(), steps = 12;
+                mouse(QEvent::MouseButtonPress, a, Qt::LeftButton);
+                for (int k = 1; k <= steps; k++)
+                    QTimer::singleShot(ms * k / steps, v, [mouse, a, b, k] { mouse(QEvent::MouseMove, a + (b - a) * k / steps, Qt::LeftButton); });
+                QTimer::singleShot(ms + 100, v, [mouse, b] { mouse(QEvent::MouseButtonRelease, b, Qt::NoButton); });
+            } else if (n.value(0) == "shot" && n.size() >= 2) {
+                v->image().save(n[1]);
             }
         } else if (what == "grab") {
             grab().save(arg);
@@ -1118,6 +1160,7 @@ private:
     QString title, networkSig;
     QGridLayout *screenGrid = nullptr;
     KnobPanel *knobPanel = nullptr;
+    ScreenView *touchView = nullptr;    // the SV08's HDMI touch screen above its knob LCD (screen=both)
     double zoom = 1;
     bool busy = false, built = false, running = false, sized = false, settingBed = false;
     QJsonObject boxes;                  // the printer's filament boxes, as its status has them

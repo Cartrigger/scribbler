@@ -32,6 +32,20 @@
  *   what was written, with the PLL lock bits following the enable bits.  "-d unimp" lists
  *   every access to them.
  *
+ * With touch-screen=on, Sovol's optional 5-inch HDMI touch screen (800 x 480, touch over USB).
+ * A framebuffer stands in for the HDMI display engine: the display engine, TCON and the
+ * DesignWare HDMI controller are not modelled, so the image's sun4i-drm does not bind (as
+ * before).  Instead the machine gives the kernel a "simple-framebuffer" it has a driver for
+ * (the image's simplefb module): when the kernel starts (the first entry to EL1) the node is
+ * added to the top of the device tree U-Boot handed it, in memory, within the room the tree already has
+ * (boot.cmd's "fdt resize 65536").  Nothing on the eMMC is changed.  The picture is 32-bit
+ * x8r8g8b8 in memory of its own 16 MiB above the RAM (outside what Linux is told it has, and
+ * clear of U-Boot's search for the RAM's size, which looks at powers of two); it is shown
+ * turned by 180 degrees, as the panel is mounted (the image's X server draws "Rotate UD" for
+ * it).  Touch: a USB HID multi-touch panel on USB2's full-speed controller (h616-usb-touch),
+ * reporting in the panel's own coordinates (the image's X turns them with its calibration
+ * matrix), fed by the window's pointer.
+ *
  * GPL-2.0-or-later, as QEMU.
  */
 #include "qemu/osdep.h"
@@ -62,6 +76,12 @@
 #include "target/arm/gtimer.h"
 #include <libfdt.h>
 #include "target/arm/arm-powerctl.h"
+#include "ui/console.h"
+#include "ui/input.h"
+#include "hw/usb/usb.h"
+#include "hw/usb/hid.h"
+#include "hw/usb/desc.h"
+#include "hw/display/framebuffer.h"
 
 #define H616_NCPU       4
 #define H616_NSPI       192
@@ -112,6 +132,15 @@ typedef struct H616State {
     uint32_t sid_key;
     int32_t temperature;            /* of the processor, in thousandths of a degree */
     bool wifi;
+    DeviceState *ohci[4];
+    /* the HDMI touch screen (touch-screen=on): see the top of the file */
+    bool touch_screen;
+    MemoryRegion fb;
+    MemoryRegionSection fb_section;
+    hwaddr fb_base;
+    QemuConsole *con;
+    bool fb_invalidate;
+    bool fb_given;                  /* the kernel's device tree has the framebuffer */
 } H616State;
 
 #define TYPE_H616_MACHINE MACHINE_TYPE_NAME("sovol-sv08")
@@ -370,12 +399,479 @@ static void h616_boot(H616State *s)
     cpu_set_pc(CPU(s->cpu[0]), atf_entry);
 }
 
+/*
+ * ---- The HDMI touch screen (touch-screen=on) ----
+ *
+ * The picture: a framebuffer the kernel is told of in its device tree.
+ */
+#define H616_FB_W       800
+#define H616_FB_H       480
+#define H616_FB_STRIDE  (H616_FB_W * 4)
+#define H616_FB_SIZE    (2 * MiB)
+#define H616_FB_ABOVE   (16 * MiB)      /* where, behind the end of the RAM */
+
+/*
+ * The framebuffer's node, into a device tree that has the room: 0, or libfdt's error.  At the
+ * top of the tree, not under /chosen: this kernel (5.16) makes devices of /chosen's
+ * framebuffers only in simplefb's own start, and simplefb is a module that is loaded for a
+ * device that is there - at the top the device is made with the others and its module comes.
+ */
+static int h616_fb_fdt(H616State *s, void *fdt)
+{
+    g_autofree char *name = g_strdup_printf("framebuffer@%" HWADDR_PRIx, s->fb_base);
+    const fdt32_t *cells;
+    int node, ac = 2, sc = 1, n = 0;
+    fdt32_t reg[4];
+
+    if (fdt_subnode_offset(fdt, 0, name) >= 0) {
+        return 0;                       /* (given before: a reset of the processors alone) */
+    }
+    if ((cells = fdt_getprop(fdt, 0, "#address-cells", NULL))) {
+        ac = fdt32_to_cpu(*cells);
+    }
+    if ((cells = fdt_getprop(fdt, 0, "#size-cells", NULL))) {
+        sc = fdt32_to_cpu(*cells);
+    }
+    if (ac == 2) {
+        reg[n++] = cpu_to_fdt32(s->fb_base >> 32);
+    }
+    reg[n++] = cpu_to_fdt32(s->fb_base);
+    if (sc == 2) {
+        reg[n++] = 0;
+    }
+    reg[n++] = cpu_to_fdt32(H616_FB_STRIDE * H616_FB_H);
+    if ((node = fdt_add_subnode(fdt, 0, name)) < 0) {
+        return node;
+    }
+    return fdt_setprop_string(fdt, node, "compatible", "simple-framebuffer") ?:
+           fdt_setprop(fdt, node, "reg", reg, n * sizeof(reg[0])) ?:
+           fdt_setprop_cell(fdt, node, "width", H616_FB_W) ?:
+           fdt_setprop_cell(fdt, node, "height", H616_FB_H) ?:
+           fdt_setprop_cell(fdt, node, "stride", H616_FB_STRIDE) ?:
+           fdt_setprop_string(fdt, node, "format", "x8r8g8b8") ?:
+           fdt_setprop_string(fdt, node, "status", "okay");
+}
+
+/*
+ * The tree at "at" in memory, if it is the one a kernel was started with (its /chosen has the
+ * command line with "root="): given the framebuffer within its own size.
+ */
+static bool h616_fb_give(H616State *s, hwaddr at)
+{
+    MachineState *ms = MACHINE(s);
+    struct fdt_header head;
+    g_autofree uint8_t *fdt = NULL;
+    const char *args;
+    uint32_t size;
+    int err;
+
+    if (at < H616_RAM || at + sizeof(head) > H616_RAM + ms->ram_size ||
+        address_space_read(&address_space_memory, at, MEMTXATTRS_UNSPECIFIED, &head, sizeof(head)) != MEMTX_OK ||
+        fdt_check_header(&head) || (size = fdt_totalsize(&head)) > 4 * MiB || at + size > H616_RAM + ms->ram_size) {
+        return false;
+    }
+    fdt = g_malloc(size);
+    address_space_read(&address_space_memory, at, MEMTXATTRS_UNSPECIFIED, fdt, size);
+    if (fdt_check_header(fdt) || !(args = fdt_getprop(fdt, fdt_path_offset(fdt, "/chosen"), "bootargs", NULL)) ||
+        !strstr(args, "root=")) {
+        return false;
+    }
+    if ((err = fdt_open_into(fdt, fdt, size)) || (err = h616_fb_fdt(s, fdt))) {
+        warn_report("sovol-sv08: the kernel's device tree at 0x%" HWADDR_PRIx " could not be given the touch screen's "
+                    "framebuffer: %s", at, fdt_strerror(err));
+        return false;
+    }
+    address_space_write(&address_space_memory, at, MEMTXATTRS_UNSPECIFIED, fdt, size);
+    return true;
+}
+
+/*
+ * The kernel has started: it enters EL1 from U-Boot's EL2 (arm64 head.S, init_kernel_el) long
+ * before it reads its device tree, whose address it keeps in x21 until then.  Should that
+ * not hold, the memory is searched for the tree.
+ */
+static void h616_fb_kernel(ARMCPU *cpu, void *opaque)
+{
+    H616State *s = opaque;
+    MachineState *ms = MACHINE(s);
+    const uint8_t *ram;
+    bool given;
+    hwaddr off;
+
+    if (s->fb_given || !cpu->env.aarch64 || extract32(cpu->env.pstate, 2, 2) != 1) {      /* not yet in EL1 */
+        return;
+    }
+    s->fb_given = true;
+    given = h616_fb_give(s, cpu->env.xregs[21]);
+    for (ram = memory_region_get_ram_ptr(ms->ram), off = 0; !given && off + 64 <= ms->ram_size; off += 8) {
+        if (ldl_be_p(ram + off) == FDT_MAGIC) {
+            given = h616_fb_give(s, H616_RAM + off);
+        }
+    }
+    if (!given) {
+        warn_report("sovol-sv08: no device tree of a started kernel found; the touch screen stays dark");
+    }
+}
+
+/* the direct kernel boot (-kernel, -dtb): the same nodes into the tree QEMU loads */
+static void h616_fb_modify_dtb(const struct arm_boot_info *info, void *fdt)
+{
+    H616State *s = H616_MACHINE(qdev_get_machine());
+
+    if (s->touch_screen && h616_fb_fdt(s, fdt)) {
+        warn_report("sovol-sv08: the device tree could not be given the touch screen's framebuffer");
+    }
+}
+
+static void h616_fb_draw(void *opaque, uint8_t *d, const uint8_t *src, int width, int deststep)
+{
+    for (; width > 0; width--, src += 4, d += deststep) {
+        *(uint32_t *)d = ldl_le_p(src);
+    }
+}
+
+/* the picture to the window, turned by 180 degrees (as the panel is mounted); only rows written to */
+static bool h616_fb_update(void *opaque)
+{
+    H616State *s = opaque;
+    DisplaySurface *surface = qemu_console_surface(s->con);
+    int first = 0, last = 0;
+
+    if (surface_width(surface) != H616_FB_W || surface_height(surface) != H616_FB_H) {
+        qemu_console_resize(s->con, H616_FB_W, H616_FB_H);
+        surface = qemu_console_surface(s->con);
+        s->fb_invalidate = true;
+    }
+    if (!s->fb_section.mr) {
+        framebuffer_update_memory_section(&s->fb_section, &s->fb, 0, H616_FB_H, H616_FB_STRIDE);
+        s->fb_invalidate = true;
+    }
+    framebuffer_update_display(surface, &s->fb_section, H616_FB_W, H616_FB_H, H616_FB_STRIDE, -surface_stride(surface), -4,
+                               s->fb_invalidate, h616_fb_draw, s, &first, &last);
+    s->fb_invalidate = false;
+    if (first >= 0) {
+        qemu_console_update(s->con, 0, H616_FB_H - 1 - last, H616_FB_W, last - first + 1);
+    }
+    return true;
+}
+
+static void h616_fb_invalidate(void *opaque)
+{
+    ((H616State *)opaque)->fb_invalidate = true;
+}
+
+static const GraphicHwOps h616_fb_ops = {
+    .invalidate = h616_fb_invalidate,
+    .gfx_update = h616_fb_update,
+};
+
+/*
+ * The touch: a USB HID multi-touch digitizer (one finger), the kind of panel Linux's
+ * hid-multitouch drives (the image has it as a module, loaded by its HID alias).  Coordinates
+ * 0..4095 across the panel's 108 x 65 mm, in the panel's own orientation: the window shows
+ * the picture turned by 180 degrees, so a finger at (x, y) of the window is at (1 - x, 1 - y)
+ * of the panel.  A report when the finger goes down, moves while down, and comes up; none
+ * while nothing happens (the host's polls are answered NAK).
+ */
+#define TYPE_H616_TOUCH "h616-usb-touch"
+OBJECT_DECLARE_SIMPLE_TYPE(H616Touch, H616_TOUCH)
+
+#define TOUCH_REPORT    8               /* id 1, tip and in-range, contact id, x, y, contact count */
+#define TOUCH_QUEUE     32
+#define TOUCH_MAX       4095
+
+struct H616Touch {
+    USBDevice dev;
+    USBEndpoint *intr;
+    int ax, ay;                         /* the window's pointer, 0..INPUT_EVENT_ABS_MAX */
+    bool down;                          /* its button */
+    uint8_t now[TOUCH_REPORT];          /* the panel's state as last reported */
+    uint8_t queue[TOUCH_QUEUE][TOUCH_REPORT];
+    unsigned head, count;
+};
+
+static const uint8_t touch_report_desc[] = {
+    0x05, 0x0d,                 /* Usage Page (Digitizers) */
+    0x09, 0x04,                 /* Usage (Touch Screen) */
+    0xa1, 0x01,                 /* Collection (Application) */
+    0x85, 0x01,                 /*   Report ID (1) */
+    0x09, 0x22,                 /*   Usage (Finger) */
+    0xa1, 0x02,                 /*   Collection (Logical) */
+    0x09, 0x42,                 /*     Usage (Tip Switch) */
+    0x09, 0x32,                 /*     Usage (In Range) */
+    0x15, 0x00,                 /*     Logical Minimum (0) */
+    0x25, 0x01,                 /*     Logical Maximum (1) */
+    0x75, 0x01,                 /*     Report Size (1) */
+    0x95, 0x02,                 /*     Report Count (2) */
+    0x81, 0x02,                 /*     Input (Data, Variable, Absolute) */
+    0x95, 0x06,                 /*     Report Count (6) */
+    0x81, 0x03,                 /*     Input (Constant): the rest of the byte */
+    0x09, 0x51,                 /*     Usage (Contact Identifier) */
+    0x25, 0x09,                 /*     Logical Maximum (9) */
+    0x75, 0x08,                 /*     Report Size (8) */
+    0x95, 0x01,                 /*     Report Count (1) */
+    0x81, 0x02,                 /*     Input (Data, Variable, Absolute) */
+    0x05, 0x01,                 /*     Usage Page (Generic Desktop) */
+    0x26, 0xff, 0x0f,           /*     Logical Maximum (4095) */
+    0x75, 0x10,                 /*     Report Size (16) */
+    0x55, 0x0e,                 /*     Unit Exponent (-2) */
+    0x65, 0x11,                 /*     Unit (centimetre) */
+    0x35, 0x00,                 /*     Physical Minimum (0) */
+    0x46, 0x38, 0x04,           /*     Physical Maximum (1080: 10.80 cm) */
+    0x09, 0x30,                 /*     Usage (X) */
+    0x81, 0x02,                 /*     Input (Data, Variable, Absolute) */
+    0x46, 0x88, 0x02,           /*     Physical Maximum (648: 6.48 cm) */
+    0x09, 0x31,                 /*     Usage (Y) */
+    0x81, 0x02,                 /*     Input (Data, Variable, Absolute) */
+    0xc0,                       /*   End Collection */
+    0x05, 0x0d,                 /*   Usage Page (Digitizers) */
+    0x55, 0x00,                 /*   Unit Exponent (0) */
+    0x65, 0x00,                 /*   Unit (none) */
+    0x45, 0x00,                 /*   Physical Maximum (0) */
+    0x25, 0x01,                 /*   Logical Maximum (1) */
+    0x75, 0x08,                 /*   Report Size (8) */
+    0x95, 0x01,                 /*   Report Count (1) */
+    0x09, 0x54,                 /*   Usage (Contact Count) */
+    0x81, 0x02,                 /*   Input (Data, Variable, Absolute) */
+    0x85, 0x02,                 /*   Report ID (2) */
+    0x09, 0x55,                 /*   Usage (Contact Count Maximum) */
+    0xb1, 0x02,                 /*   Feature (Data, Variable, Absolute) */
+    0xc0,                       /* End Collection */
+};
+
+enum { TOUCH_STR_MAKER = 1, TOUCH_STR_PRODUCT, TOUCH_STR_SERIAL, TOUCH_STR_CONFIG };
+
+static const USBDescStrings touch_strings = {
+    [TOUCH_STR_MAKER]   = "nocry-vm",
+    [TOUCH_STR_PRODUCT] = "nocry-vm touch screen 800x480",
+    [TOUCH_STR_SERIAL]  = "1",
+    [TOUCH_STR_CONFIG]  = "HID touch screen",
+};
+
+static const USBDescIface touch_iface = {
+    .bInterfaceNumber   = 0,
+    .bNumEndpoints      = 1,
+    .bInterfaceClass    = USB_CLASS_HID,
+    .ndesc              = 1,
+    .descs = (USBDescOther[]) {
+        {
+            .data = (uint8_t[]) {
+                0x09, USB_DT_HID, 0x11, 0x01, 0x00, 0x01, USB_DT_REPORT,
+                sizeof(touch_report_desc), 0,
+            },
+        },
+    },
+    .eps = (USBDescEndpoint[]) {
+        {
+            .bEndpointAddress   = USB_DIR_IN | 0x01,
+            .bmAttributes       = USB_ENDPOINT_XFER_INT,
+            .wMaxPacketSize     = 16,
+            .bInterval          = 4,
+        },
+    },
+};
+
+static const USBDescDevice touch_device = {
+    .bcdUSB             = 0x0110,
+    .bMaxPacketSize0    = 8,
+    .bNumConfigurations = 1,
+    .confs = (USBDescConfig[]) {
+        {
+            .bNumInterfaces         = 1,
+            .bConfigurationValue    = 1,
+            .iConfiguration         = TOUCH_STR_CONFIG,
+            .bmAttributes           = USB_CFG_ATT_ONE,
+            .bMaxPower              = 50,
+            .nif = 1,
+            .ifs = &touch_iface,
+        },
+    },
+};
+
+static const USBDesc touch_desc = {
+    .id = {
+        .idVendor       = 0x0627,       /* QEMU's */
+        .idProduct      = 0x0b16,
+        .bcdDevice      = 0x0100,
+        .iManufacturer  = TOUCH_STR_MAKER,
+        .iProduct       = TOUCH_STR_PRODUCT,
+        .iSerialNumber  = TOUCH_STR_SERIAL,
+    },
+    .full = &touch_device,
+    .str  = touch_strings,
+};
+
+static void touch_state(H616Touch *t, uint8_t *r)
+{
+    int x = TOUCH_MAX - (int64_t)t->ax * (TOUCH_MAX + 1) / (INPUT_EVENT_ABS_MAX + 1);
+    int y = TOUCH_MAX - (int64_t)t->ay * (TOUCH_MAX + 1) / (INPUT_EVENT_ABS_MAX + 1);
+
+    r[0] = 1;
+    r[1] = t->down ? 3 : 0;             /* tip switch, in range */
+    r[2] = 0;                           /* the one finger */
+    stw_le_p(r + 3, MAX(0, MIN(x, TOUCH_MAX)));
+    stw_le_p(r + 5, MAX(0, MIN(y, TOUCH_MAX)));
+    r[7] = 1;                           /* contacts in this report */
+}
+
+static void touch_input_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
+{
+    H616Touch *t = H616_TOUCH(dev);
+
+    if (evt->type == INPUT_EVENT_KIND_ABS) {
+        if (evt->abs.axis == INPUT_AXIS_X) {
+            t->ax = evt->abs.value;
+        } else if (evt->abs.axis == INPUT_AXIS_Y) {
+            t->ay = evt->abs.value;
+        }
+    } else if (evt->type == INPUT_EVENT_KIND_BTN && evt->btn.button == INPUT_BUTTON_LEFT) {
+        t->down = evt->btn.down;
+    }
+}
+
+static void touch_input_sync(DeviceState *dev)
+{
+    H616Touch *t = H616_TOUCH(dev);
+    uint8_t r[TOUCH_REPORT];
+
+    touch_state(t, r);
+    /* the finger only: no report while it is off the panel, nor when nothing changed */
+    if (!memcmp(r, t->now, sizeof(r)) || (!t->down && !(t->now[1] & 1))) {
+        return;
+    }
+    memcpy(t->now, r, sizeof(r));
+    if (t->count == TOUCH_QUEUE) {      /* not fetched for long: the oldest goes */
+        t->head = (t->head + 1) % TOUCH_QUEUE;
+        t->count--;
+    }
+    memcpy(t->queue[(t->head + t->count++) % TOUCH_QUEUE], r, sizeof(r));
+    usb_wakeup(t->intr, 0);
+}
+
+static const QemuInputHandler touch_input = {
+    .name = "SV08 HDMI touch screen",
+    .mask = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_ABS,
+    .event = touch_input_event,
+    .sync = touch_input_sync,
+};
+
+static void touch_handle_control(USBDevice *dev, USBPacket *p, int request, int value, int index, int length, uint8_t *data)
+{
+    H616Touch *t = H616_TOUCH(dev);
+
+    if (usb_desc_handle_control(dev, p, request, value, index, length, data) >= 0) {
+        return;
+    }
+    switch (request) {
+    case InterfaceRequest | USB_REQ_GET_DESCRIPTOR:
+        if ((value >> 8) != USB_DT_REPORT) {
+            p->status = USB_RET_STALL;
+            break;
+        }
+        p->actual_length = MIN(length, sizeof(touch_report_desc));
+        memcpy(data, touch_report_desc, p->actual_length);
+        break;
+    case HID_GET_REPORT:
+        if (value == 0x0101) {                  /* input report 1: as it is now */
+            p->actual_length = MIN(length, TOUCH_REPORT);
+            memcpy(data, t->now, p->actual_length);
+        } else if (value == 0x0302 && length >= 2) {   /* feature 2: one finger at most */
+            data[0] = 2;
+            data[1] = 1;
+            p->actual_length = 2;
+        } else {
+            p->status = USB_RET_STALL;
+        }
+        break;
+    case HID_SET_REPORT:
+    case HID_SET_IDLE:
+    case HID_SET_PROTOCOL:
+        break;
+    case HID_GET_IDLE:
+    case HID_GET_PROTOCOL:
+        data[0] = request == HID_GET_PROTOCOL;  /* idle 0 (report on change); the report protocol */
+        p->actual_length = 1;
+        break;
+    default:
+        p->status = USB_RET_STALL;
+        break;
+    }
+}
+
+static void touch_handle_data(USBDevice *dev, USBPacket *p)
+{
+    H616Touch *t = H616_TOUCH(dev);
+
+    if (p->pid != USB_TOKEN_IN || p->ep->nr != 1) {
+        p->status = USB_RET_STALL;
+    } else if (!t->count) {
+        p->status = USB_RET_NAK;
+    } else {
+        usb_packet_copy(p, t->queue[t->head], MIN(TOUCH_REPORT, p->iov.size));
+        t->head = (t->head + 1) % TOUCH_QUEUE;
+        t->count--;
+    }
+}
+
+static void touch_handle_reset(USBDevice *dev)
+{
+    H616Touch *t = H616_TOUCH(dev);
+
+    t->head = t->count = 0;
+    t->down = false;
+    touch_state(t, t->now);
+}
+
+static void touch_realize(USBDevice *dev, Error **errp)
+{
+    H616Touch *t = H616_TOUCH(dev);
+
+    dev->usb_desc = &touch_desc;
+    usb_desc_create_serial(dev);
+    usb_desc_init(dev);
+    t->intr = usb_ep_get(dev, USB_TOKEN_IN, 1);
+    touch_state(t, t->now);
+    qemu_input_handler_activate(qemu_input_handler_register(DEVICE(dev), &touch_input));
+}
+
+static void touch_class_init(ObjectClass *oc, const void *data)
+{
+    USBDeviceClass *uc = USB_DEVICE_CLASS(oc);
+
+    uc->product_desc = "SV08 HDMI touch screen's touch";
+    uc->realize = touch_realize;
+    uc->handle_reset = touch_handle_reset;
+    uc->handle_control = touch_handle_control;
+    uc->handle_data = touch_handle_data;
+    uc->handle_attach = usb_desc_attach;
+    set_bit(DEVICE_CATEGORY_INPUT, DEVICE_CLASS(oc)->categories);
+}
+
+static void h616_touch_screen_init(H616State *s)
+{
+    MachineState *ms = MACHINE(s);
+
+    s->fb_base = H616_RAM + ms->ram_size + H616_FB_ABOVE;
+    memory_region_init_ram(&s->fb, NULL, "h616.framebuffer", H616_FB_SIZE, &error_fatal);
+    memory_region_add_subregion_overlap(get_system_memory(), s->fb_base, &s->fb, 1);
+    s->con = qemu_graphic_console_create(NULL, 0, &h616_fb_ops, s);
+    arm_register_el_change_hook(s->cpu[0], h616_fb_kernel, s);
+    h616_binfo.modify_dtb = h616_fb_modify_dtb;
+    usb_create_simple(USB_BUS(QLIST_FIRST(&s->ohci[2]->child_bus)), TYPE_H616_TOUCH);
+}
+
 static void h616_reset(void *opaque)
 {
     H616State *s = opaque;
 
     memset(s->soft, 0, H616_IO_SIZE);
     s->sid_key = 0;
+    if (s->touch_screen) {
+        /* dark until the kernel draws: the panel's memory does not outlive a reset here */
+        memset(memory_region_get_ram_ptr(&s->fb), 0, H616_FB_SIZE);
+        memory_region_set_dirty(&s->fb, 0, H616_FB_SIZE);
+        s->fb_given = false;
+    }
     if (s->firmware) {
         h616_boot(s);
     }
@@ -526,7 +1022,11 @@ static void h616_init(MachineState *machine)
             sysbus_realize_and_unref(SYS_BUS_DEVICE(ohci), &error_fatal);
             sysbus_mmio_map(SYS_BUS_DEVICE(ohci), 0, h616_usb[i].base + 0x400);
             sysbus_connect_irq(SYS_BUS_DEVICE(ohci), 0, qdev_get_gpio_in(s->gic, h616_usb[i].ohci_irq));
+            s->ohci[i] = ohci;
         }
+    }
+    if (s->touch_screen) {
+        h616_touch_screen_init(s);
     }
 
     h616_binfo.loader_start = H616_RAM;
@@ -547,6 +1047,16 @@ static bool h616_get_wifi(Object *obj, Error **errp)
 static void h616_set_wifi(Object *obj, bool value, Error **errp)
 {
     H616_MACHINE(obj)->wifi = value;
+}
+
+static bool h616_get_touch_screen(Object *obj, Error **errp)
+{
+    return H616_MACHINE(obj)->touch_screen;
+}
+
+static void h616_set_touch_screen(Object *obj, bool value, Error **errp)
+{
+    H616_MACHINE(obj)->touch_screen = value;
 }
 
 static void h616_get_temperature(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
@@ -584,6 +1094,10 @@ static void h616_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "wifi", h616_get_wifi, h616_set_wifi);
     object_class_property_set_description(oc, "wifi", "The RTL8189FS Wi-Fi chip on the SDIO controller (on); "
                                           "its network is the -nic \"sv08-wifi\"");
+    object_class_property_add_bool(oc, "touch-screen", h616_get_touch_screen, h616_set_touch_screen);
+    object_class_property_set_description(oc, "touch-screen", "Sovol's optional 5-inch HDMI touch screen, 800 x 480 (off): "
+                                          "a simple-framebuffer given to the kernel in place of the HDMI display engine, "
+                                          "the touch a USB HID panel on USB2");
     object_class_property_add(oc, "temperature", "int32", h616_get_temperature, h616_set_temperature, NULL, NULL);
     object_class_property_set_description(oc, "temperature", "The processor's temperature in thousandths of a degree (42000)");
 }
@@ -601,6 +1115,11 @@ static const TypeInfo h616_types[] = {
         .parent = TYPE_I2C_SLAVE,
         .instance_size = sizeof(H616Axp),
         .class_init = h616_axp_class_init,
+    }, {
+        .name = TYPE_H616_TOUCH,
+        .parent = TYPE_USB_DEVICE,
+        .instance_size = sizeof(H616Touch),
+        .class_init = touch_class_init,
     },
 };
 

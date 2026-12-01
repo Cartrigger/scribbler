@@ -9,8 +9,8 @@
 //! - the screen (`SCREENS`): a printer with the knob LCD only has no HDMI screen, and Sovol's
 //!   system then starts KlipperScreen and its X server anew every second for ever (seen in
 //!   the emulator; expected of a real printer without the screen too). "knob" takes
-//!   KlipperScreen's start link out, as `systemctl disable KlipperScreen` would; "stock"
-//!   leaves the image as published.
+//!   KlipperScreen's start link out, as `systemctl disable KlipperScreen` would; "stock",
+//!   "touch" and "both" leave it as published (with the touch screen KlipperScreen draws it).
 //! - the development shell (`shell=on` when the printer is made): a unit of our own that runs
 //!   a root shell on the board's serial port ttyS3, which the device tree switches on and
 //!   nothing uses. No login, no password file read or changed.
@@ -27,11 +27,13 @@ use std::path::Path;
 /// The image kind of boards.json.
 pub const KIND: &str = "sovol-disk";
 
-/// The setting "screen": what is connected. Only the first two can be had so far.
+/// The setting "screen": what is connected.
 /// - "knob": the standard printer, the small LCD with a knob (drawn by the main controller
 ///   chip, not by Linux); KlipperScreen switched off in the printer's copy of the image.
 /// - "stock": the same printer with the image untouched (KlipperScreen restarts for ever).
-/// - "touch": the optional HDMI touch screen only; "both": the two together. Not emulated yet.
+/// - "touch": Sovol's optional 5-inch HDMI touch screen (800 x 480, touch over USB) only, with
+///   KlipperScreen on it; "both": the knob LCD and the touch screen together. A framebuffer
+///   stands in for the HDMI display engine (qemu/hw/arm/h616.c, touch-screen=on).
 pub const SCREENS: [&str; 4] = ["knob", "stock", "touch", "both"];
 
 const WANTS: &str = "/etc/systemd/system/multi-user.target.wants";
@@ -70,10 +72,19 @@ pub fn root(image: &Path) -> Result<disk::Fs<'_>> {
 /// Whether a value of the setting "screen" can be had (before anything is touched).
 pub fn check_screen(screen: &str) -> Result<()> {
     match screen {
-        "knob" | "stock" => Ok(()),
-        "touch" | "both" => bail!("screen={screen}: the HDMI touch screen is not emulated yet (knob: the standard printer; stock: the same with the image untouched)"),
+        "knob" | "stock" | "touch" | "both" => Ok(()),
         _ => bail!("screen: one of {}", SCREENS.join(", ")),
     }
+}
+
+/// Whether the printer's settings connect the HDMI touch screen ("touch" or "both").
+pub fn touch_screen(settings: &serde_json::Value) -> bool {
+    matches!(settings["screen"].as_str(), Some("touch" | "both"))
+}
+
+/// Whether the printer's settings leave the knob LCD connected (all but "touch").
+pub fn knob_screen(settings: &serde_json::Value) -> bool {
+    settings["screen"].as_str() != Some("touch")
 }
 
 /// Applies the setting "screen" to the printer's copy of the image. The printer must be off.
@@ -83,7 +94,8 @@ pub fn set_screen(image: &Path, screen: &str) -> Result<()> {
     let fs = root(image)?;
     match screen {
         "knob" => fs.script(&[format!("unlink {link}")]),
-        "stock" => {
+        // KlipperScreen's start link as published (touch, both: it is what draws the touch screen)
+        "stock" | "touch" | "both" => {
             if !fs.list(WANTS).iter().any(|e| e.name == "KlipperScreen.service") {
                 fs.script(&[format!("symlink {link} /etc/systemd/system/KlipperScreen.service")])?;
             }

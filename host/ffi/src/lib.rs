@@ -224,6 +224,14 @@ pub unsafe extern "C" fn nvm_screen_open(id: *const c_char) -> *mut nvm_screen {
     Box::into_raw(Box::new(nvm_screen(rfb::Screen::open(move || Machine::open(&id).ok()?.endpoints().find("vnc")))))
 }
 
+/// Another of the printer's screens than its own ("vnc"): the endpoint of that name (status
+/// "touch_screen" names the SV08's HDMI touch screen beside its knob LCD).
+#[no_mangle]
+pub unsafe extern "C" fn nvm_screen_open_at(id: *const c_char, endpoint: *const c_char) -> *mut nvm_screen {
+    let (id, endpoint) = (text(id), text(endpoint));
+    Box::into_raw(Box::new(nvm_screen(rfb::Screen::open(move || Machine::open(&id).ok()?.endpoints().find(&endpoint)))))
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn nvm_screen_close(s: *mut nvm_screen) {
     if !s.is_null() {

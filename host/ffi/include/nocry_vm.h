@@ -89,6 +89,8 @@ char *nvm_gcode_json(const char *id, const char *script);
 /* The printer's screen, live. A screen keeps trying to reach its printer until closed. */
 typedef struct nvm_screen nvm_screen;
 nvm_screen *nvm_screen_open(const char *id);
+/* Another screen of the printer, by its endpoint (status "touch_screen": the SV08's touch screen beside its LCD). */
+nvm_screen *nvm_screen_open_at(const char *id, const char *endpoint);
 void nvm_screen_close(nvm_screen *s);
 /* Goes up with every change of the picture (also when the printer comes or goes). */
 uint64_t nvm_screen_generation(const nvm_screen *s);

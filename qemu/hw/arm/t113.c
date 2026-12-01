@@ -1686,13 +1686,18 @@ static void t113_init(MachineState *machine)
             chr = t113_rs485_new(s->rs485_boards, s->rs485_hi, s->rs485_store);
             t113_rs485_cfs(chr, s->cfs, s->cfs_link, s->cfs_store);
             if (s->rs485_unit && *s->rs485_unit) {
-                Chardev *unit = qemu_chr_find(s->rs485_unit);
+                g_auto(GStrv) ids = g_strsplit(s->rs485_unit, ":", -1);
+                int k;
 
-                if (!unit) {
-                    error_report("rs485-unit: no character device \"%s\" (-chardev socket,id=%s,...)", s->rs485_unit, s->rs485_unit);
-                    exit(1);
+                for (k = 0; ids[k]; k++) {
+                    Chardev *unit = qemu_chr_find(ids[k]);
+
+                    if (!unit) {
+                        error_report("rs485-unit: no character device \"%s\" (-chardev socket,id=%s,...)", ids[k], ids[k]);
+                        exit(1);
+                    }
+                    t113_rs485_far(chr, unit);
                 }
-                t113_rs485_far(chr, unit);
             }
         }
         serial_mm_init(sysmem, T113_UART0 + i * 0x400, 2, qdev_get_gpio_in(s->gic, T113_IRQ_UART0 + i),
@@ -1880,6 +1885,21 @@ static void t113_init(MachineState *machine)
 
             t113_rs485_cfs(units, s->cfs, s->cfs_link, s->cfs_store);
             t113_rs485_can(units, s->can_dev);
+            if (s->rs485_unit && *s->rs485_unit) {
+                /* units in emulators of their own, on the same bus (CAN frames on their sockets) */
+                g_auto(GStrv) ids = g_strsplit(s->rs485_unit, ":", -1);
+                int k;
+
+                for (k = 0; ids[k]; k++) {
+                    Chardev *unit = qemu_chr_find(ids[k]);
+
+                    if (!unit) {
+                        error_report("rs485-unit: no character device \"%s\" (-chardev socket,id=%s,...)", ids[k], ids[k]);
+                        exit(1);
+                    }
+                    t113_rs485_far(units, unit);
+                }
+            }
         }
     }
 
@@ -2372,7 +2392,7 @@ static void t113_machine_class_init(ObjectClass *oc, const void *data)
                                           "(hw/arm/t113_rs485.c has the format); without it nothing answers there");
     object_class_property_add_str(oc, "rs485-unit", t113_get_rs485_unit, t113_set_rs485_unit);
     object_class_property_set_description(oc, "rs485-unit", "The character device (its id) that is the RS-485 line to a unit "
-                                          "in an emulator of its own (hw/arm/nano_unit.c)");
+                                          "in an emulator of its own (hw/arm/unit_frame.c); several: ID:ID...");
     object_class_property_add_str(oc, "cfs", t113_get_cfs, t113_set_cfs);
     object_class_property_set_description(oc, "cfs", "A file describing filament boxes (CFS) on the RS-485 line "
                                           "(hw/arm/creality_cfs.c has the format); without it there is none");

@@ -43,8 +43,13 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      inlets with filament: ABCD, or fewer, or none), feed_unit_tags (the spools' tags:
                                      A=pla/FF0000/80,B=none ...; none; off: no board that reads them),
                                      feed_unit_emulation (model: the unit answers as its program would; firmware: the
-                                     unit's own program from the printer's firmware, in an emulated chip),
-                                     feed_unit_hardware (300|200: which board and program, with firmware),
+                                     unit's own program from the printer's firmware, in an emulated chip - the K3's on
+                                     RS-485, the SPARKX i7's on CAN),
+                                     feed_unit_hardware (300|200: which board and program, with firmware, on a K3),
+                                     cfs_emulation (model|firmware: the SPARKX i7's CFS lite as a model or running its
+                                     own program, from fw/cfslite of the printer's firmware), cfs_mini (on|off: a CFS
+                                     mini on the SPARKX i7's CAN bus, running its own program - there is no model of
+                                     it; it is the box after the others: control ID cfs2a=out ...),
                                      feed_unit_program (package|blank: blank lets the printer write the program),
                                      screen (the SV08's screens, while it is off: knob - the knob LCD, the standard
                                      printer; stock - the same, the image untouched; touch - Sovol's 5-inch HDMI touch

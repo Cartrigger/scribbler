@@ -149,6 +149,15 @@ static uint64_t systick_read(void *opaque, hwaddr addr, unsigned size)
     case 0x4:
         return s->st_load;
     case 0x8:
+        if (s->st_val_wait_ns) {
+            /*
+             * A whole chip that asks for it (a filament unit's): the count read in a loop is a
+             * busy wait (RT-Thread's microsecond delays, the units' bit-banged buses) - each read
+             * is taken as that many ns of the loop run now (never past the next timer), so a
+             * wait costs a few reads instead of thousands.
+             */
+            cpu_io_wait_ns(s->st_val_wait_ns);
+        }
         now = gd32_cycles(s);
         return s->st_armed && (s->st_ctrl & 1) && s->st_zero_at > now ? s->st_zero_at - now : 0;
     }
@@ -1025,7 +1034,7 @@ static void usart_write(GD32State *s, unsigned reg, uint32_t val)
 /*
  * ---- the rest of an F303, for a chip that runs a whole program of its own (gd32_whole()) ----
  * Creality's Klipper firmware needs none of this; the firmware of their CFS nano filament unit
- * (nano_unit.c is its board) does, and so does a boot loader in front of it:
+ * (unit_frame.c and its boards) does, and so does a boot loader in front of it:
  * - a clock that is what the RCU's registers say (8 MHz from the internal oscillator after a
  *   reset, 120 MHz once the firmware has set its PLL up), so that SysTick and the timers count
  *   as the program reckons;
@@ -1037,7 +1046,8 @@ static void usart_write(GD32State *s, unsigned reg, uint32_t val)
  *   to DMA0 (TIMER1: the program sends its light chain's bits as compare values, one a period);
  * - DMA0: a channel fed by a timer's updates takes a half-word from memory for each, and at
  *   the end of its count raises "transfer complete" and hands the board the lot;
- * - CAN0 as far as its set-up looks (the unit has a CAN bus that a K3 does not use).
+ * - CAN0: a bxCAN-style controller (bxcan.c) whose bus is the board's - the CAN units' link to
+ *   the printer, and the nano's second link (a K3 does not use it).
  * Register layouts: GigaDevice's GD32F30x firmware library, which both programs are built on.
  */
 
@@ -1072,6 +1082,7 @@ static void rcu_changed(GD32State *s)
     unsigned div = s->rcu[0x04 / 4] >> 8 & 7;
 
     s->us_clk = div & 4 ? hz >> (div - 3) : hz;         /* USART1 is on APB1 */
+    s->can0.clock_hz = s->us_clk;                       /* and CAN0 */
 
     if (hz != s->hz) {
         s->cyc_base = gd32_cycles(s);
@@ -1374,6 +1385,13 @@ void gd32_usart_cut(GD32State *s, bool cut)
 #define TIMER1      0x00000         /* TIMER1 to TIMER6, a page each */
 #define CAN0        0x06400
 #define DMA0        0x20000
+#define ADC1        0x12800
+#define ADC2        0x13c00
+#define USART0      0x13800
+#define UART3       0x04c00
+#define UART4       0x05000
+
+static void adc_write_n(GD32State *s, uint32_t *adc, int n, unsigned reg, uint32_t val);
 
 static bool whole_read(GD32State *s, unsigned page, unsigned reg, uint32_t *v)
 {
@@ -1384,9 +1402,15 @@ static bool whole_read(GD32State *s, unsigned page, unsigned reg, uint32_t *v)
     case DMA0:
         *v = dma_read(s, reg);
         return true;
+    case ADC1: case ADC2:
+        *v = s->adc12[page == ADC2][reg / 4];
+        return true;
+    case USART0: case UART3: case UART4:
+        /* the units' other UARTs (RS-485 fallbacks, nothing on them here): what is written is kept, a byte "sent" at once, nothing comes */
+        *v = reg == 0 ? US_TC | US_TBE : reg < 0x100 ? s->uart_stub[page == USART0 ? 0 : page == UART3 ? 1 : 2][reg / 4] : 0;
+        return true;
     case CAN0:
-        /* its state is the one asked for; nothing waits to be sent, nothing has come */
-        *v = reg == 0x04 ? (s->can[0] & 3) : reg == 0x08 ? 0x1c000000 : reg == 0x0c || reg == 0x10 ? 0 : s->can[reg / 4];
+        *v = bxcan_read(&s->can0, reg, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
         return true;
     }
     return false;
@@ -1401,8 +1425,16 @@ static bool whole_write(GD32State *s, unsigned page, unsigned reg, uint32_t val)
     case DMA0:
         dma_write(s, reg, val);
         return true;
+    case ADC1: case ADC2:
+        adc_write_n(s, s->adc12[page == ADC2], 1 + (page == ADC2), reg, val);
+        return true;
+    case USART0: case UART3: case UART4:
+        if (reg < 0x100) {
+            s->uart_stub[page == USART0 ? 0 : page == UART3 ? 1 : 2][reg / 4] = val;
+        }
+        return true;
     case CAN0:
-        s->can[reg / 4] = reg == 0 ? val & ~0x8000 : val;
+        bxcan_write(&s->can0, reg, val, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
         return true;
     }
     return false;
@@ -1431,10 +1463,52 @@ static void whole_reset(GD32State *s)
         tim_update(&s->tim[i]);
     }
     memset(s->dma_ch, 0, sizeof(s->dma_ch));
+    memset(s->adc12, 0, sizeof(s->adc12));
+    memset(s->uart_stub, 0, sizeof(s->uart_stub));
     s->dma_intf = 0;
     dma_irqs(s);
-    memset(s->can, 0, sizeof(s->can));
-    s->can[0] = 0x00010002;
+    s->can0.clock_hz = s->us_clk;
+    bxcan_reset(&s->can0);
+}
+
+/* CAN0's side of the chip: its bus is the board's, its time the machine's */
+static void can_send(void *opaque, const BxCanFrame *f)
+{
+    GD32State *s = opaque;
+
+    if (s->can_sent) {
+        s->can_sent(s->board, f);
+    }
+}
+
+static void can_irq(void *opaque, int line, bool level)
+{
+    GD32State *s = opaque;
+
+    qemu_set_irq(s->can_irq[line], level);
+}
+
+static void can_wake_at(void *opaque, int64_t ns)
+{
+    GD32State *s = opaque;
+
+    if (ns < 0) {
+        timer_del(s->can_timer);
+    } else {
+        timer_mod(s->can_timer, ns);
+    }
+}
+
+static void can_timer_expired(void *opaque)
+{
+    GD32State *s = opaque;
+
+    bxcan_tick(&s->can0, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
+bool gd32_can_receive(GD32State *s, const BxCanFrame *f)
+{
+    return s->whole && bxcan_receive(&s->can0, f);
 }
 
 static void whole_init(GD32State *s, Object *owner, const char *name, DeviceState *armv7m)
@@ -1453,6 +1527,14 @@ static void whole_init(GD32State *s, Object *owner, const char *name, DeviceStat
     for (i = 0; i < 7; i++) {
         s->dma_irq[i] = qdev_get_gpio_in(armv7m, 11 + i);
     }
+    for (i = 0; i < 4; i++) {
+        s->can_irq[i] = qdev_get_gpio_in(armv7m, 19 + i);      /* CAN0: sent, FIFO 0, FIFO 1, errors and modes */
+    }
+    s->can0.opaque = s;
+    s->can0.send = can_send;
+    s->can0.irq = can_irq;
+    s->can0.wake_at = can_wake_at;
+    s->can_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, can_timer_expired, s);
     /* the chip's own words: how much flash it has (KiB), and its number */
     memory_region_init_rom(&s->sysmem, NULL, n_sys, 0x1000, &error_fatal);
     memory_region_add_subregion(&s->mem, 0x1ffff000, &s->sysmem);
@@ -1560,18 +1642,24 @@ bool gd32_behind(GD32State *s, const char *description, char **bad)
 #define ADC_RSQ2    (0x34 / 4)
 #define ADC_RDATA   (0x4c / 4)
 
-static void adc_write(GD32State *s, unsigned reg, uint32_t val)
+/* converter `n` (0 to 2: ADC1 and ADC2 only on a whole chip, their channels given to the board as 32 * n + input) */
+static void adc_write_n(GD32State *s, uint32_t *adc, int n, unsigned reg, uint32_t val)
 {
     if (reg / 4 == ADC_CTL1) {
         if (val & (1 << 22)) {                  /* start a conversion of the first channel in the sequence */
-            unsigned ch = s->adc[ADC_RSQ2] & 0x1f;
+            unsigned ch = adc[ADC_RSQ2] & 0x1f;
 
-            s->adc[ADC_RDATA] = s->adc_read ? MIN(s->adc_read(s->board, ch), 4095) : 0;
-            s->adc[ADC_STAT] |= 1 << 4 | 1 << 1;    /* started, done */
+            adc[ADC_RDATA] = s->adc_read ? MIN(s->adc_read(s->board, 32 * n + ch), 4095) : 0;
+            adc[ADC_STAT] |= 1 << 4 | 1 << 1;   /* started, done */
         }
         val &= ~(1 << 22 | 1 << 3 | 1 << 2);    /* start and both calibration bits clear themselves */
     }
-    s->adc[reg / 4] = val;
+    adc[reg / 4] = val;
+}
+
+static void adc_write(GD32State *s, unsigned reg, uint32_t val)
+{
+    adc_write_n(s, s->adc, 0, reg, val);
 }
 
 /* ---- the peripheral area ---- */

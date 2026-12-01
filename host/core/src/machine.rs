@@ -376,11 +376,14 @@ impl Machine {
             return Ok(dir.join(name));
         }
         let package = self.meta["firmware"].as_str().unwrap_or("");
-        let mut from = paths::cache().join(package).join("root/usr/share/klipper/fw/cfs_nano");
+        // (the K3's package has them in fw/cfs_nano, the i7's and i8's in fw/cfsnano)
+        let in_root = |root: &std::path::Path| nano::PACKAGE_DIRS.iter().map(|d| root.join("usr/share/klipper/fw").join(d))
+            .find(|d| nano::program_in(d, hardware).is_some()).unwrap_or_else(|| root.join("usr/share/klipper/fw/cfs_nano"));
+        let mut from = in_root(&paths::cache().join(package).join("root"));
         if nano::program_in(&from, hardware).is_none() {
             // the package itself, if it is still where firmware is kept
             if let Some(file) = paths::firmware_dirs().into_iter().map(|d| d.join(package)).find(|f| !package.is_empty() && f.is_file()) {
-                from = firmware::unpacked(&file, &|_| {})?.join("usr/share/klipper/fw/cfs_nano");
+                from = in_root(&firmware::unpacked(&file, &|_| {})?);
             }
         }
         let Some(name) = nano::program_in(&from, hardware) else {
@@ -390,6 +393,18 @@ impl Machine {
         std::fs::create_dir_all(&dir)?;
         std::fs::copy(from.join(&name), dir.join(&name))?;
         Ok(dir.join(name))
+    }
+
+    /// The own program of a unit of `units` (the lite, the mini), of the firmware package this printer was made from.
+    pub fn units_program(&self, u: &crate::units::Unit) -> Result<PathBuf> {
+        let package = self.meta["firmware"].as_str().unwrap_or("");
+        let mut root = paths::cache().join(package).join("root");
+        if crate::units::program_in(&root.join("usr/share/klipper/fw").join(u.package_dir), u.hardware).is_none() {
+            if let Some(file) = paths::firmware_dirs().into_iter().map(|d| d.join(package)).find(|f| !package.is_empty() && f.is_file()) {
+                root = firmware::unpacked(&file, &|_| {})?;
+            }
+        }
+        crate::units::program(u, &self.dir, Some(&root))
     }
 
     /// Before a start: the configuration with its mods, into the printer if it changed; the
@@ -646,6 +661,29 @@ impl Machine {
                     .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
                     .unwrap_or(Value::Null);
             }
+            // boxes that run their own program (`units`): the lite as box 1 in the model's place, the mini after the boxes
+            for u in crate::units::wanted(&model, &self.meta["settings"]) {
+                let st = self.endpoints().find(&format!("{}-qmp", u.id))
+                    .and_then(|e| ask(&e, "qom-get", json!({"path": "/machine", "property": "status"})).ok())
+                    .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
+                    .unwrap_or(Value::Null);
+                if !s["cfs"].is_object() {
+                    s["cfs"] = json!({"at_toolhead": 0, "boxes": []});
+                }
+                let at = if u.id == "lite" { 0 } else { crate::units::mini_box(&model, &self.meta["settings"]) - 1 };
+                if let Some(list) = s["cfs"]["boxes"].as_array_mut() {
+                    while list.len() < at {
+                        list.push(Value::Null);
+                    }
+                    if list.len() == at {
+                        list.push(Value::Null);
+                    }
+                    list[at] = crate::units::as_box(&st, u.board);
+                }
+                if st["at_toolhead"].as_i64().unwrap_or(0) > 0 {
+                    s["cfs"]["at_toolhead"] = json!(st["at_toolhead"].as_i64().unwrap_or(0) + 4 * at as i64);
+                }
+            }
             if nano::firmware(&model, &self.meta["settings"]) {
                 // the unit runs its own program in an emulator of its own: the same words from there
                 s["feed_unit"] = self.endpoints().find("unit-qmp")
@@ -672,6 +710,20 @@ impl Machine {
     /// Something done to the simulated machine by hand: "filament0=out", "fan0=blocked", "bed_tilt_x=0.3" ...
     /// ... and to its filament boxes: "cfs1a=out" (a spool taken out), "=in", "=empty", "=jam", "=ok", "cfs1=off" (`cfs`).
     pub fn control(&self, words: &str) -> Result<()> {
+        // words for the boxes that run their own program (`units`): to their emulators
+        let mut words = words.to_string();
+        for u in crate::units::wanted(&self.model(), &self.meta["settings"]) {
+            let (mine, rest) = crate::units::control_words(&u, &words);
+            if !mine.is_empty() {
+                let own = self.endpoints().find(&format!("{}-qmp", u.id)).ok_or_else(|| anyhow!("the printer is not running"))?;
+                ask(&own, "qom-set", json!({"path": "/machine", "property": "control", "value": mine}))?;
+            }
+            words = rest;
+        }
+        if words.trim().is_empty() {
+            return Ok(());
+        }
+        let words = words.as_str();
         let (boxes, words) = cfs::control_words(words);
         let (unit, words) = nano::control_words(&words);
         let (tags, words) = nano::tag_control_words(&words).map_err(|e| anyhow!(e))?;
@@ -795,7 +847,7 @@ impl Machine {
                 self.meta["settings"][k] = v.clone();
                 let now = nano::firmware(&self.model(), &self.meta["settings"]);
                 if now {
-                    self.unit_program(nano::hardware(&self.meta["settings"]))?;     // it must be there: said now, not at the start
+                    self.unit_program(nano::hardware_of(&self.model(), &self.meta["settings"]))?;     // it must be there: said now, not at the start
                 }
                 if k != "feed_unit_emulation" {
                     let _ = std::fs::remove_file(self.dir.join(nano::UNIT_FLASH));  // another board, another program: the chip anew
@@ -807,6 +859,13 @@ impl Machine {
                     if !at.is_empty() {
                         let _ = std::fs::write(self.dir.join(to), rest + &at);
                     }
+                }
+            } else if crate::units::is_setting(k) {
+                // the filament units with their own program, besides the nano (`units`): the program must be there
+                crate::units::check_setting(&self.model(), k, v).map_err(|e| anyhow!(e))?;
+                self.meta["settings"][k] = v.clone();
+                for u in crate::units::wanted(&self.model(), &self.meta["settings"]) {
+                    self.units_program(&u)?;
                 }
             } else if k == "feed_unit" || k == "feed_unit_spools" {
                 // the filament feed unit (CFS nano): only on a printer that has one
@@ -1225,10 +1284,11 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         }
         copy_dir(&cfg, &dir.join("cfg"))?;
         copy_dir(&fw, &dir.join("fw"))?;
-        let units = root.join("usr/share/klipper/fw/cfs_nano");
-        if nano::supported(&m) && units.is_dir() {
-            // the feed unit's own programs, for feed_unit_emulation=firmware
-            copy_dir(&units, &dir.join(nano::UNIT_PROGRAMS))?;
+        for units in nano::PACKAGE_DIRS.iter().map(|d| root.join("usr/share/klipper/fw").join(d)).filter(|d| d.is_dir()) {
+            if nano::supported(&m) {
+                // the feed unit's own programs, for feed_unit_emulation=firmware
+                copy_dir(&units, &dir.join(nano::UNIT_PROGRAMS))?;
+            }
         }
         }
         if let Some(bios) = board.bios() {

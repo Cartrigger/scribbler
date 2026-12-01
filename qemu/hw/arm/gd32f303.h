@@ -9,6 +9,7 @@
 
 #include "hw/arm/armv7m.h"
 #include "chardev/char-fe.h"
+#include "bxcan.h"
 
 #define GD32_HZ         120000000
 #define GD32_NPORT      7           /* ports A to G: an F303's and an E230's */
@@ -71,6 +72,7 @@ struct GD32State {
     /* SysTick and the cycle counter, from one count of CPU cycles */
     uint32_t st_ctrl, st_load;
     bool st_armed;
+    int64_t st_val_wait_ns;             /* each read of SysTick's count a busy wait's step of so many ns (0: not; a unit's chip) */
     bool st_skip;                       /* a busy wait on SysTick: the time skipped to its end (the E230; systick_read()) */
     uint64_t st_zero_at;            /* cycle at which the count reaches zero */
     int64_t cyc_offset;
@@ -149,7 +151,12 @@ struct GD32State {
     uint32_t dma_intf;
     qemu_irq dma_irq[7];
     uint16_t dma_buf[256];
-    uint32_t can[0x400 / 4];
+    uint32_t adc12[2][0x100 / 4];   /* ADC1, ADC2: as ADC0; the board reads their inputs as 32 + n, 64 + n */
+    uint32_t uart_stub[3][0x100 / 4];   /* USART0, UART3, UART4: kept, nothing on their lines */
+    BxCan can0;                     /* CAN0 (bxcan.c); its bus is the board's (can_sent, gd32_can_receive()) */
+    QEMUTimer *can_timer;
+    qemu_irq can_irq[4];
+    void (*can_sent)(void *board, const BxCanFrame *f);
     bool us_cut;                    /* USART1's cable is out: nothing comes, nothing goes */
     uint32_t us_ctl3, us_rt, us_stat1;      /* USART1's receiver timeout */
     QEMUTimer *us_rt_timer;
@@ -164,10 +171,12 @@ struct GD32State {
 
 /*
  * Before gd32_init(): this F303 is a whole chip - clock by its RCU, flash that can be written,
- * its number and flash size readable, timers, DMA0, CAN0's registers.
+ * its number and flash size readable, timers, DMA0, CAN0 (bxcan.c).
  */
 void gd32_whole(GD32State *s, const uint8_t uid[12], uint32_t flash_size);
 void gd32_usart_cut(GD32State *s, bool cut);
+/* a whole chip: a frame from another node on CAN0's bus; false when its filters or state do not take it */
+bool gd32_can_receive(GD32State *s, const BxCanFrame *f);
 uint8_t *gd32_flash(GD32State *s);  /* the flash's contents, from 0x08000000 */
 
 void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family, Chardev *usart);

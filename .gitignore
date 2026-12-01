@@ -6,3 +6,5 @@ __pycache__/
 nocry-identities.log
 /host/target/
 /gui/build/
+# our own boot loader for the units (firmware/unit-boot/build.sh makes them from boot.c)
+!firmware/unit-boot/*.bin

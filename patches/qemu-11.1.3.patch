@@ -571,7 +571,7 @@ index 6f5b2ad..d291760 100644
 +    select UNIMP
 +    select SD
 diff --git a/hw/arm/meson.build b/hw/arm/meson.build
-index 4233a80..f0b21a5 100644
+index 4233a80..1f44bf7 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
 @@ -15,6 +15,11 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
@@ -582,7 +582,7 @@ index 4233a80..f0b21a5 100644
 +arm_common_ss.add(when: 'CONFIG_SOVOL_SV08', if_true: files('h616.c', 'usb_chip_link.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('t113_rs485.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('creality_cfs.c', 'creality_nano.c'))
-+arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'gd32h737.c', 'printer_boards.c', 'nano_unit.c', 'stm32_usbfs.c'))
++arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'gd32h737.c', 'printer_boards.c', 'unit_frame.c', 'nano_board.c', 'lite_board.c', 'mini_board.c', 'unit_bus.c', 'bxcan.c', 'stm32_usbfs.c'))
  arm_common_ss.add(when: 'CONFIG_ZYNQ', if_true: files('xilinx_zynq.c'))
  arm_common_ss.add(when: 'CONFIG_SABRELITE', if_true: files('sabrelite.c'))
  
@@ -611,7 +611,7 @@ index c879e50..9d32e06 100644
      case TWI_EFR_REG:
          s->efr = value & TWI_EFR_MASK;
 diff --git a/hw/mips/Kconfig b/hw/mips/Kconfig
-index b59cb2f..62e2160 100644
+index b59cb2f..886c97b 100644
 --- a/hw/mips/Kconfig
 +++ b/hw/mips/Kconfig
 @@ -66,6 +66,7 @@ config LOONGSON3V
@@ -640,7 +640,7 @@ index b59cb2f..62e2160 100644
 +    select DESIGNWARE_I2C
 +    select USB_DWC2
 diff --git a/hw/mips/meson.build b/hw/mips/meson.build
-index 390f0fd..4819dec 100644
+index 390f0fd..c864241 100644
 --- a/hw/mips/meson.build
 +++ b/hw/mips/meson.build
 @@ -4,6 +4,7 @@ common_ss.add(when: 'CONFIG_FW_CFG_MIPS', if_true: files('fw_cfg.c'))
@@ -1430,10 +1430,10 @@ index 758c7ac..c04f627 100644
   * qht_resize - resize a QHT
   * @ht: QHT to be resized
 diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
-index a1abed0..91ebd93 100644
+index a1abed0..1875255 100644
 --- a/include/system/cpu-timers.h
 +++ b/include/system/cpu-timers.h
-@@ -35,6 +35,35 @@ int64_t cpu_get_ticks(void);
+@@ -35,6 +35,38 @@ int64_t cpu_get_ticks(void);
   * the time between vm_start and vm_stop
   */
  int64_t cpu_get_clock(void);
@@ -1446,6 +1446,7 @@ index a1abed0..91ebd93 100644
 +void *cpu_clock_share_file(const char *path, size_t size);
 +/* nocry: the shared clock file (NOCRY_CLOCK_FILE), each word read and written atomically */
 +#define NOCRY_CLOCK_CHIPS   8
++#define NOCRY_CLOCK_UNITS   8
 +typedef struct NocryClock {
 +    int32_t wanted;         /* the factor the chips' emulators ask for, per cent (cpu_clock_set_slow) */
 +    int32_t board_pct;      /* the factor the board's emulator asks for, its processors being busy: 0 or 100 and up */
@@ -1462,6 +1463,8 @@ index a1abed0..91ebd93 100644
 +    uint32_t map_seq;
 +    int32_t map_pct;
 +    int64_t map_host, map_guest;
++    /* what the emulators of the printer's filament units (hw/arm/unit_frame.c) ask for, running behind: 0 or 100 and up */
++    int32_t unit_pct[NOCRY_CLOCK_UNITS];
 +} NocryClock;
 +/* the factor in force is the largest of what is asked for */
 +void cpu_clock_ask_slow(int chip, int pct);  /* a chip's own request (Klipper's deadlines on its line); 0: none */
@@ -1506,7 +1509,7 @@ index 53b9c83..aae8e56 100644
 +    return &none;
 +}
 diff --git a/system/cpu-timers.c b/system/cpu-timers.c
-index 9919b46..4631568 100644
+index 9919b46..0a185c1 100644
 --- a/system/cpu-timers.c
 +++ b/system/cpu-timers.c
 @@ -23,6 +23,9 @@
@@ -1534,7 +1537,7 @@ index 9919b46..4631568 100644
  
  /* clock and ticks */
  
-@@ -71,13 +76,132 @@ int64_t cpu_get_ticks(void)
+@@ -71,13 +76,135 @@ int64_t cpu_get_ticks(void)
      return ticks;
  }
  
@@ -1621,6 +1624,9 @@ index 9919b46..4631568 100644
 +    for (i = 0; i < NOCRY_CLOCK_CHIPS; i++) {
 +        pct = MAX(pct, qatomic_read(&c->chip_pct[i]));
 +    }
++    for (i = 0; i < NOCRY_CLOCK_UNITS; i++) {
++        pct = MAX(pct, qatomic_read(&c->unit_pct[i]));
++    }
 +    pct = MAX(pct, 100);
 +    for (;;) {
 +        seq = qatomic_load_acquire(&c->map_seq);
@@ -1668,7 +1674,7 @@ index 9919b46..4631568 100644
      }
  
      return time;
-@@ -110,7 +234,7 @@ void cpu_enable_ticks(void)
+@@ -110,7 +237,7 @@ void cpu_enable_ticks(void)
                         &timers_state.vm_clock_lock);
      if (!timers_state.cpu_ticks_enabled) {
          timers_state.cpu_ticks_offset -= cpu_get_host_ticks();
@@ -1677,7 +1683,7 @@ index 9919b46..4631568 100644
          timers_state.cpu_ticks_enabled = 1;
      }
      seqlock_write_unlock(&timers_state.vm_clock_seqlock,
-@@ -266,9 +390,183 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
+@@ -266,9 +393,183 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
  
  TimersState timers_state;
  

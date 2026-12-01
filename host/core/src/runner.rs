@@ -746,12 +746,12 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     // emulator for it, started before the board's, which has the line to it on a socket
     if crate::nano::firmware(&m.model(), &m.meta["settings"]) && units_test(&m.dir).is_none() {
         let settings = &m.meta["settings"];
-        let program = m.unit_program(crate::nano::hardware(settings))?;
+        let program = m.unit_program(crate::nano::hardware_of(&m.model(), settings))?;
         let version: String = program.file_name().unwrap_or_default().to_string_lossy().chars().take(25).collect();
         std::fs::write(m.dir.join(crate::nano::UNIT_FILE), crate::nano::unit_description(&m.model(), settings, &version)).context("writing the feed unit's description")?;
-        std::fs::write(run.join("nano-boot.bin"), crate::nano::LOADER)?;
+        std::fs::write(run.join("nano-boot.bin"), crate::nano::loader(&m.model()))?;
         let mut cmd = emulator("qemu-system-arm", run)?;
-        cmd.args(crate::nano::unit_args(&m.dir, run, (!crate::nano::blank(settings)).then_some(program.as_path()), ends))
+        cmd.args(crate::nano::unit_args(&m.model(), &m.dir, run, (!crate::nano::blank(settings)).then_some(program.as_path()), ends))
             .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
             .env("NOCRY_CLOCK_FILE", run.join("clock"))
             .stdout(Stdio::null())
@@ -763,6 +763,50 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         let at = args.iter().position(|a| a == "-monitor").unwrap_or(args.len());
         args.insert(at, ends.get("unit").qemu_chardev("unit", 500).into());
         args.insert(at, "-chardev".into());
+    }
+    // ... and the other units that run their own program (`units`: the i7's CFS lite and CFS mini), each an emulator
+    // of its own on the same bus; the model's description loses the boxes that are emulated so
+    let own_units = if units_test(&m.dir).is_none() { crate::units::wanted(&m.model(), &m.meta["settings"]) } else { Vec::new() };
+    if !own_units.is_empty() {
+        let settings = &m.meta["settings"];
+        let comma = |p: &Path| p.display().to_string().replace(',', ",,");
+        let boxes = std::fs::read_to_string(m.dir.join(crate::cfs::FILE)).unwrap_or_default();
+        if machine.contains(",cfs=") {
+            std::fs::write(m.dir.join(crate::cfs::FILE), crate::units::without_firmware_boxes(&boxes, &m.model(), settings))?;
+        } else {
+            // nothing else on the bus: an empty description, so that the board has the bus's hook
+            std::fs::write(m.dir.join(crate::cfs::FILE), "# Filament units: only those that run their own program (see the units' files).
+")?;
+            machine += &format!(",cfs={},cfs-link={},cfs-store={}", comma(&m.dir.join(crate::cfs::FILE)), comma(&run.join(crate::cfs::LINK)),
+                                comma(&m.dir.join(crate::cfs::STORE)));
+        }
+        for u in &own_units {
+            let program = m.units_program(u)?;
+            let version: String = program.file_name().unwrap_or_default().to_string_lossy().chars().take(25).collect();
+            std::fs::write(m.dir.join(crate::units::desc_file(u)), crate::units::description(u, &m.model(), settings, &version, &boxes))
+                .with_context(|| format!("writing the {}'s description", u.board))?;
+            std::fs::write(run.join(crate::units::loader_file(u)), u.loader)?;
+            let mut cmd = emulator("qemu-system-arm", run)?;
+            cmd.args(crate::units::args(u, &m.dir, run, Some(program.as_path()), ends))
+                .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
+                .env("NOCRY_CLOCK_FILE", run.join("clock"))
+                .stdout(Stdio::null())
+                .stderr(File::create(run.join(format!("{}.err", u.id)))?);
+            ends.save()?;
+            children.push(cmd.spawn().with_context(|| format!("starting the emulator of the {}", u.board))?);
+            let qmp = ends.get(&format!("{}-qmp", u.id));
+            wait_for(u.board, 30, children.last_mut().unwrap(), || Qmp::connect(&qmp, Duration::from_secs(1)).is_ok())?;
+            let at = args.iter().position(|a| a == "-monitor").unwrap_or(args.len());
+            args.insert(at, ends.get(u.id).qemu_chardev(u.id, 500).into());
+            args.insert(at, "-chardev".into());
+            machine = if let Some(i) = machine.find(",rs485-unit=") {
+                let end = machine[i + 1..].find(',').map(|e| i + 1 + e).unwrap_or(machine.len());
+                format!("{}:{}{}", &machine[..end], u.id, &machine[end..])
+            } else {
+                format!("{machine},rs485-unit={}", u.id)
+            };
+        }
+        args[1] = machine.clone().into();
     }
     let board = machine;
     let mut cmd = emulator(m.board()?.emulator(), run)?;

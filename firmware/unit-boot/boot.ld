@@ -1,7 +1,7 @@
-/* the loader: from the start of the chip's flash, below 0x08003800; 8 KiB of the RAM */
+/* the loader: from the start of the chip's flash, below 0x08003000 (the lowest base of a unit's program); 8 KiB of the RAM */
 MEMORY
 {
-    FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 0x3800
+    FLASH (rx) : ORIGIN = 0x08000000, LENGTH = 0x3000
     RAM (rw)   : ORIGIN = 0x20000000, LENGTH = 0x2000
 }
 ENTRY(reset)

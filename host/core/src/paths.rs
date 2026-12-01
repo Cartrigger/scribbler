@@ -51,7 +51,7 @@ fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
 }
 
-/// One of the emulators ("qemu-system-mipsel", "qemu-system-arm"): $NOCRY_VM_QEMU, beside this
+/// One of the emulators ("qemu-system-mipsel", "qemu-system-arm", "-aarch64", "-riscv64"): $NOCRY_VM_QEMU, beside this
 /// program (a package), or the build in the work directory.
 pub fn emulator(name: &str) -> anyhow::Result<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);

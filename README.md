@@ -5,10 +5,11 @@ Creality's own, NebulaOS, SimpleAF, nocryboot and nocry-rescue. Two families of 
 modelled, each as a QEMU machine:
 
 - **Ingenic X2000E** (MIPS): the Nebula Pad and the K1 mainboards - Ender-3 V3 KE, CR-10 SE,
-  K1, K1 Max.
-- **Allwinner T113** (ARM): the Creality Hi, the K2, the K2 Pro, the K3 with its
-  nozzle changer, and the SPARKX i7. Five more Creality printers are built on the same chip
-  (see "Printers").
+  K1, K1 Max, K1C.
+- **Allwinner T113** (ARM): the Creality Hi, the Ender-3 V4, the K2, the K2 Pro, the K3 with
+  its nozzle changer, the SPARKX i7 and the SPARKX i8 (on the i7's board, and on its own board,
+  whose main controller is the T113's own RISC-V core).
+- **Allwinner H616** (64-bit ARM): the Sovol SV08, a Klipper printer that is not Creality's.
 
 A printer is more than its Linux board. Its microcontrollers are emulated too, each running
 **Creality's own firmware binary**, and around them the machine is simulated at the level of
@@ -19,28 +20,32 @@ The boards start the way the hardware does (the factory loader from the eMMC ima
 Ingenic boards; U-Boot and OP-TEE from Creality's update on the Allwinner one), and nothing in
 the firmware is replaced or patched.
 
-**State: early, and moving.** See "Printers" and "What works" below.
+**State: early, and moving** - see "Printers" (its table is the current state, 2026-12-01)
+and "Not tested" below it.
 
 ## Printers
 
-| Printer | Board | State |
-| --- | --- | --- |
-| Ender-3 V3 KE (F005) | Ingenic X2000E, Nebula Pad | self-check, bed levelling, a whole Benchy print, Creality's LAN protocol |
-| CR-10 SE (F003) | Ingenic X2000E, Nebula Pad | the whole first-start self-check |
-| K1 | Ingenic X2000E | self-check, levelling, input shaping, Creality's sample Benchy to the end |
-| K1 Max | Ingenic X2000E | starts, homes; web page and LAN protocol over Ethernet; no print yet |
-| K1C | Ingenic X2000E | listed, not tried |
-| **Creality Hi (F018)** | **Allwinner T113** | first start, Wi-Fi, and the whole self-check except the camera (below) |
-| **Ender-3 V4 (F009)** | **Allwinner T113 (the Hi's mainboard)** | boots to its interface, Wi-Fi, three controller chips, Klipper ready, the first-start pages and the whole self-check from the screen except the camera, Creality's sample "Wheel logo" printed to its end (below) |
-| **K2 (F021)** | **Allwinner T113** | boots to its 480 x 800 interface, Wi-Fi list, Klipper ready, and the whole first-start self-check (below) |
-| K2 Pro (F012) | Allwinner T113 (the K2's firmware) | boots, Klipper ready, the self-check to its end in one run with the cutter's lever misplaced; the cutter item passed after that was put right |
-| K2 Plus (F008) | Allwinner T113 | not started; its screen and belt-tension modules are there now; missing are its Wi-Fi chip (Broadcom) on this board and closed-loop Z motors |
-| **SPARKX i7 (F022)** | **Allwinner T113-S4** | boots to its 640 x 480 interface, Wi-Fi, LED strip and CAN controllers, three controller chips with Creality's firmware, Klipper ready, the first-start pages and the whole self-check from the screen; a CFS nano or a CFS lite on its CAN bus: found, shown, filament loaded, changed and unloaded from the screen (below) |
-| SPARKX i8 (F030), on the i7's board | Allwinner T113-S4 | the i7's firmware with the i8's identity: boots to its interface, three chips, Klipper ready, the four-way filament selector on its tool head turns to every place; the first-start pages and the self-check from the screen with everything ticked but the cutter calibration, which this firmware cannot pass (its limits are the wrong way round); time slowed threefold (below). On its own board (RISC-V core as controller, SPI-NAND, USB Wi-Fi): not emulated, studied |
-| mBox (F038) | Allwinner T113 | not started; its storage (SPI-NAND) and Wi-Fi chip are there now, from the K3 |
-| **K3 (F039)** | **Allwinner T113** | boots from its NAND flash to the interface, Wi-Fi, both controller chips run Creality's firmware, homing, nozzle changes, the first-start self-check through to the home screen (not every item read), its feed unit (CFS nano) with load and unload, a four-colour print with nozzle changes to its end (below) |
-| Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | blocked: its update carries no firmware for its controller chips |
-| **Sovol SV08** | **Allwinner H616 (64-bit, BigTreeTech CB1 design)** | Sovol's own image and chip firmware: Klipper on both controller chips (STM32F103 on USB), gantry levelling, bed mesh, the knob LCD with its knob in the window, the optional HDMI touch screen with KlipperScreen, Sovol's sample Benchy printed to its end (below) |
+| Printer | Board | Status | Seen |
+| --- | --- | --- | --- |
+| Ender-3 V3 KE (F005) | Ingenic X2000E, Nebula Pad | **works** (re-tested 2026-12-01) | the first-start self-check, a print to "Print complete", G-code over Creality's LAN protocol, Wi-Fi joined from the screen |
+| CR-10 SE (F003) | Ingenic X2000E, Nebula Pad | works (2026-11-29; re-test pending) | the whole first-start self-check |
+| K1 | Ingenic X2000E | works, being re-tested | 2026-11-29: self-check, levelling, input shaping, Creality's sample Benchy. 2026-12-01: Klipper ready, heating and fans pass; input shaping overflows at full speed unless time is slowed - the dynamic slow-down is being extended to cover it; Wi-Fi now joins (fix not yet committed) |
+| K1 Max | Ingenic X2000E | partly | starts, homes; web page and LAN protocol over Ethernet; no self-check or print yet; re-test pending |
+| K1C | Ingenic X2000E | being tested (first time) | boots, Klipper ready with all four controllers, the first-start pages up to the self-check |
+| K1C on Creality's CFS-C firmware line (X2000E build 1.1.0.27) | Ingenic X2000E | in progress | boots to Creality's interface; the CFS-C kit itself not yet |
+| **Creality Hi (F018)** | **Allwinner T113** | **works** | first start, Wi-Fi, the whole self-check except the camera; a CFS box fitted: load, change, unload, a two-colour job |
+| **Ender-3 V4 (F009)** | **Allwinner T113 (the Hi's mainboard)** | **works** | interface, Wi-Fi, three controller chips, Klipper ready, the first-start pages and the whole self-check except the camera, Creality's sample "Wheel logo" to "Print complete" |
+| **K2 (F021)** | **Allwinner T113** | **works** | the 480 x 800 interface, Wi-Fi, Klipper ready, the whole first-start self-check; a CFS box: load and unload |
+| K2 Pro (F012) | Allwinner T113 (the K2's firmware) | works, nearly | the self-check to its end in one run with the cutter's lever misplaced; the cutter item passed after that was put right, in a run not taken to the end |
+| K2 Plus (F008) | Allwinner T113 | not started | its screen and belt-tension modules are there; missing are its Broadcom Wi-Fi chip on this board and closed-loop Z motors |
+| **K3 (F039)** | **Allwinner T113** | **works** | boots from NAND, Wi-Fi, both controller chips on Creality's firmware, homing, nozzle changes, the first-start self-check to the home screen (not every item read), its CFS nano feed unit (as a model, or as its own firmware in an emulated chip) and spool tags, Creality's four-colour Benchy to "Print completed" |
+| **SPARKX i7 (F022)** | **Allwinner T113-S4** | **works** | 640 x 480 interface, Wi-Fi, LED strip and CAN controllers, three controller chips, Klipper ready, the first-start pages and the whole self-check; a CFS nano and a CFS lite on its CAN bus |
+| SPARKX i8 (F030), on the i7's board | Allwinner T113-S4 | works, with Creality's own limit | the i7's firmware with the i8's identity: Klipper ready, the four-way selector, the first-start pages and the self-check except cutter calibration (Creality's configuration asks for a position between -25 and -35 and tests min <= x <= max: nothing passes), a print to completion |
+| SPARKX i8 (F030), on its own board | Allwinner T113-i + its RISC-V core | partly | boots from NAND to its interface, our adb in its UBIFS overlay; Klipper ready with Creality's controller firmware on the emulated RISC-V core; nothing yet drives that core's pins (no homing, bed heating or print) |
+| mBox (F038) | Allwinner T113 | not started | its storage (SPI-NAND, UBIFS - the launcher reads and writes it now) and its Wi-Fi chip are there, from the K3; the board itself is not set up |
+| Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | blocked | its update carries no firmware for its controller chips |
+| **Sovol SV08** | **Allwinner H616 (64-bit)** | **works** | Sovol's own image and chip firmware: Klipper on both STM32F103 chips over USB, gantry levelling, Z offset, bed mesh, Sovol's Benchy printed to the end twice, the knob LCD with its knob in the window, the optional HDMI touch screen (a framebuffer stands in for the display engine) |
+| Ender-3 V3 Neo, K1 Max 2025, K1C 2025 | Ingenic X2600 | not modelled | their kernel and Creality's own programs are encrypted with a key the printer holds (HANDOFF, "K1C 2025") |
 
 Which printers are Allwinner was read from Creality's public firmware catalogue and from the
 packages themselves (2026-11-29), and what each needs from its device tree and its Klipper
@@ -52,6 +57,29 @@ K2 SE's update is a password-protected archive and was not looked into.
 
 All of them are in the launcher's list (below); it shows only the printers seen to work
 unless "Show untested printers" is ticked, and for those it cannot run yet it says why.
+
+### Not tested
+
+- **macOS and Windows.** Everything here was built and run on Linux only. The launcher, its
+  library and the command line are written to be portable (the library cross-compiles for
+  Windows), and the release workflow packs all four emulators, but nobody has run a printer on
+  either system: the terminal tabs, the Files tab, the USB and CAN links between emulators, the
+  shared slow clock.
+- **Against real hardware.** The emulated filament units (CFS, CFS nano, CFS lite, the K3's tag
+  board) answer the printers' own unmodified software, but none has been compared with a real
+  unit; their mechanics (lengths, speeds, the cam) are partly assumed. The adb daemon nocry-adbd
+  is tested against the stock adb client on TCP and in emulated printers; its USB side has not
+  run on a real board yet.
+- **The Ingenic printers since the shared changes of 2026-11-30/12-01** are being re-tested
+  (the KE passed again; see the table). Until that is done, treat the CR-10 SE, K1 and K1 Max
+  rows as of 2026-11-29.
+- **Timing on a busy computer.** The emulators keep real time with room to spare on a quiet
+  computer for most printers; some (the K1's input shaping, homing across two chips on the i8
+  and the CR-10 SE, the SV08's probing) run close to the edge and depend on the slow-down that
+  keeps the emulators in step - which is being extended to see the board running Klipper, not
+  only the controller chips.
+- **Listed and never started:** the K2 Plus and the mBox. **Cameras** are not emulated on any
+  printer (their self-check items fail).
 
 ## The launcher
 
@@ -577,7 +605,7 @@ job on the Hi changed slot in mid-print and finished. Not tried: several boxes, 
 during a print. The other boxes (CFS lite and mini on CAN, the K1's CFS-C kit) are not there; the K3's CFS
 nano is described with the K3.
 
-## What works on the Ingenic boards (2026-11-28)
+## The first Ingenic board, as found (2026-11-28; history - the table above is current)
 
 Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
 

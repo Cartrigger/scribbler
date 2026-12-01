@@ -1266,6 +1266,50 @@ Open items that have a cause to find or a piece to build; the sections above hav
   K3's hot ends, filament laid) driven by the status as now, and keep it fast (it redraws
   several times a second beside running emulators). Pictures of every model from the window's
   self-test option (NOCRY_VM_VIEW=0|1|2) before and after, for the owner to judge.
+- **Simulation or emulation, a choice for every part that can be either** (added 2026-12-01,
+  the owner's wish: "switch between simulation and emulation on anything that can be hardware
+  emulated so that we don't have to rely on spinning up cores for these things if we don't
+  want to ... for those tests where we really want to try for accuracy, we want the option to
+  use the emulated version"). Today only the filament units have it (`feed_unit_emulation`,
+  `cfs_emulation`: model or their own firmware). Extend the same choice, per printer and per
+  part, to:
+  - the Klipper chips themselves: mainboard, tool head, bed. A simulated chip would speak
+    Klipper's protocol from the firmware's own data dictionary and drive the machine simulator
+    directly: steps, endstops, heaters, fans, the probe and load cells. It would cost no QEMU
+    core, and needs no slow-down of its own. It must keep Klipper's timing contract (clock
+    sync, trsync deadlines) and cover Creality's additions (prtouch, load cells, their
+    commands). Where the firmware is not Klipper's, say so per chip;
+  - the filament units, tag boards and the CFS-C kit's parts (models exist for most; the CFS
+    mini and CFS 2 have none yet);
+  - the i8's RISC-V co-processor.
+
+  Default: as today. The printer window and status say which parts are simulated and which
+  emulated. Fold it into the printer-mods design (~/nocry-work/src/k1-cfs-kit-simpleaf.md,
+  "Printer mods"): a part's kind is a setting of what is fitted. Measure both ways: cores used,
+  slow-down seen, and where the simulation's behaviour differs.
+- **More simulated parts, learned from the emulated ones' traffic** (added 2026-12-01, the
+  owner's wish). Now that the real programs run, record each conversation between a printer
+  and its chips and units in emulated runs: the bus taps already exist (`tap-*.log`,
+  `motion.log`, the RS-485 and CAN logs). Use the recordings to write new simulated models
+  (the CFS mini first: it has none) and to correct existing ones (the nano's and lite's
+  pre-load distances already differ from their programs: ~/nocry-work/src/units-firmware-build.md).
+  Keep the recordings as references: replay a printer session against the simulation and
+  compare frames and timings, so a model that drifts from the real program is caught.
+- **Parts that run their own firmware but are only simulated here** (added 2026-12-01). A part
+  with no firmware (the TMC stepper drivers, HX711/CS1237 load-cell converters,
+  accelerometers, heaters, thermistors, fans, humidity sensors, EEPROMs) can only be
+  simulated: the best is a model faithful to its datasheet. These do run firmware:
+
+  | Part | Firmware | Status |
+  | --- | --- | --- |
+  | CFS box, lite, mini, nano | Creality's, on GD32F303 | own firmware runs (nano, lite, mini); the CFS box in progress |
+  | CFS 2 (Pro) | Creality's, on GD32F303 | no model; firmware is the only way |
+  | Tag boards rfd0, rfd1 | Creality's, on GD32E230 / GD32F30x | simulated (K3); E230 whole-chip mode and the FM15L013 needed |
+  | CFS-C box | Creality's, on GD32F303 | simulated; firmware possible on our GD32 model |
+  | CFS-C cutter module | Creality's, on WCH CH32V203 (RISC-V) | simulated; needs a new chip model |
+  | FM15L013 secure RFID chip | internal, not available | can only be simulated, once its protocol is known |
+  | Wi-Fi chips | vendor blobs | simulated at the driver level; emulating them is impractical |
+  | i8's RISC-V co-processor | Creality's Klipper build | emulated |
 
 ## Creality's Allwinner printers (surveyed 2026-11-29)
 

@@ -96,6 +96,19 @@ pub fn list() -> Vec<Machine> {
     ids.iter().filter_map(|id| Machine::open(id).ok()).collect()
 }
 
+/// What ties a started printer to the program that started it (`Machine::start_tied`): the
+/// writing end of a pipe the printer's `nocry-vm run` reads. Dropped - or the program gone
+/// by a crash or a kill - the printer is switched off; `keep` lets it run on by itself.
+pub struct Tie(std::process::ChildStdin);
+
+impl Tie {
+    /// The printer goes on running whatever becomes of this program.
+    pub fn keep(mut self) {
+        let _ = self.0.write_all(b"k");
+        let _ = self.0.flush();
+    }
+}
+
 impl Machine {
     pub fn open(id: &str) -> Result<Machine> {
         let dir = paths::machines().join(id);
@@ -424,8 +437,19 @@ impl Machine {
     /// Starts the printer (a `nocry-vm run` of its own that outlives this program) and waits
     /// until its board's emulator answers.
     pub fn start(&mut self) -> Result<Option<String>> {
+        self.start_with(false).map(|(note, _)| note)
+    }
+
+    /// As `start`, but the printer is tied to this program: should this program go without
+    /// having said `Tie::keep` - a crash, a kill - the printer is switched off. For a program
+    /// that stays (the launcher). No tie comes back for a printer that was running already.
+    pub fn start_tied(&mut self) -> Result<(Option<String>, Option<Tie>)> {
+        self.start_with(true)
+    }
+
+    fn start_with(&mut self, tied: bool) -> Result<(Option<String>, Option<Tie>)> {
         if self.running() {
-            return Ok(None);
+            return Ok((None, None));
         }
         self.quit_emulators();
         let note = self.prepare()?;
@@ -457,6 +481,12 @@ impl Machine {
         let log = std::fs::File::create(&log_path)?;
         let mut cmd = Command::new(paths::cli());
         cmd.arg("run").arg(&self.id).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).current_dir(&self.dir);
+        if tied {
+            // the tie: `nocry-vm run`'s standard input is a pipe whose other end this program holds (runner::tied)
+            cmd.stdin(Stdio::piped()).env("NOCRY_VM_TIED", "1");
+        } else {
+            cmd.env_remove("NOCRY_VM_TIED");
+        }
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -468,6 +498,7 @@ impl Machine {
             cmd.creation_flags(0x0800_0000 | 0x0000_0200); // no console window; a process group of its own
         }
         let mut child = cmd.spawn().with_context(|| format!("starting {}", paths::cli().display()))?;
+        let tie = child.stdin.take().map(Tie);
         let until = Instant::now() + Duration::from_secs(60);
         while !self.running() {
             if child.try_wait()?.is_some() || Instant::now() > until {
@@ -477,7 +508,7 @@ impl Machine {
             }
             std::thread::sleep(Duration::from_millis(150));
         }
-        Ok(note)
+        Ok((note, tie))
     }
 
     fn quit_emulators(&self) {

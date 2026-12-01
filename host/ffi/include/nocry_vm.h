@@ -33,9 +33,14 @@ char *nvm_status_json(const char *id);
 typedef void (*nvm_line_cb)(const char *line, void *user);
 char *nvm_create_json(const char *name, const char *model, const char *source_image, nvm_line_cb cb, void *user);
 
-/* Switches it on (it runs in processes of its own and goes on when this program ends) and
- * waits until its board's emulator answers. "note": something the user should know, or absent. */
+/* Switches it on (it runs in processes of its own) and waits until its board's emulator
+ * answers. "note": something the user should know, or absent. The printer is tied to this
+ * program: if the program goes without nvm_keep_running - it crashed, it was killed - the
+ * printer is switched off, so that no emulators are left behind unasked. nvm_keep_running
+ * unties every printer this program started: they run on without it. Call it wherever the
+ * program ends in an orderly way. (`nocry-vm start` from a terminal ties nothing.) */
 char *nvm_start_json(const char *id);
+void nvm_keep_running(void);
 /* Pulls the plug. */
 char *nvm_stop_json(const char *id);
 /* Holds its emulators still (on=1) or lets them go on. */

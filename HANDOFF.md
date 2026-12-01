@@ -2631,3 +2631,55 @@ and what was corrected: ~/nocry-work/src/cfs-nano-compare.md; work, traces, pict
   macOS and Windows - Download into the shown folder instead); no chmod in the window
   (`adbfiles::chmod` exists); counts say "N file(s)" (the program has no plural forms);
   one question dialog at a time holds up the progress display of other copies while open.
+
+## Closing the launcher and keeping printers; one launcher a place (2026-12-01)
+
+- **What was there**: `Machine::start` spawns `nocry-vm run ID` with no standard input and a
+  process group of its own; the emulators' lifeline (NOCRY_LIFELINE) is held by that runner,
+  not by the launcher. So "Close, keep them running" did end the launcher and keep the
+  printers (seen with the build of that morning in a work directory of this job) - but the
+  process could linger for seconds after its windows were gone, still holding
+  launcher.lock, when printer windows were open (what exactly waits was not found: the
+  process could not be inspected, ptrace is restricted here); and a killed launcher left
+  its printers running.
+- **Now** (a) a printer started by the launcher is tied to it: `Machine::start_tied` gives
+  `nocry-vm run` a pipe as standard input (NOCRY_VM_TIED=1) and the FFI keeps the other end
+  (`TIES` in host/ffi/src/lib.rs). `runner::tied` reads it: the letter "k" means keep
+  running; the pipe's end without it - the launcher crashed or was killed - sets STOP and
+  the printer is switched off (launch.log says so). `nvm_keep_running()` writes the "k" to
+  every tie; the window calls it on `aboutToQuit` and after `exec()`, so every orderly end
+  (keep running, a viewer's window closed, a selftest) keeps what runs. Plain pipes: the same
+  on Linux, macOS, Windows (std's pipe ends are not inherited by other children).
+  `nocry-vm start` ties nothing, as before. (b) On `aboutToQuit` the launcher also removes
+  launcher.info, gives the lock back at once, and starts a thread that ends the process
+  four seconds later whatever still waits. (c) The open launcher writes
+  `<work>/launcher.info` ({"pid", "build": version and compile time}); a second start reads
+  the lock's pid and that file, appends its request to launcher-request and waits up to 4 s
+  for the file to be taken. Taken and the same build: done silently (the open one comes to
+  the front). Taken, another build (or none said: older than this change): a dialog says so.
+  Not taken: a dialog "does not answer" with "Try again". With `--show` / `--start` no
+  dialog: a line on stderr, status 0 (handed over) or 3 (no answer, nothing done). (d) The
+  open launcher takes requests by renaming the file to `launcher-request.<pid>` first and
+  only while the lock names its own pid, on the directory watch and every second: with two
+  launchers on one place each request is done once.
+- **Seen** (two Hi of this job in a work directory of its own, NOCRY_VM_WORK=
+  ~/nocry-work/src/terminal-work/keep/work, a private copy of the GUI; pictures there):
+  two printers started from the launcher, closed with keep running - process gone, lock
+  and info gone, both running; a new launcher listed both as running, powered one off, the
+  other's window showed Screen and Console with the boot text; a launcher with one tied
+  printer killed with -9 - that printer off within 6 s with the reason in launch.log, the
+  kept one still running, the next launcher took the stale lock; `nocry-vm start` / `stop`;
+  "Power all off and close"; a second start against the same build (silent, status 0),
+  against a changed build line (dialog), against a launcher held with SIGSTOP (dialog;
+  status 3 for --start). Driven by hooks: NOCRY_VM_MANAGER_PLAY="SECONDS WHAT ARG|..."
+  (select ID, start, off, show ID, grab FILE, press BUTTON), NOCRY_VM_CLOSE_AFTER="SECONDS
+  BUTTON", NOCRY_VM_DIALOG_GRAB=FILE. Not run: macOS, Windows; a real click on the
+  dialogs; a logout (the session ending the launcher counts as a kill: its tied printers
+  stop).
+- **Retiring a launcher from before this change** (the owner's old ones): printers it
+  started are not tied to it - close it with "keep them running", or end its process if its
+  window cannot be found; either way they go on running and a launcher of the new build
+  lists them, stops them and opens their windows. Nothing has to be stopped or re-parented
+  first. Its lock: QLockFile takes over a lock whose process is gone, so no file needs to be
+  moved by hand. Only printers started from a new-build launcher stop when that launcher is
+  killed.

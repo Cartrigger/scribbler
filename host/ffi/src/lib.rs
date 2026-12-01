@@ -98,12 +98,27 @@ fn nocry_core_events(say: impl Fn(&str) + Send + Sync + 'static) {
 pub unsafe extern "C" fn nvm_start_json(id: *const c_char) -> *mut c_char {
     let id = text(id);
     guarded(move || {
-        let note = Machine::open(&id)?.start()?;
+        // tied to this program: a crash or kill of it switches the printer off (nvm_keep_running unties)
+        let (note, tie) = Machine::open(&id)?.start_tied()?;
+        if let Some(tie) = tie {
+            TIES.lock().unwrap().insert(id.clone(), tie);
+        }
         Ok(match note {
             Some(n) => json!({ "note": n }),
             None => json!({}),
         })
     })
+}
+
+static TIES: std::sync::Mutex<std::collections::BTreeMap<String, machine::Tie>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Lets every printer this program started run on without it. To be called before the program
+/// ends in an orderly way, whatever the reason: only a crash or a kill should switch printers off.
+#[no_mangle]
+pub extern "C" fn nvm_keep_running() {
+    for (_, tie) in std::mem::take(&mut *TIES.lock().unwrap()) {
+        tie.keep();
+    }
 }
 
 #[no_mangle]

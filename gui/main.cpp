@@ -2,6 +2,10 @@
 // running printer a window of its own with its screen and what one can do to the machine.
 // Everything that knows about printers is in the Rust library (host/core) behind host/ffi.
 #include <cmath>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
 #include "widgets.h"
 #include "view3d.h"
 #include "terminal.h"
@@ -1363,6 +1367,7 @@ public:
     void selectId(const QString &id) { wanted = id; refreshList(); }
     void showTab(int i) { tabs->setCurrentIndex(i); }
     void startSelected() { start(); }
+    void powerOffSelected() { offAct->trigger(); }      // (the tests' hook)
     PrinterWindow *windowOf(const QString &id) { return windows.value(id); }
 
     PrinterWindow *openWindow(const QString &id)
@@ -2135,14 +2140,86 @@ int main(int argc, char **argv)
     // "--view ID": only that printer's window, beside whatever launcher is open - a second
     // look at a running printer, nothing more; it ends when the window is closed.
     const bool viewer = args0.value(1) == "--view" && args0.size() >= 3;
-    if (!work.isEmpty() && !viewer && !args0.value(1).startsWith("--selftest") && !only.tryLock(0)) {
+    // Which build this is, for a second launcher to tell the open one apart from itself: the
+    // open one writes it beside the lock ("launcher.info": its process and this).
+    const QString build = QStringLiteral(NOCRY_VM_VERSION " (built " __DATE__ " " __TIME__ ")");
+    const QString infoFile = work + "/launcher.info";
+    while (!work.isEmpty() && !viewer && !args0.value(1).startsWith("--selftest") && !only.tryLock(0)) {
+        qint64 pid = 0;
+        QString host, program;
+        only.getLockInfo(&pid, &host, &program);
+        QFile info(infoFile);
+        const QJsonObject open = info.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(info.readAll()).object() : QJsonObject();
+        const bool known = open["pid"].toDouble() == double(pid);
+        const bool same = known && open["build"].toString() == build;
+        const QString other = known ? open["build"].toString() : QObject::tr("an older build, which does not say which");
+        // the request: a line in a file the open launcher takes away when it has read it
+        bool taken = false;
         QFile f(requestFile);
         if (f.open(QIODevice::WriteOnly | QIODevice::Append)) {
             f.write((args0.mid(1, 2).join(' ') + "\n").toUtf8());
             f.close();
+            QElapsedTimer waited;
+            waited.start();
+            while (!(taken = !QFile::exists(requestFile)) && waited.elapsed() < 4000)
+                QThread::msleep(100);
+        }
+        const bool script = args0.size() > 1;       // --show / --start: from a script, which gets words and a status, no dialog
+        if (taken && (same || script)) {
+            if (!same)
+                fprintf(stderr, "nocry-vm: handed to the launcher that is open (process %lld), which is another build: %s\n", (long long)pid, qPrintable(other));
             return 0;
         }
+        if (!taken)
+            QFile::remove(requestFile);
+        if (script) {
+            fprintf(stderr, "nocry-vm: a launcher is open for these printers (process %lld) and does not answer; nothing was done\n", (long long)pid);
+            return 3;
+        }
+        QMessageBox box(QMessageBox::Information, QObject::tr("nocry-vm"), QString());
+        QPushButton *again = nullptr;
+        if (taken) {
+            box.setText(QObject::tr("Another launcher is already open for these printers (process %1). It was asked to show its window.").arg(pid));
+            box.setInformativeText(QObject::tr("It is another build than this one:\n  open: %1\n  this: %2\nTo use this one, close that launcher first - its printers can go on running - and start this again.").arg(other, build));
+            again = box.addButton(QObject::tr("Bring it to the front again"), QMessageBox::ActionRole);
+        } else {
+            box.setIcon(QMessageBox::Warning);
+            box.setText(QObject::tr("A launcher is already open for these printers (process %1), but it does not answer.").arg(pid));
+            box.setInformativeText(QObject::tr("Its window may be hidden, or it hangs (%1). If it does not come back, end that process and start the launcher again. %2").arg(other,
+                known ? QObject::tr("Printers it started are switched off when it is ended that way (not when it is closed with \"keep them running\").")
+                      : QObject::tr("Printers started by a launcher that old go on running when it is ended; the new launcher lists them.")));
+            again = box.addButton(QObject::tr("Try again"), QMessageBox::ActionRole);
+        }
+        box.addButton(QMessageBox::Close);
+        if (qEnvironmentVariableIsSet("NOCRY_VM_DIALOG_GRAB"))      // (for a picture of it: taken after a second, then closed)
+            QTimer::singleShot(1000, &box, [&box] {
+                box.grab().save(qEnvironmentVariable("NOCRY_VM_DIALOG_GRAB"));
+                box.reject();
+            });
+        box.exec();
+        if (box.clickedButton() != again)
+            return taken ? 0 : 3;
     }
+    if (only.isLocked()) {
+        QFile info(infoFile);
+        if (info.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            info.write(QJsonDocument(QJsonObject{{"pid", double(QCoreApplication::applicationPid())}, {"build", build}}).toJson(QJsonDocument::Compact));
+    }
+    // However this program ends in an orderly way, the printers it started run on (only a crash or
+    // a kill switches them off: see nvm_start_json); the place is free for the next launcher at
+    // once; and should something hold the end up (a window waiting for a printer that hangs),
+    // the process is gone a few seconds later all the same.
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, [&] {
+        nvm_keep_running();
+        if (only.isLocked()) {
+            QFile::remove(infoFile);
+            only.unlock();
+        }
+        std::thread([] {
+            std::this_thread::sleep_for(std::chrono::seconds(4));
+            std::_Exit(0);
+        }).detach();
+    });
 
     Manager m;
     if (viewer) {
@@ -2166,22 +2243,82 @@ int main(int argc, char **argv)
             m.activateWindow();
         }
     };
+    // Requests are taken by the launcher that has the lock, and by one only: the file is moved to
+    // a name of this process's own before it is read (should two launchers ever watch one place -
+    // a lock set aside by hand - each request is done once), and a launcher that finds another's
+    // name in the lock leaves requests alone. The directory is watched, and looked at every second
+    // besides: a watch can miss what happens on some file systems.
     QFileSystemWatcher asked;
+    QTimer askedToo;
     if (only.isLocked()) {
         QFile::remove(requestFile);
         asked.addPath(work);
-        QObject::connect(&asked, &QFileSystemWatcher::directoryChanged, &m, [&] {
-            QFile f(requestFile);
+        auto takeRequests = [&] {
+            if (!QFile::exists(requestFile))
+                return;
+            qint64 pid = 0;
+            QString host, program;
+            QLockFile now(work + "/launcher.lock");
+            if (now.getLockInfo(&pid, &host, &program) && pid != QCoreApplication::applicationPid())
+                return;     // (the place is another launcher's now)
+            const QString mine = requestFile + "." + QString::number(QCoreApplication::applicationPid());
+            QFile::remove(mine);
+            if (!QFile::rename(requestFile, mine))
+                return;
+            QFile f(mine);
             if (!f.open(QIODevice::ReadOnly))
                 return;
             const QStringList lines = QString::fromUtf8(f.readAll()).split('\n', Qt::SkipEmptyParts);
             f.close();
-            QFile::remove(requestFile);
+            QFile::remove(mine);
             for (const QString &l : lines)
                 request(l.section(' ', 0, 0), l.section(' ', 1));
             if (lines.isEmpty())
                 request(QString(), QString());
+        };
+        QObject::connect(&asked, &QFileSystemWatcher::directoryChanged, &m, takeRequests);
+        QObject::connect(&askedToo, &QTimer::timeout, &m, takeRequests);
+        askedToo.start(1000);
+    }
+
+    // For tests of the launcher itself: NOCRY_VM_MANAGER_PLAY="SECONDS WHAT ARG|...": select ID, start,
+    // off (the marked printer's Power off), show ID, grab FILE.png, press BUTTON (of the question in front)
+    for (const QString &step : qEnvironmentVariable("NOCRY_VM_MANAGER_PLAY").split('|', Qt::SkipEmptyParts))
+        QTimer::singleShot(int(step.section(' ', 0, 0).toDouble() * 1000), &m, [&m, step] {
+            const QString what = step.section(' ', 1, 1), arg = step.section(' ', 2);
+            if (what == "select")
+                m.selectId(arg);
+            else if (what == "start")
+                m.startSelected();
+            else if (what == "off")
+                m.powerOffSelected();
+            else if (what == "show")
+                m.openWindow(arg);
+            else if (what == "grab")
+                m.grab().save(arg);
+            else if (what == "press") {     // the question in front: its button of that name
+                if (QWidget *d = QApplication::activeModalWidget())
+                    for (QAbstractButton *b : d->findChildren<QAbstractButton *>())
+                        if (QString(b->text()).remove('&') == arg) {
+                            b->click();
+                            break;
+                        }
+            }
         });
+    // NOCRY_VM_CLOSE_AFTER="SECONDS BUTTON" closes the launcher's window after
+    // that time and presses the button of that name in the question that follows.
+    if (qEnvironmentVariableIsSet("NOCRY_VM_CLOSE_AFTER")) {
+        const QString plan = qEnvironmentVariable("NOCRY_VM_CLOSE_AFTER");
+        const int ms = int(plan.section(' ', 0, 0).toDouble() * 1000);
+        QTimer::singleShot(ms + 1200, [plan] {
+            if (QWidget *d = QApplication::activeModalWidget())
+                for (QAbstractButton *b : d->findChildren<QAbstractButton *>())
+                    if (QString(b->text()).remove('&') == plan.section(' ', 1)) {
+                        b->click();
+                        break;
+                    }
+        });
+        QTimer::singleShot(ms, [&m] { m.close(); });
     }
 
     // --show PRINTER: with that printer's window open (a printer started from the command line
@@ -2217,5 +2354,7 @@ int main(int argc, char **argv)
             QTimer::singleShot(1500, [&, w] { w->tap(args[5].toDouble(), args[6].toDouble()); });
         QTimer::singleShot(int(args.value(4, "4").toDouble() * 1000), [&, w] { QApplication::exit(w->grab().save(args[3]) ? 0 : 1); });
     }
-    return app.exec();
+    const int status = app.exec();
+    nvm_keep_running();
+    return status;
 }

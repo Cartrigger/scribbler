@@ -217,9 +217,35 @@ fn wait_for(what: &str, secs: u64, child: &mut Child, mut ready: impl FnMut() ->
     Ok(())
 }
 
+/// A printer started by a program that stays (the launcher: `Machine::start_tied`) reads its
+/// standard input, a pipe from that program. The letter "k" means: keep running whatever
+/// becomes of me. The pipe's end without that letter means the program crashed or was
+/// killed: the printer is switched off, so that no emulators are left behind unasked.
+fn tied() {
+    if std::env::var_os("NOCRY_VM_TIED").is_none() {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut kept = false;
+        let mut b = [0u8; 1];
+        loop {
+            match std::io::stdin().read(&mut b) {
+                Ok(1) => kept = kept || b[0] == b'k',
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                _ => break,
+            }
+        }
+        if !kept {
+            eprintln!("the program that started this printer is gone without saying to keep it running (a crash, a kill): switching the printer off");
+            STOP.store(true, Ordering::SeqCst);
+        }
+    });
+}
+
 /// Starts the printer's emulators and waits until the board's ends (it is switched off).
 pub fn run(m: &Machine) -> Result<()> {
     catch_signals();
+    tied();
     if m.running() {
         // a second set of emulators on one image ruins it, and the first set's shared files
         // (the clock they slow down by together) must never be made anew under them

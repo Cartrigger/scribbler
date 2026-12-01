@@ -128,6 +128,16 @@ the window is closed.
   copied as the file, links to folders are not followed; files of 4 GiB or more are not
   sent. Dragging from the printer's side out to the desktop is not offered (Download into
   the folder shown instead).
+- **Closing the launcher:** with printers running it asks. "Close, keep them running" ends
+  the launcher and leaves the printers as they are; the next launcher lists them as running
+  and can show, stop and talk to them. "Power all off and close" switches them off first.
+  A launcher that crashes or is killed takes the printers it started with it (they are tied
+  to it until it is closed properly), so no emulators are left behind unasked; printers
+  started with `nocry-vm start` from a terminal are tied to nothing. There is one launcher
+  for a place of printers (`$NOCRY_VM_WORK`, see `nocry-vm where`): starting it again brings
+  the open one to the front, and says so in a dialog if the open one is another build or
+  does not answer. `nocry-vm-gui --show ID` / `--start ID` from a script are handed to the
+  open launcher; status 3 and a line on standard error if it does not answer.
 - **Network:** Ethernet on the boards that have the socket (K1 Max, the default there), and
   as a choice on the K1, whose firmware loads the same driver; Wi-Fi on the Nebula Pad. The
   printer's own web page is put on a port of this computer.

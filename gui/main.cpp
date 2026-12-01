@@ -1088,6 +1088,7 @@ private:
         double slow = p["slow"].toDouble(1);
         QString why = p["slow_for"].toString();
         timeLabel->setText(paused ? tr("paused") : slow > 1.01 ? tr("time %1x slower%2").arg(slow, 0, 'f', 1).arg(why.isEmpty() ? QString() : tr(" (%1)").arg(why)) : tr("real time"));
+        timeLabel->setToolTip(slowDownTip(paused || slow <= 1.01 ? QString() : why));
 
         // strips of lights: red, green, blue for each
         const QJsonArray leds = p["leds"].toArray();
@@ -1161,6 +1162,29 @@ private:
     LedStrip *boardStrip = nullptr;
     QSlider *tiltX = nullptr, *tiltY = nullptr, *bow = nullptr;
     QLabel *nozzle, *bed, *head, *fed, *probe, *timeLabel, *tempLabel;
+
+    // The reasons the chips' simulator gives for slowing time (printer_boards.c, status
+    // "slow_for", joined by ", "), each explained for a tooltip on the status bar's time.
+    static QString slowDownTip(const QString &why)
+    {
+        static const QList<QPair<QString, const char *>> explained = {
+            {"keeping chips in sync", QT_TRANSLATE_NOOP("Tip", "keeping chips in sync: during homing and probing the printer's chips must answer each other within a deadline, so the emulator slows time until they do")},
+            {"your computer is busy", QT_TRANSLATE_NOOP("Tip", "your computer is busy: one of the printer's chips fell behind the clock, so time is slowed for all of them until it has caught up")},
+            {"printer's computer busy", QT_TRANSLATE_NOOP("Tip", "printer's computer busy: the processors of the printer's own computer are working flat out, so time is slowed to give its programs (Klipper) the time they would have on the real board")},
+            {"co-processor behind", QT_TRANSLATE_NOOP("Tip", "co-processor behind: the printer's controller core inside its main chip fell behind the clock, so time is slowed until it has caught up")},
+            {"measuring vibrations", QT_TRANSLATE_NOOP("Tip", "measuring vibrations: while the accelerometer measures resonances, time runs slower by the amount set for this printer (setting busy_slow)")},
+            {"probing", QT_TRANSLATE_NOOP("Tip", "probing: while the nozzle comes down on a probe that another chip reads, time runs slower by the amount set for this printer (setting probe_slow)")},
+        };
+        QStringList lines;
+        for (const QString &w : why.split(", ", Qt::SkipEmptyParts)) {
+            QString line = w;
+            for (const auto &e : explained)
+                if (e.first == w)
+                    line = QCoreApplication::translate("Tip", e.second);
+            lines << line;
+        }
+        return lines.isEmpty() ? QString() : QObject::tr("Time in the emulator runs slower than real time because:\n") + lines.join("\n");
+    }
     QString title, networkSig;
     QGridLayout *screenGrid = nullptr;
     KnobPanel *knobPanel = nullptr;

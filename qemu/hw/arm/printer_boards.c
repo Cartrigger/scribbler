@@ -5766,14 +5766,44 @@ static char *boards_get_status(Object *obj, Error **errp)
     w = s->w;
     heater_advance(s, &s->hotend);
     heater_advance(s, &s->bed);
-    g_string_append_printf(o, "\"x\": %.3f, \"y\": %.3f, \"z\": %.3f, \"e\": %.3f, \"hotend\": %.1f, \"bed\": %.1f, "
-                           "\"heating\": [%d, %d], \"slow\": %.2f, \"slow_for\": \"%s%s%s%s%s%s\", \"behind_ms\": [",
-                           coordinate(s, AXIS_X), coordinate(s, AXIS_Y), coordinate(s, AXIS_Z), coordinate(s, AXIS_E),
-                           s->hotend.temp, s->bed.temp, w->heat_on & 1, w->heat_on >> 1 & 1,
-                           MAX(cpu_clock_slow_pct, 100) / 100.0, w->slow & SLOW_ACCEL_ANY ? "accelerometer " : "",
-                           w->slow & SLOW_PROBE ? "probe " : "", w->lag_pct > 100 ? "busy host " : "",
-                           qatomic_read(&cpu_clock_shared()->board_pct) > 100 ? "busy board " : "",
-                           qatomic_read(&cpu_clock_shared()->core_pct) > 100 ? "core behind " : "", kw_late() ? "Klipper late" : "");
+    /*
+     * Why time is slowed, in words for the person at the window (gui/main.cpp explains each on
+     * hover): the floors set by hand while the accelerometer measures or a probe comes down,
+     * a chip's emulator behind the host's clock (lag_tick), the board's processors busy
+     * (board-watch), the SoC's own core behind, a deadline of Klipper's between chips near or
+     * a chip's emulator stalled (kw_tick, stall_pct).  Joined by ", ".
+     */
+    {
+        const char *why[7];
+        g_autofree char *joined = NULL;
+        int nwhy = 0;
+
+        if (w->slow & SLOW_ACCEL_ANY) {
+            why[nwhy++] = "measuring vibrations";
+        }
+        if (w->slow & SLOW_PROBE) {
+            why[nwhy++] = "probing";
+        }
+        if (w->lag_pct > 100) {
+            why[nwhy++] = "your computer is busy";
+        }
+        if (qatomic_read(&cpu_clock_shared()->board_pct) > 100) {
+            why[nwhy++] = "printer's computer busy";
+        }
+        if (qatomic_read(&cpu_clock_shared()->core_pct) > 100) {
+            why[nwhy++] = "co-processor behind";
+        }
+        if (kw_late()) {
+            why[nwhy++] = "keeping chips in sync";
+        }
+        why[nwhy] = NULL;
+        joined = g_strjoinv(", ", (char **)why);
+        g_string_append_printf(o, "\"x\": %.3f, \"y\": %.3f, \"z\": %.3f, \"e\": %.3f, \"hotend\": %.1f, \"bed\": %.1f, "
+                               "\"heating\": [%d, %d], \"slow\": %.2f, \"slow_for\": \"%s\", \"behind_ms\": [",
+                               coordinate(s, AXIS_X), coordinate(s, AXIS_Y), coordinate(s, AXIS_Z), coordinate(s, AXIS_E),
+                               s->hotend.temp, s->bed.temp, w->heat_on & 1, w->heat_on >> 1 & 1,
+                               MAX(cpu_clock_slow_pct, 100) / 100.0, joined);
+    }
     for (i = 0; i < d->nmcu; i++) {
         g_string_append_printf(o, "%s%.1f", i ? ", " : "", w->lag_us[i] / 1e3);
     }

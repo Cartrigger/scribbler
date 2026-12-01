@@ -675,10 +675,18 @@ index d9902d9..68f89d1 100644
              }
              gmac->phy_regs[pa][gr] = data;
 diff --git a/hw/sd/allwinner-sdhost.c b/hw/sd/allwinner-sdhost.c
-index 87bb7df..ad8d23d 100644
+index 87bb7df..9565941 100644
 --- a/hw/sd/allwinner-sdhost.c
 +++ b/hw/sd/allwinner-sdhost.c
-@@ -111,6 +111,7 @@ enum {
+@@ -21,6 +21,7 @@
+ #include "qemu/log.h"
+ #include "qemu/module.h"
+ #include "qemu/units.h"
++#include "qemu/timer.h"
+ #include "qapi/error.h"
+ #include "system/blockdev.h"
+ #include "system/dma.h"
+@@ -111,6 +112,7 @@ enum {
      SD_RISR_AUTOCMD_DONE    = (1 << 14),
      SD_RISR_DATA_COMPLETE   = (1 << 3),
      SD_RISR_CMD_COMPLETE    = (1 << 2),
@@ -686,7 +694,7 @@ index 87bb7df..ad8d23d 100644
      SD_RISR_NO_RESPONSE     = (1 << 1),
  };
  
-@@ -186,6 +187,9 @@ static void allwinner_sdhost_update_irq(AwSdHostState *s)
+@@ -186,6 +188,9 @@ static void allwinner_sdhost_update_irq(AwSdHostState *s)
  {
      uint32_t irq;
  
@@ -696,7 +704,7 @@ index 87bb7df..ad8d23d 100644
      if (s->global_ctl & SD_GCTL_INT_ENB) {
          irq = s->irq_status & s->irq_mask;
      } else {
-@@ -270,7 +274,17 @@ static void allwinner_sdhost_send_command(AwSdHostState *s)
+@@ -270,7 +275,17 @@ static void allwinner_sdhost_send_command(AwSdHostState *s)
      return;
  
  error:
@@ -715,15 +723,25 @@ index 87bb7df..ad8d23d 100644
  }
  
  static void allwinner_sdhost_auto_stop(AwSdHostState *s)
-@@ -334,6 +348,7 @@ static uint32_t allwinner_sdhost_process_desc(AwSdHostState *s,
-     uint32_t num_done = 0;
+@@ -328,12 +343,15 @@ static void write_descriptor(AwSdHostState *s, hwaddr desc_addr,
+ static uint32_t allwinner_sdhost_process_desc(AwSdHostState *s,
+                                               hwaddr desc_addr,
+                                               TransferDescriptor *desc,
+-                                              bool is_write, uint32_t max_bytes)
++                                              bool is_write, uint32_t max_bytes,
++                                              uint32_t from, int64_t until,
++                                              bool *whole)
+ {
+     AwSdHostClass *klass = AW_SDHOST_GET_CLASS(s);
+-    uint32_t num_done = 0;
++    uint32_t num_done = from;
      uint32_t num_bytes = max_bytes;
      uint8_t buf[1024];
 +    hwaddr buf_addr;
  
      read_descriptor(s, desc_addr, desc);
      if (desc->size == 0) {
-@@ -348,6 +363,10 @@ static uint32_t allwinner_sdhost_process_desc(AwSdHostState *s,
+@@ -348,10 +366,19 @@ static uint32_t allwinner_sdhost_process_desc(AwSdHostState *s,
          num_bytes = desc->size;
      }
  
@@ -734,7 +752,16 @@ index 87bb7df..ad8d23d 100644
      trace_allwinner_sdhost_process_desc(desc_addr, desc->size,
                                          is_write, max_bytes);
  
-@@ -361,7 +380,7 @@ static uint32_t allwinner_sdhost_process_desc(AwSdHostState *s,
+     while (num_done < num_bytes) {
++        /* a sliced transfer: the rest of this descriptor later (see allwinner_sdhost_dma_run) */
++        if (until && num_done > from &&
++            qemu_clock_get_ns(QEMU_CLOCK_REALTIME) >= until) {
++            break;
++        }
+         /* Try to completely fill the local buffer */
+         uint32_t buf_bytes = num_bytes - num_done;
+         if (buf_bytes > sizeof(buf)) {
+@@ -361,7 +388,7 @@ static uint32_t allwinner_sdhost_process_desc(AwSdHostState *s,
          /* Write to SD bus */
          if (is_write) {
              dma_memory_read(&s->dma_as,
@@ -743,7 +770,7 @@ index 87bb7df..ad8d23d 100644
                              buf_bytes, MEMTXATTRS_UNSPECIFIED);
              sdbus_write_data(&s->sdbus, buf, buf_bytes);
  
-@@ -369,7 +388,7 @@ static uint32_t allwinner_sdhost_process_desc(AwSdHostState *s,
+@@ -369,30 +396,49 @@ static uint32_t allwinner_sdhost_process_desc(AwSdHostState *s,
          } else {
              sdbus_read_data(&s->sdbus, buf, buf_bytes);
              dma_memory_write(&s->dma_as,
@@ -752,17 +779,89 @@ index 87bb7df..ad8d23d 100644
                               buf_bytes, MEMTXATTRS_UNSPECIFIED);
          }
          num_done += buf_bytes;
-@@ -385,7 +404,8 @@ static uint32_t allwinner_sdhost_process_desc(AwSdHostState *s,
- static void allwinner_sdhost_dma(AwSdHostState *s)
+     }
+ 
+-    /* Clear hold flag and flush descriptor */
+-    desc->status &= ~DESC_STATUS_HOLD;
+-    write_descriptor(s, desc_addr, desc);
++    *whole = num_done >= num_bytes;
++    if (*whole) {
++        /* Clear hold flag and flush descriptor */
++        desc->status &= ~DESC_STATUS_HOLD;
++        write_descriptor(s, desc_addr, desc);
++    }
+ 
+-    return num_done;
++    return num_done - from;
+ }
+ 
+-static void allwinner_sdhost_dma(AwSdHostState *s)
++/*
++ * How long one piece of a sliced transfer may hold the global lock, and how much later (in
++ * the guest's time) the next piece follows: time for the guest's other processors to reach
++ * their devices in between.
++ */
++#define DMA_SLICE_NS    (300 * SCALE_US)
++#define DMA_PAUSE_NS    (100 * SCALE_US)
++
++/* Does the transfer, or with "sliced_dma" as much of it as fits a slice.  False: more follows. */
++static bool allwinner_sdhost_dma_run(AwSdHostState *s, bool all)
  {
      TransferDescriptor desc;
 -    hwaddr desc_addr = s->desc_base;
 +    unsigned des_shift = AW_SDHOST_GET_CLASS(s)->des_shift;
-+    hwaddr desc_addr = (hwaddr)s->desc_base << des_shift;
++    hwaddr desc_addr = s->dma_pending ? s->dma_desc_addr : (hwaddr)s->desc_base << des_shift;
      bool is_write = (s->command & SD_CMDR_WRITE);
      uint32_t bytes_done = 0;
++    uint32_t from = s->dma_pending ? s->dma_desc_done : 0;   /* of the descriptor at desc_addr */
++    int64_t until = qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + DMA_SLICE_NS;
++    bool whole;
++
++    all = all || !AW_SDHOST_GET_CLASS(s)->sliced_dma;
++    s->dma_pending = false;
  
-@@ -418,12 +438,13 @@ static void allwinner_sdhost_dma(AwSdHostState *s)
+     /* Check if DMA can be performed */
+     if (s->byte_count == 0 || s->block_size == 0 ||
+       !(s->global_ctl & SD_GCTL_DMA_ENB)) {
+-        return;
++        return true;
+     }
+ 
+     /*
+@@ -400,13 +446,21 @@ static void allwinner_sdhost_dma(AwSdHostState *s)
+      * If not, it is an error and we should not act at all
+      */
+     if (!is_write && !sdbus_data_ready(&s->sdbus)) {
+-        return;
++        return true;
+     }
+ 
+     /* Process the DMA descriptors until all data is copied */
+     while (s->byte_count > 0) {
++        if (!all && qemu_clock_get_ns(QEMU_CLOCK_REALTIME) >= until) {
++            s->dma_pending = true;
++            s->dma_desc_addr = desc_addr;
++            s->dma_desc_done = from;
++            timer_mod(s->dma_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + DMA_PAUSE_NS);
++            return false;
++        }
+         bytes_done = allwinner_sdhost_process_desc(s, desc_addr, &desc,
+-                                                   is_write, s->byte_count);
++                                                   is_write, s->byte_count + from,
++                                                   from, all ? 0 : until, &whole);
+         allwinner_sdhost_update_transfer_cnt(s, bytes_done);
+ 
+         if (bytes_done <= s->byte_count) {
+@@ -414,16 +468,22 @@ static void allwinner_sdhost_dma(AwSdHostState *s)
+         } else {
+             s->byte_count = 0;
+         }
++        if (!whole) {                   /* (stopped for time in the middle of it) */
++            from += bytes_done;
++            continue;
++        }
++        from = 0;
+ 
          if (desc.status & DESC_STATUS_LAST) {
              break;
          } else {
@@ -778,16 +877,103 @@ index 87bb7df..ad8d23d 100644
  
      /* Update DMAC bits */
      s->dmac_status |= SD_IDST_INT_SUMMARY;
-@@ -699,7 +720,7 @@ static void allwinner_sdhost_write(void *opaque, hwaddr offset,
+@@ -433,6 +493,42 @@ static void allwinner_sdhost_dma(AwSdHostState *s)
+     } else {
+         s->dmac_status |= SD_IDST_RECEIVE_IRQ;
+     }
++    return true;
++}
++
++/* the rest of a sliced transfer, piece by piece; what follows a transfer when it is done */
++static void allwinner_sdhost_dma_more(void *opaque)
++{
++    AwSdHostState *s = opaque;
++
++    if (s->dma_pending && allwinner_sdhost_dma_run(s, false)) {
++        allwinner_sdhost_auto_stop(s);
++        allwinner_sdhost_update_irq(s);
++    }
++}
++
++/* a transfer still under way is done to its end now (before another command, or the state is saved) */
++static void allwinner_sdhost_dma_finish(AwSdHostState *s)
++{
++    if (s->dma_pending) {
++        timer_del(s->dma_timer);
++        allwinner_sdhost_dma_run(s, true);
++        allwinner_sdhost_auto_stop(s);
++    }
++}
++
++/* ... or given up (a reset of the controller or of its DMA part) */
++static void allwinner_sdhost_dma_cancel(AwSdHostState *s)
++{
++    if (s->dma_pending) {
++        timer_del(s->dma_timer);
++        s->dma_pending = false;
++    }
++}
++
++static void allwinner_sdhost_dma(AwSdHostState *s)
++{
++    allwinner_sdhost_dma_run(s, false);
+ }
+ 
+ static uint32_t allwinner_sdhost_fifo_read(AwSdHostState *s)
+@@ -619,6 +715,9 @@ static void allwinner_sdhost_write(void *opaque, hwaddr offset,
+ 
+     switch (offset) {
+     case REG_SD_GCTL:      /* Global Control */
++        if (value & (SD_GCTL_DMA_RST | SD_GCTL_SOFT_RST)) {
++            allwinner_sdhost_dma_cancel(s);
++        }
+         s->global_ctl = value;
+         s->global_ctl &= ~(SD_GCTL_DMA_RST | SD_GCTL_FIFO_RST |
+                            SD_GCTL_SOFT_RST);
+@@ -641,6 +740,7 @@ static void allwinner_sdhost_write(void *opaque, hwaddr offset,
+         s->transfer_cnt = value;
+         break;
+     case REG_SD_CMDR:      /* Command */
++        allwinner_sdhost_dma_finish(s);
+         s->command = value;
+         if (value & SD_CMDR_LOAD) {
+             allwinner_sdhost_send_command(s);
+@@ -699,7 +799,10 @@ static void allwinner_sdhost_write(void *opaque, hwaddr offset,
          s->hardware_rst = value;
          break;
      case REG_SD_DMAC:      /* Internal DMA Controller Control */
 -        s->dmac = value;
++        if (value & 1) {
++            allwinner_sdhost_dma_cancel(s);
++        }
 +        s->dmac = value & ~1u;      /* bit 0 resets the DMA part and clears itself */
          allwinner_sdhost_update_irq(s);
          break;
      case REG_SD_DLBA:      /* Descriptor List Base Address */
-@@ -810,6 +831,14 @@ static const Property allwinner_sdhost_properties[] = {
+@@ -766,10 +869,22 @@ static const MemoryRegionOps allwinner_sdhost_ops = {
+     .impl.min_access_size = 4,
+ };
+ 
++static int allwinner_sdhost_pre_save(void *opaque)
++{
++    AwSdHostState *s = opaque;
++
++    if (s->dma_pending) {                       /* (a transfer half done is not among the saved state) */
++        allwinner_sdhost_dma_finish(s);
++        allwinner_sdhost_update_irq(s);
++    }
++    return 0;
++}
++
+ static const VMStateDescription vmstate_allwinner_sdhost = {
+     .name = "allwinner-sdhost",
+     .version_id = 1,
+     .minimum_version_id = 1,
++    .pre_save = allwinner_sdhost_pre_save,
+     .fields = (const VMStateField[]) {
+         VMSTATE_UINT32(global_ctl, AwSdHostState),
+         VMSTATE_UINT32(clock_ctl, AwSdHostState),
+@@ -810,6 +925,14 @@ static const Property allwinner_sdhost_properties[] = {
                       TYPE_MEMORY_REGION, MemoryRegion *),
  };
  
@@ -802,7 +988,7 @@ index 87bb7df..ad8d23d 100644
  static void allwinner_sdhost_init(Object *obj)
  {
      AwSdHostState *s = AW_SDHOST(obj);
-@@ -821,6 +850,7 @@ static void allwinner_sdhost_init(Object *obj)
+@@ -821,6 +944,7 @@ static void allwinner_sdhost_init(Object *obj)
                             TYPE_AW_SDHOST, 4 * KiB);
      sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->iomem);
      sysbus_init_irq(SYS_BUS_DEVICE(s), &s->irq);
@@ -810,7 +996,23 @@ index 87bb7df..ad8d23d 100644
  }
  
  static void allwinner_sdhost_realize(DeviceState *dev, Error **errp)
-@@ -939,6 +969,28 @@ static void allwinner_sdhost_sun50i_a64_emmc_class_init(ObjectClass *klass,
+@@ -833,6 +957,7 @@ static void allwinner_sdhost_realize(DeviceState *dev, Error **errp)
+     }
+ 
+     address_space_init(&s->dma_as, s->dma_mr, "sdhost-dma");
++    s->dma_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, allwinner_sdhost_dma_more, s);
+ }
+ 
+ static void allwinner_sdhost_reset(DeviceState *dev)
+@@ -840,6 +965,7 @@ static void allwinner_sdhost_reset(DeviceState *dev)
+     AwSdHostState *s = AW_SDHOST(dev);
+     AwSdHostClass *sc = AW_SDHOST_GET_CLASS(s);
+ 
++    allwinner_sdhost_dma_cancel(s);
+     s->global_ctl = REG_SD_GCTL_RST;
+     s->clock_ctl = REG_SD_CKCR_RST;
+     s->timeout = REG_SD_TMOR_RST;
+@@ -939,6 +1065,30 @@ static void allwinner_sdhost_sun50i_a64_emmc_class_init(ObjectClass *klass,
      sc->can_calibrate = true;
  }
  
@@ -823,6 +1025,7 @@ index 87bb7df..ad8d23d 100644
 +    sc->can_calibrate = true;
 +    sc->des_shift = 2;
 +    sc->cmd_done_on_timeout = true;
++    sc->sliced_dma = true;
 +}
 +
 +static void allwinner_sdhost_sun50i_a100_emmc_class_init(ObjectClass *klass,
@@ -834,12 +1037,13 @@ index 87bb7df..ad8d23d 100644
 +    sc->can_calibrate = true;
 +    sc->des_shift = 2;
 +    sc->cmd_done_on_timeout = true;
++    sc->sliced_dma = true;
 +}
 +
  static const TypeInfo allwinner_sdhost_info = {
      .name          = TYPE_AW_SDHOST,
      .parent        = TYPE_SYS_BUS_DEVICE,
-@@ -973,6 +1025,18 @@ static const TypeInfo allwinner_sdhost_sun50i_a64_emmc_info = {
+@@ -973,6 +1123,18 @@ static const TypeInfo allwinner_sdhost_sun50i_a64_emmc_info = {
      .class_init    = allwinner_sdhost_sun50i_a64_emmc_class_init,
  };
  
@@ -858,7 +1062,7 @@ index 87bb7df..ad8d23d 100644
  static const TypeInfo allwinner_sdhost_bus_info = {
      .name = TYPE_AW_SDHOST_BUS,
      .parent = TYPE_SD_BUS,
-@@ -987,6 +1051,8 @@ static void allwinner_sdhost_register_types(void)
+@@ -987,6 +1149,8 @@ static void allwinner_sdhost_register_types(void)
      type_register_static(&allwinner_sdhost_sun5i_info);
      type_register_static(&allwinner_sdhost_sun50i_a64_info);
      type_register_static(&allwinner_sdhost_sun50i_a64_emmc_info);
@@ -1079,7 +1283,7 @@ index f7f7020..d8b9c50 100644
  /**
   * tlb_flush_by_mmuidx_all_cpus_synced:
 diff --git a/include/hw/sd/allwinner-sdhost.h b/include/hw/sd/allwinner-sdhost.h
-index d154d81..5a36c82 100644
+index d154d81..f6c489a 100644
 --- a/include/hw/sd/allwinner-sdhost.h
 +++ b/include/hw/sd/allwinner-sdhost.h
 @@ -44,6 +44,10 @@
@@ -1103,7 +1307,23 @@ index d154d81..5a36c82 100644
      /** Memory region where DMA transfers are done */
      MemoryRegion *dma_mr;
  
-@@ -141,6 +148,12 @@ struct AwSdHostClass {
+@@ -111,6 +118,15 @@ struct AwSdHostState {
+     uint32_t dmac;              /**< Internal DMA Controller Control */
+     uint32_t desc_base;         /**< Descriptor List Base Address */
+     uint32_t dmac_status;       /**< Internal DMA Controller Status */
++
++    /*
++     * A DMA transfer that is not finished yet (see allwinner_sdhost_dma(), sliced_dma):
++     * where its next descriptor is, how much of it is done, and the timer that takes it up again.
++     */
++    bool dma_pending;
++    uint64_t dma_desc_addr;
++    uint32_t dma_desc_done;     /* bytes of that descriptor already done */
++    QEMUTimer *dma_timer;
+     uint32_t dmac_irq;          /**< Internal DMA Controller IRQ Enable */
+     uint32_t card_threshold;    /**< Card Threshold Control */
+     uint32_t startbit_detect;   /**< eMMC DDR Start Bit Detection Control */
+@@ -141,6 +157,20 @@ struct AwSdHostClass {
  
      /** does the IP block support autocalibration? */
      bool can_calibrate;
@@ -1113,6 +1333,14 @@ index d154d81..5a36c82 100644
 +
 +    /** a command without an answer raises "command done" together with the timeout */
 +    bool cmd_done_on_timeout;
++
++    /**
++     * A long DMA transfer is done in pieces, each of them a short hold of the global lock,
++     * and its interrupt comes when the last is done - not all of it within the one register
++     * write that starts it, which for a megabyte keeps every other processor of the guest
++     * from its devices for 20 ms.
++     */
++    bool sliced_dma;
  };
  
  #endif /* HW_SD_ALLWINNER_SDHOST_H */

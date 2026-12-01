@@ -76,13 +76,18 @@ unless "Show untested printers" is ticked, and for those it cannot run yet it sa
   Their development services (Shell, adb, Files) were seen on a KE, a K1 and a CR-10 SE
   only; the K1 Max and K1C have the K1's board and firmware and were not tried.
 - **Timing on a busy computer.** The emulators keep real time with room to spare on a quiet
-  computer for most printers; some (the K1's input shaping, homing across two chips on the i8
-  and the CR-10 SE, the SV08's probing) run close to the edge. Since 2026-12-01 time slows by
-  itself for them, as far as it takes (at most 20 times): the emulators see a controller chip
-  falling behind, the board's processors busy, and a deadline of Klipper's coming near on a
-  chip's line; no printer has a fixed slow-down any more. Seen so far: the K1's input shaping
-  to its end at full speed, the i8's X homing 8 of 10 (the first two of a series can still
-  fail); the SV08, the CR-10 SE and a loaded computer not yet run with it.
+  computer for most printers; some (the K1 family's input shaping, homing across two chips on
+  the i8 and the CR-10 SE, the SV08's probing) run close to the edge. Since 2026-12-01 time
+  slows by itself for them, as far as it takes (at most 20 times): the emulators see a
+  controller chip (or the i8 board's RISC-V core) falling behind, the board's processors busy,
+  and a deadline of Klipper's coming near on a chip's line; no printer has a fixed slow-down
+  any more. Seen with nothing set: the K1's and the K1 Max's input shaping to their
+  recommendations; the SV08's homing, gantry levelling, mesh and a short print; the CR-10 SE's
+  whole self-check (one run of three; the first two failed, see HANDOFF); a K3's start and
+  its homings by the knock, also with the computer deliberately loaded; the i8's X homing 10
+  of 10. Not good enough yet: the i8's homing with the computer loaded on purpose (fourteen
+  busy programs: 1 of 10), and the K1C's input shaping, which overflows its chip's move queue
+  whatever the timing (see HANDOFF).
 - **Listed and never started:** the K2 Plus and the mBox. **Cameras** are not emulated on any
   printer (their self-check items fail).
 

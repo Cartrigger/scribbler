@@ -1387,10 +1387,10 @@ index 758c7ac..c04f627 100644
   * qht_resize - resize a QHT
   * @ht: QHT to be resized
 diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
-index a1abed0..e485d57 100644
+index a1abed0..91ebd93 100644
 --- a/include/system/cpu-timers.h
 +++ b/include/system/cpu-timers.h
-@@ -35,6 +35,28 @@ int64_t cpu_get_ticks(void);
+@@ -35,6 +35,35 @@ int64_t cpu_get_ticks(void);
   * the time between vm_start and vm_stop
   */
  int64_t cpu_get_clock(void);
@@ -1410,8 +1410,15 @@ index a1abed0..e485d57 100644
 +    int32_t board_mean;     /* ... and all of them on average */
 +    uint32_t board_seq;     /* counts those reports */
 +    int32_t klipper;        /* a bit for each chip whose line has carried Klipper's dictionary: Klipper on the board runs */
-+    int32_t spare[2];
++    int32_t core_pct;       /* what the emulator of the SoC's own controller core (the i8's RISC-V) asks for, running behind: 0 or 100 and up */
++    int32_t armed;          /* a bit for each chip with a deadline of Klipper's open (a trsync: homing, probing) */
 +    int32_t chip_pct[NOCRY_CLOCK_CHIPS];    /* what each chip's emulator asks for by itself: 0 or 100 and up */
++    /* the slowed time itself, one for all the printer's emulators (cpu-timers.c host_clock_slowed()):
++     * from the host's time map_host on, guest time map_guest + passed * 100 / map_pct.  map_seq is odd
++     * while one of them writes a new start, at a change of the factor */
++    uint32_t map_seq;
++    int32_t map_pct;
++    int64_t map_host, map_guest;
 +} NocryClock;
 +/* the factor in force is the largest of what is asked for */
 +void cpu_clock_ask_slow(int chip, int pct);  /* a chip's own request (Klipper's deadlines on its line); 0: none */
@@ -1456,7 +1463,7 @@ index 53b9c83..aae8e56 100644
 +    return &none;
 +}
 diff --git a/system/cpu-timers.c b/system/cpu-timers.c
-index 9919b46..8e5ed4e 100644
+index 9919b46..4631568 100644
 --- a/system/cpu-timers.c
 +++ b/system/cpu-timers.c
 @@ -23,6 +23,9 @@
@@ -1484,7 +1491,7 @@ index 9919b46..8e5ed4e 100644
  
  /* clock and ticks */
  
-@@ -71,13 +76,92 @@ int64_t cpu_get_ticks(void)
+@@ -71,13 +76,132 @@ int64_t cpu_get_ticks(void)
      return ticks;
  }
  
@@ -1504,7 +1511,6 @@ index 9919b46..8e5ed4e 100644
 +static NocryClock *slow_share = &slow_local;
 +static int32_t *slow_wanted = &slow_local.wanted;
 +static QemuSpin slow_lock;
-+static int64_t slow_from_host, slow_from_guest;
 +
 +/* A file of that size, made if need be, as memory shared with every other process that asks the same. */
 +void *cpu_clock_share_file(const char *path, size_t size)
@@ -1546,23 +1552,64 @@ index 9919b46..8e5ed4e 100644
 +    return slow_share;
 +}
 +
-+/* the host's clock, slowed: continuous where the factor changes */
++/*
++ * The host's clock, slowed: continuous where the factor changes - and the same for all the
++ * printer's emulators.  Each used to keep its own start (host and guest time at the last
++ * change) and to take a change in when it next read the clock: an emulator asleep when the
++ * factor fell from 20 to 1 (a chip waiting 1 ms of its time is 20 ms of the host's) woke and
++ * counted the whole sleep at 20, the board's emulator at 1 - and from then on their clocks
++ * stood 19 ms apart.  Klipper sees that as a chip's clock jumping, and the deadline guard
++ * (printer_boards.c kw_*) swings between 1 and 20 at every homing.  Seen with it (2026-12-01,
++ * the CR-10 SE's probing): Klipper's reckoning of its two chips' clocks some 20 ms apart, a
++ * trsync given a deadline already past; with the shared start the same self-check passed (one
++ * run).  Now the start is in the shared file (NocryClock.map_*): the
++ * first emulator to see the largest request change writes a new start at its own reading of
++ * the host's clock, and every emulator reckons from it, so a change counts from when it was
++ * made, whoever reads it later.
++ */
 +static int64_t host_clock_slowed(void)
 +{
-+    int64_t now = get_clock(), time;
-+    int pct = MAX(qatomic_read(slow_wanted), qatomic_read(&slow_share->board_pct)), i;
++    static int64_t last;
++    NocryClock *c = slow_share;
++    int64_t now = get_clock(), time, h, g;
++    int pct = MAX(MAX(qatomic_read(slow_wanted), qatomic_read(&c->board_pct)), qatomic_read(&c->core_pct)), i, mp;
++    uint32_t seq;
 +
 +    for (i = 0; i < NOCRY_CLOCK_CHIPS; i++) {
-+        pct = MAX(pct, qatomic_read(&slow_share->chip_pct[i]));
++        pct = MAX(pct, qatomic_read(&c->chip_pct[i]));
 +    }
-+
++    pct = MAX(pct, 100);
++    for (;;) {
++        seq = qatomic_load_acquire(&c->map_seq);
++        if (seq & 1) {
++            cpu_relax();
++            continue;
++        }
++        h = qatomic_read(&c->map_host);
++        g = qatomic_read(&c->map_guest);
++        mp = MAX(qatomic_read(&c->map_pct), 100);
++        smp_rmb();
++        if (qatomic_read(&c->map_seq) != seq) {
++            continue;
++        }
++        time = g + MAX(now - h, 0) * 100 / mp;
++        if (pct == mp) {
++            break;
++        }
++        /* the factor has changed: a new start, from this reading of the host's clock */
++        if (qatomic_cmpxchg(&c->map_seq, seq, seq + 1) != seq) {
++            continue;
++        }
++        qatomic_set(&c->map_host, MAX(now, h));
++        qatomic_set(&c->map_guest, time);
++        qatomic_set(&c->map_pct, pct);
++        qatomic_store_release(&c->map_seq, seq + 2);
++        mp = pct;
++        break;
++    }
++    cpu_clock_slow_pct = mp;
 +    qemu_spin_lock(&slow_lock);
-+    time = slow_from_guest + MAX(now - slow_from_host, 0) * 100 / cpu_clock_slow_pct;
-+    if (pct != cpu_clock_slow_pct && pct >= 100) {
-+        slow_from_host = MAX(now, slow_from_host);
-+        slow_from_guest = time;
-+        cpu_clock_slow_pct = pct;
-+    }
++    time = last = MAX(time, last);      /* never back: a start written just after this emulator read the host's clock */
 +    qemu_spin_unlock(&slow_lock);
 +    return time;
 +}
@@ -1578,7 +1625,7 @@ index 9919b46..8e5ed4e 100644
      }
  
      return time;
-@@ -110,7 +194,7 @@ void cpu_enable_ticks(void)
+@@ -110,7 +234,7 @@ void cpu_enable_ticks(void)
                         &timers_state.vm_clock_lock);
      if (!timers_state.cpu_ticks_enabled) {
          timers_state.cpu_ticks_offset -= cpu_get_host_ticks();
@@ -1587,7 +1634,7 @@ index 9919b46..8e5ed4e 100644
          timers_state.cpu_ticks_enabled = 1;
      }
      seqlock_write_unlock(&timers_state.vm_clock_seqlock,
-@@ -266,9 +350,172 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
+@@ -266,9 +390,183 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
  
  TimersState timers_state;
  
@@ -1646,6 +1693,13 @@ index 9919b46..8e5ed4e 100644
 + * that bends.  At most NOCRY_LAG_SLOW (20).  Only once Klipper on the board talks to a chip
 + * (NocryClock.klipper, set by the chips' emulators): a board busy starting up has no
 + * deadlines yet, and slowing it would only make the start take longer.
++ *   While a deadline of Klipper's is open on some chip (NocryClock.armed: a homing or a probe
++ * waiting on a trsync, kw_* in printer_boards.c), the board is watched closer: each 10 ms on
++ * its own, not smoothed, and 10 % more every 10 ms above the band.  Seen on the SPARKX i8
++ * (2026-12-01): during a homing the board's busiest processor read 100 % in some windows and
++ * 20 % in the next, the smoothed figure stayed under 93 %, the factor had run down to 1 - and
++ * the first homings of a series failed with the board silent for over 100 ms of the host's
++ * time, more than the deadline's own guard can stretch.
 + */
 +#define WATCH_TICK_US       1000
 +#define WATCH_WINDOW_NS     (10 * SCALE_MS)
@@ -1654,11 +1708,11 @@ index 9919b46..8e5ed4e 100644
 +#define WATCH_LOW           800         /* ... faster below */
 +
 +/* the next factor the board asks for, per cent (0: none), from the last one and how busy it was (per mille, smoothed) */
-+static int board_want_pct(int pct, int busy, int max_pct)
++static int board_want_pct(int pct, int busy, int max_pct, bool armed)
 +{
 +    pct = MAX(pct, 100);
 +    if (busy > WATCH_HIGH) {
-+        pct = MIN(max_pct, pct + pct * 3 / 100 + 1);
++        pct = MIN(max_pct, pct + pct * (armed ? 10 : 3) / 100 + 1);
 +    } else if (busy < WATCH_LOW) {
 +        pct = MAX(100, pct - pct / 100 - 1);
 +    }
@@ -1714,7 +1768,11 @@ index 9919b46..8e5ed4e 100644
 +            qatomic_set(&slow_share->board_mean, n ? sum / n : 0);
 +            qatomic_set(&slow_share->board_seq, slow_share->board_seq + 1);
 +            smooth += (most - smooth) / 10;     /* about 100 ms */
-+            pct = qatomic_read(&slow_share->klipper) ? board_want_pct(pct, smooth, max_pct) : 0;
++            if (qatomic_read(&slow_share->armed)) {
++                pct = board_want_pct(pct, MAX(smooth, most), max_pct, true);
++            } else {
++                pct = qatomic_read(&slow_share->klipper) ? board_want_pct(pct, smooth, max_pct, false) : 0;
++            }
 +            qatomic_set(&slow_share->board_pct, pct);
 +            samples = 0;
 +            start = now;

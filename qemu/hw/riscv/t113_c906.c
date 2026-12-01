@@ -36,13 +36,21 @@
  *
  * Time: under -icount, with the shared slow-clock file as the GD32 chips (NOCRY_CLOCK_FILE).
  * How far behind the host's time this core falls is measured each millisecond and said on
- * standard error (each 10 s, while it ran behind) and in the property "lag".
+ * standard error (each 10 s, while it ran behind) and in the property "lag".  And it slows
+ * time for all of the printer's emulators as the GD32 chips' lag does (printer_boards.c
+ * lag_tick(): more than 1.5 ms behind, 3 % slower every millisecond, at most NOCRY_LAG_SLOW
+ * times; within half a millisecond, 2 % faster), through NocryClock.core_pct.  The program
+ * never waits for an interrupt and toggles mstatus all the time, so it needs most of a host
+ * core: on a host busy with other emulators (2026-12-01, load 9-11 on 10 cores with two
+ * threads each) it fell 10 s behind within a minute and Klipper stopped with "Rescheduled
+ * timer in the past" on it - nothing else saw it.
  */
 
 #include "qemu/osdep.h"
 #include "qemu/error-report.h"
 #include "qemu/units.h"
 #include "qemu/timer.h"
+#include "qemu/atomic.h"
 #include "qemu/fifo8.h"
 #include "qapi/error.h"
 #include "hw/core/boards.h"
@@ -59,6 +67,7 @@
 #include "system/runstate.h"
 #include "system/reset.h"
 #include "system/address-spaces.h"
+#include "system/cpu-timers.h"
 #include "target/riscv/cpu.h"
 #include "elf.h"
 
@@ -82,6 +91,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(C906State, T113_C906_MACHINE)
 
 #define LAG_TICK_NS     SCALE_MS
 #define LAG_REPORT_NS   (10 * NANOSECONDS_PER_SECOND)
+#define LAG_FREE_US     1500
+#define LAG_CLOSE_US    500
 
 struct C906State {
     MachineState parent_obj;
@@ -104,6 +115,8 @@ struct C906State {
     QEMUTimer *lag_timer;
     int64_t lag_us, lag_max_us, lag_report_at, lag_since;
     int64_t lag_sum_us, lag_ticks, lag_behind_ticks;
+    int lag_pct, lag_max_pct, lag_peak_pct;   /* the factor asked for; its ceiling (NOCRY_LAG_SLOW); this episode's highest */
+    int64_t lag_slow_since, lag_peak_us;
 };
 
 /* ---- UART2's DesignWare registers beside the 16550's (0x20 onwards) */
@@ -291,7 +304,30 @@ static void c906_lag_tick(void *opaque)
     s->lag_max_us = MAX(s->lag_max_us, lag);
     s->lag_sum_us += lag;
     s->lag_ticks++;
-    s->lag_behind_ticks += lag > 1500;
+    s->lag_behind_ticks += lag > LAG_FREE_US;
+    {
+        /* the factor this core asks for, as the GD32 chips' (printer_boards.c lag_tick()) */
+        int cur = MAX(s->lag_pct, 100);
+        int want = lag > LAG_FREE_US ? MIN(s->lag_max_pct, cur + cur * 3 / 100 + 1) :
+                   lag < LAG_CLOSE_US ? MAX(100, cur - cur * 2 / 100 - 1) : cur;
+
+        if (want != cur) {
+            if (cur <= 100) {
+                s->lag_slow_since = now;
+                s->lag_peak_pct = s->lag_peak_us = 0;
+            }
+            s->lag_peak_pct = MAX(s->lag_peak_pct, want);
+            s->lag_peak_us = MAX(s->lag_peak_us, lag);
+            s->lag_pct = want > 100 ? want : 0;
+            qatomic_set(&cpu_clock_shared()->core_pct, s->lag_pct);
+            if (want <= 100) {
+                fprintf(stderr, "c906 behind at %.3f s: up to %.1f ms; time passed at down to 1/%.3g for %.2f s\n",
+                        now / 1e9, s->lag_peak_us / 1e3, s->lag_peak_pct / 100.0, (now - s->lag_slow_since) / 1e9);
+            }
+        } else if (want > 100) {
+            s->lag_peak_us = MAX(s->lag_peak_us, lag);
+        }
+    }
     if (now >= s->lag_report_at) {
         if (s->lag_max_us > 1500) {
             fprintf(stderr, "c906 lag %.1f-%.1f s: mean %.2f ms, at most %.2f ms behind; over 1.5 ms in %.1f %% of the time\n",
@@ -309,8 +345,8 @@ static char *c906_get_lag(Object *obj, Error **errp)
 {
     C906State *s = T113_C906_MACHINE(obj);
 
-    return g_strdup_printf("{\"now_us\": %" PRId64 ", \"max_us\": %" PRId64 ", \"mean_us\": %" PRId64 ", \"since_s\": %.3f}",
-                           s->lag_us, s->lag_max_us, s->lag_sum_us / MAX(s->lag_ticks, 1), s->lag_since / 1e9);
+    return g_strdup_printf("{\"now_us\": %" PRId64 ", \"max_us\": %" PRId64 ", \"mean_us\": %" PRId64 ", \"since_s\": %.3f, \"slow\": %.2f}",
+                           s->lag_us, s->lag_max_us, s->lag_sum_us / MAX(s->lag_ticks, 1), s->lag_since / 1e9, MAX(s->lag_pct, 100) / 100.0);
 }
 
 /* ---- the machine */
@@ -399,6 +435,11 @@ static void c906_init(MachineState *machine)
 
     s->lag_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, c906_lag_tick, s);
     s->lag_report_at = LAG_REPORT_NS;
+    {
+        const char *lim = getenv("NOCRY_LAG_SLOW");
+
+        s->lag_max_pct = lim && atof(lim) >= 1 ? atof(lim) * 100 + 0.5 : 2000;
+    }
     timer_mod(s->lag_timer, LAG_TICK_NS);
 }
 

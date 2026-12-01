@@ -1307,6 +1307,10 @@ typedef struct Accel {
     uint8_t word_tag;               /* the tag of the word last taken out (its numbers are in cur) */
     double due[2];                  /* how much of a word each sensor (accelerometer, gyroscope) is owed */
     QEMUTimer *talk_timer;          /* it has not been spoken to for a while: see lsm_talked_to() */
+    bool arm_watch;                 /* being set up for a homing by the knock: see lsm_arm_pct() */
+    double arm_x, arm_y, arm_moved; /* where the head was at the first word; how far it has gone since, mm */
+    int arm_peak_pct;
+    int64_t arm_since;
 } Accel;
 static const double accel_hz[2] = { 52, 43 };
 #define ACCEL_DAMPING   0.07
@@ -1519,6 +1523,7 @@ struct BoardState {
     int kw_pct, kw_peak_pct, kw_top;    /* the factor asked for now, the most in this episode, the one held */
     int64_t kw_top_rt;                  /* ... since when (host's time) */
     int64_t kw_rt, kw_since, kw_least;  /* when it was last reckoned (host's time); the episode's start; least time left, ns */
+    bool kw_armed;                      /* a deadline is open: said in NocryClock.armed, for the board's emulator */
 
     Accel accel[NACCEL];
 
@@ -2378,9 +2383,9 @@ static void accel_sample(void *opaque)
  * neither given, leaves time alone.  Both were needed (2 and 3) until the SoC's emulator got
  * its indexed TLB lookup; since 2026-12-01 neither is set by default anywhere: time slows
  * by itself as far as the board needs (cpu-timers.c: its processors busy; kw_*: Klipper's
- * deadlines).  They stay as floors for a computer slower than that can make up for.  NOT yet
- * NOCRY_IMU_SLOW (the K3's LSM6DSO, 3 unless given): its homing by the knock has a deadline of
- * Creality's own that kw_* does not read, and nothing has shown the dynamic one is enough there.  With both at once the larger counts.  Every
+ * deadlines).  They stay as floors for a computer slower than that can make up for, and so
+ * does NOCRY_IMU_SLOW (the K3's LSM6DSO; 3 until 2026-12-01, now 1 unless given: the deadline
+ * of its homing by the knock is watched, lsm_arm_pct()).  With both at once the larger counts.  Every
  * change is reported on the emulator's stderr.
  */
 static int slow_factor_pct(const char *name, int otherwise)
@@ -2394,7 +2399,7 @@ static int slow_factor_pct(const char *name, int otherwise)
 static int board_slow_apply(BoardState *s)
 {
     int32_t now = qatomic_read(&s->w->slow);
-    int pct = MAX(now & SLOW_ACCEL_ANY ? (s->d->accel[0].lsm6dso ? slow_factor_pct("NOCRY_IMU_SLOW", 300) : slow_factor_pct("NOCRY_BUSY_SLOW", 100)) : 0,
+    int pct = MAX(now & SLOW_ACCEL_ANY ? (s->d->accel[0].lsm6dso ? slow_factor_pct("NOCRY_IMU_SLOW", 100) : slow_factor_pct("NOCRY_BUSY_SLOW", 100)) : 0,
                   now & SLOW_PROBE ? slow_factor_pct("NOCRY_PROBE_SLOW", 100) : 0);
 
     pct = MAX(pct, qatomic_read(&s->w->lag_pct));
@@ -2560,13 +2565,58 @@ static bool kw_late(void)
     return false;
 }
 
+/*
+ * The K3's homing by the knock (imu_home_collision) has a deadline of Creality's own, not a
+ * trsync: the tool head's LSM6DSO is set up - some fifty register transfers, each a round
+ * trip between Klipper on the board and the chip - while the axis is already backing off for
+ * its second approach, and the mainboard must be told to watch the steps before the axis has
+ * gone LSM_ARM_MM (its firmware counts 8 mm from where the axis is when told, and the way back
+ * is 10).  Told later, the recording never begins and the homing falls back on its default
+ * correction after 3 s.  The transfers are round trips, not work: a busy board does not show
+ * it.  So from the first word spoken to the chip (lsm_talked_to()) the way the head has gone
+ * is the deadline, as kw_want_pct() reckons a trsync's: the way it was given over the way
+ * left - 1 at the start, 2 at half of it, as slow as allowed at the end - until it is
+ * measuring, or the way is gone (told in time or not, slowing can no longer help).  Until
+ * 2026-12-01 time ran at a third throughout (NOCRY_IMU_SLOW, now a floor that is 1 unless set).
+ */
+#define LSM_ARM_MM      2.0
+
+static int lsm_arm_pct(BoardState *s, int64_t now, int max_pct)
+{
+    int i, pct = 100;
+
+    for (i = 0; i < NACCEL; i++) {
+        Accel *a = &s->accel[i];
+
+        if (!a->arm_watch) {
+            continue;
+        }
+        a->arm_moved = hypot(coordinate(s, AXIS_X) - a->arm_x, coordinate(s, AXIS_Y) - a->arm_y);
+        if (a->on || a->arm_moved >= LSM_ARM_MM) {
+            a->arm_watch = false;
+            if (a->arm_peak_pct > 100) {
+                fprintf(stderr, "accelerometer set up at %.3f s: the head had gone %.2f mm (%s); time passed at down to 1/%.3g for %.2f s\n",
+                        now / 1e9, MIN(a->arm_moved, 99.0), a->on ? "measuring" : "the way was gone",
+                        a->arm_peak_pct / 100.0, (now - a->arm_since) / 1e9);
+            }
+            continue;
+        }
+        a->arm_peak_pct = MAX(a->arm_peak_pct, kw_want_pct((LSM_ARM_MM - a->arm_moved) * 1e6, LSM_ARM_MM * 1e6, max_pct));
+        pct = MAX(pct, kw_want_pct((LSM_ARM_MM - a->arm_moved) * 1e6, LSM_ARM_MM * 1e6, max_pct));
+    }
+    return pct;
+}
+
 static void kw_tick(void *opaque)
 {
     BoardState *s = opaque;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), rt = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
     int64_t span = 0, left = s->kw.known ? kw_trsync_left(&s->kw, now, &span) : INT64_MAX, next = SCALE_MS;
     int max_pct = slow_factor_pct("NOCRY_LAG_SLOW", 2000), want = kw_want_pct(left, span, max_pct), cur = MAX(s->kw_pct, 100);
+    int arm = s->d ? lsm_arm_pct(s, now, max_pct) : 100;
+    bool open = left != INT64_MAX || arm > 100;
 
+    want = MAX(want, arm);
     if (want >= s->kw_top) {
         s->kw_top = want;
         s->kw_top_rt = rt;
@@ -2582,6 +2632,14 @@ static void kw_tick(void *opaque)
         cur = want;
     }
     s->kw_rt = rt;
+    if (open != s->kw_armed) {
+        s->kw_armed = open;
+        if (s->kw_armed) {
+            qatomic_or(&cpu_clock_shared()->armed, 1 << s->chip);
+        } else {
+            qatomic_and(&cpu_clock_shared()->armed, ~(1 << s->chip));
+        }
+    }
     if (cur > 100 && s->kw_pct <= 100) {
         s->kw_since = now;
         s->kw_peak_pct = 0;
@@ -2591,8 +2649,10 @@ static void kw_tick(void *opaque)
         s->kw_peak_pct = MAX(s->kw_peak_pct, cur);
         s->kw_least = MIN(s->kw_least, left);
     } else if (s->kw_pct > 100) {
-        fprintf(stderr, "Klipper late at %.3f s: a trsync deadline was down to %.1f ms away; time passed at down to 1/%.3g for %.2f s\n",
-                now / 1e9, s->kw_least / 1e6, s->kw_peak_pct / 100.0, (now - s->kw_since) / 1e9);
+        if (s->kw_least != INT64_MAX) {
+            fprintf(stderr, "Klipper late at %.3f s: a trsync deadline was down to %.1f ms away; time passed at down to 1/%.3g for %.2f s\n",
+                    now / 1e9, s->kw_least / 1e6, s->kw_peak_pct / 100.0, (now - s->kw_since) / 1e9);
+        }
     }
     if (cur != s->kw_pct) {
         s->kw_pct = cur;
@@ -2600,6 +2660,9 @@ static void kw_tick(void *opaque)
     }
     if (left != INT64_MAX) {
         next = MAX(MIN(next, left / 8), 20 * SCALE_US);
+    }
+    if (arm > 100) {
+        next = MIN(next, 250 * SCALE_US);
     }
     timer_mod(s->kw_timer, now + next);
 }
@@ -2754,9 +2817,10 @@ static void lsm_run(Accel *a)
 }
 
 /*
- * Time is slowed (accel_slow(); three times unless NOCRY_IMU_SLOW says
- * otherwise - the launcher sets NOCRY_BUSY_SLOW for the other accelerometers) from the first word spoken to the chip until it has stopped
- * measuring and been left alone for a second.  Why from the first word: Creality's homing by
+ * The chip counts as in use (accel_slow(): the reason "accelerometer" in the state; time slowed
+ * only by a floor, NOCRY_IMU_SLOW, if one is given) from the first word spoken to it until it has
+ * stopped measuring and been left alone for a second; the first word also starts the watch of
+ * the deadline below (lsm_arm_pct()).  Why from the first word: Creality's homing by
  * the knock (imu_home_collision) sets the chip up - some fifty register transfers - while the
  * axis is already backing off for its second approach, and the mainboard must be told to
  * watch the steps before the axis has gone 2 mm (its firmware counts 8 mm from where the axis
@@ -2767,6 +2831,15 @@ static void lsm_run(Accel *a)
  */
 static void lsm_talked_to(Accel *a)
 {
+    if (!a->slow && !a->on) {
+        /* the first word after a quiet second: the deadline in lsm_arm_pct() begins */
+        a->arm_watch = true;
+        a->arm_x = coordinate(a->board, AXIS_X);
+        a->arm_y = coordinate(a->board, AXIS_Y);
+        a->arm_moved = 0;
+        a->arm_peak_pct = 100;
+        a->arm_since = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    }
     accel_slow(a, true, "set up or measuring");
     timer_mod(a->talk_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND);
 }
@@ -5403,6 +5476,7 @@ static char *boards_get_state(Object *obj, Error **errp)
         for (i = 0; i < d->nmcu && i < NOCRY_CLOCK_CHIPS; i++) {
             g_string_append_printf(out, "%s%.2f", i ? "/" : " deadlines=", MAX(qatomic_read(&c->chip_pct[i]), 100) / 100.0);
         }
+        g_string_append_printf(out, " armed=%x core=%.2f", qatomic_read(&c->armed), MAX(qatomic_read(&c->core_pct), 100) / 100.0);
         if (s->kw.known) {
             g_string_append_printf(out, " steps_ahead=%.0fms", kw_step_ahead(&s->kw, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)) / 1e6);
         }
@@ -5489,12 +5563,13 @@ static char *boards_get_status(Object *obj, Error **errp)
     heater_advance(s, &s->hotend);
     heater_advance(s, &s->bed);
     g_string_append_printf(o, "\"x\": %.3f, \"y\": %.3f, \"z\": %.3f, \"e\": %.3f, \"hotend\": %.1f, \"bed\": %.1f, "
-                           "\"heating\": [%d, %d], \"slow\": %.2f, \"slow_for\": \"%s%s%s%s%s\", \"behind_ms\": [",
+                           "\"heating\": [%d, %d], \"slow\": %.2f, \"slow_for\": \"%s%s%s%s%s%s\", \"behind_ms\": [",
                            coordinate(s, AXIS_X), coordinate(s, AXIS_Y), coordinate(s, AXIS_Z), coordinate(s, AXIS_E),
                            s->hotend.temp, s->bed.temp, w->heat_on & 1, w->heat_on >> 1 & 1,
                            MAX(cpu_clock_slow_pct, 100) / 100.0, w->slow & SLOW_ACCEL_ANY ? "accelerometer " : "",
                            w->slow & SLOW_PROBE ? "probe " : "", w->lag_pct > 100 ? "busy host " : "",
-                           qatomic_read(&cpu_clock_shared()->board_pct) > 100 ? "busy board " : "", kw_late() ? "Klipper late" : "");
+                           qatomic_read(&cpu_clock_shared()->board_pct) > 100 ? "busy board " : "",
+                           qatomic_read(&cpu_clock_shared()->core_pct) > 100 ? "core behind " : "", kw_late() ? "Klipper late" : "");
     for (i = 0; i < d->nmcu; i++) {
         g_string_append_printf(o, "%s%.1f", i ? ", " : "", w->lag_us[i] / 1e3);
     }

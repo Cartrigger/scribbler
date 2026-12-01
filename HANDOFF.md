@@ -1266,6 +1266,42 @@ Open items that have a cause to find or a piece to build; the sections above hav
   K3's hot ends, filament laid) driven by the status as now, and keep it fast (it redraws
   several times a second beside running emulators). Pictures of every model from the window's
   self-test option (NOCRY_VM_VIEW=0|1|2) before and after, for the owner to judge.
+- **Printers made of parts: fully configurable, down to the wiring, and new printers from
+  scratch** (added 2026-12-01, the owner's direction; the umbrella over the printer-mods
+  design and the two items below). Most people will take a K1 as it comes, but the users
+  targeted here need much more power. Some modify their printer, others build their own, e.g.
+  "a simulated Voron 2.4 of their own with a specific computer like a Raspberry Pi and a
+  specific electronics board". The owner: "I want everything to be configurable based on
+  where it's wired ... plug new things into the different buses like I2C and SPI ... change
+  what's connected to different pins ... any kind of changes to the printer that anyone does
+  ... or build totally new printers from scratch ... turn off the machine and change that
+  configuration by swapping something out. Basically I want to make it completely fluid."
+  Examples given: a K1 with another SoC; the touch probe replaced by a Cartographer scanner; a
+  Voron with a chosen mainboard, touch screen module, screen, Ethernet chip, ARM
+  microcontrollers and any number of stepper drivers.
+
+  What that means for the design:
+  - A printer is a description of parts and their wiring, not a fixed model. Its parts are
+    the SoC or computer board, controller chips, drivers, sensors, probes, screens, network
+    chips and filament units. Each connection is a pin, a bus address (I2C, SPI, UART, CAN,
+    USB) or a cable. Today's models become ready-made descriptions to start from.
+  - A catalogue of parts, each with what it offers (pins, buses, power) and how it is done
+    (emulated, simulated, or either; see the next item).
+  - The emulators are assembled from the description at power-on. It can be edited only
+    while the printer is off, as on a bench, with checks for what can't work: a pin used
+    twice, a bus address clash, a part with no driver.
+  - The software stays the user's problem, as on real hardware: a different SoC needs an OS
+    image that supports it (Creality's K1 image won't boot on another SoC). Each part names
+    the firmware it needs; the description says which image and which chip programs go where.
+  - Machines to add for the from-scratch builds: a Raspberry Pi (QEMU has raspi3b and raspi4b
+    to start from) with Raspberry Pi OS or MainsailOS; common printer boards (STM32F446 /
+    H723-based ones, e.g. BTT's) running mainline Klipper; USB probes such as Cartographer
+    (an STM32 plus an LDC1612 eddy-current sensor) and Beacon.
+  - The launcher needs a graphical builder for this: parts, pins and buses, and saving a
+    design as a new printer.
+
+  A design study first: what is fixed in C today (the QEMU machines, printer_boards.c,
+  boards.json, models.json, mods.rs) and what a description-driven version needs.
 - **Simulation or emulation, a choice for every part that can be either** (added 2026-12-01,
   the owner's wish: "switch between simulation and emulation on anything that can be hardware
   emulated so that we don't have to rely on spinning up cores for these things if we don't

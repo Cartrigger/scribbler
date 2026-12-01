@@ -2294,7 +2294,7 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
          * sleeping chip's time falls behind the host's by ~8 % (each wake-up's cost), its lag
          * shows, and the printer is slowed for it (lag_tick()).  See stm32f103().
          */
-        icount_idle_catch_up = true;
+        icount_idle_catch_up = !getenv("NOCRY_IDLE_CATCHUP") || atoi(getenv("NOCRY_IDLE_CATCHUP")) != 0;
     }
     qemu_chr_fe_init(&s->chr, usart1, &error_abort);
     s->us_tx_bh = qemu_bh_new(usart_tx_bh, s);

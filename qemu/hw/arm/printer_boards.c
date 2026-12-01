@@ -1548,6 +1548,7 @@ typedef struct World {
     uint8_t led[NLED][LED_MAX * 4];
     int32_t lag_us[NMCU];           /* how far each chip's emulator is behind the time it should keep */
     uint32_t lag_seq[NMCU];         /* counts its reports of that: a chip that stops counting is gone */
+    int64_t beat_rt[NMCU];          /* each chip's emulator alive: the host's time, written each ms by a thread of its own (stall_beat) */
     int32_t lag_pct;                /* the factor by which time is slowed for the one furthest behind */
     int32_t notify_port[NMCU];      /* where each chip's emulator listens for "look", if they tell each other by UDP */
     double temp_more[NHOTEND_MORE]; /* the further hot ends; in heat_on, therm_open and heater_dead they are bits 2 and up */
@@ -1665,8 +1666,6 @@ struct BoardState {
     QEMUTimer *kw_timer;
     int kw_pct, kw_peak_pct, kw_top;    /* the factor asked for now, the most in this episode, the one held */
     int64_t kw_top_rt;                  /* ... since when (host's time) */
-    uint32_t peer_seq[NMCU];            /* the other chips' lag_seq as last seen (stall_pct()) ... */
-    int64_t peer_rt[NMCU];              /* ... and when it last changed, in the host's time; 0: never seen */
     int stall_chip;                     /* the chip found silent in this episode; -1 none */
     int64_t stall_rt;                   /* ... since when */
     int64_t kw_rt, kw_since, kw_least;  /* when it was last reckoned (host's time); the episode's start; least time left, ns */
@@ -2759,47 +2758,55 @@ static int lsm_arm_pct(BoardState *s, int64_t now, int max_pct)
  * a probe, while the bed chip's trsync waited for it ("Communication timeout during homing").
  * Lag (lag_tick()) cannot see it in time - it is reckoned in chip 0's emulator, which may be the
  * stalled one, and only once the stalled one runs again - and the deadline guard (kw_*) only
- * rises in the last milliseconds of a span.  So every chip's emulator watches the others' lag
- * ticks (one each millisecond of their time) in the host's time: one that has not ticked for
- * four of its intervals - stretched by the factor in force - and 3 ms, asks for the most at
- * once, until it ticks again (then held 2 s as kw_tick() holds).  Only while Klipper runs; a
- * chip silent for 2 s is taken to be gone (switched off), not stalled.
+ * rises in the last milliseconds of a span.  So each chip's emulator has a thread of its own
+ * that writes the host's time into the world every millisecond (stall_beat: a thread, not a
+ * timer of the main loop, which a chip bit-banging its drivers' lines keeps waiting for tens
+ * of milliseconds - those are not stalls), and every one watches the others' beats: one
+ * silent for STALL_NS asks for the most at once, until it beats again (then held 2 s as
+ * kw_tick() holds).  Only while Klipper runs; a chip silent for 2 s is taken to be gone
+ * (switched off), not stalled.  NOCRY_STALL_WATCH=0 switches it off.
  */
-#define STALL_TICKS     4
-#define STALL_FREE_NS   (3 * SCALE_MS)
+#define STALL_NS        (8 * SCALE_MS)
 #define STALL_GONE_NS   (2 * NANOSECONDS_PER_SECOND)
+
+static void *stall_beat(void *opaque)
+{
+    BoardState *s = opaque;
+
+    for (;;) {
+        qatomic_set(&s->w->beat_rt[s->chip], get_clock_realtime());
+        g_usleep(1000);
+    }
+    return NULL;
+}
 
 static int stall_pct(BoardState *s, int64_t rt, int max_pct)
 {
-    int64_t limit = (int64_t)STALL_TICKS * LAG_TICK_NS * MAX(cpu_clock_slow_pct, 100) / 100 + STALL_FREE_NS;
+    static int on = -1;
+    int64_t now = get_clock_realtime(), longest = 0;
     int i, silent = -1;
-    int64_t longest = 0;
 
-    if (!s->d || !s->w || !qatomic_read(&cpu_clock_shared()->klipper)) {
+    if (on < 0) {
+        on = !getenv("NOCRY_STALL_WATCH") || atoi(getenv("NOCRY_STALL_WATCH")) != 0;
+    }
+    if (!on || !s->d || !s->w || !qatomic_read(&cpu_clock_shared()->klipper)) {
         return 100;
     }
     for (i = 0; i < s->d->nmcu && i < NMCU; i++) {
-        uint32_t seq = qatomic_read(&s->w->lag_seq[i]);
+        int64_t beat = qatomic_read(&s->w->beat_rt[i]);
 
-        if (i == s->chip) {
-            continue;
-        }
-        if (seq != s->peer_seq[i] || !s->peer_rt[i]) {
-            s->peer_seq[i] = seq;
-            s->peer_rt[i] = seq ? rt : 0;
-            continue;
-        }
-        if (rt - s->peer_rt[i] > limit && rt - s->peer_rt[i] < STALL_GONE_NS && rt - s->peer_rt[i] > longest) {
-            longest = rt - s->peer_rt[i];
+        if (i != s->chip && beat && now - beat > STALL_NS && now - beat < STALL_GONE_NS && now - beat > longest) {
+            longest = now - beat;
             silent = i;
         }
     }
     if (silent >= 0 && s->stall_chip < 0) {
         s->stall_chip = silent;
-        s->stall_rt = s->peer_rt[silent];
+        s->stall_rt = qatomic_read(&s->w->beat_rt[silent]);
     } else if (silent < 0 && s->stall_chip >= 0) {
         fprintf(stderr, "stall at %.3f s: %s's emulator did not run for %.1f ms of the host's time; time slowed to 1/%.3g meanwhile\n",
-                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, s->d->mcu_name[s->stall_chip], (rt - s->stall_rt) / 1e6, max_pct / 100.0);
+                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, s->d->mcu_name[s->stall_chip],
+                (qatomic_read(&s->w->beat_rt[s->stall_chip]) - s->stall_rt) / 1e6, max_pct / 100.0);
         s->stall_chip = -1;
     }
     return silent >= 0 ? max_pct : 100;
@@ -4690,6 +4697,12 @@ static void board_init(BoardState *s)
     }
     kw_reset(&s->kw);
     s->stall_chip = -1;
+    if (s->world_path) {
+        QemuThread beat;
+
+        qatomic_set(&s->w->beat_rt[s->chip], get_clock_realtime());
+        qemu_thread_create(&beat, "stall-beat", stall_beat, s, QEMU_THREAD_DETACHED);
+    }
     s->kw_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, kw_tick, s);
     timer_mod(s->kw_timer, now + NANOSECONDS_PER_SECOND);
     s->touch_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, touch_pulse_end, s);

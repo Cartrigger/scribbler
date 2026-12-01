@@ -283,7 +283,18 @@ impl Connection {
 
     /// Of a printer: its forwarded port, if it was made with the adb service.
     pub fn to(m: &Machine) -> Result<Connection> {
-        Connection::connect(port(m).ok_or_else(|| anyhow!("this printer has no adb service (it is put on a printer when it is made: create NAME MODEL adb=ADBD, on boards that can have it)"))?)
+        let p = port(m).ok_or_else(|| anyhow!("this printer has no adb service (it is put on a printer when it is made: create NAME MODEL adb=ADBD, on boards that can have it)"))?;
+        // where adb goes over the printer's own network (the Ingenic boards), that network has to be there
+        if m.board().is_ok_and(|b| b.adb_on_network()) {
+            let network = m.meta["settings"]["network"].as_str().unwrap_or("none");
+            if network == "none" {
+                bail!("this printer's adb goes over its network, and it has none (set ID network=wifi, or ethernet where the model has it; then switch it off and on)");
+            }
+            if network == "wifi" {
+                return Connection::connect(p).map_err(|e| anyhow!("{e:#} - its adb goes over its Wi-Fi: has the printer joined the network \"nocry-vm\" (on its screen)?"));
+            }
+        }
+        Connection::connect(p)
     }
 
     pub fn alive(&self) -> bool {

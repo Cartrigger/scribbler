@@ -1115,6 +1115,8 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     }
     let board = Board::of_model(&m).ok_or_else(|| anyhow!("the model's board is not known"))?;
     let allwinner = board.image_kind() == "creality-allwinner";
+    // Creality's Ingenic boards: the services go into rootfs_data of the image nocry-core writes (`ingenic`)
+    let ingenic = board.image_kind() == "creality-ingenic";
     let nand = board.nand();
     // a maker's whole disk image, used as it is (`sovol`): nothing unpacked, nothing built
     let whole = board.image_kind() == crate::sovol::KIND;
@@ -1141,12 +1143,20 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         bail!("adb_via: {} on a printer that starts from NAND", crate::nand::ADB_VIA.join(" or "));
     }
     if dev.shell || dev.adb.is_some() || !dev.without.is_empty() {
-        if !(allwinner || nand || whole) || (dev.shell && board.shell().is_none()) || (dev.adb.is_some() && board.adb().is_none())
+        if let Some(why) = m["no_development"].as_str() {
+            // a firmware line of a board that has them, which has no place for them (the K1C's CFS-C line)
+            bail!("the {} can have no development services: {why}", m["name"].as_str().unwrap_or("model"));
+        }
+        if !(allwinner || nand || whole || ingenic) || (dev.shell && board.shell().is_none()) || (dev.adb.is_some() && board.adb().is_none())
             || (whole && !dev.without.is_empty()) {
             bail!("the {} has no such development services", m["name"].as_str().unwrap_or("model"));
         }
         if source.is_some() && !nand && !whole {
             bail!("development services go into a new image only, not into a copy of an existing one");
+        }
+        if let (Some(adbd), Some(arch)) = (&dev.adb, board.adb_arch()) {
+            // (said now, before minutes of making an image it would not run on)
+            crate::ingenic::check_adbd(adbd, arch)?;
         }
     }
     std::fs::create_dir_all(paths::machines())?;
@@ -1179,6 +1189,9 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
                     args.get(at + 1)?.as_str().map(str::to_string)
                 };
                 firmware::new_image(&image, &os, boot.as_deref(), opt("--model").as_deref(), opt("--board").as_deref(), say)?;
+                if ingenic && (dev.shell || dev.adb.is_some() || !dev.without.is_empty()) {
+                    crate::ingenic::development(&image, &dev, &board, say)?;
+                }
             }
         }
         if let Some(card) = board.card() {

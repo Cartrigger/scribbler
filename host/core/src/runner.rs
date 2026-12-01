@@ -599,7 +599,12 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
         add("none");
     } else if let Some(p) = s.net_port {
         // the emulator's own little network; the printer's servers on ports of this computer
-        let fwd: Vec<String> = crate::machine::GUEST_PORTS.iter().enumerate().map(|(i, g)| format!("hostfwd=tcp:127.0.0.1:{}-:{g}", p + i as u64)).collect();
+        let mut fwd: Vec<String> = crate::machine::GUEST_PORTS.iter().enumerate().map(|(i, g)| format!("hostfwd=tcp:127.0.0.1:{}-:{g}", p + i as u64)).collect();
+        if let (Some((_, guest)), Some(port), true) = (board.adb().filter(|_| board.adb_on_network()), s.adb_port, on(s.settings, "adb")) {
+            // development: the adb daemon put on the printer, reached over this same network
+            // (the Ingenic boards: no adapter of its own; none without a network)
+            fwd.push(format!("hostfwd=tcp:127.0.0.1:{port}-:{guest}"));
+        }
         let nic = board.network_with(&network, s.settings).map(|(nic, _)| nic).unwrap_or("user");
         add("-nic");
         add(&format!("{nic},{}", fwd.join(",")));
@@ -610,7 +615,7 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
             add(&format!("file={},format=raw,if=none,id={STICK},cache=writeback", comma(&s.dir.join(stick))));
         }
     }
-    if let (Some((device, guest)), Some(port), true) = (board.adb(), s.adb_port, on(s.settings, "adb")) {
+    if let (Some((device, guest)), Some(port), true) = (board.adb().filter(|_| !board.adb_on_network()), s.adb_port, on(s.settings, "adb")) {
         // development: a network adapter of its own for the adb daemon put on the printer
         add("-netdev");
         add(&format!("user,id=adb,hostfwd=tcp:127.0.0.1:{port}-:{guest}"));
@@ -1135,6 +1140,49 @@ mod tests {
         let c = chips(&d).unwrap();
         assert_eq!((c[1].uart, c[1].firmware.as_str(), c[1].stand_in_as.as_deref()), (4, "noz0.bin", Some("bed0-standin.bin")));
         assert!(chips(&json!({"mcus": []})).is_err());
+    }
+
+    /// The Ingenic boards' development services: the shell on a spare UART the device tree has
+    /// on (the Nebula Pad's ttyS5, the K1's ttyS3), adb forwarded on the printer's own -nic.
+    #[test]
+    fn ingenic_development_command_lines() {
+        let run = Path::new("/run/x");
+        let mut ends = Endpoints::new(run);
+        let nebula = Board::by_id("nebula").unwrap();
+        assert!(nebula.adb_on_network() && nebula.adb() == Some(("", 5555)) && nebula.adb_arch() == Some("mips"));
+        let chips = [chip(0, "mcu", 1)];
+        let settings = json!({"network": "wifi", "shell": true, "adb": true});
+        let (machine, args) = board_args(&nebula, &BoardStart { name: "KE", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                                net_port: Some(8401), adb_port: Some(5557), chips: &chips, unwired: &[] }, &mut ends);
+        assert_eq!(machine, "nebula,rotate=90");
+        assert_eq!(line(&args),
+                   "-M nebula,rotate=90 -accel tcg,tb-size=1024 -name nocry-vm: KE -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
+                    -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial unix:pad-mcu.sock -serial null -serial null \
+                    -chardev socket,id=shell,path=shell.sock,server=on,wait=off,logfile=shell.log -serial chardev:shell -serial null -serial null -serial null -serial null \
+                    -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off \
+                    -nic user,hostfwd=tcp:127.0.0.1:8401-:80,hostfwd=tcp:127.0.0.1:8402-:9999,hostfwd=tcp:127.0.0.1:8403-:4408,hostfwd=tcp:127.0.0.1:8404-:7125,hostfwd=tcp:127.0.0.1:5557-:5555");
+        // without a network there is nothing to forward it on: no adapter is added for it
+        let settings = json!({"network": "none", "adb": true});
+        let (_, args) = board_args(&nebula, &BoardStart { name: "KE", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                          net_port: None, adb_port: Some(5557), chips: &chips, unwired: &[] }, &mut ends);
+        assert!(line(&args).ends_with("-qmp unix:pad-qmp.sock,server=on,wait=off -nic none"), "{}", line(&args));
+        // a printer made without them: as before
+        let settings = json!({"network": "wifi"});
+        let (_, args) = board_args(&nebula, &BoardStart { name: "KE", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                          net_port: Some(8401), adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+        assert!(!line(&args).contains("5555") && !line(&args).contains("shell"));
+
+        let k1 = Board::by_id("k1").unwrap();
+        let chips = [chip(0, "mcu", 1), chip(1, "nozzle_mcu", 7), chip(2, "leveling_mcu", 9)];
+        let settings = json!({"network": "ethernet", "shell": "on", "adb": true});
+        let (machine, args) = board_args(&k1, &BoardStart { name: "K1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                            net_port: Some(8405), adb_port: Some(5555), chips: &chips, unwired: &[] }, &mut ends);
+        assert_eq!(machine, "k1,ethernet=on");
+        let l = line(&args);
+        assert!(l.contains("-serial chardev:console -serial null -serial unix:pad-mcu.sock \
+                            -chardev socket,id=shell,path=shell.sock,server=on,wait=off,logfile=shell.log -serial chardev:shell -serial null -serial null -serial null \
+                            -serial unix:pad-nozzle_mcu.sock -serial null -serial unix:pad-leveling_mcu.sock -monitor"), "{l}");
+        assert!(l.ends_with("hostfwd=tcp:127.0.0.1:8408-:7125,hostfwd=tcp:127.0.0.1:5555-:5555") && !l.contains("usb-net") && !l.contains("-netdev"), "{l}");
     }
 }
 

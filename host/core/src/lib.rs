@@ -14,6 +14,7 @@ pub mod nano;
 pub mod disk;
 pub mod ext4;
 pub mod firmware;
+pub mod ingenic;
 pub mod lan;
 pub mod machine;
 pub mod mods;

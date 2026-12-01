@@ -11,6 +11,11 @@ use std::process::{Command, Stdio};
 
 /// Byte offset of a GPT partition of the image, by name.
 pub fn partition(image: &Path, name: &str) -> Option<u64> {
+    partition_range(image, name).map(|(at, _)| at)
+}
+
+/// Byte offset and length of a GPT partition of the image, by name.
+pub fn partition_range(image: &Path, name: &str) -> Option<(u64, u64)> {
     let mut f = File::open(image).ok()?;
     let mut h = [0u8; 92];
     f.seek(SeekFrom::Start(512)).ok()?;
@@ -29,9 +34,10 @@ pub fn partition(image: &Path, name: &str) -> Option<u64> {
     for _ in 0..count {
         f.read_exact(&mut e).ok()?;
         let first = u64::from_le_bytes(e[32..40].try_into().unwrap());
+        let last = u64::from_le_bytes(e[40..48].try_into().unwrap());
         let units: Vec<u16> = e[56..128].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&c| c != 0).collect();
         if first != 0 && String::from_utf16_lossy(&units) == name {
-            return Some(first * 512);
+            return Some((first * 512, (last + 1).saturating_sub(first) * 512));
         }
     }
     None

@@ -30,6 +30,7 @@
  {"id": "k1c-cfsc", "name": "K1C (CFS-C firmware)", "maker": "Creality", "pad": "k1", "kinematics": "corexy",
   "screen": [800, 480], "bed": [220, 220, 250], "config": "k1c-x2000-cfs-c", "config_dir": "apps/usr/share/klipper/config", "fwdir": "", "fw_dir": "apps/lib/firmware",
   "network": "none", "networks": ["none", "ethernet"],
+  "no_development": "its system is in the kernel's initramfs and starts nothing from a partition that can be written to (its console has a root shell of Creality's: the Console tab, or console ID)",
   "firmware": {"files": ["CR4CU220812S12_ota_X2000E_V1.1.0.27.*.img", "survey/K1_Max_CFS-C.img"], "boot": ["CR4CU220812S11_*.ingenic"]},
   "restore": ["--model", "K1C", "--board", "CR4CU220812S12"],
   "state": "untested", "about": "The original K1C on Creality's CFS-C firmware line (V1.1.0.27 for the X2000E boards: Linux 5.10 with its root file system inside the kernel, the interface vectorp). The update carries no boot loader: the K1 package's is used, as the partition layout is the K1's. The CFS-C kit itself (its USB-to-CAN adapter, box and cutter module) is not emulated yet: the printer runs as one without the kit.",

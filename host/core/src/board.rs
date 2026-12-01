@@ -64,6 +64,11 @@
 //!   "shell" with "bare_lf": the shell's service on the printer sets its serial line raw (the
 //!   Creality boards': `allwinner::SHELL_SERVICE`), so a terminal on it has to treat a line
 //!   feed as the start of a new line.
+//!   "adb" with "network": true instead of a "device": the daemon is reached over the
+//!   printer's own network, its port forwarded on that -nic (the Ingenic boards, which have
+//!   no USB port in the emulator): no adb while the printer has no network, and on Wi-Fi
+//!   only once it has joined. "arch": what the daemon given at `create` must be built for
+//!   ("arm", "mips": checked in its ELF header, and for MIPS its NaN-2008 flag).
 //!   (The K3 has no "shell": its U-Boot hands the kernel the device tree that is inside the
 //!   kernel's boot image, in the flash chip, not the boot package's that the emulator's
 //!   debug-uart switches the second UART on in. Its way in is adb.)
@@ -325,9 +330,26 @@ impl Board {
     }
 
     /// The development adb: (the network adapter plugged in for it, the port it listens on in the printer).
+    /// The adapter is "" where adb goes over the printer's own network (`adb_on_network`).
     pub fn adb(&self) -> Option<(&str, u16)> {
         let a = self.v.get("adb")?;
-        Some((a["device"].as_str()?, a["guest_port"].as_u64()? as u16))
+        let device = match a["device"].as_str() {
+            Some(d) => d,
+            None if a["network"] == true => "",
+            None => return None,
+        };
+        Some((device, a["guest_port"].as_u64()? as u16))
+    }
+
+    /// The development adb is reached over the printer's own network: the port is forwarded on
+    /// its -nic, and there is no adapter of its own (the Ingenic boards).
+    pub fn adb_on_network(&self) -> bool {
+        self.v["adb"]["network"] == true
+    }
+
+    /// What the adb daemon for this board must be built for: "arm" or "mips" (None: not said).
+    pub fn adb_arch(&self) -> Option<&str> {
+        self.v["adb"]["arch"].as_str()
     }
 
     /// The development services come on a USB stick that the firmware runs a script from: the

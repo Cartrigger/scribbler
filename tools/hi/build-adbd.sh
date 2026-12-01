@@ -1,6 +1,9 @@
 #!/bin/sh
-# build-adbd.sh [SRC] OUT: the adb daemon for the ARM printers (Hi, K2, K3, ...: ARMv7, static,
-# musl), for `nocry-vm create NAME MODEL adb=OUT`.
+# build-adbd.sh [--mips] [SRC] OUT: the adb daemon for the ARM printers (Hi, K2, K3, ...: ARMv7,
+# static, musl), for `nocry-vm create NAME MODEL adb=OUT`; with --mips, for the Ingenic ones
+# (Nebula Pad: Ender-3 V3 KE, CR-10 SE; K1, K1 Max, K1C): MIPS32r5 little endian, hard float,
+# FP-XX, NaN-2008, static, musl. Their kernels refuse a legacy-NaN program, so a MIPS build is
+# checked here with readelf where there is one (the flags must name nan2008).
 #
 # The daemon is nocry-adbd, a small adb daemon without authentication from the nocry
 # repository: SRC is its directory there, tools/adbd (default: ../nocry/tools/adbd beside this
@@ -23,6 +26,8 @@
 # (PowerShell's quoting of it differs between its versions), which the printers made by this
 # launcher do not need:
 #   zig cc -target arm-linux-musleabihf -mcpu=cortex_a7 -static -O2 -s -std=c11 -o nocry-adbd (Get-ChildItem src\*.c).FullName
+# and for the Ingenic printers
+#   zig cc -target mipsel-linux-musleabihf -mcpu=mips32r5+nan2008+fpxx -static -O2 -s -std=c11 -o nocry-adbd (Get-ChildItem src\*.c).FullName
 # (Untested on macOS and Windows; zig is the same program there.) With an ARM musl gcc
 # instead of zig (Linux): make -C SRC O=DIR LDFLAGS=-static CC=arm-linux-musleabihf-gcc
 #   DEFAULT_ARGS="--tcp 0.0.0.0:5555"
@@ -31,10 +36,19 @@
 # history. Printers made with that daemon keep it until they are made again.)
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
+target=arm-linux-musleabihf
+cpu=cortex_a7
+what=ARM
+if [ "$1" = "--mips" ]; then
+    target=mipsel-linux-musleabihf
+    cpu=mips32r5+nan2008+fpxx
+    what=MIPS
+    shift
+fi
 case $# in
 1) SRC=$here/../../../nocry/tools/adbd; OUT=$1 ;;
 2) SRC=$1; OUT=$2 ;;
-*) echo "usage: $0 [SRC] OUT    SRC: tools/adbd of the nocry repository (default: ../nocry/tools/adbd beside this one)" >&2; exit 2 ;;
+*) echo "usage: $0 [--mips] [SRC] OUT    SRC: tools/adbd of the nocry repository (default: ../nocry/tools/adbd beside this one); --mips: for the Ingenic printers" >&2; exit 2 ;;
 esac
 if [ -f "$SRC/adbd/adb.c" ]; then
     echo "$SRC is android-tools' core directory: this script builds nocry-adbd now, from tools/adbd of the nocry repository" >&2
@@ -44,7 +58,19 @@ if [ ! -f "$SRC/src/main.c" ] || [ ! -f "$SRC/src/adbd.h" ]; then
     echo "$SRC: not nocry-adbd's directory (tools/adbd of the nocry repository, with src/main.c)" >&2
     exit 2
 fi
-command -v zig >/dev/null 2>&1 || { echo "zig is needed (https://ziglang.org/download/): it is the cross-compiler for the printer's ARM" >&2; exit 2; }
-zig cc -target arm-linux-musleabihf -mcpu=cortex_a7 -static -O2 -s -std=c11 -Wall \
+command -v zig >/dev/null 2>&1 || { echo "zig is needed (https://ziglang.org/download/): it is the cross-compiler for the printer's $what" >&2; exit 2; }
+zig cc -target $target -mcpu=$cpu -static -O2 -s -std=c11 -Wall \
     '-DDEFAULT_ARGS="--tcp 0.0.0.0:5555"' -o "$OUT" "$SRC"/src/*.c
+if [ $what = MIPS ]; then
+    if command -v readelf >/dev/null 2>&1; then
+        flags=$(readelf -h "$OUT" | grep Flags)
+        case $flags in
+        *nan2008*) echo "$flags" ;;
+        *) echo "$OUT: not a NaN-2008 program ($flags): the printers' kernels would refuse it" >&2; rm -f "$OUT"; exit 1 ;;
+        esac
+        readelf -A "$OUT" | grep -E 'ISA:|FP ABI'
+    else
+        echo "(no readelf here to check the NaN-2008 flag; zig has set it as asked)"
+    fi
+fi
 ls -l "$OUT"

@@ -73,6 +73,8 @@ unless "Show untested printers" is ticked, and for those it cannot run yet it sa
 - **The Ingenic printers** were re-tested on 2026-12-01 (see the table and HANDOFF, "The
   Ingenic printers re-tested"); prints from the K1 family's screens and over the LAN protocol,
   not a long print on the K1C or CR-10 SE.
+  Their development services (Shell, adb, Files) were seen on a KE, a K1 and a CR-10 SE
+  only; the K1 Max and K1C have the K1's board and firmware and were not tried.
 - **Timing on a busy computer.** The emulators keep real time with room to spare on a quiet
   computer for most printers; some (the K1's input shaping, homing across two chips on the i8
   and the CR-10 SE, the SV08's probing) run close to the edge. Since 2026-12-01 time slows by
@@ -131,7 +133,8 @@ the window is closed.
 - **A terminal on the board's serial ports.** The middle of a printer's window has tabs:
   **Screen**, **Console** (the board's Linux serial console: what it says as it starts, and
   its login prompt) and, on a printer made with `shell=on` (the Hi, K2 and SPARKX i7's board,
-  the SV08), **Shell** - a root shell of our own on the board's spare UART. They are real
+  the SV08, the Ingenic printers' Nebula Pad - ttyS5 - and K1 board - ttyS3), **Shell** - a
+  root shell of our own on the board's spare UART. They are real
   terminals: colours, full-screen programs (`vi`, `top`), scrollback (wheel, scroll bar,
   Shift+PageUp), marking with the mouse, Ctrl+Shift+C / Ctrl+Shift+V, Shift+Insert. A serial
   line is not told the window's size; the right-click menu's "Tell the far end this size"
@@ -141,7 +144,8 @@ the window is closed.
   port when its tab is first opened and keeps it until it is closed, and whoever comes second
   is told who has it. Printers started before this was there get it at their next start.
   A printer made with the adb service (`create ... adb=ADBD`: the Hi, K2, SPARKX i7's board,
-  and the K3, which has no Shell) also has an **adb** tab: a shell through that service in
+  the K3, which has no Shell, and the Ingenic printers - Ender-3 V3 KE, CR-10 SE, K1, K1 Max,
+  K1C) also has an **adb** tab: a shell through that service in
   the same terminal, connected only when its "Connect" is pressed. The launcher speaks adb's
   protocol itself - no adb program is needed - and one's own `adb connect 127.0.0.1:PORT`
   works beside it. `nocry-vm adb ID` is that shell in one's own terminal, `nocry-vm adb ID
@@ -149,9 +153,20 @@ the window is closed.
   `nocry-vm`'s. The shell is told the window's size, and again whenever it changes.
   ADBD is the daemon put on the printer: nocry-adbd, from the nocry repository's
   `tools/adbd`, built for the printers' ARM by `tools/hi/build-adbd.sh [NOCRY/tools/adbd]
-  OUT` (it needs [zig](https://ziglang.org/download/), on Linux, macOS and Windows alike; the
-  script says what to type on Windows). It has no password or key: whoever reaches the port
-  is root on the printer, which is why it listens only on the emulator's private network.
+  OUT`, and for the Ingenic printers' MIPS by `tools/hi/build-adbd.sh --mips [...] OUT` (it
+  needs [zig](https://ziglang.org/download/), on Linux, macOS and Windows alike; the script
+  says what to type on Windows). `create` refuses a daemon built for the other kind. It has
+  no password or key: whoever reaches the port is root on the printer, which is why it
+  listens only on the emulator's private network.
+  On the Ingenic printers the emulator has no USB, so adb goes over the printer's own
+  network: with Ethernet (`set ID network=ethernet`, on the K1 family) from about 20 s after
+  the start; with Wi-Fi only once the printer has joined the network "nocry-vm" on its
+  screen (in the first-start pages, or later in its settings: it rejoins by itself after
+  that); with no network not at all (the adb tab says which). Their daemon and its start-up
+  script go into the system's overlay partition (rootfs_data) when the printer is made; a
+  factory reset from the printer's screen removes them. The K1C on Creality's CFS-C line
+  has no place for them (its system is inside its kernel); its console already has a root
+  shell of Creality's (the Console tab).
   Printers made before 2026-12 have android-tools' old adbd and keep it until they are made
   again: no window size, no exit status, and file copies at about a sixth of the speed. It
   can be replaced in place while such a printer runs - with the script's build in a file
@@ -174,7 +189,8 @@ the window is closed.
   about: replace, skip, the same for all, or stop. From a terminal: `nocry-vm ls ID [PATH]`,
   `push ID LOCAL... FOLDER`, `pull ID REMOTE... FOLDER` (`-n` leaves files that are there),
   `rm`, `mv`, `mkdir`. What to know: copies go at about 2-3 MiB a second through the
-  emulated USB network adapter (20 MiB in 7-12 s; about a sixth of that with the old daemon
+  emulated USB network adapter (20 MiB in 7-12 s; on the Ingenic printers through their own
+  network, 5 MiB in 1-4 s; about a sixth of that with the old daemon
   of printers made before 2026-12); an upload replaces a file in place, so cancelling in the
   middle of replacing one leaves neither the old nor the new whole (a download is written
   beside its place and moved there whole); a link to a file is copied as the file, links to

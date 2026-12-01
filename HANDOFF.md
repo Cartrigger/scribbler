@@ -2683,3 +2683,47 @@ and what was corrected: ~/nocry-work/src/cfs-nano-compare.md; work, traces, pict
   first. Its lock: QLockFile takes over a lock whose process is gone, so no file needs to be
   moved by hand. Only printers started from a new-build launcher stop when that launcher is
   killed.
+
+## The SV08's knob in the window, the H616 SD host's long transfers, the print so far (2026-11-30 evening)
+
+Notes: ~/nocry-work/src/sv08-bringup.md section 14 (pictures and scripts in
+~/nocry-work/src/sv08-work/print/).
+- **Knob** (aa54cd6): status "knob" (the description's lcd has encoder or click pins) gives
+  the Screen tab the LCD at a whole-number scale of its dots (ScreenView knob mode ignores the
+  zoom; heightForWidth; the window keeps its width) and a KnobPanel under it: step left, the
+  KnobDial (wheel; drag the rim, 18 degrees a detent; click the middle = press, held while
+  the button is), step right, a help line, the beeper lamp (status printer.beeper from
+  printer_boards.c: the [output_pin beeper] pin counted, no sound). Mouse over the LCD or the
+  panel: the screen takes the keyboard (arrows turn, Enter/Return/Space press; a frame round
+  the LCD shows it) and gives it back on leaving; a click keeps it. A press lasts at least
+  120 ms. Wheel down / right = cursor down with Sovol's firmware (knob_event's way).
+  Selftest steps: NOCRY_VM_TERM_PLAY "SECONDS knob right|left|press|click|wheel N|lcdwheel N|
+  lcdclick|drag DEGREES|key Up|Down|Left|Right|Enter|hover lcd|dial|out|who|shot FILE".
+  Seen: menu, cursor both ways by every way in, Prepare in and out, Preheat PLA, Cooldown.
+  Careful when testing: Information > Factory resets > Confirm resets the guest.
+- **SD host** (03441ce, patch): `sliced_dma` for the H616/A100 kinds - a DMA transfer in
+  0.3 ms pieces (host time), the next 0.1 ms later (virtual), the interrupt after the last;
+  a command finishes one under way, a reset cancels it, pre_save finishes it. Before: one
+  register write did a whole transfer under the lock (seen 3-21.5 ms). The T113 kinds take
+  the old path. Instrument for lock holds (private tree only, not in the patch): cputlb.c /
+  main-loop.c with NOCRY_MMIO_SLOW_US.
+- **Stop/start** (cfb4b96): `run.owner` beside the run directory; `stop` and `start` wait
+  for the old run to be gone (`runner::wait_gone`); an ending run leaves a newer run's
+  sockets. Windows: no process check (waits for the file or 10 s).
+- **Mainsail** (c675b4b): model "web_ui" -> status "web_ui"; the window's status bar has the
+  link, the Network menu opens Mainsail and Moonraker, the Creality-only items and the Job
+  menu (Creality Print's protocol) are off for it. Setting "screen": checked first
+  (`sovol::check_screen`); touch/both refused with the reason. What the touch screen needs:
+  sv08-bringup.md section 6 (DE33/TCON/DW-HDMI so sun4i-drm binds, or a simple-framebuffer
+  node over a plain framebuffer; plus a USB touch device).
+- **Fresh printer**: `nocry-vm create "SV08 fresh" sovol-sv08`, started from the launcher:
+  Klipper ready about 1.5 min after the start, both chips written into printer.cfg by Sovol's
+  script (serial numbers ...00 and ...01), wlan0 10.0.2.15, Moonraker over the forwarded
+  port; nothing edited by hand; deleted after.
+- **The print: NOT to its end yet.** Sovol's 3DBenchy_Fast_12m.gcode: at host load 16-27
+  (another project's buildroot build) START_PRINT's gantry levelling timed out on the probe;
+  at load 5-9 it printed to 67 % (past the old "Move queue overflow" at 25 %), then the board
+  stood still ~70 s: the SD host's command-register writes held QEMU's lock 0.1-2.2 s each,
+  back to back; Klipper then shut down ("Heater extruder not heating at expected rate").
+  Suspect: a synchronous disk.img write blocking on the host (btrfs, zstd) - or the new
+  finish-before-command path; NOT ESTABLISHED. See sv08-bringup.md 14.3 for the next step.

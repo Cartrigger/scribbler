@@ -657,8 +657,14 @@ const ENV: [(&str, &str); 16] = [
     ("bootcmd", "run setargs_nand boot_normal"),
 ];
 
-pub fn environment(id: &allwinner::Identity, version: Option<&str>, board: &str) -> Vec<(String, String)> {
+pub fn environment(id: &allwinner::Identity, version: Option<&str>, board: &str, layout: &Layout) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = ENV.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    for (k, v) in &layout.env {
+        match env.iter_mut().find(|(n, _)| n == k) {
+            Some(e) => e.1 = v.clone(),
+            None => env.push((k.clone(), v.clone())),
+        }
+    }
     env.push(("snum".into(), id.serial.clone()));
     env.push(("wifi_mac".into(), id.mac.as_bytes().chunks(2).map(|c| String::from_utf8_lossy(c).to_string()).collect::<Vec<_>>().join(":")));
     if let Some(v) = version {
@@ -670,11 +676,41 @@ pub fn environment(id: &allwinner::Identity, version: Option<&str>, board: &str)
     env
 }
 
+/// What differs between the boards that start from NAND (boards.json "nand"; the K3's are
+/// the defaults): the UBIFS volume that takes what is left of the chip, the values of U-Boot's
+/// environment that are the board's own, and whether the SD card is given blank (the firmware
+/// partitions and formats it) or as one ext4 file system.
+pub struct Layout {
+    pub rest: String,
+    pub env: Vec<(String, String)>,
+    pub blank_card: bool,
+}
+
+impl Default for Layout {
+    fn default() -> Layout {
+        Layout { rest: "UDISK".into(), env: Vec::new(), blank_card: false }
+    }
+}
+
+impl Layout {
+    /// From a board's "nand": {"rest": VOLUME, "env": {NAME: VALUE, ...}, "card": "blank"}.
+    pub fn of(v: &serde_json::Value) -> Layout {
+        let mut l = Layout::default();
+        if let Some(r) = v["rest"].as_str().filter(|r| !r.is_empty()) {
+            l.rest = r.to_string();
+        }
+        l.env = v["env"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+        l.blank_card = v["card"] == "blank";
+        l
+    }
+}
+
 /// The volumes after `mbr` and their erase blocks on this chip, for these members of an
 /// update: (name, erase blocks, the member it holds). The factory's list is not known; the
 /// names are those the firmware uses, the system volumes sized for the update with some room,
-/// the overlay 64 erase blocks, the user's data what is left.
-pub fn volumes(chip: &Chip, kernel: usize, rootfs: usize, recovery: usize) -> Result<Vec<(&'static str, u32, Option<&'static str>)>> {
+/// the overlay 64 erase blocks, the user's data (`rest`: UDISK on the K3, user_data on the
+/// SPARKX i8's own board) what is left.
+pub fn volumes<'a>(chip: &Chip, kernel: usize, rootfs: usize, recovery: usize, rest: &'a str) -> Result<Vec<(&'a str, u32, Option<&'static str>)>> {
     let room = |bytes: usize, least: u32, spare: u32| (bytes.div_ceil(LEB) as u32 + spare).max(least);
     let mut v = vec![("env", 1, None), ("env-redund", 1, None), ("boot", room(kernel, 40, 8), Some("kernel")),
                      ("rootfs", room(rootfs, 0, 38), Some("rootfs")), ("recovery", room(recovery, 48, 8), Some("recovery")),
@@ -684,14 +720,14 @@ pub fn volumes(chip: &Chip, kernel: usize, rootfs: usize, recovery: usize) -> Re
     if used + 64 > usable {
         bail!("the update does not fit a {} ({} of {} erase blocks before the user's data)", chip.name, used, usable);
     }
-    v.push(("UDISK", usable - used, None));
+    v.push((rest, usable - used, None));
     Ok(v)
 }
 
 /// A new NAND image from the update: the boot package, the identity, and a UBI device with
 /// the environment, the kernel, the system and the recovery system; the two UBIFS volumes
 /// empty, for the firmware to format.
-pub fn new_image(image: &Path, update: &Path, o: &allwinner::Options, say: &dyn Fn(&str)) -> Result<allwinner::Identity> {
+pub fn new_image(image: &Path, update: &Path, o: &allwinner::Options, layout: &Layout, say: &dyn Fn(&str)) -> Result<allwinner::Identity> {
     let data = std::fs::read(update).with_context(|| format!("reading {}", update.display()))?;
     let files = allwinner::cpio(&data);
     for need in ["kernel", "rootfs", "uboot"] {
@@ -701,7 +737,8 @@ pub fn new_image(image: &Path, update: &Path, o: &allwinner::Options, say: &dyn 
     }
     let chip = &GD5F2GM7;
     let recovery: &[u8] = files.get("recovery").copied().unwrap_or(&[]);
-    let layout = volumes(chip, files["kernel"].len(), files["rootfs"].len(), recovery.len())?;
+    let board_layout = layout;
+    let layout = volumes(chip, files["kernel"].len(), files["rootfs"].len(), recovery.len(), &board_layout.rest)?;
     let id = allwinner::made_up_identity();
     let mut img = Image::new(chip);
     say(&format!("writing {} MiB to a new NAND image ({}, {} MiB)", (files["kernel"].len() + files["rootfs"].len() + recovery.len() + 2 * files["uboot"].len()) >> 20,
@@ -709,7 +746,7 @@ pub fn new_image(image: &Path, update: &Path, o: &allwinner::Options, say: &dyn 
     write_boot_package(&mut img, files["uboot"])?;
     write_secure_storage(&mut img, &allwinner::secure_items(&[("sn", &id.serial), ("wifi_mac", &id.mac), ("model", &o.model), ("board", &o.board)]))?;
     let version = files.get("sw-description").and_then(|d| allwinner::update_version(&String::from_utf8_lossy(d)));
-    let env = allwinner::environment(&environment(&id, version.as_deref(), &o.board), true);
+    let env = allwinner::environment(&environment(&id, version.as_deref(), &o.board, board_layout), true);
     let table = mbr(&layout.iter().map(|&(name, lebs, _)| (name, lebs)).collect::<Vec<_>>())?;
     let mut vols = vec![Volume { name: "mbr", lebs: 1, data: &table }];
     for &(name, lebs, member) in &layout {
@@ -737,11 +774,15 @@ pub fn new_image(image: &Path, update: &Path, o: &allwinner::Options, say: &dyn 
 /// factory's card, whose file system the firmware remakes unless it has a size of its choosing.
 pub const CARD_BYTES: u64 = 8 << 30;
 
-pub fn new_card(path: &Path) -> Result<()> {
+pub fn new_card(path: &Path, blank: bool) -> Result<()> {
     let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
     crate::disk::make_sparse(&f);
     f.set_len(CARD_BYTES)?;
-    crate::ext4::make(&mut f, 0, CARD_BYTES, "SDCARD")?;
+    if !blank {
+        // (blank: the SPARKX i8's own board, whose firmware makes a partition table, an exFAT
+        // partition and an ext4 one on a card that has not those two - etc/init.d/tf_fdisk)
+        crate::ext4::make(&mut f, 0, CARD_BYTES, "SDCARD")?;
+    }
     f.sync_all()?;
     Ok(())
 }
@@ -1019,7 +1060,7 @@ mod tests {
 
     #[test]
     fn partition_table() {
-        let layout = volumes(&GD5F2GM7, 5_240_832, 134_479_872, 9_310_208).unwrap();
+        let layout = volumes(&GD5F2GM7, 5_240_832, 134_479_872, 9_310_208, "UDISK").unwrap();
         assert_eq!(layout.iter().map(|v| (v.0, v.1)).collect::<Vec<_>>(),
                    [("env", 1), ("env-redund", 1), ("boot", 40), ("rootfs", 560), ("recovery", 48), ("rootfs_data", 64), ("UDISK", 245)]);
         assert_eq!(ubi_pebs(&GD5F2GM7), 1004);
@@ -1038,7 +1079,11 @@ mod tests {
         let mut bad = m.clone();
         bad[40] ^= 1;
         assert!(read_mbr(&bad).is_err());
-        assert!(volumes(&GD5F2GM7, 5 << 20, 240 << 20, 9 << 20).is_err()); // a system too large for the chip
+        assert!(volumes(&GD5F2GM7, 5 << 20, 240 << 20, 9 << 20, "UDISK").is_err()); // a system too large for the chip
+        // the SPARKX i8's own board (its update 2.0.1.5.1): the user's data in user_data, no UDISK volume
+        let i8 = volumes(&GD5F2GM7, 7_094_272, 124_649_472, 10_700_800, "user_data").unwrap();
+        assert_eq!(i8.iter().map(|v| (v.0, v.1)).collect::<Vec<_>>(),
+                   [("env", 1), ("env-redund", 1), ("boot", 40), ("rootfs", 522), ("recovery", 50), ("rootfs_data", 64), ("user_data", 281)]);
     }
 
     #[test]
@@ -1090,6 +1135,23 @@ mod tests {
     }
 
     #[test]
+    fn a_boards_own_layout() {
+        let l = Layout::of(&serde_json::json!({"rest": "user_data", "card": "blank",
+                                               "env": {"console": "ttyS3,115200", "earlycon": "uart8250,mmio32,0x02500c00"}}));
+        assert_eq!((l.rest.as_str(), l.blank_card), ("user_data", true));
+        let id = allwinner::Identity { serial: "0123456789ABCD".into(), mac: "d03110aabbcc".into() };
+        let env = environment(&id, None, "CR3SUF030C10", &l);
+        let get = |k: &str| env.iter().filter(|(n, _)| n == k).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
+        assert_eq!(get("console"), ["ttyS3,115200"]);
+        assert_eq!(get("earlycon"), ["uart8250,mmio32,0x02500c00"]);
+        assert_eq!(get("bootcmd"), ["run setargs_nand boot_normal"]);
+        // the K3's: as before
+        let k3 = Layout::of(&serde_json::Value::Null);
+        assert_eq!((k3.rest.as_str(), k3.blank_card, k3.env.len()), ("UDISK", false, 0));
+        assert_eq!(environment(&id, None, "", &k3).iter().find(|(n, _)| n == "console").unwrap().1, "ttyS0,115200");
+    }
+
+    #[test]
     fn whole_image_from_an_update() {
         let kernel: Vec<u8> = (0..700_000u32).map(|i| (i % 251) as u8).collect();
         let rootfs: Vec<u8> = (0..3_000_000u32).map(|i| (i % 241) as u8).collect();
@@ -1102,7 +1164,7 @@ mod tests {
         let (update, image) = (dir.join(format!("nocry-vm-nand-test-{}.swu", std::process::id())), dir.join(format!("nocry-vm-nand-test-{}-whole.img", std::process::id())));
         std::fs::write(&update, a).unwrap();
         let o = allwinner::Options { model: "F039".into(), board: "CR0CUF039C13".into(), ..Default::default() };
-        let id = new_image(&image, &update, &o, &|_| {}).unwrap();
+        let id = new_image(&image, &update, &o, &Layout::default(), &|_| {}).unwrap();
         let img = Image::load(&GD5F2GM7, &image).unwrap();
         let _ = (std::fs::remove_file(&update), std::fs::remove_file(&image));
 
@@ -1222,7 +1284,7 @@ mod tests {
     #[test]
     fn sd_card() {
         let path = std::env::temp_dir().join(format!("nocry-vm-card-test-{}.img", std::process::id()));
-        new_card(&path).unwrap();
+        new_card(&path, false).unwrap();
         let mut sb = [0u8; 1024];
         let mut f = std::fs::File::open(&path).unwrap();
         assert_eq!(f.metadata().unwrap().len(), 8 << 30);

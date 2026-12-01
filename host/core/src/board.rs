@@ -35,6 +35,9 @@
 //!   -bios (the update's boot package), where the machine wants one.
 //! - "card": the file in the printer's directory that is its SD card, on a board that has one
 //!   beside its flash chip.
+//! - "nand": on a NAND board, what is its own (`nand::Layout`): "rest", the volume that takes
+//!   what is left of the chip (UDISK); "env", values of U-Boot's environment (the console);
+//!   "card": "blank" for an SD card the firmware partitions itself.
 //! - "data": "partition" with printer_data on it, "overlay" with what was changed over the
 //!   system; "journal_guard": nothing is written into a file system that was not unmounted.
 //!   Or "dir" and "mbr_partition": printer_data is in that directory of the system itself,
@@ -173,6 +176,11 @@ impl Board {
     /// The file in the printer's directory that is its SD card, where the board has one.
     pub fn card(&self) -> Option<&str> {
         self.v["card"].as_str()
+    }
+
+    /// A NAND board's own volumes and environment (`nand::Layout`; "nand" in boards.json).
+    pub fn nand_layout(&self) -> crate::nand::Layout {
+        crate::nand::Layout::of(&self.v["nand"])
     }
 
     pub fn uarts(&self) -> u32 {

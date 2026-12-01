@@ -177,6 +177,8 @@ struct T113State {
     uint32_t chip_id;                   /* what the chip says it is (the SID's first word); 0: no SID is made */
     bool has_ledc;                      /* the board uses the chip's LED strip controller */
     int32_t can;                        /* which of the chip's two CAN controllers the board uses; -1: none */
+    uint32_t console_uart;              /* the UART that is the system's console: the first -serial (0, the default) */
+    uint32_t sd_slot;                   /* storage=nand: the SD controller the card is on (0 or 1; 1: its card detect is PF6) */
     MemoryRegion sid;
     T113Ledc *ledc;
     T113Can *can_dev;
@@ -1622,7 +1624,11 @@ static void t113_init(MachineState *machine)
     memory_region_add_subregion(sysmem, T113_RTC, &s->rtc);
 
     for (i = 0; i < 6; i++) {
-        Chardev *chr = serial_hd(i);
+        /*
+         * The -serial options: the console's UART first, then the others in their order (the
+         * console is UART0 on most boards; the SPARKX i8's own board has it on UART3).
+         */
+        Chardev *chr = serial_hd(i == s->console_uart ? 0 : i < s->console_uart ? i + 1 : i);
 
         if (!chr && i == s->rs485_uart) {
             /* nothing given for the RS-485 line (a -serial there takes its place): the boards on it */
@@ -1649,20 +1655,27 @@ static void t113_init(MachineState *machine)
          * (t113_spi.c has the file's layout), and the DMA controller that every transfer of
          * more than 64 bytes goes through.  Beside it an SD card on the first SD controller,
          * "-drive if=sd,file=CARD,format=raw": no card-detect line (the tree's broken-cd; the
-         * driver asks the card), so a card is there from the start or never.
+         * driver asks the card), so a card is there from the start or never.  With sd=1 the card
+         * is on the second SD controller instead (the SPARKX i8's own board, whose Wi-Fi is on
+         * USB): its card detect, PF6 pulled up and low with a card in, reads low here as every
+         * pin nothing drives - a card is always in.
          * (The DMA controller is part of every T113; it is made only here so far because the
          * boards that start from an eMMC have not been run with it.)
          */
         DriveInfo *nand = drive_get(IF_MTD, 0, 0), *card = drive_get(IF_SD, 0, 0);
         DeviceState *mmc = qdev_new(TYPE_AW_SDHOST_SUN50I_A64);
 
+        if (s->sd_slot == 1 && (s->wifi_rtl8189fs || !s->no_wifi)) {
+            error_report("sd=1: the card takes the second SD controller, where the Wi-Fi chip would be (wifi=none)");
+            exit(1);
+        }
         s->dma = t113_dma_new(sysmem, T113_DMA, qdev_get_gpio_in(s->gic, T113_IRQ_DMA));
         s->spi = t113_spi_nand_new(sysmem, T113_SPI0, qdev_get_gpio_in(s->gic, T113_IRQ_SPI0), s->dma, T113_DRQ_SPI0,
                                    nand ? blk_by_legacy_dinfo(nand) : NULL);
         object_property_set_link(OBJECT(mmc), "dma-memory", OBJECT(sysmem), &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(mmc), &error_fatal);
-        sysbus_mmio_map(SYS_BUS_DEVICE(mmc), 0, T113_MMC0);
-        sysbus_connect_irq(SYS_BUS_DEVICE(mmc), 0, qdev_get_gpio_in(s->gic, T113_IRQ_MMC0));
+        sysbus_mmio_map(SYS_BUS_DEVICE(mmc), 0, s->sd_slot ? T113_MMC1 : T113_MMC0);
+        sysbus_connect_irq(SYS_BUS_DEVICE(mmc), 0, qdev_get_gpio_in(s->gic, s->sd_slot ? T113_IRQ_MMC1 : T113_IRQ_MMC0));
         if (card) {
             DeviceState *sd = qdev_new(TYPE_SD_CARD);
 
@@ -1686,7 +1699,7 @@ static void t113_init(MachineState *machine)
         }
     }
 
-    {
+    if (!(s->storage_nand && s->sd_slot == 1)) {
         /*
          * The Wi-Fi chip, an SDIO card on the second controller: an AIC8800DC (t113_wifi.c;
          * the Hi and the K2) or a Realtek RTL8189FS (t113_rtl8189fs.c; the K3, the mBox, and
@@ -2064,6 +2077,44 @@ static void t113_set_eeprom_twi(Object *obj, Visitor *v, const char *name, void 
     T113_MACHINE(obj)->eeprom_twi = value;
 }
 
+static void t113_get_console_uart(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &T113_MACHINE(obj)->console_uart, errp);
+}
+
+static void t113_set_console_uart(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    uint32_t value;
+
+    if (!visit_type_uint32(v, name, &value, errp)) {
+        return;
+    }
+    if (value > 5) {
+        error_setg(errp, "console-uart: 0 to 5");
+        return;
+    }
+    T113_MACHINE(obj)->console_uart = value;
+}
+
+static void t113_get_sd(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &T113_MACHINE(obj)->sd_slot, errp);
+}
+
+static void t113_set_sd(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    uint32_t value;
+
+    if (!visit_type_uint32(v, name, &value, errp)) {
+        return;
+    }
+    if (value > 1) {
+        error_setg(errp, "sd: 0 or 1");
+        return;
+    }
+    T113_MACHINE(obj)->sd_slot = value;
+}
+
 static char *t113_get_chip_id(Object *obj, Error **errp)
 {
     return g_strdup_printf("%x", T113_MACHINE(obj)->chip_id);
@@ -2268,6 +2319,12 @@ static void t113_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "touch-twi", "Which I2C bus the touch chip is on (3, the default; 0 to 3)");
     object_class_property_add(oc, "eeprom-twi", "uint32", t113_get_eeprom_twi, t113_set_eeprom_twi, NULL, NULL);
     object_class_property_set_description(oc, "eeprom-twi", "Which I2C bus the mainboard's small memory chip is on (1, the default)");
+    object_class_property_add(oc, "console-uart", "uint32", t113_get_console_uart, t113_set_console_uart, NULL, NULL);
+    object_class_property_set_description(oc, "console-uart", "The UART that is the console, given by the first -serial; "
+                                          "the others follow in their order (0, the default)");
+    object_class_property_add(oc, "sd", "uint32", t113_get_sd, t113_set_sd, NULL, NULL);
+    object_class_property_set_description(oc, "sd", "storage=nand: the SD controller the card is on, 0 (the default) or 1 "
+                                          "(then there is no SDIO Wi-Fi: wifi=none)");
     object_class_property_add_str(oc, "chip-id", t113_get_chip_id, t113_set_chip_id);
     object_class_property_set_description(oc, "chip-id", "What the chip says it is: the first word of its fuses in hex "
                                           "(6800: a T113-S4); without it the chip has no SID and the word reads 0");

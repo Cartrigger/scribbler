@@ -1166,7 +1166,7 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
                 allwinner::new_image(&image, &os, &dev, say)?;
             }
             None if nand => {
-                crate::nand::new_image(&image, &os, &dev, say)?;
+                crate::nand::new_image(&image, &os, &dev, &board.nand_layout(), say)?;
             }
             None if whole => {
                 say("copying the image");
@@ -1182,8 +1182,9 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             }
         }
         if let Some(card) = board.card() {
-            crate::nand::new_card(&dir.join(card))?;
-            say(&format!("an SD card of {} GiB, formatted", crate::nand::CARD_BYTES >> 30));
+            let blank = board.nand_layout().blank_card;
+            crate::nand::new_card(&dir.join(card), blank)?;
+            say(&format!("an SD card of {} GiB, {}", crate::nand::CARD_BYTES >> 30, if blank { "blank (the printer partitions and formats it)" } else { "formatted" }));
             if dev.shell || dev.adb.is_some() || !dev.without.is_empty() {
                 // the overlay is UBIFS here: the services go into it, or come on a USB stick
                 let stick = board.adb_stick().map(|s| dir.join(s));

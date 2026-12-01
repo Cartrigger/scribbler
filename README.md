@@ -107,7 +107,21 @@ the window is closed.
   the same terminal, connected only when its "Connect" is pressed. The launcher speaks adb's
   protocol itself - no adb program is needed - and one's own `adb connect 127.0.0.1:PORT`
   works beside it. `nocry-vm adb ID` is that shell in one's own terminal, `nocry-vm adb ID
-  COMMAND` a command's output.
+  COMMAND` a command's output, its errors on standard error and its exit status as
+  `nocry-vm`'s. The shell is told the window's size, and again whenever it changes.
+  ADBD is the daemon put on the printer: nocry-adbd, from the nocry repository's
+  `tools/adbd`, built for the printers' ARM by `tools/hi/build-adbd.sh [NOCRY/tools/adbd]
+  OUT` (it needs [zig](https://ziglang.org/download/), on Linux, macOS and Windows alike; the
+  script says what to type on Windows). It has no password or key: whoever reaches the port
+  is root on the printer, which is why it listens only on the emulator's private network.
+  Printers made before 2026-12 have android-tools' old adbd and keep it until they are made
+  again: no window size, no exit status, and file copies at about a sixth of the speed. It
+  can be replaced in place while such a printer runs - with the script's build in a file
+  named `nocry-adbd`: `nocry-vm push ID nocry-adbd /tmp`, then
+  `nocry-vm adb ID 'chmod 755 /tmp/nocry-adbd && mv /tmp/nocry-adbd /usr/bin/nocry-adbd'`
+  (on a K3: push it to `/mnt/exUDISK/.test` instead, its USB stick), then switch the printer
+  off and on; the script's build listens on port 5555 by itself when the old service starts
+  it without options.
   A tab has one shell: when it is left with `exit` the tab says so and "New shell" starts
   another below a line (the old screen stays readable); "New shell tab" opens one more shell
   at the same time in a tab of its own ("adb 2", ...), on the same connection.
@@ -121,13 +135,15 @@ the window is closed.
   the printer's own words ("Read-only file system"). A file that is there already is asked
   about: replace, skip, the same for all, or stop. From a terminal: `nocry-vm ls ID [PATH]`,
   `push ID LOCAL... FOLDER`, `pull ID REMOTE... FOLDER` (`-n` leaves files that are there),
-  `rm`, `mv`, `mkdir`. What to know: the printers' adb daemon is an old one - about a third
-  of a MiB a second; an upload replaces a file in place, so cancelling in the middle of
-  replacing one leaves neither the old nor the new (a download is written beside its place
-  and moved there whole); uploaded files end up writable by everybody; a link to a file is
-  copied as the file, links to folders are not followed; files of 4 GiB or more are not
-  sent. Dragging from the printer's side out to the desktop is not offered (Download into
-  the folder shown instead).
+  `rm`, `mv`, `mkdir`. What to know: copies go at about 2-3 MiB a second through the
+  emulated USB network adapter (20 MiB in 7-12 s; about a sixth of that with the old daemon
+  of printers made before 2026-12); an upload replaces a file in place, so cancelling in the
+  middle of replacing one leaves neither the old nor the new whole (a download is written
+  beside its place and moved there whole); a link to a file is copied as the file, links to
+  folders are not followed. With the old daemon also: uploaded files end up writable by
+  everybody, sizes of 4 GiB or more are shown wrong and such files are not sent. Dragging
+  from the printer's side out to the desktop is not offered (Download into the folder shown
+  instead).
 - **Closing the launcher:** with printers running it asks. "Close, keep them running" ends
   the launcher and leaves the printers as they are; the next launcher lists them as running
   and can show, stop and talk to them. "Power all off and close" switches them off first.

@@ -1055,8 +1055,9 @@ fn walk_remote(s: &mut Sync, remote: &str, e: &Entry, local: &Path, item: usize,
 ///
 /// Folders are copied with all in them; a folder that is there is added to. A file that is
 /// there is asked about (`decide`); the daemon then replaces it in place, so a failure or a
-/// cancel in the middle of a file leaves neither the old nor the new one there (the daemon
-/// removes the half-written file). A link to a file goes as the file it leads to; a link to a
+/// cancel in the middle of a file leaves neither the old nor the new one there whole (the old
+/// daemon removes the half-written file; nocry-adbd removes it when it made it, and leaves one
+/// it replaced cut short - from its source, not tried). A link to a file goes as the file it leads to; a link to a
 /// folder is not followed and noted. Times are kept; of the permission bits the old daemon
 /// keeps the owner's and gives group and others the same.
 pub fn push(c: &Connection, sources: &[PathBuf], dest: &str, decide: &dyn Fn(&Conflict) -> Answer, ctl: &Control) -> Result<()> {
@@ -1199,7 +1200,7 @@ pub fn push(c: &Connection, sources: &[PathBuf], dest: &str, decide: &dyn Fn(&Co
     if let Some(s) = sync {
         s.quit();
     }
-    ctl.finish(|files| format!("Stopped. {files} file(s) sent before that stay on the printer; the printer's adb service removes the file that was being sent (what it replaced is gone)."));
+    ctl.finish(|files| format!("Stopped. {files} file(s) sent before that stay on the printer; the file that was being sent is not there whole (the printer's adb service removes it - or, where it replaced one, leaves it cut short - and what it replaced is gone)."));
     Ok(())
 }
 

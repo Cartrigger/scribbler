@@ -2727,3 +2727,76 @@ Notes: ~/nocry-work/src/sv08-bringup.md section 14 (pictures and scripts in
   back to back; Klipper then shut down ("Heater extruder not heating at expected rate").
   Suspect: a synchronous disk.img write blocking on the host (btrfs, zstd) - or the new
   finish-before-command path; NOT ESTABLISHED. See sv08-bringup.md 14.3 for the next step.
+
+## adb: nocry-adbd in the place of android-tools 4.2.2's adbd; the client's large messages, shell protocol (2026-12-01)
+
+The printers' development adb daemon is now **nocry-adbd**, from the nocry repository
+(`tools/adbd`, its README and docs/adopting-nocry-vm.md; written for this, no AOSP code). Work,
+scripts and pictures: ~/nocry-work/src/adbd-work/vm-switch/ (xfer.sh: the timed copies;
+cnxn.py: a bare greeting and what a daemon answers; shots/).
+- **Build**: `tools/hi/build-adbd.sh [SRC] OUT` (SRC defaults to ../nocry/tools/adbd beside
+  this repository; nothing is written into it): one `zig cc -target arm-linux-musleabihf
+  -mcpu=cortex_a7 -static` line, about 100 KB. zig is the only tool (Linux; macOS and Windows
+  untested - the script says what to type in PowerShell). It is built with
+  `DEFAULT_ARGS="--tcp 0.0.0.0:5555"` (`OUT --version` shows it), so it also listens when
+  started without options. The android-tools build is in git history (e4139c9).
+- **Where it listens** is said by the service: allwinner.rs `ADB_SERVICE`, nand.rs
+  `AUTO_EXEC` (the K3's stick) and tools/hi-image.py start it with `--tcp 0.0.0.0:5555`
+  (tests check the lines; hi-image.py's through an include_str). Old and new are not told
+  apart: the old adbd's `main()` looks only at a first argument "recovery" and listens on 5555
+  regardless - seen under qemu-arm in a network namespace of its own, and on a K3 made now with
+  the old binary (~/nocry-work/src/k3-work/board/dev/adbd). Printers made before keep their
+  service and daemon until made again.
+- **Updating an old printer in place** (seen on a Hi put back into the old state - old binary,
+  service without options - and on a K3): `nocry-vm push ID nocry-adbd /tmp`, `nocry-vm adb ID
+  'chmod 755 /tmp/nocry-adbd && mv /tmp/nocry-adbd /usr/bin/nocry-adbd'` (K3: push it to
+  `/mnt/exUDISK/.test`, the stick; the stick is written only at create), switch off and on.
+  The old service line then starts the new build through its default. In the README.
+- **The client** (adb.rs): offers 0x01000001 and 1 MiB (`VERSION`, `MAX_PAYLOAD`), takes the
+  lower of each from the answer (`Connection::agreed`): nocry-adbd 0x01000001 / 1 MiB, no sums
+  (its greeting carries one, checked); android-tools 0x01000000 / 4096 with sums both ways
+  (seen with cnxn.py: it answers so whatever is offered; it checks sums, so a copy that works
+  shows they are sent). A stream holds two messages unread before its OKAY waits.
+  `Sync::send` fills each message with SEND, DATA pieces and DONE. HELLO names shell_v2.
+- **Shell protocol** where the daemon names `shell_v2`: `Connection::shell()` gives a
+  `ShellStream` ("shell,v2,pty,TERM=xterm:"; reads and writes as the plain stream; packets of
+  one at a time out under a lock), `exec` / `run_status` ("shell,v2,raw:CMD": output and errors
+  apart, exit status). `qmp::Stream` got `window(rows, cols)` and `exit_status()`, no-ops
+  elsewhere. term.rs: the writer thread takes `Out::Bytes | Out::Window`; the size is told at
+  connect and by `Session::resize` (nvm_term_resize calls it). CLI: `nocry-vm adb ID` tells
+  its terminal's size and says the exit status; `adb ID COMMAND` exits with it.
+  `adbfiles::sh` uses the status (error text: what went to errors, else output); the `$?`
+  marker stays for the old daemon. LST2/LIS2 were there already; SND2/RCV2 not used (no
+  compression on either side: nothing gained).
+- **Seen** (printers "adbd new Hi", "adbd new K3" - the plain build without the default, so
+  only the service's option makes it listen - and "adbd old K3"; started through the owner's
+  launcher with `--start`, the adb tab and Files tab in windows of a private build with the
+  selftest hooks; all deleted afterwards). Host load 5-17 throughout: times are rough.
+  - Hi: adb at 14 s of uptime; the daemon logs "version 0x1000001, payload 1048576";
+    `adb ID 'echo out; echo err >&2; exit 7'`: status 7, the two apart. 20 MiB to the eMMC
+    (UDISK): push 7.2 s, pull 11.4 s (stock adb 1.0.41 on the same printer: 6.8 s, 11.5 s;
+    before, the launcher's client: 66 s for the push); a tree of 44 files (2.2 MiB, names with
+    spaces, quotes, non-ASCII): 3.0 s / 2.0 s; SHA-256 equal both ways. The Files tab: upload
+    of both, download of both (about 13 s), equal. A stock client pulling 20 MiB while ours
+    pushed 20 MiB: both whole. adb tab: `stty size` 38 75 at once (no stty typed), the window
+    made smaller with xdotool: 38 77; `exit 5`, New shell, again; the printer stopped under an
+    open tab ("the printer closed the connection") and started: Connect, a shell, the file
+    from before intact. A sparse 5 GiB file made on the printer lists as 5368709120 (LIS2); a
+    5 GiB sparse push is not refused (stopped after 10 s; the daemon removed its file).
+  - K3 (new): adb at about 34 s; exit status 9; 20 MiB to the SD card 12-16 s push, 13-14 s
+    pull (stock: 7.6 s, 13.5 s); to /tmp, interleaved runs: ours 5.3-6.6 s, stock 5.3-9.6 s
+    (load 11-13). Smaller messages (512 KiB ... 64 KiB) were not faster. adb tab: 38 98 told,
+    exit 3, New shell, Ctrl+C ends `sleep`.
+  - K3 (old daemon): 20 MiB push 44 s, pull 40 s, tree 5.6 s / 5.2 s, all equal; mkdir / mv /
+    rm and their errors as before ("File exists" through the marker); the adb tab works but
+    that old binary gives no terminal on the K3 (`stty: standard input` - the stock client
+    gets the same: the binary's, not the client's).
+- **Not done / open**: macOS and Windows not run (`cargo check --target
+  x86_64-pc-windows-gnu` passes); the build script not run on macOS or Windows; the adb tab's
+  "Tell the far end this size" menu entry is still there (harmless; with the new daemon not
+  needed). nocry-adbd keeps a file it was replacing cut short when a copy is cancelled (from
+  its source; the old daemon removed it) - the cancel message says so, not tried. The 4 GiB
+  push itself (half an hour through this link) was not run to its end.
+  term::tests::one_holder_of_a_port fails now and then when the whole suite runs (1 in 3
+  here) and passes alone; probably the lock file's flock inherited for a moment by a process
+  another test starts (between fork and exec) - not established, not from this change, not fixed.

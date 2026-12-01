@@ -16,7 +16,9 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      make a printer (from MODEL's firmware, or a copy of the eMMC image IMAGE).
                                      For development, on boards that have it (the Hi): a shell on the spare UART
                                      (the socket \"shell\" of the running printer), the adb daemon ADBD put on it
-                                     (adb connect 127.0.0.1:PORT, see status), start-up links switched off
+                                     (adb connect 127.0.0.1:PORT, see status; ADBD: nocry-adbd, built by
+                                     tools/hi/build-adbd.sh from the nocry repository's tools/adbd, with zig;
+                                     no password or key), start-up links switched off
   start ID | stop ID                 switch a printer on (it goes on running by itself) or off
   status ID                          what it is and what the simulated machine is doing
   control ID WORDS                   do something to the machine by hand: filament0=out, fan0=blocked,
@@ -48,8 +50,10 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      Ctrl-] leaves. One terminal at a time on a port: the launcher's Console / Shell tab
                                      or this, whichever came first
   adb ID [COMMAND]                   on a printer made with adb=ADBD: a shell through its adb service in this terminal
-                                     (Ctrl-] leaves), or COMMAND run there and its output. No adb program is needed;
-                                     one's own `adb connect 127.0.0.1:PORT` works beside it
+                                     (Ctrl-] leaves; it is told this terminal's size), or COMMAND run there: its output,
+                                     its errors, its exit status as this program's (not with the old daemon of printers
+                                     made before 2026-12, which does not tell it). No adb program is needed; one's own
+                                     `adb connect 127.0.0.1:PORT` works beside it
   ls ID [PATH]                       files on the running printer, through its adb service (a printer made with adb=ADBD):
   push ID [-n] LOCAL... FOLDER       a folder's names; files and folders of this computer into a folder of the printer;
   pull ID [-n] REMOTE... FOLDER      files and folders of the printer into a folder of this computer. Folders go with all in

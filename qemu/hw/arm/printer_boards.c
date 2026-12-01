@@ -508,6 +508,7 @@ typedef struct Heater {
     double watts, k_per_watt, joule_per_k;      /* power, thermal resistance to the room, heat capacity */
     double temp;
     bool on;
+    bool low;                       /* it heats with its pin low (Klipper's "!heater_pin": the SPARKX i8's own board) */
     int64_t since;                  /* virtual time of 'temp' */
     /* its thermistor, where the description gives one ("thermistor_tables"): Steinhart-Hart
        coefficients and the pull-up it is read against; pullup 0: the built-in one, thermistor_adc() */
@@ -3391,7 +3392,7 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
             continue;
         }
         heater_advance(s, h);
-        h->on = level > 0;
+        h->on = (level > 0) != h->low;
         if (h->on) {
             qatomic_or(&s->w->heat_on, 1 << i);
         } else {
@@ -3896,6 +3897,9 @@ static void desc_put_heater(GString *o, const char *key, const Heater *h)
 {
     g_string_append_printf(o, "\"%s\": {", key);
     desc_put_pin(o, "pin", h->pin);
+    if (h->low) {
+        g_string_append(o, "\"heat_low\": true, ");
+    }
     g_string_append_printf(o, "\"adc_mcu\": %d, \"adc_channel\": %d, \"watts\": %g, \"k_per_watt\": %g, \"joule_per_k\": %g}, ",
                            h->adc_mcu, h->adc_channel, h->watts, h->k_per_watt, h->joule_per_k);
 }
@@ -4160,6 +4164,7 @@ static void desc_heater(const QDict *o, Heater *h, const Heater *otherwise)
     h->watts = desc_num(o, "watts", otherwise->watts);
     h->k_per_watt = desc_num(o, "k_per_watt", otherwise->k_per_watt);
     h->joule_per_k = desc_num(o, "joule_per_k", otherwise->joule_per_k);
+    h->low = o && qdict_get_try_bool(o, "heat_low", false);
 }
 
 static void desc_accel(const QDict *o, AccelDesc *a)

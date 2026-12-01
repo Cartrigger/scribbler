@@ -128,6 +128,14 @@ impl Endpoint {
         }
     }
 
+    /// As a character device of QEMU's that serves it to one client at a time ("-chardev ...").
+    pub fn qemu_chardev_server(&self, id: &str) -> String {
+        match self {
+            Endpoint::Unix(p) => format!("socket,id={id},path={},server=on,wait=off", p.file_name().unwrap_or_default().to_string_lossy()),
+            Endpoint::Tcp(port) => format!("socket,id={id},host=127.0.0.1,port={port},server=on,wait=off"),
+        }
+    }
+
     /// As a character device of QEMU's that serves it to one client at a time and writes down
     /// in `log` (a file in the run directory) everything sent to it, with a client or without:
     /// a serial port one can attach a terminal to ("-chardev ...", then "-serial chardev:ID").

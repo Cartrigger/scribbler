@@ -23,6 +23,7 @@
 #include "hw/core/loader.h"
 #include "hw/arm/machines-qom.h"
 #include "hw/char/serial-mm.h"
+#include "chardev/char-fe.h"
 #include "hw/i2c/i2c.h"
 #include "hw/i2c/allwinner-i2c.h"
 #include "hw/nvram/eeprom_at24c.h"
@@ -179,6 +180,9 @@ struct T113State {
     int32_t can;                        /* which of the chip's two CAN controllers the board uses; -1: none */
     uint32_t console_uart;              /* the UART that is the system's console: the first -serial (0, the default) */
     uint32_t sd_slot;                   /* storage=nand: the SD controller the card is on (0 or 1; 1: its card detect is PF6) */
+    char *rv_control_id;                /* the line to the emulator of the chip's own RISC-V core (t113_c906.c) */
+    CharFrontend rv_control;
+    bool rv_run;                        /* that core is out of reset */
     MemoryRegion sid;
     T113Ledc *ledc;
     T113Can *can_dev;
@@ -1276,10 +1280,56 @@ static uint64_t t113_ccu_read(void *opaque, hwaddr addr, unsigned size)
     return v;
 }
 
+/*
+ * The chip's own RISC-V core: Linux's remoteproc driver starts it by taking it out of reset
+ * (the clock controller's 0xf20 bit 0, written under the key 0x16aa in the upper half) and stops
+ * it by putting it back.  The core is an emulator of its own (hw/riscv/t113_c906.c); with
+ * rv-control=CHARDEV that one is told 'R' (released) or 'H' (held) on each change, and the
+ * state once more whenever the line is (re)connected.
+ */
+#define T113_CCU_RISCV_RST      0xf20
+
+static void t113_rv_tell(T113State *s)
+{
+    uint8_t c = s->rv_run ? 'R' : 'H';
+
+    if (qemu_chr_fe_backend_connected(&s->rv_control)) {
+        qemu_chr_fe_write_all(&s->rv_control, &c, 1);
+    }
+}
+
+static void t113_rv_set(T113State *s, bool run)
+{
+    if (run != s->rv_run) {
+        s->rv_run = run;
+        if (s->rv_control_id) {
+            fprintf(stderr, "t113: the RISC-V core %s at %.3f s\n", run ? "released" : "held in reset",
+                    qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9);
+        }
+        t113_rv_tell(s);
+    }
+}
+
+static void t113_rv_event(void *opaque, QEMUChrEvent event)
+{
+    if (event == CHR_EVENT_OPENED) {
+        t113_rv_tell(opaque);
+    }
+}
+
 static void t113_ccu_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
 {
     T113State *s = opaque;
 
+    if (addr == T113_CCU_RISCV_RST) {
+        if ((value >> 16) != 0x16aa) {
+            if (s->rv_control_id) {
+                fprintf(stderr, "t113: 0x%08" PRIx64 " written to the RISC-V core's reset without the key: not taken\n", value);
+            }
+            return;     /* without the key the register keeps its value */
+        }
+        t113_rv_set(s, value & 1);
+    }
     s->ccu_regs[addr / 4] = value;
 }
 
@@ -1491,6 +1541,7 @@ static void t113_reset(void *opaque)
         cpu_reset(CPU(s->cpu[i]));
     }
     memset(s->ccu_regs, 0, sizeof(s->ccu_regs));
+    t113_rv_set(s, false);
     memset(s->de_regs, 0, sizeof(s->de_regs));
     memset(s->ve_regs, 0, sizeof(s->ve_regs));
     memset(s->iommu_regs, 0, sizeof(s->iommu_regs));
@@ -1798,6 +1849,16 @@ static void t113_init(MachineState *machine)
     sysbus_create_simple(TYPE_AW_H3_EHCI, T113_EHCI1, qdev_get_gpio_in(s->gic, T113_IRQ_EHCI1));
     sysbus_create_simple(TYPE_SYSBUS_OHCI, T113_EHCI1 + 0x400, qdev_get_gpio_in(s->gic, T113_IRQ_OHCI1));
 
+    if (s->rv_control_id && *s->rv_control_id) {
+        Chardev *chr = qemu_chr_find(s->rv_control_id);
+
+        if (!chr) {
+            error_report("rv-control: no character device \"%s\" (-chardev socket,id=%s,...)", s->rv_control_id, s->rv_control_id);
+            exit(1);
+        }
+        qemu_chr_fe_init(&s->rv_control, chr, &error_fatal);
+        qemu_chr_fe_set_handlers(&s->rv_control, NULL, NULL, t113_rv_event, NULL, s, NULL, true);
+    }
     if (s->chip_id) {
         memory_region_init_io(&s->sid, OBJECT(machine), &t113_sid_ops, s, "t113.sid", 0x1000);
         memory_region_add_subregion(sysmem, T113_SID, &s->sid);
@@ -1961,6 +2022,17 @@ static void t113_set_rs485_boards(Object *obj, const char *value, Error **errp)
     g_free(T113_MACHINE(obj)->rs485_boards);
     T113_MACHINE(obj)->rs485_boards = g_strdup(value);
     T113_MACHINE(obj)->rs485_hi = false;
+}
+
+static char *t113_get_rv_control(Object *obj, Error **errp)
+{
+    return g_strdup(T113_MACHINE(obj)->rv_control_id);
+}
+
+static void t113_set_rv_control(Object *obj, const char *value, Error **errp)
+{
+    g_free(T113_MACHINE(obj)->rv_control_id);
+    T113_MACHINE(obj)->rv_control_id = g_strdup(value);
 }
 
 static char *t113_get_rs485_unit(Object *obj, Error **errp)
@@ -2325,6 +2397,10 @@ static void t113_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add(oc, "sd", "uint32", t113_get_sd, t113_set_sd, NULL, NULL);
     object_class_property_set_description(oc, "sd", "storage=nand: the SD controller the card is on, 0 (the default) or 1 "
                                           "(then there is no SDIO Wi-Fi: wifi=none)");
+    object_class_property_add_str(oc, "rv-control", t113_get_rv_control, t113_set_rv_control);
+    object_class_property_set_description(oc, "rv-control", "The character device (its id) that is the line to the emulator "
+                                          "of the chip's own RISC-V core: it hears 'R' when Linux takes the core out of "
+                                          "reset and 'H' when Linux puts it back (hw/riscv/t113_c906.c)");
     object_class_property_add_str(oc, "chip-id", t113_get_chip_id, t113_set_chip_id);
     object_class_property_set_description(oc, "chip-id", "What the chip says it is: the first word of its fuses in hex "
                                           "(6800: a T113-S4); without it the chip has no SID and the word reads 0");

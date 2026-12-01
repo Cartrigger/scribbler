@@ -38,6 +38,7 @@ fn catch_signals() {
 #[cfg(not(unix))]
 fn catch_signals() {}
 
+#[derive(Clone)]
 pub struct Chip {
     pub n: usize,
     pub name: String,
@@ -75,6 +76,45 @@ pub fn chips(desc: &Value) -> Result<Vec<Chip>> {
         bail!("the printer's description names no microcontroller");
     }
     Ok(out)
+}
+
+/// The SoC's own RISC-V core where the description has one ("core": Klipper's "mcu" on the
+/// SPARKX i8's own board, `cfg::own_core`), as a chip on one of the SoC's UARTs; `n` is the
+/// number after the other chips' (the chips' simulator does not know it yet).
+pub fn core(desc: &Value, n: usize) -> Option<Chip> {
+    let c = desc.get("core")?;
+    let uart = c["serial"].as_str()?.strip_prefix("/dev/ttyS")?.parse().ok()?;
+    Some(Chip { n, name: c["name"].as_str()?.to_string(), firmware: c["firmware"].as_str()?.to_string(), uart, usb: false, stand_in_as: None })
+}
+
+/// The machine option and character device by which the board's emulator holds and releases
+/// the RISC-V core: its id there, and the endpoint's name (`core_args` serves it).
+const CORE_CONTROL: &str = "rvctl";
+
+fn core_control_end(c: &Chip) -> String {
+    format!("{}-ctl", c.name)
+}
+
+/// The command line of the RISC-V core's emulator (qemu-system-riscv64 -M t113-c906): held at
+/// the start (-S) until the board releases it on the control line; its UART2 on the chip's
+/// socket as a GD32 chip's serial line is; its time counted as the chips' is.
+pub fn core_args(c: &Chip, kernel: &Path, ends: &mut Endpoints) -> Vec<OsString> {
+    let mut a: Vec<OsString> = Vec::new();
+    let mut add = |s: &str| a.push(s.into());
+    for s in ["-display", "none", "-icount", "shift=3,sleep=on,align=on", "-M", "t113-c906,control=ctl", "-S", "-kernel"] {
+        add(s);
+    }
+    a.push(kernel.into());
+    let mut add = |s: &str| a.push(s.into());
+    add("-chardev");
+    add(&ends.get(&core_control_end(c)).qemu_chardev_server("ctl"));
+    add("-serial");
+    add(&ends.get(&c.name).qemu_server());
+    add("-monitor");
+    add(&ends.get(&format!("{}-mon", c.name)).qemu_server());
+    add("-qmp");
+    add(&ends.get(&format!("{}-qmp", c.name)).qemu_server());
+    a
 }
 
 /// The lifeline: an emulator's standard input is a pipe whose other end this program holds
@@ -631,6 +671,23 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     if !chips.is_empty() {
         record_motion(ends.get("motion"), run.join("motion.log"));
     }
+    // the SoC's own RISC-V core, where the printer's controller is that (the SPARKX i8's own board)
+    let core = core(desc, chips.len());
+    if let Some(c) = &core {
+        let mut cmd = emulator("qemu-system-riscv64", run)?;
+        cmd.args(core_args(c, &fw.join(&c.firmware), ends))
+            .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
+            .env("NOCRY_CLOCK_FILE", run.join("clock"))
+            .stdout(Stdio::null())
+            .stderr(File::create(run.join(format!("{}.err", c.name)))?);
+        ends.save()?;
+        children.push(cmd.spawn().with_context(|| format!("starting the emulator of the RISC-V core (chip \"{}\")", c.name))?);
+        let qmp = ends.get(&format!("{}-qmp", c.name));
+        wait_for(&format!("chip \"{}\"", c.name), 30, children.last_mut().unwrap(), || Qmp::connect(&qmp, Duration::from_secs(1)).is_ok())?;
+        tap(ends.get(&format!("pad-{}", c.name)), ends.get(&c.name), run.join(format!("tap-{}.log", c.name)))?;
+    }
+    let all: Vec<Chip> = chips.iter().cloned().chain(core.clone()).collect();
+    let chips = &all[..];
 
     let name = m.name();
     let image = m.image();
@@ -647,6 +704,14 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     }
     // filament boxes, on a printer fitted with them: their description, and the machine's options for them
     let (mut machine, mut args) = (machine, args);
+    if let Some(c) = &core {
+        // the line on which the board holds and releases the RISC-V core
+        machine += &format!(",rv-control={CORE_CONTROL}");
+        args[1] = machine.clone().into();
+        let at = args.iter().position(|a| a == "-monitor").unwrap_or(args.len());
+        args.insert(at, ends.get(&core_control_end(c)).qemu_chardev(CORE_CONTROL, 500).into());
+        args.insert(at, "-chardev".into());
+    }
     if let Some(text) = crate::cfs::description(&m.model(), &m.meta["settings"]) {
         std::fs::write(m.dir.join(crate::cfs::FILE), text).context("writing the filament boxes' description")?;
         machine += &crate::cfs::machine_options(&m.model(), &m.meta["settings"], &m.dir, run);
@@ -895,6 +960,38 @@ mod tests {
                     -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none");
         // the other boards get no -m: the machine's own 512 MiB
         assert!(Board::of_model(&json!({"pad": "t113", "variant": "k2"})).unwrap().memory().is_none());
+    }
+
+    #[test]
+    fn i8_own_board_command_lines() {
+        // the SPARKX i8's own board: NAND, the SD card on the second controller, the console on UART3, the bed chip on
+        // UART0, the tool head's on UART1, the RISC-V core (the description's "core") on UART5 - its own emulator
+        let mut ends = Endpoints::new(Path::new("/run/x"));
+        let i8 = Board::of_model(&json!({"pad": "t113", "variant": "i8"})).unwrap();
+        let desc = json!({"mcus": [{"name": "nozzle", "serial": "/dev/ttyS1", "firmware": "noz.bin"}, {"name": "bed", "serial": "/dev/ttyS0", "firmware": "bed.bin"}],
+                          "core": {"name": "mcu", "family": "sun8iw20p1", "serial": "/dev/ttyS5", "firmware": "amp_rv0.bin"}});
+        let mut chips = super::chips(&desc).unwrap();
+        let c = core(&desc, chips.len()).unwrap();
+        assert_eq!((c.n, c.name.as_str(), c.uart, c.firmware.as_str()), (2, "mcu", 5, "amp_rv0.bin"));
+        assert_eq!(line(&core_args(&c, Path::new("/m/fw/amp_rv0.bin"), &mut ends)),
+                   "-display none -icount shift=3,sleep=on,align=on -M t113-c906,control=ctl -S -kernel /m/fw/amp_rv0.bin \
+                    -chardev socket,id=ctl,path=mcu-ctl.sock,server=on,wait=off -serial unix:mcu.sock,server=on,wait=off \
+                    -monitor unix:mcu-mon.sock,server=on,wait=off -qmp unix:mcu-qmp.sock,server=on,wait=off");
+        chips.push(c);
+        let settings = json!({"network": "none"});
+        let (machine, args) = board_args(&i8, &BoardStart { name: "i8", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                            net_port: None, adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+        assert_eq!(machine, "creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=2,touch-pin=PD19,eeprom-twi=3,chip-id=6000,ledc=on,can=0,\
+                             g2d=on,storage=nand,wifi=none,sd=1,console-uart=3,rotate=90");
+        assert!(line(&args).ends_with("-bios /m/uboot -name nocry-vm: i8 -drive file=/m/disk.img,format=raw,if=mtd,cache=writeback \
+                    -drive file=/m/sdcard.img,format=raw,if=sd,cache=writeback \
+                    -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console \
+                    -chardev socket,id=uart0,path=pad-bed.sock,reconnect-ms=500 -serial chardev:uart0 \
+                    -chardev socket,id=uart1,path=pad-nozzle.sock,reconnect-ms=500 -serial chardev:uart1 -serial null -serial null \
+                    -chardev socket,id=uart5,path=pad-mcu.sock,reconnect-ms=500 -serial chardev:uart5 \
+                    -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none"), "{}", line(&args));
+        // without a "core" there is none
+        assert!(core(&json!({"mcus": []}), 0).is_none());
     }
 
     #[test]

@@ -265,6 +265,18 @@ pub fn stand_in_name(donor_file: &str, donor_prefix: &str, prefix: &str) -> Stri
     }
 }
 
+/// The family the SoC's own RISC-V core is described with (its dictionary's MCU).
+pub const OWN_CORE_FAMILY: &str = "sun8iw20p1";
+
+/// The program of the T113's own RISC-V core in a firmware package (the SPARKX i8's own board:
+/// "amp_rv0.bin", Klipper's "mcu" there), told by its dictionary.
+fn own_core(fw: &Path) -> Option<String> {
+    let f = matching(fw, "amp_rv*.bin").into_iter().find(|f| {
+        crate::firmware::dictionary(f).and_then(|d| d["config"]["MCU"].as_str().map(|m| m == OWN_CORE_FAMILY)).unwrap_or(false)
+    })?;
+    Some(f.file_name()?.to_string_lossy().to_string())
+}
+
 /// What a model knows that its configuration does not say.
 #[derive(Default, Clone, Debug)]
 pub struct Hints {
@@ -334,6 +346,8 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
 
     let mut chips = Vec::new();
     let mut absent: Vec<String> = Vec::new();
+    // a chip that is the SoC's own RISC-V core (`own_core`): its emulator is of its own kind
+    let mut core: Option<Value> = None;
     let mut h737: HashSet<String> = HashSet::new();
     for name in &p.mcus {
         let (short, prefix) = chip_names(name);
@@ -364,6 +378,14 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
                 found = hints.chip_firmware.as_ref().and_then(|pattern| matching(fw, pattern).pop());
             }
             let Some(f) = found else {
+                if let Some(file) = own_core(fw).filter(|_| core.is_none()) {
+                    // the T113's own RISC-V core: an emulator of its own (qemu/hw/riscv/t113_c906.c);
+                    // what is on its pins is not simulated yet, as for a chip that is not there
+                    core = Some(json!({"name": short, "family": OWN_CORE_FAMILY, "serial": m["serial"], "firmware": file}));
+                    guesses.push(format!("chip \"{name}\" is the SoC's own RISC-V core ({file}): it runs, nothing is on its pins yet"));
+                    absent.push(name.clone());
+                    continue;
+                }
                 // a chip the firmware has nothing for is one the printer can do without:
                 // not there, as when it is unplugged
                 absent.push(name.clone());
@@ -391,10 +413,13 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     if chips_len_before(&p.mcus, &absent) == 0 {
         bail!("no firmware for any of the printer's chips in {}", fw.map(|f| f.display().to_string()).unwrap_or_default());
     }
-    for name in &absent {
+    for name in absent.iter().filter(|n| core.as_ref().map(|c| c["name"] != chip_names(n).0).unwrap_or(true)) {
         guesses.push(format!("chip \"{name}\" has no firmware in the package: left out, what is on its pins with it"));
     }
     d.insert("absent".into(), json!(absent));
+    if let Some(core) = core {
+        d.insert("core".into(), core);
+    }
     // pins are numbered by the chips that are there
     let p = Printer::new(&cfg, p.mcus.iter().filter(|m| !absent.contains(m)).cloned().collect(), h737);
 
@@ -536,7 +561,12 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     for (key, section) in [("hotend", "extruder"), ("bed", "heater_bed")] {
         let s = p.sec(section);
         if let (Some(pin), Some(adc)) = (p.pin(s.and_then(|s| s.get("heater_pin"))), p.adc(s.and_then(|s| s.get("sensor_pin")))) {
-            d.insert(key.into(), json!({"pin": pin, "adc_mcu": adc.0, "adc_channel": adc.1}));
+            let mut h = json!({"pin": pin, "adc_mcu": adc.0, "adc_channel": adc.1});
+            if p.inverted(s.and_then(|s| s.get("heater_pin"))) {
+                // "!nozzle_mcu:PB8" (the SPARKX i8's own board): it heats with its pin low
+                h["heat_low"] = json!(true);
+            }
+            d.insert(key.into(), h);
         }
     }
     // further hot ends ([extruder1] ...: the K3 has four, each with its heater and thermistor on the mainboard's chip)

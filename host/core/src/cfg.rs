@@ -651,6 +651,21 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
                 d.insert("gauge_per_mm".into(), json!(450000));
                 guesses.push("how stiff the nozzle's pressure sensor is: 450000 per mm".into());
             }
+            // the K1 family's CFS-C line: four of them under the bed (pres_cs0_pin .. pres_cs3_pin,
+            // the 1.3.x line's pres0..3 pins), at its corners in that order
+            let more: Vec<Vec<String>> = (1..4).map(|i| t.get(&format!("pres_cs{i}_pin"))
+                .map(|v| v.split(',').filter_map(|x| p.pin(Some(&x.trim().to_string()))).collect()).unwrap_or_default()).collect();
+            if gauges.len() == 1 && more.iter().all(|m| m.len() == 2) {
+                let inset = 15.0;
+                let corners = [(inset, inset), (bed[0] - inset, inset), (inset, bed[1] - inset), (bed[0] - inset, bed[1] - inset)];
+                gauges[0]["x"] = json!(corners[0].0);
+                gauges[0]["y"] = json!(corners[0].1);
+                for (i, m) in more.iter().enumerate() {
+                    gauges.push(json!({"clock": m[0], "data": m[1], "cs1237": true, "x": corners[i + 1].0, "y": corners[i + 1].1}));
+                }
+                guesses.pop();
+                guesses.push("four pressure sensors (CS1237) under the bed, at its corners in the order given; how stiff the bed is: 450000 per mm".into());
+            }
         }
     }
     if d.get("wire").is_none() {

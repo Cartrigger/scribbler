@@ -3442,3 +3442,81 @@ Printers: "K1C check" is kept, off (works but for input shaping). The KE, CR-10 
 check printers were deleted. Not done (left for a fresh job): our adb and Files for the
 Ingenic boards (nocry-adbd for mipsel NaN-2008, a service in rootfs_data, "adb" in
 boards.json's nebula and k1 with a hostfwd on the user NIC).
+
+## Development access on the Ingenic printers: adb, Files, Shell (2026-12-01)
+
+Scratch, scripts (pty.py: a command through a pty; gui-run.sh: a selftest window on our own
+Xvfb; tap/shot/first-start scripts), pictures and logs: ~/nocry-work/src/ingenic-adb/.
+- **The firmwares** (KE 1.1.0.12, CR-10 SE 1.1.0.28, K1 family 1.3.3.5: the same files):
+  BusyBox 1.31.1 init. inittab's sysinit runs /etc/init.d/rcS, which first runs
+  /etc/mount_mmc_ext4_overlay.sh: `mount_mmc_ext4.sh rootfs_data` (fsck -y -t ext4, mount -o
+  sync as ext4, mke2fs only if that fails) on /overlay, an overlayfs (upper /overlay/upper,
+  work /overlay/work) over the squashfs, pivot_root into it; then every /etc/init.d/S??* of the
+  merged system with "start", in order (`*.sh` sourced). userdata is mounted on /usr/data by
+  S02mount_mmc_ext4 the same way. The stock /usr/bin/adbd is Android's (USB through
+  FunctionFS, TCP only as a fall-back, /bin/adb_shell = /bin/login) and nothing starts it.
+  Creality's wipe_data (factory reset) does `rm -rf /overlay/upper/*`. Spare UARTs: the
+  Nebula's device tree enables 1, 3, 4 (console), 5, 6, 7 - ttyS3 is Bluetooth
+  (bt_enable_bsa.sh), 1 and 7 the chips; the K1's enables 1, 2 (console), 3, 5, 7, 9 - 1, 7, 9
+  the chips, ttyS0 Bluetooth. Chosen: ttyS5 (Nebula), ttyS3 (K1); both registered by the
+  kernel ("10035000.serial: ttyS5 at MMIO") and seen working.
+- **The CFS-C line** (K1C, X2000E 1.1.0.27): root in the kernel's initramfs; seed.sh mounts
+  userdata (p10) and the deplib squashfs and runs /etc/appetc/init.d (= /usr/apps/etc, the
+  squashfs); p9 is unused; nothing is started from a writable partition (and seed.sh empties
+  /usr/data the first time, x2000e_version). So no services there: `create ... adb=/shell=` is
+  refused with that reason (models.json "no_development"). Its console has Creality's root
+  shell (`getty -n -l /bin/sh` on ttyS2): seen on a new printer of this job, `nocry-vm console`.
+- **Built**: `tools/hi/build-adbd.sh --mips [SRC] OUT` (zig `-target mipsel-linux-musleabihf
+  -mcpu=mips32r5+nan2008+fpxx -static`, DEFAULT_ARGS as the ARM build; readelf check of
+  nan2008): 173 KB, Flags 0x70001405 nan2008, ISA MIPS32r5, FP ABI "Any FPU" (FP-XX). nocry-
+  adbd's own tests against it under `qemu-mipsel -cpu P5600`: 51 of 53 pass; the two that fail
+  do so from the build's options, not the processor (test_nothing_by_default expects a daemon
+  without DEFAULT_ARGS; test_address_not_there_yet expects glibc's "Address already in use",
+  musl says "Address in use") - log in build/tests-mipsel.log.
+  `host/core/src/ingenic.rs`: at create (only with the options) rootfs_data is formatted with
+  `ext4::make` (refused if it already holds a file system) and debugfs writes
+  /upper/usr/bin/nocry-adbd, /upper/etc/init.d/S09nocry_adbd, S09nocry_shell (root-owned,
+  0755), `without=` as whiteouts in /upper/etc/init.d. The scripts start a `while :` loop with
+  `start-stop-daemon -S -b -m -p /tmp/...` - first written with `( ... ) &`, which leaves
+  SIGINT/SIGQUIT ignored for everything below (non-interactive ash): Ctrl+C did nothing in the
+  Shell. adbd: `--tcp 0.0.0.0:5555`, log /tmp/nocry-adbd.log; shell: `getty -n -l /bin/sh -L
+  115200 ttyS5 vt100`. Without the options the image is made exactly as before (the firmware
+  formats both data partitions at its first start - seen).
+  boards.json nebula/k1: "shell" {uart 5 / 3, no option}, "adb" {"network": true,
+  "guest_port": 5555, "arch": "mips"}; t113 and the K3 variant got "arch": "arm". `Board::adb()`
+  gives "" as the adapter for such boards, `adb_on_network()`, `adb_arch()`; runner.rs appends
+  `hostfwd=tcp:127.0.0.1:ADB-:5555` to the printer's own -nic and adds no usb-net (T113 command
+  lines unchanged: their tests pass as they were). **Network "none": no NIC, no adb** (no
+  adapter is added for adb alone - it would put a network in the Wi-Fi chip's range or a cable
+  in the Ethernet socket, which the firmware would act on); the adb tab and `nocry-vm adb` say
+  so, and on Wi-Fi say that the printer may not have joined yet. `create` checks the daemon's
+  ELF machine (and NaN-2008) against "arch" on every board.
+- **SEEN** (printers of this job, each started with the new CLI and one `--view` window of a
+  private GUI build on the desktop; pictures from selftest windows on our own Xvfb :57):
+  - KE (Wi-Fi joined in the first-start pages): rootfs_data mounted as ours, no mke2fs for it;
+    Shell (ttyS5): uname, id, Ctrl+C ends `sleep` (rc=130); adb at once after the join: `adb ID
+    uname -a`, exit status 7 passed on; push/pull of 5 MiB + a name with a space, SHA-256 equal
+    (CLI 1.2 s / 0.9 s); the window's adb tab (uname, Ctrl+C -> rc=130) and Files tab (3 MiB
+    upload and download, SHA-256 equal), Shell tab; Klipper ready; stop + start: adb again 17 s
+    after the start (the printer rejoins Wi-Fi by itself), a file written before still there.
+  - K1 (`set network=ethernet`): adb 22 s after the start (eth0 10.0.2.15 by the firmware's own
+    DHCP); Shell (ttyS3) with Ctrl+C; push/pull SHA-256 equal; adb and Files tabs; restart:
+    adb again at 17 s; Klipper ready with mcu, nozzle_mcu, leveling_mcu, rpi.
+  - CR-10 SE: Shell (ttyS5), overlay as above; adb after joining Wi-Fi from its network page
+    (the KE's first-start taps do not join it: its pages differ); 5 MiB round trip equal.
+  - K1C CFS-C: refused at create with its reason; console root shell works.
+  - Regression: a KE made without options - no shell socket, no adb forward, the firmware
+    formats rootfs_data and userdata itself, language page, Klipper ready; a Hi made with the
+    ARM build and shell=on - adb at 13 s through usb-net as before, 5 MiB round trip equal; the
+    MIPS build refused for the Hi and the ARM build for a K1. Four emulators build (nothing to
+    do); cargo test 79 passed; printer_boards stand-alone 33 checks (with the other job's
+    uncommitted changes), RS-485 all passed; describe-all identical to
+    ~/nocry-work/src/ingenic-regress/describe-now for all 12 models; `cargo check --target
+    x86_64-pc-windows-gnu` passes.
+- **Not done / open**: the K1 Max and K1C (1.3.3.5) not tried (the K1's board and firmware);
+  services cannot be added to an existing printer (it would need writing into an ext4 the
+  firmware made - debugfs could, but a running/unclean file system must be refused first);
+  adb on a Wi-Fi printer needs the join on its screen first; no adb with network "none";
+  debugfs is needed (as for the Allwinner services: not on Windows). nocry's
+  tools/adbd/docs/adopting-nocry-vm.md still says the MIPS printers have no adb entry (that
+  repository was read-only for this job).

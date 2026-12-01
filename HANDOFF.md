@@ -3022,3 +3022,48 @@ Notes: ~/nocry-work/src/i8-bringup.md part C (part B the study); runs, logs, pic
   fan PG9). Touches every working printer: run the whole regression set.
 - Naming (for the owner): proposed "SPARKX i8" for this model and "SPARKX i8 (i7 board)" for
   `sparkx-i8`; nothing renamed.
+
+## SPARKX i8 (F030) on the i7's board; its own board studied (2026-11-30 / 12-01)
+
+Notes: ~/nocry-work/src/i8-bringup.md (which boards, the runs, the selector read from the tool
+head's firmware, the homing study, the kernel log and klippy.log line by line, and part B: the
+own board's study and plan); runs, pictures, wire traces in ~/nocry-work/src/i8-work/ (tools/:
+pad.py, a, g, gl, q, sc.sh, watch.sh as the i7's, through `nocry-vm adb`; kdecode.py decodes a
+run's tap-<chip>.log with a chip's dictionary). Printer "i8 work".
+- **Two boards, one model number.** The i7's update 1.1.5.10 serves F030 on board CR3CN250101C13
+  (configuration `F030_CR3CN250101C13_1`, chip firmware `fw/F030`); the i8's own update 2.0.1.5.1
+  serves board CR3SUF030C10 only. Both decide by the identity's board string (`get_sn_mac.sh`).
+  `/usr/bin/mcu_update` (C) maps F030 on the i7's board to fw/F022 (log "fw_dir: F022"): a real
+  one would get the i7's mcu0_028; the emulator flashes nothing.
+- **`nocry-vm create NAME sparkx-i8`**: the i7's machine and variant with identity F030; models.json
+  `"slow": 3`, read by runner.rs as the default of NOCRY_SLOW (a printer's `slow` setting wins).
+  Why: X is homed on the tool head's switch (`endstop_pin: nozzle_mcu: PB3`) while the mainboard
+  steps it - a two-chip trsync with 25 ms; at full speed G28 X failed 2 of 3 ("Communication
+  timeout during homing x"), at slow 3 one homing pass in about twelve. Slowing only during
+  homing (a watch on X's step rate) was built, tried, and taken out: it did worse.
+- **Filament selector** (printer_boards.c `selector_*`, cfg.rs `"selector"`): as noz0_031's code
+  drives it - motor on PB0/PB1 as plain outputs, three light barriers PC6..PC8 with PC6 the
+  code's top bit, only the next place's pattern counts. Seen: SELECTOR_SEL to every place from
+  every place. Stand-alone test extended. Other models' descriptions unchanged.
+- **Seen from the screen** (fresh image, slow 3): first-start pages as the i7's; self-check with
+  everything ticked but **Cutter calibration, which this firmware cannot pass**
+  (`cut_pos_min:-25`, `cut_pos_max:-35` and the module tests min <= x <= max).
+- klippy.log: "MotionQueueAdmission[...]: invalid status protocol fields" twice a second - the
+  package's fw/F030 chips (mcu0_027, noz0_031) answer the older move_queue_status; harmless
+  (the guard never arms). Kernel log: the i7's list, nothing new.
+- **Own board (study only, i8-bringup.md part B)**: RISC-V core Klipper (amp_rv0.bin) uses UART2,
+  pins, GPADC/TPADC, PLIC/CLINT only - no msgbox, no rpmsg: a second emulator process
+  (qemu-system-riscv64, -cpu thead-c906 plus four T-Head CSRs), UART2 joined to Linux's UART5 by
+  socket, no shared memory; SPI-NAND/UBI (nand.rs nearly does it; user_data and rootfs_data are
+  UBIFS the kernel formats itself); USB Wi-Fi 1,500-2,000 lines. About 12-18 days without Wi-Fi.
+- **A print**: `SDCARD_PRINT_FILE FILENAME=block_PLA_17m.gcode` (shipped, single colour) ran to
+  "Print completed" (29 min print time, 91 min host time at slow 3), the selector turning through
+  all four places at the start's purge; the first try paused on a homing time-out at host load 10.
+  Not seen: loading from the screen's filament page (the rack's slots are disabled there; the
+  spool holder's load stopped after "Proceed"), a multi-colour job (none shipped).
+- **Hot-end fan inverted** (`!nozzle_mcu:PA9`): without a hint the simulated fan ran while off.
+  The i8 has `fan_signals` {"fan0_pin": "hotend", "fan1_pin": "model"} now (seen: 0 rpm cold,
+  4800 at 60 C). The i7 has the same pin and fault; its entry is unchanged (not run with it).
+- Regression: the three emulators build; cargo test; both stand-alone tests; chip-check basics
+  on the i8's tool-head chip PASS; describe-all identical but the i8 (and the V4's own changes).
+  No non-repo QEMU file changed (the patch file untouched). "i8 work" is left off; it works.

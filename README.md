@@ -36,7 +36,7 @@ the firmware is replaced or patched.
 | K2 Pro (F012) | Allwinner T113 (the K2's firmware) | boots, Klipper ready, the self-check to its end in one run with the cutter's lever misplaced; the cutter item passed after that was put right |
 | K2 Plus (F008) | Allwinner T113 | not started; its screen and belt-tension modules are there now; missing are its Wi-Fi chip (Broadcom) on this board and closed-loop Z motors |
 | **SPARKX i7 (F022)** | **Allwinner T113-S4** | boots to its 640 x 480 interface, Wi-Fi, LED strip and CAN controllers, three controller chips with Creality's firmware, Klipper ready, the first-start pages and the whole self-check from the screen; a CFS nano or a CFS lite on its CAN bus: found, shown, filament loaded, changed and unloaded from the screen (below) |
-| SPARKX i8 (F030) | Allwinner T113 | not started; on the i7's board it lacks the filament selector on its tool head in the simulator; on its own board also writable NAND data, and its controller is the T113's RISC-V core |
+| SPARKX i8 (F030), on the i7's board | Allwinner T113-S4 | the i7's firmware with the i8's identity: boots to its interface, three chips, Klipper ready, the four-way filament selector on its tool head turns to every place; the first-start pages and the self-check from the screen with everything ticked but the cutter calibration, which this firmware cannot pass (its limits are the wrong way round); time slowed threefold (below). On its own board (RISC-V core as controller, SPI-NAND, USB Wi-Fi): not emulated, studied |
 | mBox (F038) | Allwinner T113 | not started; its storage (SPI-NAND) and Wi-Fi chip are there now, from the K3 |
 | **K3 (F039)** | **Allwinner T113** | boots from its NAND flash to the interface, Wi-Fi, both controller chips run Creality's firmware, homing, nozzle changes, the first-start self-check through to the home screen (not every item read), its feed unit (CFS nano) with load and unload, a four-colour print with nozzle changes to its end (below) |
 | Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | blocked: its update carries no firmware for its controller chips |
@@ -421,6 +421,42 @@ second). Not emulated: the CFS mini and the camera. The two filament units are b
 bus, not their own firmware; the nano's geometry and the lite's way of feeding are assumed. Assumed too: the chip's identity word (0x6800) and what the first
 loader tells the secure firmware about it (worked out from that firmware's own checks), where
 the cutter's lever stands, and that the X switch gives a high level when pressed.
+
+### The SPARKX i8 (F030) on the i7's board
+
+    nocry-vm create "My i8" sparkx-i8
+    nocry-vm start my-i8
+
+The i8 comes on two boards. On the SPARKX i7's (board CR3CN250101C13) it runs the i7's firmware
+(1.1.5.10), which picks the i8's own configuration and chip firmware by the identity's model
+F030; that is what is emulated, on the i7's machine. Its own board (CR3SUF030C10: the T113-i's
+RISC-V core as the main controller, SPI-NAND with UBIFS, an Altobeam Wi-Fi chip on USB) is not
+emulated; a study with a plan is in the notes.
+
+New with it: the **four-way filament selector** on the tool head - a disc that a DC motor turns
+to one of four places, each shown to the tool head's chip by three light barriers; the chip's
+own firmware drives it, and the simulated disc answers as its firmware wants (only the next
+place's pattern counts). `nocry-vm status` shows the disc's angle and place;
+`control ID filament0=out` ... `filament3=in` are its four filament switches.
+
+**Time runs three times slower** on this printer (models.json `"slow": 3`; `set ID slow=N`
+changes it): its X is homed on the tool head's switch while the mainboard's chip steps it, so
+Klipper's homing spans two chips with 25 ms to pass each one's word on, which the emulated
+board kept only one time in three at full speed (nine in ten slowed). Klipper is ready about
+2 min 40 s after power-on; the self-check takes about 20 minutes.
+
+Seen: the interface by touch, Wi-Fi, LED strip, CAN, the three chips, Klipper ready; the
+selector by G-code from every place to every other; the first-start pages and the self-check
+from the screen - nozzle, fans, bed, homing and input shaping ticked; **Cutter calibration
+fails, and must**: this configuration wants the cutter's place between -25 and -35 and its
+module tests `-25 <= x <= -35`, which nothing satisfies (the i8's own firmware has -40 .. -34).
+The quad-rack's slots on the screen's filament page stay disabled (the 1.1.5.10 screen program
+shows them as an unconnected "CFS lite"); loading through the "Spool holder" tab heated and
+flushed but did not finish. A print of the shipped `block_PLA_17m.gcode`, started by G-code,
+ran to its end ("Print completed", 29 minutes of print time; the selector turned through all
+four places while the start purged the loaded channels). The firmware ships no multi-colour job.
+The hot-end fan's pin is inverted (`!nozzle_mcu:PA9`): models.json's `fan_signals` says so, or
+the simulated fan would run while the fan is off.
 
 ### The Sovol SV08 (image 2.3.3, chip firmware 7.22)
 

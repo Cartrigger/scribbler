@@ -40,7 +40,7 @@ the firmware is replaced or patched.
 | mBox (F038) | Allwinner T113 | not started; its storage (SPI-NAND) and Wi-Fi chip are there now, from the K3 |
 | **K3 (F039)** | **Allwinner T113** | boots from its NAND flash to the interface, Wi-Fi, both controller chips run Creality's firmware, homing, nozzle changes, the first-start self-check through to the home screen (not every item read), its feed unit (CFS nano) with load and unload, a four-colour print with nozzle changes to its end (below) |
 | Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | blocked: its update carries no firmware for its controller chips |
-| Sovol SV08 | Allwinner H616 (64-bit, BigTreeTech CB1 design) | Sovol's own image and chip firmware: Klipper ready on both controller chips (STM32F103 on USB), homing, gantry levelling, Z-offset calibration, bed mesh, heating, the knob LCD with its knob in the window; a print does not run to its end yet (below) |
+| **Sovol SV08** | **Allwinner H616 (64-bit, BigTreeTech CB1 design)** | Sovol's own image and chip firmware: Klipper on both controller chips (STM32F103 on USB), gantry levelling, bed mesh, the knob LCD with its knob in the window, Sovol's sample Benchy printed to its end (below) |
 
 Which printers are Allwinner was read from Creality's public firmware catalogue and from the
 packages themselves (2026-11-29), and what each needs from its device tree and its Klipper
@@ -441,13 +441,17 @@ What was seen (2026-11-30), started from the launcher:
   picture has the bed standing still and the gantry at its height on its four corners, its
   tilt drawn forty times over until it is levelled. Mainsail's address is a link in the
   window's status bar.
-- **Not yet**: a print to its end. Sovol's sample Benchy heats, levels, purges and prints;
-  the best run so far reached two thirds, past the point where an earlier build stopped with
-  "Move queue overflow", and then the board stood still for about a minute (its SD host
-  waiting on this computer's disk, not understood yet) and Klipper stopped: "Heater extruder
-  not heating at expected rate". On a busy computer the gantry levelling can fail with
-  "Communication timeout during homing probe". No accelerometer (its bus is there, nothing on
-  it), Ethernet, camera, sound or HDMI screen.
+- **A print to its end**: Sovol's sample `3DBenchy_Fast_12m.gcode`, uploaded and started
+  through Moonraker, printed to "complete" twice in a row (heating, gantry levelling, adaptive
+  mesh, purge, then 692 s of printing and 3.57 m of filament each time) on a computer with
+  nothing else heavy running (load 3-7 on 20 threads). Klipper's clock estimates of the two
+  chips stayed within 1000 ppm, round trips at most 3 ms.
+- **Not yet**: on a busy computer the gantry levelling at the print's start can fail with
+  "Communication timeout during homing probe"; once, with the computer's disk busy, the board
+  stood still for about a minute two thirds into a print and Klipper stopped (not
+  understood). The main chip's emulator still falls behind by up to 36 ms now and then while
+  printing. No accelerometer (its bus is there, nothing on it), Ethernet, camera, sound or
+  HDMI screen.
 
 Settings of its own: `screen=knob` (the default: the standard printer, without the optional
 HDMI touch screen; Sovol's system starts KlipperScreen and an X server anew every second for

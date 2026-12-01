@@ -1017,7 +1017,10 @@ mod tests {
         // the other port is another matter
         assert!(Hold::take(&dir, "shell", "a second").is_ok());
         drop(first);
-        assert!(Hold::take(&dir, "console", "a second").is_ok());
+        // A lock goes with its open file, and a process another test is starting at this very
+        // moment shares that until it has started its program (which closes it): free again in
+        // a moment, not necessarily at once.
+        until("the port free again", || Hold::take(&dir, "console", "a second").is_ok());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -172,7 +172,7 @@ typedef struct Rs485Frame {
     int len;
     int64_t delay;                      /* ns from the end of the question to this answer's first byte */
     uint16_t can_id;                    /* on a CAN bus: the identifier of who says it; 0: RS485_CAN_UNITS */
-    bool far;                           /* said by the unit at the line's far end (rs485_far_receive()), not by a board here */
+    bool from_far;                      /* said by the unit at the line's far end (rs485_far_receive()), not by a board here */
     uint8_t data[RS485_FRAME_MAX];
 } Rs485Frame;
 
@@ -939,7 +939,7 @@ struct T113Rs485 {
     CfsLink *cfs_link;                  /* what they share with the simulated machine; NULL: nothing */
     char *cfs_store;                    /* the file that keeps how they were left; NULL: none */
     char cfs_stored[512];               /* what is in it */
-    CharFrontend far;                   /* the line goes on to a unit in an emulator of its own (t113_rs485_far()) */
+    CharFrontend far_be;                /* the line goes on to a unit in an emulator of its own (t113_rs485_far()) */
     bool has_far;
     uint8_t far_in[2 * RS485_FRAME_MAX];
     int far_have;
@@ -1074,9 +1074,9 @@ static void rs485_send(T113Rs485 *s)
             return;
         }
         if (!s->sent) {
-            rs485_say(s, '<', f->data, f->len, f->far ? "  (unit)" : "");
-            if (s->has_far && !f->far) {
-                qemu_chr_fe_write(&s->far, f->data, f->len);    /* a line: the unit hears the other boards */
+            rs485_say(s, '<', f->data, f->len, f->from_far ? "  (unit)" : "");
+            if (s->has_far && !f->from_far) {
+                qemu_chr_fe_write(&s->far_be, f->data, f->len);    /* a line: the unit hears the other boards */
             }
         }
         room = MIN(room, f->len - s->sent);
@@ -1236,7 +1236,7 @@ static void rs485_frames_in(T113Rs485 *s)
                  * between two of them is to the unit's program the end of a frame (seen: a state
                  * question in four hundred unanswered).  A real UART sends without such gaps.
                  */
-                qemu_chr_fe_write(&s->far, f, flen);
+                qemu_chr_fe_write(&s->far_be, f, flen);
             }
             if (s->boards.cfs || s->boards.nano) {
                 rs485_cfs_before(s);
@@ -1305,7 +1305,7 @@ static void rs485_far_receive(void *opaque, const uint8_t *buf, int size)
     s->far_have += size;
     while ((flen = rs485_next_frame(s->far_in, s->far_have, &skip)) > 0 || skip) {
         if (flen) {
-            Rs485Frame f = { .len = flen, .far = true, .delay = (int64_t)flen * RS485_BYTE_NS };
+            Rs485Frame f = { .len = flen, .from_far = true, .delay = (int64_t)flen * RS485_BYTE_NS };
 
             memcpy(f.data, s->far_in + skip, flen);
             rs485_queue(s, &f, 1, now - RS485_TURN_NS);
@@ -1320,8 +1320,8 @@ void t113_rs485_far(Chardev *chr, Chardev *unit)
 {
     T113Rs485 *s = CHARDEV_T113_RS485(chr);
 
-    qemu_chr_fe_init(&s->far, unit, &error_fatal);
-    qemu_chr_fe_set_handlers(&s->far, rs485_far_can_receive, rs485_far_receive, NULL, NULL, s, NULL, true);
+    qemu_chr_fe_init(&s->far_be, unit, &error_fatal);
+    qemu_chr_fe_set_handlers(&s->far_be, rs485_far_can_receive, rs485_far_receive, NULL, NULL, s, NULL, true);
     s->has_far = true;
 }
 

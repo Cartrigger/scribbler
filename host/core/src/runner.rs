@@ -576,7 +576,7 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
         add(&format!("user,id=adb,hostfwd=tcp:127.0.0.1:{port}-:{guest}"));
         add("-device");
         add(&format!("{device},netdev=adb,id=adbnet"));
-        if let Some(stick) = board.adb_stick() {
+        if let Some(stick) = board.adb_stick().filter(|_| s.settings["adb_via"] != "overlay") {
             // ... which on this board comes on a USB stick that the firmware runs a script from
             add("-drive");
             add(&format!("file={},format=raw,if=none,id=devstick,cache=writeback", comma(&s.dir.join(stick))));

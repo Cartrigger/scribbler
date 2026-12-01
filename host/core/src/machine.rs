@@ -171,6 +171,11 @@ impl Machine {
         }
     }
 
+    /// A NAND printer's Klipper configuration: (UBIFS volume, its directory there).
+    fn config_volume(&self) -> Option<(String, String)> {
+        self.board().ok().and_then(|b| b.config_volume().map(|(v, d)| (v.to_string(), d.to_string())))
+    }
+
     fn data_partition(&self) -> String {
         self.board().map(|b| b.data_partition().to_string()).unwrap_or_else(|_| "userdata".into())
     }
@@ -229,8 +234,13 @@ impl Machine {
         let mut files = IndexMap::new();
         let mut own = false;
         let image = self.data_image();
-        if let Some(fs) = self.data_fs(&image) {
-            let entries: Vec<disk::Entry> = fs.list(&format!("{}/printer_data/config", self.data_dir())).into_iter().filter(|e| !e.dir).collect();
+        // where it is: printer_data/config of the data file system, or (NAND) a UBIFS volume's
+        let (store, dir): (Option<Box<dyn disk::Files>>, String) = match self.config_volume() {
+            Some((volume, dir)) => (crate::nand::UbifsVolume::open(&self.image(), &volume).map(|v| Box::new(v) as Box<dyn disk::Files>), dir),
+            None => (self.data_fs(&image).map(|f| Box::new(f) as Box<dyn disk::Files + '_>), format!("{}/printer_data/config", self.data_dir())),
+        };
+        if let Some(fs) = store {
+            let entries: Vec<disk::Entry> = fs.list(&dir).into_iter().filter(|e| !e.dir).collect();
             // (Sovol's includes mainsail.cfg and timelapse.cfg are links into those programs' own directories)
             let links: Vec<String> = entries.iter().filter(|e| e.link).map(|e| e.name.clone()).collect();
             let names: Vec<String> = entries.into_iter().map(|e| e.name).collect();
@@ -240,7 +250,7 @@ impl Machine {
                     // printer-20260101_120000.cfg: Klipper's copies from before each SAVE_CONFIG
                     let backup = n.strip_prefix("printer-").map(|r| r.starts_with(|c: char| c.is_ascii_digit())).unwrap_or(false);
                     if n.ends_with(".cfg") && !backup {
-                        let path = format!("{}/printer_data/config/{n}", self.data_dir());
+                        let path = format!("{dir}/{n}");
                         let data = if links.contains(&n) { fs.read_following(&path) } else { fs.read(&path) };
                         files.insert(n.clone(), String::from_utf8_lossy(&data).to_string());
                     }
@@ -257,6 +267,10 @@ impl Machine {
     }
 
     fn write_config(&self, name: &str, text: &str) -> Result<()> {
+        if let Some((volume, dir)) = self.config_volume() {
+            // a UBIFS volume (NAND): written anew, with what its journal holds
+            return crate::nand::write_files(&self.image(), &volume, &[(format!("{dir}/{name}"), text.as_bytes().to_vec(), 0o644)]);
+        }
         let image = self.data_image();
         let fs = self.data_fs(&image).ok_or_else(|| anyhow!("the printer's storage has no data partition"))?;
         self.may_write(&fs)?;
@@ -269,6 +283,18 @@ impl Machine {
 
     /// Klipper modules a mod needs and the firmware lacks, into the printer's overlay over its system.
     fn add_klippy_files(&self, files: &[(&str, &str)]) -> Result<()> {
+        if let Some(volume) = self.board().ok().and_then(|b| b.overlay_volume().map(str::to_string)) {
+            // the overlay is a UBIFS volume (NAND)
+            let dir = "/upper/usr/share/klipper/klippy/extras";
+            let Some(fs) = crate::nand::UbifsVolume::open(&self.image(), &volume) else { return Ok(()) };
+            let there: Vec<String> = disk::Files::list(&fs, dir).into_iter().map(|e| e.name).collect();
+            let mut new = Vec::new();
+            for (name, url) in files.iter().filter(|(n, _)| !there.iter().any(|t| t == n)) {
+                let src = firmware::fetched(name, url).with_context(|| format!("Klipper's {name} is needed for this mod"))?;
+                new.push((format!("{dir}/{name}"), std::fs::read(&src)?, 0o644));
+            }
+            return if new.is_empty() { Ok(()) } else { crate::nand::write_files(&self.image(), &volume, &new) };
+        }
         let image = self.image();
         let overlay = self.board().map(|b| b.overlay_partition().to_string()).unwrap_or_else(|_| "rootfs_data".into());
         let Some(fs) = disk::Fs::open(&image, &overlay) else { return Ok(()) };
@@ -742,7 +768,7 @@ impl Machine {
                 if let Some(n) = v.as_str().map(str::trim).filter(|n| !n.is_empty()) {
                     self.meta["name"] = json!(n.chars().take(60).collect::<String>());
                 }
-            } else if matches!(k.as_str(), "shell" | "adb" | "without") {
+            } else if matches!(k.as_str(), "shell" | "adb" | "without" | "adb_via") {
                 // they are services in the printer's storage, not switches of the emulator
                 bail!("\"{k}\" is chosen when a printer is made (create NAME MODEL {k}=...): its storage is not changed afterwards");
             } else if v.is_null() {
@@ -1105,9 +1131,14 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         without,
     };
     for k in options.as_object().into_iter().flatten().map(|(k, _)| k) {
-        if !matches!(k.as_str(), "shell" | "adb" | "without") {
-            bail!("unknown option \"{k}\" (shell=on, adb=FILE, without=LINK,LINK...)");
+        if !matches!(k.as_str(), "shell" | "adb" | "without" | "adb_via") {
+            bail!("unknown option \"{k}\" (shell=on, adb=FILE, without=LINK,LINK..., adb_via=overlay|stick)");
         }
+    }
+    // NAND printers: how the development services reach them (`nand::ADB_VIA`)
+    let adb_via = options["adb_via"].as_str().unwrap_or(crate::nand::ADB_VIA[0]).to_string();
+    if !crate::nand::ADB_VIA.contains(&adb_via.as_str()) || (options["adb_via"].is_string() && !nand) {
+        bail!("adb_via: {} on a printer that starts from NAND", crate::nand::ADB_VIA.join(" or "));
     }
     if dev.shell || dev.adb.is_some() || !dev.without.is_empty() {
         if !(allwinner || nand || whole) || (dev.shell && board.shell().is_none()) || (dev.adb.is_some() && board.adb().is_none())
@@ -1154,9 +1185,9 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             crate::nand::new_card(&dir.join(card))?;
             say(&format!("an SD card of {} GiB, formatted", crate::nand::CARD_BYTES >> 30));
             if dev.shell || dev.adb.is_some() || !dev.without.is_empty() {
-                // the settings partition is UBIFS here: the services come on a USB stick
-                let stick = board.adb_stick().ok_or_else(|| anyhow!("the board has no way in for development services"))?;
-                crate::nand::development(&dir.join(stick), &dev, say)?;
+                // the overlay is UBIFS here: the services go into it, or come on a USB stick
+                let stick = board.adb_stick().map(|s| dir.join(s));
+                crate::nand::development(&image, stick.as_deref(), &adb_via, &dev, say)?;
             }
         }
         if whole {
@@ -1199,6 +1230,9 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         }
         if dev.adb.is_some() {
             meta["settings"]["adb"] = json!(true);
+        }
+        if nand && (dev.adb.is_some() || !dev.without.is_empty()) {
+            meta["settings"]["adb_via"] = json!(adb_via);
         }
         if !dev.without.is_empty() {
             meta["settings"]["without"] = json!(dev.without.join(","));

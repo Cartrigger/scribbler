@@ -226,6 +226,18 @@ impl Board {
         self.v["data"]["overlay"].as_str().unwrap_or("rootfs_data")
     }
 
+    /// On a NAND board, whose writable volumes are UBIFS: the volume and the directory in it
+    /// that hold Klipper's configuration (the K3: UDISK's /printer_data/config, which the
+    /// firmware binds over the SD card's), where it is not with the rest of printer_data.
+    pub fn config_volume(&self) -> Option<(&str, &str)> {
+        Some((self.v["data"]["config_volume"].as_str()?, self.v["data"]["config_dir"].as_str()?))
+    }
+
+    /// On a NAND board: the UBIFS volume laid over the system (rootfs_data).
+    pub fn overlay_volume(&self) -> Option<&str> {
+        self.v["data"]["overlay_volume"].as_str()
+    }
+
     pub fn journal_guard(&self) -> bool {
         self.v["data"]["journal_guard"] == true
     }

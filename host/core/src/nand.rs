@@ -765,17 +765,17 @@ while true; do /tmp/nocry-adbd --tcp 0.0.0.0:5555; sleep 1; done
 /// bytes of the development services' USB stick
 const STICK_BYTES: u64 = 64 << 20;
 
-/// Development access for a printer whose overlay is UBIFS, which this program cannot write,
-/// by a door the firmware has: a USB stick (ext4 on the whole of it) with .test/auto_exec.sh,
+/// Development access by a door the firmware has (the K3's version 4.0.3.3.17), for a printer
+/// made with adb_via=stick: a USB stick (ext4 on the whole of it) with .test/auto_exec.sh,
 /// which the firmware runs when the stick is mounted. `stick`: the image to make; the
 /// emulator plugs it in beside the network adapter.
 /// (The firmware's other door, /mnt/SDCARD/overlay/enable.txt with an overlay.img laid over
 /// /etc and /usr, was tried first and does mount - "[virtual_overlay] mount /etc success" at
 /// 30 s - but its start-up scripts are run side by side, the adbd one at 12 s, long before:
 /// a start-up script put there in another's place is never run.)
-pub fn development(stick: &Path, o: &allwinner::Options, say: &dyn Fn(&str)) -> Result<()> {
-    if o.shell || !o.without.is_empty() {
-        bail!("of the development services a printer that starts from NAND has adb only");
+fn development_stick(stick: &Path, o: &allwinner::Options, say: &dyn Fn(&str)) -> Result<()> {
+    if !o.without.is_empty() {
+        bail!("start-up links can be switched off only by the overlay (adb_via=overlay), not from a USB stick");
     }
     let Some(adbd) = &o.adb else { return Ok(()) };
     if !adbd.is_file() {
@@ -807,6 +807,131 @@ pub fn development(stick: &Path, o: &allwinner::Options, say: &dyn Fn(&str)) -> 
     made?;
     say("adb: a USB stick with the adb daemon, which the printer's firmware starts from it by itself, on port 5555 of its USB network adapter");
     Ok(())
+}
+
+/// How a NAND printer's development services reach it: "overlay" - into its UBIFS overlay,
+/// the eMMC printers' way (the default) - or "stick", the firmware's USB-stick door.
+pub const ADB_VIA: [&str; 2] = ["overlay", "stick"];
+
+/// Development services for a printer that starts from NAND, made from `image` (never
+/// started): adb (its kernel gets the device tree from the boot image, so no shell on a spare
+/// UART), and start-up links switched off. `via`: one of ADB_VIA; `stick`: the image of the
+/// USB stick for "stick".
+pub fn development(image: &Path, stick: Option<&Path>, via: &str, o: &allwinner::Options, say: &dyn Fn(&str)) -> Result<()> {
+    if o.shell {
+        bail!("this printer has no spare serial port that reaches its system: no shell (adb is there)");
+    }
+    match via {
+        "stick" => development_stick(stick.ok_or_else(|| anyhow!("this board has no USB-stick door"))?, o, say),
+        "overlay" => development_overlay(image, o, say),
+        _ => bail!("adb_via: one of {}", ADB_VIA.join(", ")),
+    }
+}
+
+/// The services into the overlay volume (rootfs_data), as the eMMC printers get them into
+/// theirs (`allwinner::development`): the volume is given a UBIFS of this program's making
+/// with upper/ (laid over the system) and work/ for overlayfs, and .fs_state saying it is
+/// ready - else OpenWrt's mount_root takes a new overlay for unfinished and empties it. The
+/// firmware formats only a volume that holds no UBIFS (lib/preinit/79_format_partition), so
+/// it keeps this one.
+fn development_overlay(image: &Path, o: &allwinner::Options, say: &dyn Fn(&str)) -> Result<()> {
+    let adbd = match &o.adb {
+        Some(a) => Some(std::fs::read(a).with_context(|| format!("{}: the adb daemon to put on the printer was not found (tools/hi/build-adbd.sh builds one)", a.display()))?),
+        None => None,
+    };
+    for n in &o.without {
+        if n.is_empty() || !n.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) {
+            bail!("\"{n}\" is not the name of a start-up link (S99app, S55klipper ...)");
+        }
+    }
+    change_ubifs(image, OVERLAY, &mut |t| {
+        if t.lookup("/.fs_state").is_none() {
+            t.symlink("/.fs_state", "2")?;
+        }
+        t.mkdirs("/upper/etc/rc.d", 0o755)?;
+        t.mkdirs("/work", 0o755)?;
+        if let Some(adbd) = &adbd {
+            t.write_file("/upper/usr/bin/nocry-adbd", adbd, 0o755)?;
+            t.write_file("/upper/etc/init.d/adbd", allwinner::ADB_SERVICE.as_bytes(), 0o755)?;
+            t.symlink("/upper/etc/rc.d/S80adbd", "../init.d/adbd")?;
+        }
+        // switched off as deleting the links on the printer would: a mark (a character device
+        // 0, 0) that hides the link of the system below
+        for n in &o.without {
+            t.mknod(&format!("/upper/etc/rc.d/{n}"), crate::ubifs::S_IFCHR, 0, 0, 0)?;
+        }
+        Ok(())
+    })?;
+    if adbd.is_some() {
+        say("adb: a service in the printer's overlay runs adb on port 5555 of its USB network adapter");
+    }
+    if !o.without.is_empty() {
+        say(&format!("without the start-up links: {}", o.without.join(" ")));
+    }
+    Ok(())
+}
+
+/// The volume that is laid over the system.
+pub const OVERLAY: &str = "rootfs_data";
+
+/// A UBIFS volume of a NAND image, read once, for what the launcher reads of a printer's
+/// files (`disk::Files`).
+pub struct UbifsVolume {
+    fs: crate::ubifs::Fs,
+}
+
+impl UbifsVolume {
+    /// None: no such volume, or no file system in it yet (a printer never started).
+    pub fn open(image: &Path, volume: &str) -> Option<UbifsVolume> {
+        read_ubifs(image, volume).ok().map(|fs| UbifsVolume { fs })
+    }
+}
+
+impl crate::disk::Files for UbifsVolume {
+    fn list(&self, dir: &str) -> Vec<crate::disk::Entry> {
+        let Ok(entries) = self.fs.list(dir) else { return Vec::new() };
+        entries.into_iter().map(|e| {
+            let bytes = if e.is_dir() || e.is_link() { 0 } else { self.fs.inode(e.inum).map(|i| i.size).unwrap_or(0) };
+            crate::disk::Entry { name: String::from_utf8_lossy(&e.name).to_string(), dir: e.is_dir(), bytes, link: e.is_link() }
+        }).collect()
+    }
+
+    fn read(&self, path: &str) -> Vec<u8> {
+        self.fs.read_file(path).unwrap_or_default()
+    }
+
+    fn read_following(&self, path: &str) -> Vec<u8> {
+        let mut at = path.to_string();
+        for _ in 0..8 {
+            let Ok(target) = self.fs.read_link(&at) else { return self.read(&at) };
+            at = if target.starts_with('/') {
+                target
+            } else {
+                let mut parts: Vec<&str> = at.split('/').filter(|p| !p.is_empty()).collect();
+                parts.pop();
+                for p in target.split('/') {
+                    match p {
+                        "" | "." => {}
+                        ".." => drop(parts.pop()),
+                        p => parts.push(p),
+                    }
+                }
+                format!("/{}", parts.join("/"))
+            };
+        }
+        Vec::new()
+    }
+}
+
+/// Files put into a UBIFS volume of an image (each in place of one of that name, its
+/// directories made): (path, contents, mode).
+pub fn write_files(image: &Path, volume: &str, files: &[(String, Vec<u8>, u32)]) -> Result<()> {
+    change_ubifs(image, volume, &mut |t| {
+        for (path, data, mode) in files {
+            t.write_file(path, data, *mode)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

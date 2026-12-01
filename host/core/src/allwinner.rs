@@ -89,7 +89,7 @@ os.environ.setdefault(\"TERM\", \"xterm\")
 os.execv(\"/bin/sh\", [\"/bin/sh\"])
 ";
 
-const ADB_SERVICE: &str = "#!/bin/sh /etc/rc.common
+pub(crate) const ADB_SERVICE: &str = "#!/bin/sh /etc/rc.common
 # nocry-vm: adb over the network for development (chosen when the printer was made). This
 # stands in the place of the firmware's own /etc/init.d/adbd, which starts the same daemon for
 # USB only; two of them fight over a port, and the firmware's will not do anyway: its \"adb

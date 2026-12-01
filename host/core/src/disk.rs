@@ -191,6 +191,29 @@ impl<'a> Fs<'a> {
     }
 }
 
+/// What the launcher reads of a file system in a printer's storage, whatever kind it is: ext4
+/// (`Fs`, through debugfs) or UBIFS (`nand::UbifsVolume`, the NAND printers' volumes).
+pub trait Files {
+    /// The entries of a directory; empty when it is not there.
+    fn list(&self, dir: &str) -> Vec<Entry>;
+    /// A file's contents; empty when it is not there.
+    fn read(&self, path: &str) -> Vec<u8>;
+    /// The same, through symbolic links inside the file system.
+    fn read_following(&self, path: &str) -> Vec<u8>;
+}
+
+impl Files for Fs<'_> {
+    fn list(&self, dir: &str) -> Vec<Entry> {
+        Fs::list(self, dir)
+    }
+    fn read(&self, path: &str) -> Vec<u8> {
+        Fs::read(self, path)
+    }
+    fn read_following(&self, path: &str) -> Vec<u8> {
+        Fs::read_following(self, path)
+    }
+}
+
 /// Tells the file system that the file will be mostly holes. Unix file systems need no telling;
 /// on Windows a file is stored in full otherwise, all 8 GB of an image.
 pub fn make_sparse(f: &File) {

@@ -2363,3 +2363,58 @@ machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The priva
   copying are unit-tested in the library only); no blinking cursor, no mouse reports to
   programs, no input methods, one fixed dark colour scheme; characters that combine are
   reduced to their first code point; vt100 needs Rust 1.85 or newer.
+
+## adb without an adb program: the "adb" tab, `nocry-vm adb` (2026-12-01); the file browser NOT yet
+
+- The owner tried marking, copying and pasting with the mouse in the terminal tabs on Linux by
+  hand (2026-12-01): works.
+- **`host/core/src/adb.rs`** is an adb client over TCP: `Message` (24-byte header: command,
+  arg0, arg1, length, sum of the data's bytes, command ^ 0xffffffff), `Connection` (CNXN with
+  version 0x01000000 and 4096; the daemon's own maximum honoured; a reader thread hands
+  OKAY / WRTE / CLSE to the streams), `AdbStream` (Read + Write + `qmp::Stream`: one WRTE out
+  until its OKAY; our OKAY to the daemon's WRTE held back while more than 256 KiB wait
+  unread), `Connection::run` (one-shot "shell:COMMAND"), `Link` (the one connection a
+  printer's window keeps: made when asked, never by itself; state and reason). Tests run
+  against a daemon inside the test (`tests::fake_daemon`, pub(crate) for the file work).
+- **What our daemon is** (android-tools 4.2.2 from tools/hi/build-adbd.sh): no
+  authentication - built with ADBD_NON_ANDROID / BOARD_ALWAYS_INSECURE, auth_enabled stays 0
+  (the build script's own note), so it never sends AUTH; this client has no keys and ends
+  the connection with that said if a daemon asks. "shell:" is a shell on a pty: no
+  window-size message and no exit status (the tab has the same "Tell the far end this size"
+  as the serial tabs); "shell:CMD" gives output and errors mixed and no status. It takes
+  several TCP clients at once: seen - an interactive shell of ours, `adb connect
+  127.0.0.1:PORT` + `adb shell` from the host's own adb, and a one-shot of ours, all at the
+  same time.
+- **The tab**: `term::terminals` lists "adb" when `adb::port` finds the service (board has
+  "adb", the printer's setting, an adb_port). `AdbPage` in gui/terminal.h: Connect /
+  Disconnect and the state above a `TerminalView` whose session (`Session::on_adb`) is a
+  shell on the window's `Link` (FFI: `nvm_adb_connect_json`, `nvm_adb_disconnect`,
+  `nvm_adb_state_json`, a registry of links by printer id in host/ffi/src/term.rs;
+  `nvm_term_open(id, "adb")`). The window's destructor disconnects. Printers without the
+  service have no tab (as with Shell): the service is chosen when a printer is made, so a
+  tab that can never work would only be noise; the README says how to get one.
+- **Seen** (a Hi and a K3 of this job, deleted afterwards; pictures in
+  ~/nocry-work/src/terminal-work/adb/): Hi - not connected until asked, uname, top at the
+  window's size, Ctrl+C ending ping, Disconnect and Connect again, the printer stopped
+  while connected ("Not connected: the printer closed the connection (switched off?)") and
+  a shell again after its restart; uname, top, vi and Ctrl+C from `nocry-vm adb ID` through
+  a pty. K3 (no Shell tab: Screen / Console / adb) - too early after its start "the
+  printer's adb service does not answer (...; try again)", later a shell, top. Not tested:
+  macOS, Windows (plain std TCP and threads; library and CLI pass `cargo check --target
+  x86_64-pc-windows-gnu`).
+- **For whoever does the file browser** (asked for, not started): the "sync:" service on a
+  stream of the same `Connection` (`link.connection()?.open("sync:")`) - ids of 4 bytes and
+  little-endian 32-bit lengths: STAT path -> STAT mode size mtime; LIST path -> DENT mode
+  size mtime namelen name ... DONE; RECV path -> DATA len bytes ... DONE, or FAIL len text;
+  SEND "path,mode" then DATA chunks (at most 64 KiB each) and DONE mtime -> OKAY, or FAIL
+  len text; QUIT. Version 1 only: sizes and times are 32 bits (no file of 4 GiB or more, its
+  size shown wrapped; times end in 2106), no STA2/LIS2, STAT of a missing path answers
+  zeros and not an error. Rename, delete, mkdir, chmod and free space need
+  `Connection::run` with a quoting function (single quotes, ' as '\'' - to be written and
+  tested) and, as the daemon gives no exit status, something like `CMD && echo OK-<random>`
+  to tell success from its error text. Planned shape: core `adb` gets sync + those
+  commands, FFI functions returning JSON and a transfer handle with progress and cancel,
+  gui/files.h with two panes (QFileSystemModel on this side), CLI `push` / `pull` / `ls`.
+  Handy places: `Board::data_home`, `data_card_dir`, `Machine::data_dir` (machine.rs) say
+  where printer_data is. None of the sync protocol above has been run against the daemon
+  by this job: it is from adb's protocol as documented, to be checked on a printer.

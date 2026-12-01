@@ -102,6 +102,12 @@ the window is closed.
   (Ctrl-] leaves). The emulator serves one terminal at a time on a port: the window takes a
   port when its tab is first opened and keeps it until it is closed, and whoever comes second
   is told who has it. Printers started before this was there get it at their next start.
+  A printer made with the adb service (`create ... adb=ADBD`: the Hi, K2, SPARKX i7's board,
+  and the K3, which has no Shell) also has an **adb** tab: a shell through that service in
+  the same terminal, connected only when its "Connect" is pressed. The launcher speaks adb's
+  protocol itself - no adb program is needed - and one's own `adb connect 127.0.0.1:PORT`
+  works beside it. `nocry-vm adb ID` is that shell in one's own terminal, `nocry-vm adb ID
+  COMMAND` a command's output.
 - **Network:** Ethernet on the boards that have the socket (K1 Max, the default there), and
   as a choice on the K1, whose firmware loads the same driver; Wi-Fi on the Nebula Pad. The
   printer's own web page is put on a port of this computer.

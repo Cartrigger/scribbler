@@ -48,7 +48,7 @@ enum { STR_MANUFACTURER = 1, STR_PRODUCT, STR_SERIAL, STR_IFACE };
 static const USBDescStrings cfsc_strings = {
     [STR_MANUFACTURER] = "bytewerk",
     [STR_PRODUCT] = "candleLight USB to CAN adapter",
-    [STR_SERIAL] = "002200385457530720353930",
+    [STR_SERIAL] = "4B3143465343000000000001",  /* made up: "K1CFSC" then 1 */
     [STR_IFACE] = "gs_usb interface",
 };
 

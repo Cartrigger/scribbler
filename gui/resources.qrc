@@ -1,5 +1,6 @@
 <RCC>
   <qresource prefix="/">
     <file alias="nocry-vm.png">packaging/nocry-vm.png</file>
+    <file>looks.json</file>
   </qresource>
 </RCC>

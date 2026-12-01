@@ -952,8 +952,10 @@ private:
             plan->setBed(b[0].toDouble(), b[1].toDouble(), b[2].toDouble());
             solid->setBed(b[0].toDouble(), b[1].toDouble(), b[2].toDouble());
             solid->setKind(s["kinematics"].toString() == "corexy");
+            solid->setLook(s["model"].toString());      // its look in the 3D view (gui/looks.json)
             sized = true;
         }
+        solid->setFitted(s["settings"].toObject());     // a filament box or feed unit, drawn where it goes
 
         // the network: where the printer's own servers are on this computer
         QString net = s["settings"].toObject()["network"].toString("none");
@@ -1063,6 +1065,8 @@ private:
                 at.append(v.toInt());
             solid->setChanger(ch["place_y"].toDouble(), px, at, ch["clamp_open"].toBool());
         }
+        if (p["selector"].isObject())       // a filament selector on the tool head (the SPARKX i8): its disc in the 3D view
+            solid->setSelector(p["selector"].toObject()["angle"].toDouble());
 
         const QJsonArray heating = p["heating"].toArray();
         auto temp = [&](double v, int i) { return tr("%1 °C%2").arg(v, 0, 'f', 1).arg(heating[i].toInt() ? tr("  (heating)") : QString()); };

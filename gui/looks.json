@@ -1,0 +1,449 @@
+{
+ "_about": [
+   "What each printer looks like in the 3D view of its window (gui/view3d.h, Machine3D::reshape). Keyed by models.json's id;",
+   "a model without a look gets _box (CoreXY), _slinger (cartesian) or _flying (four Z motors) - plain shapes made from the bed's size.",
+   "World: mm, X to the right, Y away from the front, Z up; the bed's front left corner at X 0, Y 0. Z 0 is the bed's surface at its",
+   "lowest (a box: the bed goes down), the bed's surface (a bed slinger, a flying gantry).",
+   "A look: like (another look this one starts from), frame (box, slinger, flying), outer [W, D, H] (the machine's size without its",
+   "spool holder), base (how far its floor is below Z 0), offset [dx, dy] (its middle from the bed's middle), colours {name: #rrggbb",
+   "or another name}, parts [...] (replaces the parts it is like), more [...] (adds to them), drop [names], head (a name in heads, or",
+   "parts), selector [x, y, z] (a selector disc's middle from the nozzle), changer {y, x: [...]} (a nozzle changer's rack before the",
+   "simulator gives it), flying {rails: [x left, x right, y front, y back] in bed coordinates, up}, unit_default (a feed unit is fitted",
+   "unless the settings say not).",
+   "A part: kind box (c: middle, s: size [x, y, z], tilt: degrees its top leans back, turn: degrees about Z), bar (from, to, w, h:",
+   "hanging below the line), edges (the twelve edges of the box from - to, each p square; bottom, top, verticals: false to leave out),",
+   "disc (c, r, t: thickness, axis x|y|z), spool (c, r, t, axis; col is the filament's). col: a colour's name or #rrggbb. on: what it",
+   "is fixed to - frame (the default; x, y from the frame's front left corner, z the world's), bed (from the bed's front left corner at",
+   "its surface), gantry (x as on the frame; y, z from the nozzle: the bridge of a box, the X beam of a bed slinger), head (from the",
+   "nozzle's tip; the default in heads), selector (from the selector's middle, turning with it); to_on: what a bar's end is fixed to.",
+   "when: cfs, !cfs, unit, !unit (as fitted). mirror: true - the same again the other way round in X. repeat n, step [x, y, z].",
+   "Numbers may be little sums: + - * / ( ) of numbers and W, D, H, BX, BY, BZ (the bed's size and the build's height), FLOOR (-base),",
+   "TOP (H - base), X0, Y0 (where the bed's front left corner is in the frame's x and y), CFS (boxes fitted), UNIT (1: a feed unit)."
+ ],
+ "colours": {"frame": "#42474f", "base": "#21242a", "rail": "#8c919c", "head": "#333840", "black": "#1b1c1f", "dark": "#26282d", "alu": "#9aa0a8", "silver": "#b8bcc2", "white": "#d8dadd", "glass": "#2c3a46", "screen": "#0d1a26", "spool": "#2a2c31", "hub": "#18191c", "brass": "#d9ad4d", "plastic": "#e07d24", "cfs": "#d0d2d6", "blue": "#3f7fd8"},
+ "heads": {
+  "nozzle": [
+   {"name": "heater", "c": [0, 0, 12], "s": [16, 14, 10], "col": "#8a8f96"},
+   {"kind": "bar", "from": [0, 0, 7], "to": [0, 0, 0], "w": 1.4, "h": 1.4, "col": "brass"},
+   {"kind": "bar", "from": [0, 0, 8], "to": [0, 0, 7], "w": 6, "h": 6, "col": "brass"}
+  ],
+  "sprite": [
+   {"use": "nozzle"},
+   {"name": "body", "c": [0, 8, 50], "s": [46, 50, 64], "col": "black"},
+   {"name": "shroud", "c": [0, -19, 30], "s": [40, 6, 26], "col": "dark"},
+   {"name": "fan", "kind": "disc", "c": [24, 8, 52], "r": 17, "t": 3, "axis": "x", "col": "#3a3d44"},
+   {"name": "motor", "c": [0, 22, 92], "s": [42, 30, 26], "col": "#2e3137"},
+   {"name": "probe", "c": [-31, 4, 26], "s": [12, 14, 34], "col": "#2a2c30"},
+   {"name": "probe tip", "c": [-31, 4, 7], "s": [5, 5, 6], "col": "#c43c32"}
+  ],
+  "k1": [
+   {"use": "nozzle"},
+   {"name": "body", "c": [0, 6, 52], "s": [60, 54, 74], "col": "black"},
+   {"name": "front", "c": [0, -22, 48], "s": [56, 4, 60], "col": "#2f3237"},
+   {"name": "fan", "kind": "disc", "c": [0, -24.5, 50], "r": 19, "t": 1.5, "axis": "y", "col": "#121315"},
+   {"name": "fan hub", "kind": "disc", "c": [0, -25.5, 50], "r": 7, "t": 1.5, "axis": "y", "col": "#4a4e55"},
+   {"name": "duct", "c": [0, -10, 18], "s": [46, 26, 10], "col": "#26282c"},
+   {"name": "tube", "kind": "bar", "from": [0, 12, 89], "to": [0, 12, 110], "w": 5, "h": 5, "col": "white"}
+  ],
+  "k1max": [
+   {"use": "k1"},
+   {"name": "lidar", "c": [-37, -6, 28], "s": [14, 30, 40], "col": "#2a2c31"},
+   {"name": "lidar window", "c": [-37, -21.5, 24], "s": [10, 1.5, 18], "col": "#7a1f22"}
+  ],
+  "k2": [
+   {"use": "nozzle"},
+   {"name": "body", "c": [0, 8, 54], "s": [62, 58, 80], "col": "black"},
+   {"name": "front", "c": [0, -22, 52], "s": [58, 4, 68], "col": "#5d626a"},
+   {"name": "fan", "kind": "disc", "c": [0, -24.5, 56], "r": 20, "t": 1.5, "axis": "y", "col": "#16171a"},
+   {"name": "light", "c": [0, -24.5, 22], "s": [40, 1.5, 4], "col": "#e8eef5"},
+   {"name": "camera", "c": [22, -24.5, 82], "s": [8, 2, 8], "col": "#0b0c0e"},
+   {"name": "tube", "kind": "bar", "from": [0, 14, 95], "to": [0, 14, 118], "w": 5, "h": 5, "col": "white"}
+  ],
+  "hi": [
+   {"use": "nozzle"},
+   {"name": "body", "c": [0, 8, 48], "s": [52, 50, 68], "col": "#3b3e44"},
+   {"name": "front", "c": [0, -18, 46], "s": [48, 4, 58], "col": "#5f646c"},
+   {"name": "fan", "kind": "disc", "c": [0, -20.5, 48], "r": 16, "t": 1.5, "axis": "y", "col": "#17181b"},
+   {"name": "cutter", "c": [28, 6, 60], "s": [6, 20, 22], "col": "#8e939a"},
+   {"name": "tube", "kind": "bar", "from": [0, 14, 82], "to": [0, 14, 104], "w": 5, "h": 5, "col": "white"}
+  ],
+  "sparkx": [
+   {"use": "nozzle"},
+   {"name": "body", "c": [0, 8, 48], "s": [52, 52, 70], "col": "white"},
+   {"name": "cover", "c": [0, -19, 44], "s": [48, 4, 58], "col": "#eceef0"},
+   {"name": "cover line", "c": [0, -21.2, 30], "s": [30, 0.6, 3], "col": "#e8761e"},
+   {"name": "camera", "c": [16, -21.2, 64], "s": [7, 1, 7], "col": "#101114"}
+  ],
+  "sparkx-i7": [
+   {"use": "sparkx"},
+   {"name": "hub", "c": [0, 10, 90], "s": [30, 30, 14], "col": "#3a3d43"},
+   {"name": "inlets", "kind": "bar", "from": [-9, 4, 97], "to": [-9, 4, 112], "w": 4, "h": 4, "col": "white", "mirror": true},
+   {"name": "inlets back", "kind": "bar", "from": [-9, 16, 97], "to": [-9, 16, 112], "w": 4, "h": 4, "col": "white", "mirror": true}
+  ],
+  "sparkx-i8": [
+   {"use": "sparkx"},
+   {"name": "selector base", "c": [0, 8, 86], "s": [44, 44, 8], "col": "#3a3d43"},
+   {"name": "disc", "on": "selector", "kind": "disc", "c": [0, 0, 4], "r": 19, "t": 8, "axis": "z", "col": "#55595f"},
+   {"name": "pointer", "on": "selector", "c": [11, 0, 9], "s": [18, 5, 3], "col": "#e8761e"},
+   {"name": "inlets", "kind": "bar", "from": [-15, -7, 90], "to": [-15, -7, 112], "w": 4, "h": 4, "col": "white", "mirror": true},
+   {"name": "inlets back", "kind": "bar", "from": [-15, 23, 90], "to": [-15, 23, 112], "w": 4, "h": 4, "col": "white", "mirror": true}
+  ],
+  "sv08": [
+   {"use": "nozzle"},
+   {"name": "body", "c": [0, 10, 54], "s": [50, 56, 84], "col": "#25272b"},
+   {"name": "cover", "c": [0, -19, 52], "s": [46, 4, 70], "col": "#3b3e44"},
+   {"name": "fan", "kind": "disc", "c": [0, -21.5, 58], "r": 16, "t": 1.5, "axis": "y", "col": "#121315"},
+   {"name": "duct", "c": [0, -6, 17], "s": [44, 30, 8], "col": "#2c2e33"},
+   {"name": "probe", "kind": "disc", "c": [30, 2, 26], "r": 6, "t": 34, "axis": "z", "col": "#c9a44a"}
+  ]
+ },
+ "looks": {
+  "_box": {
+   "frame": "box", "outer": ["BX+110", "BY+110", "BZ+196"], "base": 76,
+   "parts": [
+    {"name": "floor", "c": ["W/2", "D/2", "FLOOR+6"], "s": ["W+20", "D+20", 12], "col": "base"},
+    {"name": "frame", "kind": "edges", "from": [0, 0, "FLOOR"], "to": ["W", "D", "TOP"], "p": 20, "bottom": false},
+    {"name": "rails", "c": ["X0-27", "D/2", "BZ+55"], "s": [14, "D-20", 14], "col": "rail", "mirror": true},
+    {"name": "screws", "c": ["X0-27", "D/2", "(BZ+FLOOR)/2"], "s": [8, 8, "BZ-FLOOR"], "col": "rail", "mirror": true},
+    {"name": "screw back", "c": ["W/2", "Y0+BY+31", "(BZ+FLOOR)/2"], "s": [8, 8, "BZ-FLOOR"], "col": "rail"},
+    {"name": "arms", "on": "bed", "c": ["BX/2", "BY/2", -21], "s": ["BX+66", 40, 14], "col": "base"},
+    {"name": "arm back", "on": "bed", "c": ["BX/2", "BY*3/4+17", -21], "s": [40, "BY/2+35", 14], "col": "base"},
+    {"name": "bridge", "on": "gantry", "c": ["W/2", 22, 51], "s": ["BX+54", 16, 22], "col": "rail"}
+   ]
+  },
+  "_slinger": {
+   "frame": "slinger", "outer": ["BX+90", "BY+160", "BZ+82"], "base": 32,
+   "parts": [
+    {"name": "base", "c": ["W/2", "D/2", -22], "s": [60, "D", 20], "col": "base"},
+    {"name": "cross", "c": ["W/2", "D/2+30", -22], "s": ["W", 40, 20], "col": "base"},
+    {"name": "uprights", "c": ["X0-32", "D/2+30", "(BZ+38)/2"], "s": [20, 40, "BZ+62"], "mirror": true},
+    {"name": "top", "c": ["W/2", "D/2+30", "BZ+40"], "s": ["BX+84", 20, 20]},
+    {"name": "gantry", "on": "gantry", "c": ["W/2", 22, 51], "s": ["BX+84", 16, 22], "col": "rail"}
+   ]
+  },
+  "_flying": {
+   "frame": "flying", "outer": ["BX+110", "BY+110", "BZ+226"], "base": 76,
+   "parts": [
+    {"name": "floor", "c": ["W/2", "D/2", "FLOOR+6"], "s": ["W+20", "D+20", 12], "col": "base"},
+    {"name": "frame", "kind": "edges", "from": [0, 0, "FLOOR"], "to": ["W", "D", "TOP"], "p": 20, "bottom": false},
+    {"name": "stand", "c": ["W/2", "D/2", -35], "s": ["BX+30", 60, 62], "col": "base"}
+   ]
+  },
+  "k1": {
+   "frame": "box", "outer": [355, 355, 480], "base": "H-BZ-130", "colours": {"frame": "#4a4e56", "base": "#202226"}, "head": "k1",
+   "parts": [
+    {"name": "base", "c": ["W/2", "D/2", "FLOOR+27"], "s": ["W", "D", 54], "col": "base"},
+    {"name": "frame", "kind": "edges", "from": [0, 0, "FLOOR"], "to": ["W", "D", "TOP"], "p": 16},
+    {"name": "base line", "kind": "edges", "from": [0, 0, "FLOOR"], "to": ["W", "D", "FLOOR+56"], "p": 10, "verticals": false},
+    {"name": "feet", "c": [22, 22, "FLOOR-4"], "s": [30, 30, 8], "col": "black", "mirror": true, "repeat": 2, "step": [0, "D-44", 0]},
+    {"name": "screen bezel", "c": ["W-78", -5, "FLOOR+30"], "s": [108, 7, 68], "tilt": 12, "turn": 0, "col": "black"},
+    {"name": "screen", "c": ["W-78", "-5-4", "FLOOR+30"], "s": [100, 2, 60], "tilt": 12, "turn": 0, "col": "screen"},
+    {"name": "rails", "c": ["X0-30", "D/2", "BZ+55"], "s": [14, "D-34", 14], "col": "rail", "mirror": true},
+    {"name": "motors", "c": ["X0-30", "D-30", "BZ+82"], "s": [42, 42, 40], "col": "black", "mirror": true},
+    {"name": "screws", "c": ["X0-26", "D/2", "(BZ-45+FLOOR+54)/2"], "s": [8, 8, "BZ-45-FLOOR-54"], "col": "rail", "mirror": true},
+    {"name": "screw back", "c": ["W/2", "Y0+BY+30", "(BZ-45+FLOOR+54)/2"], "s": [8, 8, "BZ-45-FLOOR-54"], "col": "rail"},
+    {"name": "z belt", "c": ["W/2", "D/2+10", "FLOOR+58"], "s": ["BX+60", "BY/2+40", 3], "col": "#111214"},
+    {"name": "arms", "on": "bed", "c": ["BX/2", "BY/2", -20], "s": ["BX+60", 36, 12], "col": "#2b2e33"},
+    {"name": "arm back", "on": "bed", "c": ["BX/2", "BY*3/4+15", -20], "s": [36, "BY/2+30", 12], "col": "#2b2e33"},
+    {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -6], "s": ["BX+8", "BY+8", 8], "col": "#3a3d42"},
+    {"name": "bridge", "on": "gantry", "c": ["W/2", 20, 52], "s": ["BX+56", 18, 22], "col": "rail"},
+    {"name": "bridge ends", "on": "gantry", "c": ["X0-30", 20, 58], "s": [30, 44, 30], "col": "black", "mirror": true},
+    {"name": "tube", "kind": "bar", "from": ["W/2", "D-30", "TOP-20"], "to": [0, 12, 110], "to_on": "head", "w": 4, "h": 4, "col": "white"},
+    {"name": "spool holder", "c": ["W/2", "D+18", "TOP-150"], "s": [24, 36, 24], "col": "black", "when": "!cfs"},
+    {"kind": "spool", "c": ["W/2", "D+70", "TOP-150"], "r": 100, "t": 65, "axis": "y", "col": "plastic", "when": "!cfs"},
+    {"name": "cfs", "c": ["W/2", "D/2", "TOP+70"], "s": [379, 314, 140], "col": "cfs", "when": "cfs"},
+    {"name": "cfs", "c": ["W/2", "D/2-158", "TOP+70"], "s": [340, 3, 30], "col": "#2b2e33", "when": "cfs"},
+    {"name": "cfs", "kind": "spool", "c": ["W/2-123", "D/2", "TOP+150"], "r": 92, "t": 58, "axis": "x", "col": "#d64b3a", "when": "cfs"},
+    {"name": "cfs", "kind": "spool", "c": ["W/2-41", "D/2", "TOP+150"], "r": 92, "t": 58, "axis": "x", "col": "#3f7fd8", "when": "cfs"},
+    {"name": "cfs", "kind": "spool", "c": ["W/2+41", "D/2", "TOP+150"], "r": 92, "t": 58, "axis": "x", "col": "#e2c33a", "when": "cfs"},
+    {"name": "cfs", "kind": "spool", "c": ["W/2+123", "D/2", "TOP+150"], "r": 92, "t": 58, "axis": "x", "col": "#e9e9ea", "when": "cfs"},
+    {"name": "cfs", "kind": "edges", "from": ["W/2-189.5", "D/2-157", "TOP+140"], "to": ["W/2+189.5", "D/2+157", "TOP+276"], "p": 8, "col": "cfs", "when": "cfs"},
+    {"name": "cfs", "c": ["W/2", "D/2", "TOP+272"], "s": [379, 314, 8], "col": "#3a4450", "when": "cfs"},
+    {"name": "cfs tube", "kind": "bar", "from": ["W/2", "D/2", "TOP"], "to": [0, 12, 110], "to_on": "head", "w": 4, "h": 4, "col": "white", "when": "cfs"}
+   ]
+  },
+  "k1c": {
+   "like": "k1", "outer": [355, 355, 482],
+   "more": [
+    {"name": "camera", "c": [40, 10, "TOP-28"], "s": [30, 16, 22], "col": "black"},
+    {"name": "lights", "c": ["W/2", 22, "TOP-12"], "s": ["W-60", 8, 4], "col": "#e9eef4"}
+   ]
+  },
+  "k1c-cfsc": {
+   "like": "k1c"
+  },
+  "k1-max": {
+   "like": "k1", "outer": [435, 462, 526], "head": "k1max",
+   "more": [
+    {"name": "chamber fan", "c": ["W-12", "D/2", "BZ-40"], "s": [14, 120, 120], "col": "black"}
+   ]
+  },
+  "k2": {
+   "frame": "box", "outer": [404, 436, 545], "base": "H-BZ-125", "colours": {"frame": "#9ea3ab", "base": "#232529"}, "head": "k2",
+   "parts": [
+    {"name": "base", "c": ["W/2", "D/2", "FLOOR+35"], "s": ["W", "D", 70], "col": "base"},
+    {"name": "frame", "kind": "edges", "from": [0, 0, "FLOOR"], "to": ["W", "D", "TOP"], "p": 18},
+    {"name": "base line", "kind": "edges", "from": [0, 0, "FLOOR"], "to": ["W", "D", "FLOOR+72"], "p": 10, "verticals": false},
+    {"name": "top line", "kind": "edges", "from": [0, 0, "TOP-36"], "to": ["W", "D", "TOP"], "p": 10, "verticals": false},
+    {"name": "screen bezel", "c": ["W-36", -5, "TOP-120"], "s": [60, 7, 95], "tilt": 0, "turn": 0, "col": "black"},
+    {"name": "screen", "c": ["W-36", "-5-4", "TOP-120"], "s": [52, 2, 87], "tilt": 0, "turn": 0, "col": "screen"},
+    {"name": "rails", "c": ["X0-32", "D/2", "BZ+55"], "s": [14, "D-36", 14], "col": "#c3c7cd", "mirror": true},
+    {"name": "motors", "c": ["X0-32", "D-30", "BZ+82"], "s": [42, 42, 40], "col": "black", "mirror": true},
+    {"name": "screws", "c": ["X0-26", "D/2", "(BZ-45+FLOOR+70)/2"], "s": [8, 8, "BZ-45-FLOOR-70"], "col": "rail", "mirror": true},
+    {"name": "rods", "c": ["X0-26", "Y0+20", "(BZ-45+FLOOR+70)/2"], "s": [8, 8, "BZ-45-FLOOR-70"], "col": "#b9bdc3", "mirror": true, "repeat": 2, "step": [0, "BY-40", 0]},
+    {"name": "arms", "on": "bed", "c": ["BX/2", "BY/2", -20], "s": ["BX+56", 36, 12], "col": "#2b2e33"},
+    {"name": "arm rails", "on": "bed", "c": [-22, "BY/2", -20], "s": [16, "BY-10", 12], "col": "#2b2e33", "mirror": true},
+    {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -6], "s": ["BX+8", "BY+8", 8], "col": "#3a3d42"},
+    {"name": "bridge", "on": "gantry", "c": ["W/2", 20, 52], "s": ["BX+60", 18, 24], "col": "#c3c7cd"},
+    {"name": "bridge ends", "on": "gantry", "c": ["X0-32", 20, 58], "s": [30, 46, 30], "col": "black", "mirror": true},
+    {"name": "wiper", "on": "bed", "c": ["BX+12", "BY-20", 6], "s": [10, 34, 10], "col": "#c43c32"},
+    {"name": "spool holder", "c": ["W+16", "D/2", "TOP-170"], "s": [32, 24, 24], "col": "black", "when": "!cfs"},
+    {"kind": "spool", "c": ["W+68", "D/2", "TOP-170"], "r": 100, "t": 65, "axis": "x", "col": "plastic", "when": "!cfs"},
+    {"name": "tube", "kind": "bar", "from": ["W", "D/2", "TOP-120"], "to": [0, 14, 118], "to_on": "head", "w": 4, "h": 4, "col": "white", "when": "!cfs"},
+    {"name": "cfs", "c": ["W/2", "D/2", "TOP+70"], "s": [379, 314, 140], "col": "cfs", "when": "cfs"},
+    {"name": "cfs", "c": ["W/2", "D/2-158", "TOP+70"], "s": [340, 3, 30], "col": "#2b2e33", "when": "cfs"},
+    {"name": "cfs", "kind": "spool", "c": ["W/2-123", "D/2", "TOP+150"], "r": 92, "t": 58, "axis": "x", "col": "#d64b3a", "when": "cfs"},
+    {"name": "cfs", "kind": "spool", "c": ["W/2-41", "D/2", "TOP+150"], "r": 92, "t": 58, "axis": "x", "col": "#3f7fd8", "when": "cfs"},
+    {"name": "cfs", "kind": "spool", "c": ["W/2+41", "D/2", "TOP+150"], "r": 92, "t": 58, "axis": "x", "col": "#e2c33a", "when": "cfs"},
+    {"name": "cfs", "kind": "spool", "c": ["W/2+123", "D/2", "TOP+150"], "r": 92, "t": 58, "axis": "x", "col": "#e9e9ea", "when": "cfs"},
+    {"name": "cfs", "kind": "edges", "from": ["W/2-189.5", "D/2-157", "TOP+140"], "to": ["W/2+189.5", "D/2+157", "TOP+276"], "p": 8, "col": "cfs", "when": "cfs"},
+    {"name": "cfs", "c": ["W/2", "D/2", "TOP+272"], "s": [379, 314, 8], "col": "#3a4450", "when": "cfs"},
+    {"name": "cfs tube", "kind": "bar", "from": ["W/2", "D-40", "TOP"], "to": [0, 14, 118], "to_on": "head", "w": 4, "h": 4, "col": "white", "when": "cfs"},
+    {"name": "buffer", "c": ["W/2", "D+18", "TOP-60"], "s": [90, 30, 70], "col": "#2b2e33", "when": "cfs"}
+   ]
+  },
+  "k2-pro": {
+   "like": "k2", "outer": [445, 477, 573],
+   "more": [
+    {"name": "chamber heater", "c": ["W-14", "D/2+60", "BZ-60"], "s": [16, 110, 90], "col": "#2b2e33"}
+   ]
+  },
+  "k2-plus": {
+   "like": "k2", "outer": [495, 515, 640],
+   "more": [
+    {"name": "chamber heater", "c": ["W-14", "D/2+60", "BZ-60"], "s": [16, 110, 90], "col": "#2b2e33"},
+    {"name": "chamber camera", "c": ["W-30", 14, "TOP-50"], "s": [22, 14, 18], "col": "black"}
+   ]
+  },
+  "k3": {
+   "frame": "box", "outer": [420, 482, 536], "base": "H-BZ-125", "unit_default": true, "colours": {"frame": "#d6d8db", "base": "#c9ccd0"}, "changer": {"y": 312, "x": [34, 92, 150, 208]},
+   "parts": [
+    {"name": "base", "c": ["W/2", "D/2", "FLOOR+30"], "s": ["W", "D", 60], "col": "#2a2c30"},
+    {"name": "base line", "kind": "edges", "from": [0, 0, "FLOOR"], "to": ["W", "D", "FLOOR+62"], "p": 12, "verticals": false},
+    {"name": "frame", "kind": "edges", "from": [0, 0, "FLOOR"], "to": ["W", "D", "TOP"], "p": 22},
+    {"name": "top line", "kind": "edges", "from": [0, 0, "TOP-30"], "to": ["W", "D", "TOP"], "p": 12, "verticals": false},
+    {"name": "screen bezel", "c": ["W-38", -6, "TOP-110"], "s": [59, 7, 94], "tilt": 0, "turn": 0, "col": "black"},
+    {"name": "screen", "c": ["W-38", "-6-4", "TOP-110"], "s": [51, 2, 86], "tilt": 0, "turn": 0, "col": "screen"},
+    {"name": "rails", "c": ["X0-32", "D/2", "BZ+55"], "s": [14, "D-36", 14], "col": "rail", "mirror": true},
+    {"name": "motors", "c": ["X0-32", "D-30", "BZ+82"], "s": [42, 42, 40], "col": "black", "mirror": true},
+    {"name": "screws", "c": ["X0-26", "D/2", "(BZ-45+FLOOR+60)/2"], "s": [8, 8, "BZ-45-FLOOR-60"], "col": "rail", "mirror": true},
+    {"name": "arms", "on": "bed", "c": ["BX/2", "BY/2", -20], "s": ["BX+56", 36, 12], "col": "#2b2e33"},
+    {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -6], "s": ["BX+8", "BY+8", 8], "col": "#3a3d42"},
+    {"name": "bridge", "on": "gantry", "c": ["W/2", 22, 52], "s": ["BX+60", 18, 24], "col": "rail"},
+    {"name": "bridge ends", "on": "gantry", "c": ["X0-32", 22, 58], "s": [30, 46, 30], "col": "black", "mirror": true},
+    {"kind": "spool", "c": [-36, "D*0.32", "TOP-170"], "r": 100, "t": 65, "axis": "x", "col": "#d64b3a", "mirror": true},
+    {"kind": "spool", "c": [-36, "D*0.70", "TOP-170"], "r": 100, "t": 65, "axis": "x", "col": "#3f7fd8"},
+    {"kind": "spool", "c": ["W+36", "D*0.70", "TOP-170"], "r": 100, "t": 65, "axis": "x", "col": "#e2c33a"},
+    {"name": "holders", "c": [-8, "D*0.51", "TOP-170"], "s": [16, "D*0.5", 16], "col": "black", "mirror": true},
+    {"name": "feed unit", "c": ["W/2", "D+30", "FLOOR+130"], "s": [240, 60, 150], "col": "#e3e5e8", "when": "unit"},
+    {"name": "feed unit front", "c": ["W/2", "D+30", "FLOOR+200"], "s": [200, 62, 10], "col": "#2b2e33", "when": "unit"}
+   ]
+  },
+  "mbox": {
+   "frame": "box", "outer": [290, 340, 335], "base": "H-BZ-100", "colours": {"frame": "#e1e3e6", "base": "#c9ccd0"}, "head": "hi",
+   "parts": [
+    {"name": "base", "c": ["W/2", "D/2", "FLOOR+22"], "s": ["W", "D", 44], "col": "#2a2c30"},
+    {"name": "frame", "kind": "edges", "from": [0, 0, "FLOOR"], "to": ["W", "D", "TOP"], "p": 14},
+    {"name": "base line", "kind": "edges", "from": [0, 0, "FLOOR"], "to": ["W", "D", "FLOOR+46"], "p": 8, "verticals": false},
+    {"name": "lights", "c": ["W/2", 6, "FLOOR+40"], "s": ["W-40", 4, 6], "col": "#5fb0ff"},
+    {"name": "screen bezel", "c": ["W-56", -5, "FLOOR+26"], "s": [94, 7, 59], "tilt": 12, "turn": 0, "col": "black"},
+    {"name": "screen", "c": ["W-56", "-5-4", "FLOOR+26"], "s": [86, 2, 51], "tilt": 12, "turn": 0, "col": "screen"},
+    {"name": "rails", "c": ["X0-26", "D/2-20", "BZ+50"], "s": [12, "D-80", 12], "col": "rail", "mirror": true},
+    {"name": "screws", "c": ["X0-20", "D/2-20", "(BZ-40+FLOOR+44)/2"], "s": [8, 8, "BZ-40-FLOOR-44"], "col": "rail", "mirror": true},
+    {"name": "arms", "on": "bed", "c": ["BX/2", "BY/2", -18], "s": ["BX+44", 30, 10], "col": "#2b2e33"},
+    {"name": "bridge", "on": "gantry", "c": ["W/2", 18, 48], "s": ["BX+46", 14, 18], "col": "rail"},
+    {"name": "spool chamber", "kind": "edges", "from": [20, "D-70", "FLOOR+60"], "to": ["W-20", "D-6", "FLOOR+230"], "p": 6, "col": "#5fb0ff"},
+    {"kind": "spool", "c": ["W/2", "D-38", "FLOOR+140"], "r": 70, "t": 40, "axis": "y", "col": "plastic"}
+   ]
+  },
+  "ender3-v3-ke": {
+   "frame": "slinger", "outer": [433, 366, 490], "base": 70, "offset": [30, 0], "colours": {"frame": "#3c4048"}, "head": "sprite",
+   "parts": [
+    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+28"], "s": ["BX+60", "D", 56], "col": "base"},
+    {"name": "y rods", "c": ["X0+BX/2-50", "D/2", "FLOOR+60"], "s": [8, "D-20", 8], "col": "rail", "mirror": true},
+    {"name": "carriage", "on": "bed", "c": ["BX/2", "BY/2", -16], "s": ["BX-30", "BY-30", 5], "col": "#2b2e33"},
+    {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -5], "s": ["BX+6", "BY+6", 8], "col": "#3a3d42"},
+    {"name": "knobs", "on": "bed", "kind": "disc", "c": [18, 18, -24], "r": 12, "t": 8, "axis": "z", "col": "#d9b23a", "mirror": true, "repeat": 2, "step": [0, "BY-36", 0]},
+    {"name": "uprights", "c": ["X0-40", "D/2+30", "(FLOOR+TOP-20)/2"], "s": [20, 40, "TOP-FLOOR-20"], "col": "frame", "mirror": true},
+    {"name": "top", "c": ["X0+BX/2", "D/2+30", "TOP-20/2"], "s": ["BX+2*40+20", 20, 20], "col": "frame"},
+    {"name": "beam", "on": "gantry", "c": ["X0+BX/2", 24, 52], "s": ["BX+2*40", 18, 24], "col": "rail"},
+    {"name": "z carriages", "on": "gantry", "c": ["X0-40", 28, 50], "s": [36, 42, 58], "col": "black", "mirror": true},
+    {"name": "z screws", "c": ["X0-18", "D/2+30", "(FLOOR+TOP)/2"], "s": [8, 8, "TOP-FLOOR-40"], "col": "rail", "mirror": true},
+    {"name": "z belt", "c": ["X0+BX/2", "D/2+30", "TOP-4"], "s": ["BX+40", 6, 4], "col": "#111214"},
+    {"name": "screen box", "c": ["W-48", 30, "FLOOR+38"], "s": [96, 60, 76], "col": "base"},
+    {"name": "screen bezel", "c": ["W-48", -2, "FLOOR+52"], "s": [104, 7, 64], "tilt": 45, "turn": 0, "col": "black"},
+    {"name": "screen", "c": ["W-48", "-2-4", "FLOOR+52"], "s": [96, 2, 56], "tilt": 45, "turn": 0, "col": "screen"},
+    {"name": "spool holder", "c": ["X0+BX/2", "D/2+30", "TOP+12"], "s": [30, 20, 24], "col": "black"},
+    {"kind": "spool", "c": ["X0+BX/2", "D/2+30", "TOP+112"], "r": 100, "t": 65, "axis": "x", "col": "plastic"}
+   ]
+  },
+  "cr10-se": {
+   "frame": "slinger", "outer": [490, 470, 625], "base": 95, "offset": [25, 0], "colours": {"frame": "#33363d"}, "head": "sprite",
+   "parts": [
+    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+40"], "s": ["BX+130", "D", 80], "col": "base"},
+    {"name": "base top", "c": ["X0+BX/2", "D/2", "FLOOR+82"], "s": ["BX+60", "D-10", 4], "col": "#2b2e33"},
+    {"name": "y rails", "c": ["X0+BX/2-45", "D/2", "FLOOR+88"], "s": [12, "D-20", 8], "col": "rail", "mirror": true},
+    {"name": "carriage", "on": "bed", "c": ["BX/2", "BY/2", -16], "s": ["BX-30", "BY-30", 5], "col": "#2b2e33"},
+    {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -5], "s": ["BX+6", "BY+6", 8], "col": "#3a3d42"},
+    {"name": "knobs", "on": "bed", "kind": "disc", "c": [18, 18, -24], "r": 12, "t": 8, "axis": "z", "col": "#d9b23a", "mirror": true, "repeat": 2, "step": [0, "BY-36", 0]},
+    {"name": "uprights", "c": ["X0-50", "D/2+30", "(FLOOR+TOP-28)/2"], "s": [24, 44, "TOP-FLOOR-28"], "col": "frame", "mirror": true},
+    {"name": "top", "c": ["X0+BX/2", "D/2+30", "TOP-28/2"], "s": ["BX+2*50+24", 24, 28], "col": "frame"},
+    {"name": "beam", "on": "gantry", "c": ["X0+BX/2", 24, 52], "s": ["BX+2*50", 20, 26], "col": "rail"},
+    {"name": "z carriages", "on": "gantry", "c": ["X0-50", 28, 50], "s": [36, 42, 58], "col": "black", "mirror": true},
+    {"name": "covers", "c": ["X0-50", "D/2+30", "FLOOR+140"], "s": [46, 110, 120], "col": "#2a2d32", "mirror": true},
+    {"name": "light bar", "c": ["X0+BX/2", "D/2+14", "TOP-34"], "s": ["BX+60", 8, 8], "col": "#eef1f5"},
+    {"name": "z screws", "c": ["X0-26", "D/2+30", "(FLOOR+TOP)/2"], "s": [8, 8, "TOP-FLOOR-60"], "col": "rail", "mirror": true},
+    {"name": "screen arm", "c": ["X0+BX+80", "D/2+20", "BZ-40"], "s": [50, 10, 20], "col": "black"},
+    {"name": "screen bezel", "c": ["X0+BX+110", "D/2+12", "BZ-40"], "s": [104, 7, 64], "tilt": 20, "turn": 0, "col": "black"},
+    {"name": "screen", "c": ["X0+BX+110", "D/2+12-4", "BZ-40"], "s": [96, 2, 56], "tilt": 20, "turn": 0, "col": "screen"},
+    {"name": "spool holder", "c": ["X0+BX/2", "D/2+30", "TOP+12"], "s": [30, 20, 24], "col": "black"},
+    {"kind": "spool", "c": ["X0+BX/2", "D/2+30", "TOP+112"], "r": 100, "t": 65, "axis": "x", "col": "plastic"}
+   ]
+  },
+  "hi": {
+   "frame": "slinger", "outer": [409, 392, 477], "base": 55, "colours": {"frame": "#80858d", "base": "#5a5e66"}, "head": "hi",
+   "parts": [
+    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+26"], "s": ["W", "D", 52], "col": "base"},
+    {"name": "y rods", "c": ["X0+BX/2-60", "D/2", "FLOOR+58"], "s": [8, "D-20", 8], "col": "rail", "mirror": true},
+    {"name": "carriage", "on": "bed", "c": ["BX/2", "BY/2", -16], "s": ["BX-30", "BY-30", 5], "col": "#2b2e33"},
+    {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -5], "s": ["BX+6", "BY+6", 8], "col": "#3a3d42"},
+    {"name": "uprights", "c": ["X0-42", "D/2+30", "(FLOOR+TOP-30)/2"], "s": [36, 56, "TOP-FLOOR-30"], "col": "frame", "mirror": true},
+    {"name": "top", "c": ["X0+BX/2", "D/2+30", "TOP-30/2"], "s": ["BX+2*42+36", 30, 30], "col": "frame"},
+    {"name": "beam", "on": "gantry", "c": ["X0+BX/2", 24, 52], "s": ["BX+2*42", 22, 28], "col": "rail"},
+    {"name": "z carriages", "on": "gantry", "c": ["X0-42", 28, 50], "s": [44, 50, 64], "col": "black", "mirror": true},
+    {"name": "z motors", "c": ["X0-42", "D/2+30", "FLOOR+70"], "s": [44, 62, 40], "col": "black", "mirror": true},
+    {"name": "screen hinge", "c": ["X0+BX+42", "D/2", "TOP-46"], "s": [30, 30, 14], "col": "black"},
+    {"name": "screen bezel", "c": ["X0+BX+42", "D/2-40", "TOP-36"], "s": [72, 7, 56], "tilt": 30, "turn": 0, "col": "black"},
+    {"name": "screen", "c": ["X0+BX+42", "D/2-40-4", "TOP-36"], "s": [64, 2, 48], "tilt": 30, "turn": 0, "col": "screen"},
+    {"name": "spool clip", "c": ["X0+BX/2", "D/2+30", "TOP+10"], "s": [40, 24, 20], "col": "black", "when": "!cfs"},
+    {"kind": "spool", "c": ["X0+BX/2", "D/2+30", "TOP+110"], "r": 100, "t": 65, "axis": "x", "col": "plastic", "when": "!cfs"},
+    {"name": "buffer", "on": "gantry", "c": ["X0+BX/2+80", 46, 80], "s": [60, 30, 50], "col": "#2b2e33", "when": "cfs"},
+    {"name": "cfs", "c": ["W+210", "D/2", "FLOOR+70"], "s": [379, 314, 140], "col": "cfs", "when": "cfs"},
+    {"name": "cfs", "c": ["W+210", "D/2-158", "FLOOR+70"], "s": [340, 3, 30], "col": "#2b2e33", "when": "cfs"},
+    {"name": "cfs", "kind": "spool", "c": ["W+210-123", "D/2", "FLOOR+150"], "r": 92, "t": 58, "axis": "x", "col": "#d64b3a", "when": "cfs"},
+    {"name": "cfs", "kind": "spool", "c": ["W+210-41", "D/2", "FLOOR+150"], "r": 92, "t": 58, "axis": "x", "col": "#3f7fd8", "when": "cfs"},
+    {"name": "cfs", "kind": "spool", "c": ["W+210+41", "D/2", "FLOOR+150"], "r": 92, "t": 58, "axis": "x", "col": "#e2c33a", "when": "cfs"},
+    {"name": "cfs", "kind": "spool", "c": ["W+210+123", "D/2", "FLOOR+150"], "r": 92, "t": 58, "axis": "x", "col": "#e9e9ea", "when": "cfs"},
+    {"name": "cfs", "kind": "edges", "from": ["W+210-189.5", "D/2-157", "FLOOR+140"], "to": ["W+210+189.5", "D/2+157", "FLOOR+276"], "p": 8, "col": "cfs", "when": "cfs"},
+    {"name": "cfs", "c": ["W+210", "D/2", "FLOOR+272"], "s": [379, 314, 8], "col": "#3a4450", "when": "cfs"},
+    {"name": "cfs tube", "kind": "bar", "from": ["W+40", "D/2", "FLOOR+200"], "to": [0, 14, 104], "to_on": "head", "w": 4, "h": 4, "col": "white", "when": "cfs"}
+   ]
+  },
+  "ender3-v4": {
+   "frame": "slinger", "outer": [396, 359, 456], "base": 60, "offset": [20, 0], "colours": {"frame": "#2f3238"}, "head": "hi",
+   "parts": [
+    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+26"], "s": ["BX+70", "D", 52], "col": "base"},
+    {"name": "y rail", "c": ["X0+BX/2", "D/2", "FLOOR+56"], "s": [14, "D-20", 8], "col": "rail"},
+    {"name": "carriage", "on": "bed", "c": ["BX/2", "BY/2", -16], "s": ["BX-30", "BY-30", 5], "col": "#2b2e33"},
+    {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -5], "s": ["BX+6", "BY+6", 8], "col": "#3a3d42"},
+    {"name": "uprights", "c": ["X0-36", "D/2+30", "(FLOOR+TOP-30)/2"], "s": [26, 40, "TOP-FLOOR-30"], "col": "frame", "mirror": true},
+    {"name": "top", "c": ["X0+BX/2", "D/2+30", "TOP-30/2"], "s": ["BX+2*36+26", 26, 30], "col": "frame"},
+    {"name": "beam", "on": "gantry", "c": ["X0+BX/2", 24, 52], "s": ["BX+2*36", 18, 26], "col": "rail"},
+    {"name": "z carriages", "on": "gantry", "c": ["X0-36", 28, 50], "s": [40, 44, 56], "col": "black", "mirror": true},
+    {"name": "screen box", "c": ["W-36", 34, "FLOOR+36"], "s": [72, 64, 72], "col": "base"},
+    {"name": "screen bezel", "c": ["W-36", 0, "FLOOR+48"], "s": [66, 7, 52], "tilt": 40, "turn": 0, "col": "black"},
+    {"name": "screen", "c": ["W-36", "0-4", "FLOOR+48"], "s": [58, 2, 44], "tilt": 40, "turn": 0, "col": "screen"},
+    {"name": "spool holder", "c": ["X0+BX/2", "D/2+30", "TOP+12"], "s": [30, 20, 24], "col": "black"},
+    {"kind": "spool", "c": ["X0+BX/2", "D/2+30", "TOP+112"], "r": 100, "t": 65, "axis": "x", "col": "plastic"}
+   ]
+  },
+  "ender3-v3-mega": {
+   "frame": "slinger", "outer": [590, 588, 697], "base": 90, "offset": [20, 0], "colours": {"frame": "#33363d"}, "head": "sprite",
+   "parts": [
+    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+40"], "s": ["BX+90", "D", 80], "col": "base"},
+    {"name": "y rails", "c": ["X0+BX/2-90", "D/2", "FLOOR+86"], "s": [12, "D-20", 8], "col": "rail", "mirror": true},
+    {"name": "y motors", "c": ["X0+BX/2-90", 20, "FLOOR+100"], "s": [42, 40, 42], "col": "black", "mirror": true},
+    {"name": "carriage", "on": "bed", "c": ["BX/2", "BY/2", -16], "s": ["BX-30", "BY-30", 5], "col": "#2b2e33"},
+    {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -5], "s": ["BX+6", "BY+6", 8], "col": "#3a3d42"},
+    {"name": "knobs", "on": "bed", "kind": "disc", "c": [18, 18, -24], "r": 12, "t": 8, "axis": "z", "col": "#d9b23a", "mirror": true, "repeat": 2, "step": [0, "BY-36", 0]},
+    {"name": "uprights", "c": ["X0-46", "D/2+30", "(FLOOR+TOP-28)/2"], "s": [24, 48, "TOP-FLOOR-28"], "col": "frame", "mirror": true},
+    {"name": "top", "c": ["X0+BX/2", "D/2+30", "TOP-28/2"], "s": ["BX+2*46+24", 24, 28], "col": "frame"},
+    {"name": "beam", "on": "gantry", "c": ["X0+BX/2", 24, 52], "s": ["BX+2*46", 22, 30], "col": "rail"},
+    {"name": "z carriages", "on": "gantry", "c": ["X0-46", 28, 50], "s": [36, 42, 58], "col": "black", "mirror": true},
+    {"name": "z screws", "c": ["X0-22", "D/2+30", "(FLOOR+TOP)/2"], "s": [8, 8, "TOP-FLOOR-60"], "col": "rail", "mirror": true},
+    {"name": "screen box", "c": ["W-40", 34, "FLOOR+40"], "s": [80, 64, 80], "col": "base"},
+    {"name": "screen bezel", "c": ["W-40", 0, "FLOOR+54"], "s": [76, 7, 60], "tilt": 40, "turn": 0, "col": "black"},
+    {"name": "screen", "c": ["W-40", "0-4", "FLOOR+54"], "s": [68, 2, 52], "tilt": 40, "turn": 0, "col": "screen"},
+    {"name": "spool holder", "c": ["X0+BX/2", "D/2+30", "TOP+12"], "s": [30, 20, 24], "col": "black"},
+    {"kind": "spool", "c": ["X0+BX/2", "D/2+30", "TOP+112"], "r": 100, "t": 65, "axis": "x", "col": "plastic"}
+   ]
+  },
+  "sparkx-i7": {
+   "frame": "slinger", "outer": [470, 423, 456], "base": 60, "offset": [25, 0], "colours": {"frame": "#d9dbde", "base": "#c4c7cb", "rail": "#8f949b"}, "head": "sparkx-i7",
+   "parts": [
+    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+28"], "s": ["BX+110", "D", 56], "col": "base"},
+    {"name": "light strip", "c": ["X0+BX/2", -1, "FLOOR+40"], "s": ["BX", 3, 6], "col": "#5fb0ff"},
+    {"name": "y rail", "c": ["X0+BX/2", "D/2", "FLOOR+60"], "s": [14, "D-20", 8], "col": "rail"},
+    {"name": "carriage", "on": "bed", "c": ["BX/2", "BY/2", -16], "s": ["BX-30", "BY-30", 5], "col": "#2b2e33"},
+    {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -5], "s": ["BX+6", "BY+6", 8], "col": "#3a3d42"},
+    {"name": "uprights", "c": ["X0-40", "D/2+30", "(FLOOR+TOP-34)/2"], "s": [34, 50, "TOP-FLOOR-34"], "col": "frame", "mirror": true},
+    {"name": "top", "c": ["X0+BX/2", "D/2+30", "TOP-34/2"], "s": ["BX+2*40+34", 30, 34], "col": "frame"},
+    {"name": "beam", "on": "gantry", "c": ["X0+BX/2", 24, 52], "s": ["BX+2*40", 24, 30], "col": "rail"},
+    {"name": "z carriages", "on": "gantry", "c": ["X0-40", 28, 50], "s": [46, 50, 64], "col": "black", "mirror": true},
+    {"name": "upright covers", "c": ["X0-40", "D/2+30", "FLOOR+110"], "s": [50, 80, 100], "col": "frame", "mirror": true},
+    {"name": "screen bezel", "c": ["W-40", 6, "FLOOR+56"], "s": [66, 7, 52], "tilt": 35, "turn": 0, "col": "black"},
+    {"name": "screen", "c": ["W-40", "6-4", "FLOOR+56"], "s": [58, 2, 44], "tilt": 35, "turn": 0, "col": "screen"},
+    {"name": "spool holder", "c": ["X0+BX/2", "D/2+30", "TOP+12"], "s": [30, 20, 24], "col": "black", "when": "!unit"},
+    {"kind": "spool", "c": ["X0+BX/2", "D/2+30", "TOP+112"], "r": 100, "t": 65, "axis": "x", "col": "plastic", "when": "!unit"},
+    {"name": "nano rack", "c": ["X0+BX/2", "D/2+30", "TOP+14"], "s": ["BX+40", 40, 16], "col": "#2b2e33", "when": "unit"},
+    {"kind": "spool", "c": ["X0+BX/2-105", "D/2+30", "TOP+110"], "r": 100, "t": 65, "axis": "x", "col": "#d64b3a", "when": "unit"},
+    {"kind": "spool", "c": ["X0+BX/2-35", "D/2+30", "TOP+110"], "r": 100, "t": 65, "axis": "x", "col": "#3f7fd8", "when": "unit"},
+    {"kind": "spool", "c": ["X0+BX/2+35", "D/2+30", "TOP+110"], "r": 100, "t": 65, "axis": "x", "col": "#e2c33a", "when": "unit"},
+    {"kind": "spool", "c": ["X0+BX/2+105", "D/2+30", "TOP+110"], "r": 100, "t": 65, "axis": "x", "col": "#e9e9ea", "when": "unit"},
+    {"name": "nano tube", "kind": "bar", "from": ["X0+BX/2", "D/2+30", "TOP+20"], "to": [0, 10, 112], "to_on": "head", "w": 4, "h": 4, "col": "white", "when": "unit"},
+    {"name": "cfs lite", "c": ["W+200", "D/2", "FLOOR+100"], "s": [362, 227, 200], "col": "cfs", "when": "cfs"},
+    {"name": "cfs lite", "kind": "edges", "from": ["W+19", "D/2-113", "FLOOR+200"], "to": ["W+381", "D/2+113", "FLOOR+364"], "p": 8, "col": "cfs", "when": "cfs"},
+    {"kind": "spool", "c": ["W+200-123", "D/2", "FLOOR+230"], "r": 88, "t": 56, "axis": "x", "col": "#d64b3a", "when": "cfs"},
+    {"kind": "spool", "c": ["W+200-41", "D/2", "FLOOR+230"], "r": 88, "t": 56, "axis": "x", "col": "#3f7fd8", "when": "cfs"},
+    {"kind": "spool", "c": ["W+200+41", "D/2", "FLOOR+230"], "r": 88, "t": 56, "axis": "x", "col": "#e2c33a", "when": "cfs"},
+    {"kind": "spool", "c": ["W+200+123", "D/2", "FLOOR+230"], "r": 88, "t": 56, "axis": "x", "col": "#e9e9ea", "when": "cfs"},
+    {"name": "cfs tube", "kind": "bar", "from": ["W+20", "D/2", "FLOOR+300"], "to": [0, 10, 112], "to_on": "head", "w": 4, "h": 4, "col": "white", "when": "cfs"}
+   ]
+  },
+  "sparkx-i8": {
+   "like": "sparkx-i7", "head": "sparkx-i8", "selector": [0, 8, 90], "drop": ["nano rack", "nano tube", "spool holder", "spool"],
+   "more": [
+    {"name": "rack", "c": ["X0+BX/2", "D/2+30", "TOP+14"], "s": ["BX+40", 40, 16], "col": "#2b2e33"},
+    {"kind": "spool", "c": ["X0+BX/2-105", "D/2+30", "TOP+110"], "r": 100, "t": 65, "axis": "x", "col": "#d64b3a"},
+    {"kind": "spool", "c": ["X0+BX/2-35", "D/2+30", "TOP+110"], "r": 100, "t": 65, "axis": "x", "col": "#3f7fd8"},
+    {"kind": "spool", "c": ["X0+BX/2+35", "D/2+30", "TOP+110"], "r": 100, "t": 65, "axis": "x", "col": "#e2c33a"},
+    {"kind": "spool", "c": ["X0+BX/2+105", "D/2+30", "TOP+110"], "r": 100, "t": 65, "axis": "x", "col": "#e9e9ea"},
+    {"name": "tubes", "kind": "bar", "from": ["X0+BX/2-60", "D/2+30", "TOP+20"], "to": [-15, -7, 112], "to_on": "head", "w": 3, "h": 3, "col": "white"},
+    {"name": "tubes", "kind": "bar", "from": ["X0+BX/2-20", "D/2+30", "TOP+20"], "to": [-15, 23, 112], "to_on": "head", "w": 3, "h": 3, "col": "white"},
+    {"name": "tubes", "kind": "bar", "from": ["X0+BX/2+20", "D/2+30", "TOP+20"], "to": [15, 23, 112], "to_on": "head", "w": 3, "h": 3, "col": "white"},
+    {"name": "tubes", "kind": "bar", "from": ["X0+BX/2+60", "D/2+30", "TOP+20"], "to": [15, -7, 112], "to_on": "head", "w": 3, "h": 3, "col": "white"}
+   ]
+  },
+  "sparkx-i8-own": {
+   "like": "sparkx-i8"
+  },
+  "sovol-sv08": {
+   "frame": "flying", "outer": [550, 537, 575], "base": 115, "colours": {"frame": "#565a63", "base": "#24262b"}, "head": "sv08", "flying": {"rails": ["40-X0", "W-40-X0", "40-Y0", "D-40-Y0"], "up": 62},
+   "parts": [
+    {"name": "base", "c": ["W/2", "D/2", "FLOOR+40"], "s": ["W", "D", 80], "col": "base"},
+    {"name": "frame", "kind": "edges", "from": [0, 0, "FLOOR"], "to": ["W", "D", "TOP"], "p": 30},
+    {"name": "handles", "c": [-6, "D/2", "FLOOR+40"], "s": [12, 120, 24], "col": "black", "mirror": true},
+    {"name": "z motors", "c": [40, 40, "FLOOR+100"], "s": [46, 46, 46], "col": "black", "mirror": true, "repeat": 2, "step": [0, "D-80", 0]},
+    {"name": "bed stand", "c": ["W/2", "D/2", -40], "s": ["BX+20", 80, 70], "col": "#2b2e33"},
+    {"name": "bed frame", "c": ["X0+BX/2", "Y0+BY/2", -8], "s": ["BX+10", "BY+10", 10], "col": "#33363c"},
+    {"name": "lcd box", "c": ["W-110", 18, "FLOOR+60"], "s": [110, 36, 70], "col": "black"},
+    {"name": "screen bezel", "c": ["W-122", -2, "FLOOR+66"], "s": [70, 7, 42], "tilt": 30, "turn": 0, "col": "black"},
+    {"name": "screen", "c": ["W-122", "-2-4", "FLOOR+66"], "s": [62, 2, 34], "tilt": 30, "turn": 0, "col": "screen"},
+    {"name": "knob", "kind": "disc", "c": ["W-72", -2, "FLOOR+62"], "r": 11, "t": 10, "axis": "y", "col": "#8e939a"},
+    {"name": "spool holder", "c": ["W/2", "D+18", "TOP-150"], "s": [24, 36, 24], "col": "black"},
+    {"kind": "spool", "c": ["W/2", "D+70", "TOP-150"], "r": 100, "t": 65, "axis": "y", "col": "plastic"},
+    {"name": "tube", "kind": "bar", "from": ["W/2", "D-20", "TOP-10"], "to": [0, 20, 100], "to_on": "head", "w": 4, "h": 4, "col": "#e9e9ea"}
+   ]
+  }
+ }
+}

@@ -38,7 +38,9 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      feed_unit_emulation (model: the unit answers as its program would; firmware: the
                                      unit's own program from the printer's firmware, in an emulated chip),
                                      feed_unit_hardware (300|200: which board and program, with firmware),
-                                     feed_unit_program (package|blank: blank lets the printer write the program)
+                                     feed_unit_program (package|blank: blank lets the printer write the program),
+                                     screen (the SV08's screens, while it is off: knob - the knob LCD, the standard
+                                     printer; stock - the same, the image untouched; touch and both: not emulated yet)
   log ID [WHICH [LINES]]             klippy, console, launch, pad, a chip's name, wire-<chip>; unit-console (the feed
                                      unit's own program's log) and unit, where it runs its own program
   console ID [shell]                 a terminal on the running printer's serial console - or, with \"shell\", on our root shell

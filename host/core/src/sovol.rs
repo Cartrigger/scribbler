@@ -67,8 +67,18 @@ pub fn root(image: &Path) -> Result<disk::Fs<'_>> {
     Ok(disk::Fs { image, offset })
 }
 
+/// Whether a value of the setting "screen" can be had (before anything is touched).
+pub fn check_screen(screen: &str) -> Result<()> {
+    match screen {
+        "knob" | "stock" => Ok(()),
+        "touch" | "both" => bail!("screen={screen}: the HDMI touch screen is not emulated yet (knob: the standard printer; stock: the same with the image untouched)"),
+        _ => bail!("screen: one of {}", SCREENS.join(", ")),
+    }
+}
+
 /// Applies the setting "screen" to the printer's copy of the image. The printer must be off.
 pub fn set_screen(image: &Path, screen: &str) -> Result<()> {
+    check_screen(screen)?;
     let link = format!("{WANTS}/KlipperScreen.service");
     let fs = root(image)?;
     match screen {
@@ -79,8 +89,7 @@ pub fn set_screen(image: &Path, screen: &str) -> Result<()> {
             }
             Ok(())
         }
-        "touch" | "both" => bail!("screen={screen}: the HDMI touch screen is not emulated yet (knob: the standard printer; stock: the same with the image untouched)"),
-        _ => bail!("screen: one of {}", SCREENS.join(", ")),
+        _ => unreachable!(),
     }
 }
 

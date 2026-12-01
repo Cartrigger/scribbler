@@ -267,6 +267,7 @@ public:
         timeLabel = new QLabel;
         tempLabel = new QLabel;
         jobLabel = new QLabel;
+        jobLabel->setOpenExternalLinks(true);      // (a printer with a web page of its own: a link to it)
         statusBar()->addWidget(jobLabel);
         statusBar()->addPermanentWidget(tempLabel);
         statusBar()->addPermanentWidget(timeLabel);
@@ -277,7 +278,7 @@ public:
         poll();
         auto *jt = new QTimer(this);
         connect(jt, &QTimer::timeout, this, [this] {
-            if (running && hasNetwork && !jobBusy && isVisible())
+            if (running && hasNetwork && webUi.isEmpty() && !jobBusy && isVisible())
                 lan("status", QString(), false);
         });
         jt->start(3000);
@@ -915,6 +916,7 @@ private:
         // the network: where the printer's own servers are on this computer
         QString net = s["settings"].toObject()["network"].toString("none");
         int port = s["net_port"].toInt();
+        webUi = s["web_ui"].toString();         // (Mainsail on the SV08: its jobs are its own web page's business)
         const int adb = s["settings"].toObject()["adb"].toBool() ? s["adb_port"].toInt() : 0;
         QString sig = net + QString::number(port) + (running ? "1" : "0") + QString::number(adb);
         if (sig != networkSig) {
@@ -924,18 +926,23 @@ private:
                 network->addAction(tr("This printer has no network (Settings in the launcher)"))->setEnabled(false);
             } else {
                 network->addAction(tr("Connected by %1").arg(networkName(net)))->setEnabled(false);
-                if (net == "wifi")      // the emulated chip finds one network; joining it is the printer's business
+                if (net == "wifi" && webUi.isEmpty())   // the emulated chip finds one network; joining it is the printer's business
                     network->addAction(tr("Join the network \"nocry-vm\" on the printer's own screen first"))->setEnabled(false);
                 network->addSeparator();
-                const QPair<QString, int> pages[] = {{tr("Open the printer's web page"), 0}, {tr("Open Fluidd (if installed on it)"), 2}, {tr("Open Moonraker (if installed on it)"), 3}};
+                const QPair<QString, int> pages[] = {{webUi.isEmpty() ? tr("Open the printer's web page") : tr("Open %1, the printer's web page").arg(webUi), 0},
+                                                     {tr("Open Fluidd (if installed on it)"), 2}, {tr("Open Moonraker (if installed on it)"), 3}};
                 for (const auto &pg : pages) {
+                    if (!webUi.isEmpty() && pg.second == 2)
+                        continue;
                     QUrl url(QStringLiteral("http://127.0.0.1:%1/").arg(port + pg.second));
                     auto *a = network->addAction(pg.first);
                     a->setEnabled(running);
                     connect(a, &QAction::triggered, this, [url] { QDesktopServices::openUrl(url); });
                 }
-                network->addSeparator();
-                network->addAction(tr("Creality Print reaches it at 127.0.0.1, port %1").arg(port + 1))->setEnabled(false);
+                if (webUi.isEmpty()) {
+                    network->addSeparator();
+                    network->addAction(tr("Creality Print reaches it at 127.0.0.1, port %1").arg(port + 1))->setEnabled(false);
+                }
             }
             if (adb) {
                 // for development: the adb daemon that was put on this printer when it was made
@@ -947,10 +954,16 @@ private:
         hasNetwork = net != "none" && port;
         for (QAction *a : job->actions())
             if (a != jobNote)
-                a->setEnabled(running && hasNetwork);
-        jobNote->setText(hasNetwork ? tr("Sent over the printer's network, as Creality Print does") : tr("Needs a network: choose one in the launcher's Settings"));
+                a->setEnabled(running && hasNetwork && webUi.isEmpty());
+        jobNote->setText(!hasNetwork ? tr("Needs a network: choose one in the launcher's Settings")
+                         : webUi.isEmpty() ? tr("Sent over the printer's network, as Creality Print does")
+                                           : tr("Jobs: in %1, the printer's own web page (in the status bar, and the Network menu)").arg(webUi));
         if (!running || !hasNetwork)
             jobLabel->clear();
+        else if (!webUi.isEmpty()) {
+            const QString url = QStringLiteral("http://127.0.0.1:%1/").arg(port);
+            jobLabel->setText(tr("%1: <a href=\"%2\">%2</a>").arg(webUi.toHtmlEscaped(), url));
+        }
         handsPanel->setEnabled(running && !p.isEmpty());
         hands->setEnabled(running && !p.isEmpty());
         if (!running || p.isEmpty()) {
@@ -1085,6 +1098,7 @@ private:
     QStringList gcodeSent;
     int gcodeAt = 0;
     bool jobBusy = false, hasNetwork = false;
+    QString webUi;                      // the printer's own web page, by name ("Mainsail"), where it has one
     QWidget *handsPanel, *ledBox;
     QVBoxLayout *handsLayout, *ledLayout;
     QFormLayout *probeRow;

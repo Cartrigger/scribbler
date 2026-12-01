@@ -570,6 +570,10 @@ impl Machine {
         if lcd["encoder_a"].is_string() || lcd["click"].is_string() {
             s["knob"] = json!(true);
         }
+        // the printer's own web page, by name, where it is a Klipper one (Mainsail on the SV08): at net_port
+        if let Some(w) = model["web_ui"].as_str() {
+            s["web_ui"] = json!(w);
+        }
         // a board that was given a Wi-Fi chip by the printer's settings has that network too
         if let (Ok(b), Some(kinds)) = (self.board(), s["networks"].as_array_mut()) {
             if !kinds.iter().any(|k| k == "wifi") && b.network_with("wifi", &self.meta["settings"]).is_some() {
@@ -777,6 +781,7 @@ impl Machine {
                 }
             } else if k == "screen" && self.board().map(|b| b.image_kind() == crate::sovol::KIND).unwrap_or(false) {
                 // what is connected to an SV08: a change to this printer's copy of the image
+                crate::sovol::check_screen(v.as_str().unwrap_or(""))?;
                 if self.running() {
                     bail!("screen: the printer's storage is changed for it, so only while it is off");
                 }

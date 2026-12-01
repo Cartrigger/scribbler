@@ -1216,6 +1216,13 @@ Open items that have a cause to find or a piece to build; the sections above hav
   board keeps its configuration in a volume user_data and has no mkfs.ubifs (notes in
   ~/nocry-work/src/ubifs.md); zlib data and the big LPT model are tested against our own
   reader only.
+- **Memory of the UBIFS reads and writes** (added 2026-12-01): `nand::read_ubifs` and
+  `change_ubifs` load the whole NAND image (276 MB file) and hold the volume, its tree, the new
+  volume and a read-back copy at once: worked out at ~0.5-0.6 GB peak for a rewrite of the K3's
+  UDISK (60 MiB), ~350 MB for its overlay, ~340 MB for every read (read_config at each K3 start);
+  not measured. Measure it; then read only the volume's erase blocks from the file, write only
+  the changed ones (crash-safe), drop the read-back copy early - about 200 MB expected. Matters
+  on small Windows laptops and on a 512 MiB chip.
 - **Profile the SV08's main chip during a print** (added 2026-12-01). In the two Benchy runs
   that completed (host load about 4-6 on 20 cores) the main chip's emulator still fell behind
   real time in bursts: 418 episodes over 5 ms, 75 over 10 ms, the largest 36.3 ms. The lag

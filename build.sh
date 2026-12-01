@@ -36,6 +36,7 @@ fi
 for f in "$HERE"/qemu/hw/mips/*; do ln -sf "$f" hw/mips/; done
 for f in "$HERE"/qemu/hw/arm/*; do ln -sf "$f" hw/arm/; done
 for f in "$HERE"/qemu/hw/misc/*; do ln -sf "$f" hw/misc/; done
+for f in "$HERE"/qemu/hw/riscv/*; do ln -sf "$f" hw/riscv/; done
 
 mkdir -p "$WORK/build"; cd "$WORK/build"
 if [ ! -f build.ninja ] || ! grep -q riscv64-softmmu config.status; then

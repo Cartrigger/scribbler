@@ -78,6 +78,7 @@ jobs:
           ./nocry-vm-*.AppImage --appimage-extract >/dev/null
           squashfs-root/usr/bin/qemu/qemu-system-arm -M help | grep printer-boards
           squashfs-root/usr/bin/qemu/qemu-system-mipsel -M help | grep -E "nebula|k1"
+          squashfs-root/usr/bin/qemu/qemu-system-riscv64 -M help | grep t113-c906
           squashfs-root/usr/bin/qemu/qemu-system-aarch64 -M help | grep sovol-sv08
           squashfs-root/usr/bin/nocry-vm models
       - uses: actions/upload-artifact@v4
@@ -121,6 +122,7 @@ jobs:
           qemu-stage/qemu/qemu-system-arm.exe -M help | grep printer-boards
           qemu-stage/qemu/qemu-system-mipsel.exe -M help | grep -E "nebula|k1"
           qemu-stage/qemu/qemu-system-aarch64.exe -M help | grep sovol-sv08
+          qemu-stage/qemu/qemu-system-riscv64.exe -M help | grep t113-c906
       - uses: jurplel/install-qt-action@v4
         with: { version: "${{ env.QT_VERSION }}", arch: win64_msvc2022_64, cache: true }
       - uses: ilammy/msvc-dev-cmd@v1
@@ -209,6 +211,7 @@ jobs:
           $APP/Contents/Resources/qemu/qemu-system-arm -M help | grep printer-boards
           $APP/Contents/Resources/qemu/qemu-system-mipsel -M help | grep -E "nebula|k1"
           $APP/Contents/Resources/qemu/qemu-system-aarch64 -M help | grep sovol-sv08
+          $APP/Contents/Resources/qemu/qemu-system-riscv64 -M help | grep t113-c906
           NOCRY_VM_WORK=$PWD/smoke $APP/Contents/MacOS/nocry-vm-cli models
           NOCRY_VM_WORK=$PWD/smoke QT_QPA_PLATFORM=offscreen $APP/Contents/MacOS/nocry-vm --selftest "$PWD/shot.png" &
           pid=$!; (sleep 60; kill $pid 2>/dev/null) & wait $pid || true

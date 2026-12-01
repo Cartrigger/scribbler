@@ -674,6 +674,34 @@ index d9902d9..68f89d1 100644
                  }
              }
              gmac->phy_regs[pa][gr] = data;
+diff --git a/hw/riscv/Kconfig b/hw/riscv/Kconfig
+index de37c08..c03bcf8 100644
+--- a/hw/riscv/Kconfig
++++ b/hw/riscv/Kconfig
+@@ -162,3 +162,12 @@ config K230
+     select SERIAL_MM
+     select UNIMP
+     select K230_WDT
++
++config CREALITY_T113_C906
++    bool
++    default y
++    depends on RISCV64
++    select RISCV_ACLINT
++    select SIFIVE_PLIC
++    select SERIAL_MM
++    select UNIMP
+diff --git a/hw/riscv/meson.build b/hw/riscv/meson.build
+index 0d82cea..04aa6b7 100644
+--- a/hw/riscv/meson.build
++++ b/hw/riscv/meson.build
+@@ -20,5 +20,6 @@ riscv_ss.add(when: 'CONFIG_XIANGSHAN_KUNMINGHU', if_true: files('xiangshan_kmh.c
+ riscv_ss.add(when: 'CONFIG_RISCV_MIPS_CPS', if_true: files('cps.c'))
+ riscv_ss.add(when: 'CONFIG_MIPS_BOSTON_AIA', if_true: files('boston-aia.c'))
+ riscv_ss.add(when: 'CONFIG_K230', if_true: files('k230.c'))
++riscv_ss.add(when: 'CONFIG_CREALITY_T113_C906', if_true: files('t113_c906.c'))
+ 
+ hw_arch += {'riscv': riscv_ss}
 diff --git a/hw/sd/allwinner-sdhost.c b/hw/sd/allwinner-sdhost.c
 index 87bb7df..9565941 100644
 --- a/hw/sd/allwinner-sdhost.c

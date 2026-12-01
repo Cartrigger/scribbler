@@ -119,7 +119,7 @@ the window is closed.
   can be replaced in place while such a printer runs - with the script's build in a file
   named `nocry-adbd`: `nocry-vm push ID nocry-adbd /tmp`, then
   `nocry-vm adb ID 'chmod 755 /tmp/nocry-adbd && mv /tmp/nocry-adbd /usr/bin/nocry-adbd'`
-  (on a K3: push it to `/mnt/exUDISK/.test` instead, its USB stick), then switch the printer
+  (on a K3 made with `adb_via=stick`: push it to `/mnt/exUDISK/.test` instead, its USB stick), then switch the printer
   off and on; the script's build listens on port 5555 by itself when the old service starts
   it without options.
   A tab has one shell: when it is left with `exit` the tab says so and "New shell" starts
@@ -302,6 +302,12 @@ Seen in runs through the launcher (2026-11-30):
   chip, attach UBI, mount the system, and the firmware formats its own data volumes on the
   first start. The flash image - Allwinner's layout, UBI with its volumes - is built by the
   launcher itself. Its SD card holds G-code and logs, and the launcher reads them from there.
+- Its writable volumes (the overlay `rootfs_data`, and `UDISK` with its Klipper configuration)
+  are UBIFS, which the launcher reads and writes itself, on Linux, macOS and Windows alike
+  (no mkfs.ubifs): what the printer last wrote is read from the journal, as the printer's
+  kernel would at its next start. `create ... adb=ADBD` puts the adb service into its overlay,
+  as on the eMMC printers (`adb_via=stick`: on a USB stick the firmware runs a script from,
+  the way K3s made before 2026-12-01 have it); mods go into its printer.cfg in UDISK.
 - The interface (a different program from the K2's) appears about two minutes after
   power-on; touch works.
 - Wi-Fi: the Realtek RTL8189FS, a chip whose driver does the 802.11 conversation itself, so

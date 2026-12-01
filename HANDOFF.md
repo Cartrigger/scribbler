@@ -1210,20 +1210,12 @@ Open items that have a cause to find or a piece to build; the sections above hav
 - No camera on the Hi (the self-check's camera item fails; not wanted for now).
 - The old commit ce2835c still holds nocry-identities.log: rewriting history waits on the
   owner's word.
-- **A UBIFS writer (and reader) of our own**, portable like nand.rs and ext4.rs (no mkfs.ubifs:
-  Linux, macOS and Windows). The NAND printers keep their writable data in UBIFS volumes
-  (rootfs_data, UDISK). The K3 gets by without: its firmware formats them itself, its
-  printer_data is on the SD card, and development access comes in by the USB-stick hook of
-  this one firmware version. Wanted for: development services (shell, adb, start-up links
-  switched off) on the **mBox** and the **SPARKX i8**, which have the K3's storage and not
-  its hook - the Hi's way, a service in the writable overlay, needs the overlay written; the
-  launcher's mods, configuration editing, Files and Logs wherever a printer keeps
-  printer_data in UBIFS (where the mBox and the i8 keep theirs: not looked at); the K3 itself
-  once a firmware drops the hook; any later NAND printer. Whether those two format their own
-  volumes on first start as the K3 does (lib/preinit/79_format_partition) is to be checked
-  first: if they do, booting needs no writer, only the things above. The board study sized a
-  writer as large (index tree, compressed nodes, checksums, the journal); a reader alone is
-  less.
+- **A UBIFS writer (and reader) of our own**: done for the K3 (2026-12-01, section "UBIFS: a
+  reader and a writer of our own" at the end). What remains: the mBox and the SPARKX i8's own
+  board are not emulated - the UBIFS side the mBox needs is the K3's exactly; the i8's own
+  board keeps its configuration in a volume user_data and has no mkfs.ubifs (notes in
+  ~/nocry-work/src/ubifs.md); zlib data and the big LPT model are tested against our own
+  reader only.
 - **Profile the SV08's main chip during a print** (added 2026-12-01). In the two Benchy runs
   that completed (host load about 4-6 on 20 cores) the main chip's emulator still fell behind
   real time in bursts: 418 episodes over 5 ms, 75 over 10 ms, the largest 36.3 ms. The lag
@@ -2916,3 +2908,59 @@ endwatch.sh). Printer "V4 work" (update 1.1.0.57), model state "works".
   which its configuration does not have ("key61 Unknown command", answered as information; the
   mesh goes on) - the firmware's own. (4) Not seen: a filament load from the screen, a longer
   print, the self-check from the Settings page.
+
+## UBIFS: a reader and a writer of our own (2026-12-01)
+
+Notes with the format facts and sources: ~/nocry-work/src/ubifs.md; runs, logs, listings and
+the check scripts in ~/nocry-work/src/ubifs-work/k3run.
+- **host/core/src/ubifs.rs**: reads a UBIFS volume without mounting it - superblock, newest
+  master node, the index, then the journal replayed over it as the kernel does at mount (the
+  launcher pulls the plug, so the last changes are always only in the journal), sizes put
+  right after a power cut; files, directories, links, hard links, devices, whiteouts,
+  extended attributes; data plain, LZO (decompressed in plain Rust) or zlib. Writes a whole
+  new file system from a `Tree` into the same volume, as mkfs.ubifs does: leaves, a balanced
+  index, LEB properties tree (small and big model), two master nodes, a log with a commit
+  start. A volume's own geometry and UUID are kept, sequence and commit numbers go on from
+  the old ones; data read is written back as stored, new data LZO-compressed where the kernel
+  would (rust-lzo: Linux's own compressor, already a dependency through backhand). Refused:
+  a tree that does not fit (nothing is written), authentication, encryption, zstd (none of
+  the printers' kernels has them: 5.4.61 with LZO only, xattr and security on, no LSM).
+- **host/core/src/nand.rs**: `rewrite_volume` (the volume's erase blocks erased, EC + 1, new
+  VID headers above every sequence number there is), `read_ubifs`, `change_ubifs` (read,
+  change, write, read back and compare, image saved beside and renamed over), `write_files`,
+  `UbifsVolume` (disk::Files, the trait machine.rs now reads both kinds of file system by).
+- **The K3 by default gets its development services in its UBIFS overlay** (adb_via=overlay):
+  /upper/usr/bin/nocry-adbd, /upper/etc/init.d/adbd, rc.d/S80adbd, `without=` as whiteouts,
+  /work, and `.fs_state -> 2` - without it OpenWrt's mount_root takes the overlay for
+  unfinished and empties it. The firmware keeps a volume that already holds UBIFS
+  (79_format_partition: "already format by ubifs"). `create ... adb_via=stick` is the USB-stick
+  door as before; printers made before keep it (no adb_via in their settings; the runner
+  plugs the stick unless adb_via is "overlay"). Still no Shell on the K3: its kernel takes the
+  device tree from the boot image, where UART1 is off.
+- **The K3's Klipper configuration is in UDISK** (/printer_data/config, which moonraker binds
+  over the SD card's): read_config, write_config (mods) and add_klippy_files now go through
+  UBIFS (boards.json k3 data.config_volume, config_dir, overlay_volume). Before, the launcher
+  read the SD card's empty directory: K3 mods could never be put into the printer's own
+  configuration. G-code and logs stay on the SD card (ext4), as the firmware keeps them.
+- **Seen** (own printers "K3 ubifs", "K3 ubifs route"): the reader's listing and md5s equal to
+  the printer's `find`/md5sum on both volumes, after clean and after unclean stops (1521
+  journal nodes replayed on UDISK); volumes rewritten by us mounted with no UBIFS error or
+  warning in the whole console log; a sample volume mounted by the K3's kernel with all of
+  UBIFS's debugfs self-checks on (chk_general, chk_index, chk_lprops, chk_orphans, chk_fs),
+  158 files' md5s equal, written to by the kernel, committed, mounted again - nothing in dmesg
+  but the mount lines; a new K3 with the overlay route: adb at ~15 s with no stick, Language
+  Selection at 160 s, Klipper talking to the chips; a mod installed after an unclean stop:
+  UDISK rewritten with it, mounted without recovery, the printer's own last writes kept;
+  `files`, `mods` (config_own, runout), `ls`/`pull` on UDISK paths, the GUI's Files and Mods
+  tabs (private build, --selftest).
+- **Tests**: ubifs.rs 9 (round trips with the space accounting checked against the erase
+  blocks, the big LPT model, refusals, LZO, damaged volumes without a panic, and a fixture -
+  testdata/k3-journal.ubifs.gz, 23 KB - of a volume whose journal the K3's own kernel wrote
+  before the plug was pulled). Two ignored ones in nand.rs read and write a real image
+  (NOCRY_UBIFS_IMAGE, NOCRY_UBIFS_OUT; see their comments).
+- **Open**: the rewrite carries the printer's own files through untouched, dropbear's host keys
+  in UDISK among them (never shown). The mBox and the i8's own board: UBIFS parameters checked
+  read-only (same kernel options; the mBox's mkfs.ubifs is the K3's; the i8's image has none
+  and keeps its configuration in a volume user_data) - what each needs is in ubifs.md.
+  `adb`/`without` cannot be changed after creation yet, though the overlay could now be
+  rewritten.

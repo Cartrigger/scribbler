@@ -14,7 +14,8 @@
  *   offer (then told: 'I'), an OUT packet is taken if the chip has said it has room (then
  *   sent: 'O'), anything else is NAK - and so is everything for an endpoint from the moment
  *   one of its packets has crossed until the chip has said what comes next.  The host
- *   controller asks again in its next frame.
+ *   controller asks again in its next frame, or at once if it is one that listens to
+ *   usb_wakeup() (our "prompt" OHCI): the chip's word is passed on to it.
  * - Control transfers: QEMU's USB core hands a device the whole request at once.  It is played
  *   to the chip packet by packet - SETUP ('S'), the data stage in packets of the endpoint's
  *   size, the status stage - and the request is completed when the chip has been through it.
@@ -324,6 +325,14 @@ static void link_message(UsbChipLink *s, char type, unsigned ep, const uint8_t *
         e->known = true;
         if ((ep & 15) == 0) {
             ctl_step(s);
+        } else if (s->dev.attached) {
+            /* something the guest may be waiting for: its controller need not wait for its next frame to ask again */
+            if (e->tx != UCL_NAK) {
+                usb_wakeup(usb_ep_get(&s->dev, USB_TOKEN_IN, ep & 15), 0);
+            }
+            if (e->rx != UCL_NAK) {
+                usb_wakeup(usb_ep_get(&s->dev, USB_TOKEN_OUT, ep & 15), 0);
+            }
         }
         break;
     }

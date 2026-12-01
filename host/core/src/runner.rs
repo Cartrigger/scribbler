@@ -104,8 +104,23 @@ fn tap(listen: Endpoint, chip: Endpoint, log: std::path::PathBuf) -> Result<()> 
     let t0 = Instant::now();
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
     let _ = std::fs::write(format!("{}.t0", log.display()), format!("{unix:.6}\n")); // when the log's clock started
+    // The log is written by a thread of its own, from a queue: a write to a file can take a
+    // tenth of a second now and then (the file system's own business), and a line that waited
+    // for it here held back the bytes behind it - seen on the SV08, whose two chips must pass
+    // each other's word within 25 ms while homing: one chip's line stood for 100 ms.
+    let (lines, written) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
-        let out = std::sync::Arc::new(std::sync::Mutex::new(File::create(&log).ok()));
+        let Ok(f) = File::create(&log) else { return };
+        let mut f = std::io::BufWriter::new(f);
+        while let Ok(line) = written.recv() {
+            let _ = f.write_all(line.as_bytes());
+            while let Ok(line) = written.try_recv() {
+                let _ = f.write_all(line.as_bytes());
+            }
+            let _ = f.flush();
+        }
+    });
+    std::thread::spawn(move || {
         while let Ok(pad) = l.accept() {
             let mcu = loop {
                 match chip.connect() {
@@ -113,7 +128,7 @@ fn tap(listen: Endpoint, chip: Endpoint, log: std::path::PathBuf) -> Result<()> 
                     Err(_) => std::thread::sleep(Duration::from_millis(200)),
                 }
             };
-            let pump = move |mut from: Box<dyn Stream>, mut to: Box<dyn Stream>, mark: char, out: std::sync::Arc<std::sync::Mutex<Option<File>>>| {
+            let pump = move |mut from: Box<dyn Stream>, mut to: Box<dyn Stream>, mark: char, out: std::sync::mpsc::Sender<String>| {
                 let mut buf = [0u8; 4096];
                 loop {
                     let n = match from.read(&mut buf) {
@@ -123,17 +138,15 @@ fn tap(listen: Endpoint, chip: Endpoint, log: std::path::PathBuf) -> Result<()> 
                     if to.write_all(&buf[..n]).is_err() {
                         break;
                     }
-                    if let Some(f) = out.lock().unwrap().as_mut() {
-                        let _ = writeln!(f, "{:.6} {mark} {}", t0.elapsed().as_secs_f64(), crate::proto::hex(&buf[..n]));
-                    }
+                    let _ = out.send(format!("{:.6} {mark} {}\n", t0.elapsed().as_secs_f64(), crate::proto::hex(&buf[..n])));
                 }
                 from.shutdown();
                 to.shutdown();
             };
             let (Ok(pad2), Ok(mcu2)) = (pad.try_clone_box(), mcu.try_clone_box()) else { continue };
-            let o = out.clone();
+            let o = lines.clone();
             let back = std::thread::spawn(move || pump(mcu2, pad2, '<', o));
-            pump(pad, mcu, '>', out.clone());
+            pump(pad, mcu, '>', lines.clone());
             let _ = back.join();
         }
     });
@@ -468,7 +481,9 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     let setting = |key: &str, default: &str| setting(&m.meta["settings"], key, default);
     let board = m.board()?;
     let slow = [("NOCRY_SLOW", setting("slow", "1")), ("NOCRY_BUSY_SLOW", setting("busy_slow", "1")),
-                ("NOCRY_PROBE_SLOW", setting("probe_slow", "1")), ("NOCRY_LAG_SLOW", setting("lag_slow", "20"))];
+                // (a model whose emulated board is known to need it has its own "probe_slow": the SV08)
+                ("NOCRY_PROBE_SLOW", setting("probe_slow", &m.model()["probe_slow"].as_u64().unwrap_or(1).to_string())),
+                ("NOCRY_LAG_SLOW", setting("lag_slow", "20"))];
     // Nothing of this printer runs (see `run`): only then may the files its emulators share be
     // made anew. An emulator keeps the clock file it opened; a new one under it and the two
     // would no longer slow down together.

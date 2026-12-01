@@ -1022,8 +1022,11 @@ fn sovol_gantry(p: &Printer, d: &mut Map<String, Value>, guesses: &mut Vec<Strin
     if let Some((t, pin)) = p.sec("probe_pressure").and_then(|t| Some((t, p.pin(t.get("pin"))?))) {
         let at = pair(p.sec("z_offset_calibration").and_then(|z| z.get("endstop_xy_position")));
         if let Some(at) = at.first() {
-            d.insert("pad".into(), json!({"pin": pin, "low": p.inverted(t.get("pin")), "x": at[0], "y": at[1], "reach": 5.0, "z": 0.0}));
-            guesses.push(format!("the nozzle's pressure switch stands at X {} Y {}, its top level with the bed, and closes when the nozzle touches it", at[0], at[1]));
+            // Sovol's reckoning takes the switch to close with the nozzle that far above where it
+            // would touch the bed ("internalendstopoffset", 0.75 unless given): so high it stands
+            let up = num(p.sec("z_offset_calibration"), "internalendstopoffset", 0.75);
+            d.insert("pad".into(), json!({"pin": pin, "low": p.inverted(t.get("pin")), "x": at[0], "y": at[1], "reach": 5.0, "z": up}));
+            guesses.push(format!("the nozzle's pressure switch stands at X {} Y {}, its top {up} mm above the bed, and closes when the nozzle touches it", at[0], at[1]));
         }
     }
     let tables: Map<String, Value> = [("hotend", "extruder"), ("bed", "heater_bed")].iter()
@@ -1212,7 +1215,7 @@ cut_pos_max:-10
         assert_eq!(d["axes"][2]["driver"], json!(2));
         assert_eq!(d["gantry_points"], json!([[36.0, 10.0], [36.0, 320.0], [346.0, 320.0], [346.0, 10.0]]));
         assert_eq!((&d["probe"]["pin"], &d["probe_offset"]), (&json!("1:PB6"), &json!([-17.0, 10.0])));
-        assert_eq!(d["pad"], json!({"pin": "0:PE12", "low": true, "x": 289.0, "y": 361.0, "reach": 5.0, "z": 0.0}));
+        assert_eq!(d["pad"], json!({"pin": "0:PE12", "low": true, "x": 289.0, "y": 361.0, "reach": 5.0, "z": 0.75}));
         assert_eq!(d["thermistor_tables"]["hotend"], json!({"points": [[25.0, 110000.0], [100.0, 7008.0], [220.0, 435.0]], "pullup": 11500.0}));
         assert_eq!(d["thermistor_tables"]["bed"]["pullup"], json!(4700.0));
         assert_eq!(d["fans"], json!([{"drive0": "1:PA6", "drive1": null, "tach": "1:PA1", "drive_low": false, "ppr": 1.0}]));

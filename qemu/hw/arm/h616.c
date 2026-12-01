@@ -92,6 +92,8 @@
 #define H616_IRQ_MMC2   37
 #define H616_IRQ_R_TWI  105
 
+#define H616_TIMER_HZ   23809523        /* see where the processors are made */
+
 static const struct { hwaddr base; int ehci_irq, ohci_irq; } h616_usb[] = {
     { 0x05101000, 26, 27 }, { 0x05200000, 28, 29 }, { 0x05310000, 30, 31 }, { 0x05311000, 32, 33 },
 };
@@ -429,6 +431,15 @@ static void h616_init(MachineState *machine)
 
         s->cpu[i] = ARM_CPU(cpu);
         object_property_set_int(cpu, "mp-affinity", i, &error_fatal);
+        /*
+         * The processors' timer counts the board's 24 MHz crystal.  TF-A says so to Linux
+         * (CNTFRQ), whatever the emulated counter does: left at QEMU's 62.5 MHz, Linux's time
+         * ran 2.6 times too fast (seen as Klipper reckoning the 72 MHz controller chips at
+         * 27.6 MHz, and its 25 ms patience while homing on two chips at once being 10 ms).
+         * QEMU's counter ticks in whole nanoseconds: 42 of them (23.81 MHz) is the nearest to
+         * the crystal's 41.67, so Linux's time passes 0.8 % slow; with 41 it was 1.6 % fast.
+         */
+        object_property_set_int(cpu, "cntfrq", H616_TIMER_HZ, &error_fatal);
         if (i && !machine->kernel_filename) {
             /* started by the board's own firmware, not by QEMU's PSCI */
             object_property_set_bool(cpu, "start-powered-off", true, &error_fatal);
@@ -504,7 +515,18 @@ static void h616_init(MachineState *machine)
      */
     for (i = ARRAY_SIZE(h616_usb) - 1; i >= 0; i--) {
         sysbus_create_simple(TYPE_AW_H3_EHCI, h616_usb[i].base, qdev_get_gpio_in(s->gic, h616_usb[i].ehci_irq));
-        sysbus_create_simple(TYPE_SYSBUS_OHCI, h616_usb[i].base + 0x400, qdev_get_gpio_in(s->gic, h616_usb[i].ohci_irq));
+        {
+            /*
+             * The full-speed side works on its lists whenever there is something on them, not
+             * once a frame (our "prompt" of hcd-ohci.c): the two controller chips are here.
+             */
+            DeviceState *ohci = qdev_new(TYPE_SYSBUS_OHCI);
+
+            qdev_prop_set_bit(ohci, "prompt", true);
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(ohci), &error_fatal);
+            sysbus_mmio_map(SYS_BUS_DEVICE(ohci), 0, h616_usb[i].base + 0x400);
+            sysbus_connect_irq(SYS_BUS_DEVICE(ohci), 0, qdev_get_gpio_in(s->gic, h616_usb[i].ohci_irq));
+        }
     }
 
     h616_binfo.loader_start = H616_RAM;

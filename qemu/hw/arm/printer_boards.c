@@ -848,6 +848,9 @@ struct BoardState {
     /* fans' speed signals */
     int64_t fan_on_at[NFAN];           /* when its drive was last seen high */
     bool fan_high[NFAN], fan_tach[NFAN];
+    /* a descent of Z towards a switch probe that another chip reads (probe_descent()) */
+    int64_t down_steps, down_at;
+    bool down_slow;
     unsigned fan_tick_n[NFAN];
     QEMUTimer *fan_timer;
 
@@ -905,6 +908,8 @@ static void pad_update(BoardState *s);
 static bool i2c_pin(I2cDev *d, int pin, int level);
 
 static void board_slow(BoardState *s, int reason, bool on, const char *why);
+static void probe_descent(BoardState *s, bool up);
+static void probe_descent_rest(BoardState *s, int64_t now);
 static void changer_update(BoardState *s);
 static void changer_head(BoardState *s);
 
@@ -1773,6 +1778,7 @@ static void lag_tick(void *opaque)
 
     w->lag_us[s->chip] = MAX(lag, 0);
     w->lag_seq[s->chip]++;
+    probe_descent_rest(s, now);
     if (s->chip == 0) {
         int max_pct = slow_factor_pct("NOCRY_LAG_SLOW", 2000), worst = 0, worst_chip = 0, want, cur = MAX(w->lag_pct, 100);
 
@@ -2881,6 +2887,7 @@ static void axis_step(BoardState *s, int axis, int level)
         changer_head(s);
     }
     if (axis == AXIS_Z) {
+        probe_descent(s, up);
         zlimit_update(s);
         touch_check(s);
         probe_check(s);
@@ -2889,6 +2896,53 @@ static void axis_step(BoardState *s, int axis, int level)
         /* under a gantry that is not level, and beside a pad, going sideways changes what they read */
         probe_check(s);
         pad_check(s);
+    }
+}
+
+/*
+ * A switch probe on another chip than the Z motor (the Sovol SV08's, on its tool head): while
+ * Z comes down on it Klipper has its 25 ms to pass each chip's "still homing" on to the
+ * other, as with a CR-Touch (touch_update()) - and nothing here says that it is probing but
+ * the descent itself.  So: from Z's first step down until it goes up again or has stood for
+ * 50 ms, time passes slower by NOCRY_PROBE_SLOW.  (A print's hop back down is slowed too:
+ * a few tens of milliseconds each.)  Seen without it on the SV08: "Communication timeout
+ * during homing z", Klipper on the emulated board silent for 26 ms in the middle of the
+ * exchange; and with the slowing only after the first half millimetre: the same in a
+ * levelling's first hundred milliseconds, Klipper 12 ms late while it sent the move's steps.
+ */
+#define DESCENT_REST_NS (50 * SCALE_MS)
+
+static void probe_descent(BoardState *s, bool up)
+{
+    const BoardDesc *d = s->d;
+
+    if (d->probe.pin == NOPIN || d->probe.pin >> 8 == s->axis[AXIS_Z].step_pin >> 8) {
+        return;
+    }
+    if (up) {
+        s->down_steps = 0;
+        if (s->down_slow) {
+            s->down_slow = false;
+            board_slow(s, SLOW_PROBE, false, "Z goes up again");
+        }
+        return;
+    }
+    s->down_at = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    s->down_steps++;
+    if (!s->down_slow) {
+        s->down_slow = true;
+        board_slow(s, SLOW_PROBE, true, "Z comes down on a probe that another chip reads");
+    }
+}
+
+static void probe_descent_rest(BoardState *s, int64_t now)
+{
+    if (s->down_steps && now - s->down_at > DESCENT_REST_NS) {
+        s->down_steps = 0;
+        if (s->down_slow) {
+            s->down_slow = false;
+            board_slow(s, SLOW_PROBE, false, "Z stands");
+        }
     }
 }
 

@@ -949,8 +949,20 @@ index bb99531..e4560e1 100644
              }
              if (s->control[index] & AW_A10_PIT_TIMER_EN) {
                  int oneshot = 0;
+diff --git a/hw/usb/hcd-ohci-sysbus.c b/hw/usb/hcd-ohci-sysbus.c
+index 1a2cf29..2f5a9ce 100644
+--- a/hw/usb/hcd-ohci-sysbus.c
++++ b/hw/usb/hcd-ohci-sysbus.c
+@@ -62,6 +62,7 @@ static const Property ohci_sysbus_properties[] = {
+     DEFINE_PROP_UINT32("num-ports", OHCISysBusState, num_ports, 3),
+     DEFINE_PROP_UINT32("firstport", OHCISysBusState, firstport, 0),
+     DEFINE_PROP_DMAADDR("dma-offset", OHCISysBusState, dma_offset, 0),
++    DEFINE_PROP_BOOL("prompt", OHCISysBusState, ohci.prompt, false),   /* nocry: hcd-ohci.c, ohci_prompt() */
+ };
+ 
+ static void ohci_sysbus_class_init(ObjectClass *klass, const void *data)
 diff --git a/hw/usb/hcd-ohci.c b/hw/usb/hcd-ohci.c
-index 03e923d..ac8be2b 100644
+index 03e923d..a16b5d2 100644
 --- a/hw/usb/hcd-ohci.c
 +++ b/hw/usb/hcd-ohci.c
 @@ -1190,10 +1190,14 @@ static int ohci_service_ed_list(OHCIState *ohci, uint32_t head)
@@ -971,6 +983,85 @@ index 03e923d..ac8be2b 100644
 +                break;
              }
          }
+ 
+@@ -1240,6 +1244,37 @@ static void ohci_process_lists(OHCIState *ohci)
+     }
+ }
+ 
++/*
++ * nocry ("prompt", a property of the controller, off unless set): the control and bulk lists
++ * are also looked at when the guest says it has put something on them, and when a device says
++ * an endpoint has something to say (usb_wakeup()) - not only once a frame.  A real controller
++ * works on these lists all through a frame and asks a device that said NAK again within the
++ * same frame; here an answer that was not there at the frame's start waited a millisecond,
++ * each way.  Klipper's homing on two controller chips at once (25 ms for the board to pass
++ * each chip's report on to the other, a report every 10) did not survive that.
++ */
++static void ohci_prompt_bh(void *opaque)
++{
++    OHCIState *ohci = opaque;
++
++    if ((ohci->ctl & OHCI_CTL_HCFS) == OHCI_USB_OPERATIONAL) {
++        ohci_process_lists(ohci);
++        ohci_intr_update(ohci);
++    }
++}
++
++static void ohci_prompt(OHCIState *ohci)
++{
++    if (ohci->prompt && ohci->prompt_bh) {
++        qemu_bh_schedule(ohci->prompt_bh);
++    }
++}
++
++static void ohci_wakeup_endpoint(USBBus *bus, USBEndpoint *ep, unsigned int stream)
++{
++    ohci_prompt(container_of(bus, OHCIState, bus));
++}
++
+ /* Do frame processing on frame boundary */
+ static void ohci_frame_boundary(void *opaque)
+ {
+@@ -1708,6 +1743,9 @@ static void ohci_mem_write(void *opaque,
+         if (ohci->status & OHCI_STATUS_HCR) {
+             ohci_soft_reset(ohci);
+         }
++        if (val & (OHCI_STATUS_CLF | OHCI_STATUS_BLF)) {
++            ohci_prompt(ohci);
++        }
+         break;
+ 
+     case 3: /* HcInterruptStatus */
+@@ -1916,6 +1954,7 @@ static USBPortOps ohci_port_ops = {
+ };
+ 
+ static USBBusOps ohci_bus_ops = {
++    .wakeup_endpoint = ohci_wakeup_endpoint,
+ };
+ 
+ void usb_ohci_init(OHCIState *ohci, DeviceState *dev, uint32_t num_ports,
+@@ -1966,6 +2005,7 @@ void usb_ohci_init(OHCIState *ohci, DeviceState *dev, uint32_t num_ports,
+         }
+     } else {
+         usb_bus_new(&ohci->bus, sizeof(ohci->bus), &ohci_bus_ops, dev);
++        ohci->prompt_bh = qemu_bh_new(ohci_prompt_bh, ohci);
+         for (i = 0; i < num_ports; i++) {
+             usb_register_port(&ohci->bus, &ohci->rhport[i].port,
+                               ohci, i, &ohci_port_ops,
+diff --git a/hw/usb/hcd-ohci.h b/hw/usb/hcd-ohci.h
+index 243cd1f..d04133a 100644
+--- a/hw/usb/hcd-ohci.h
++++ b/hw/usb/hcd-ohci.h
+@@ -92,6 +92,10 @@ struct OHCIState {
+     uint32_t async_td;
+     bool async_complete;
+ 
++    /* nocry: see ohci_prompt() in hcd-ohci.c */
++    bool prompt;
++    QEMUBH *prompt_bh;
++
+     void (*ohci_die)(OHCIState *ohci);
+ };
  
 diff --git a/include/exec/cputlb.h b/include/exec/cputlb.h
 index f7f7020..d8b9c50 100644

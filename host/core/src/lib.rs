@@ -5,6 +5,7 @@
 //! sockets in the printer's run directory.
 
 pub mod adb;
+pub mod adbfiles;
 pub mod allwinner;
 pub mod board;
 pub mod cfg;

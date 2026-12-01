@@ -35,6 +35,9 @@ pub const VERSION: u32 = 0x0100_0000;
 pub const MAX_PAYLOAD: u32 = 4096;
 /// What a stream holds unread before it stops telling the daemon to send more.
 const UNREAD_LIMIT: usize = 256 * 1024;
+/// What this client says of itself: the newer forms of the file protocol it can speak (a
+/// daemon that knows none of them - android-tools 4.2.2 - reads no further than "host").
+pub const HELLO: &[u8] = b"host::features=stat_v2,ls_v2\0";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Message {
@@ -154,7 +157,7 @@ impl Connection {
         let _ = s.set_nodelay(true);
         s.set_read_timeout(Some(Duration::from_secs(6)))?;
         s.set_write_timeout(Some(Duration::from_secs(20)))?;
-        Message::new(A_CNXN, VERSION, MAX_PAYLOAD, b"host::\0").write(&mut s)?;
+        Message::new(A_CNXN, VERSION, MAX_PAYLOAD, HELLO).write(&mut s)?;
         let hello = Message::read(&mut s).map_err(|e| match e.kind() {
             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset =>
                 anyhow!("the printer's adb service does not answer (it starts some tens of seconds after the printer; try again)"),
@@ -237,6 +240,16 @@ impl Connection {
         &self.0.banner
     }
 
+    /// The features the daemon said it has ("device::ro.product.name=...;features=shell_v2,stat_v2"):
+    /// none from android-tools 4.2.2.
+    pub fn features(&self) -> Vec<String> {
+        features(&self.0.banner)
+    }
+
+    pub fn has(&self, feature: &str) -> bool {
+        self.features().iter().any(|f| f == feature)
+    }
+
     pub fn close(&self) {
         self.0.end("disconnected");
     }
@@ -284,6 +297,12 @@ impl Connection {
     }
 }
 
+/// The features in a daemon's greeting.
+pub fn features(banner: &str) -> Vec<String> {
+    let props = banner.splitn(3, ':').nth(2).unwrap_or("");
+    props.split(';').find_map(|p| p.strip_prefix("features=")).map(|f| f.split(',').filter(|f| !f.is_empty()).map(str::to_string).collect()).unwrap_or_default()
+}
+
 /// One stream of a connection. Reading gives 0 bytes once the daemon closed it; dropping the
 /// last clone closes it.
 pub struct AdbStream {
@@ -292,6 +311,21 @@ pub struct AdbStream {
 }
 
 impl AdbStream {
+    /// Bytes that arrived and were not read yet (reading that many will not wait).
+    pub fn pending(&self) -> usize {
+        self.pipe.state.lock().unwrap().unread.len()
+    }
+
+    /// Whether the stream is closed (by the daemon, from here, or with the connection).
+    pub fn closed(&self) -> bool {
+        self.pipe.state.lock().unwrap().closed
+    }
+
+    /// Why its connection ended, if it did.
+    pub fn connection_ended(&self) -> Option<String> {
+        (!self.shared.alive.load(Ordering::SeqCst)).then(|| self.shared.ended.lock().unwrap().clone())
+    }
+
     fn close(&self) {
         let mut st = self.pipe.state.lock().unwrap();
         if !st.closed {
@@ -498,6 +532,8 @@ pub(crate) mod tests {
         let m = Message::new(A_CNXN, VERSION, MAX_PAYLOAD, b"host::\0");
         // as android-tools writes it: "CNXN", version, 4096, 7 bytes, their sum, "CNXN" with all bits turned
         assert_eq!(m.header(), [0x43, 0x4e, 0x58, 0x4e, 0, 0, 0, 1, 0, 0x10, 0, 0, 7, 0, 0, 0, 0x32, 0x02, 0, 0, 0xbc, 0xb1, 0xa7, 0xb1]);
+        assert_eq!(features("device::ro.product.name=hi;ro.product.model=x;features=shell_v2,stat_v2,ls_v2"), ["shell_v2", "stat_v2", "ls_v2"]);
+        assert!(features("device::").is_empty() && features("device").is_empty());
         let mut wire = Vec::new();
         m.write(&mut wire).unwrap();
         assert_eq!(wire.len(), 31);
@@ -522,6 +558,43 @@ pub(crate) mod tests {
     /// what it saw: (the most data in one message of ours, messages of ours sent before the
     /// OKAY to the one before).
     pub(crate) fn fake_daemon(max: u32, auth: bool) -> (u16, Arc<Mutex<(usize, usize)>>) {
+        fake_daemon_with(max, auth, "device::", None)
+    }
+
+    /// What a service of a test's own does with bytes sent to it (first called with none, when
+    /// it is opened): bytes to answer, and whether to close the stream after them.
+    pub(crate) type Handler = Box<dyn FnMut(&[u8]) -> (Vec<u8>, bool) + Send>;
+    /// Asked with each service's name before the daemon's own are tried.
+    pub(crate) type Services = Arc<dyn Fn(&str) -> Option<Handler> + Send + Sync>;
+
+    struct Extra {
+        handler: Handler,
+        peer: u32,
+        queue: VecDeque<u8>,
+        awaiting: bool,
+        close: bool,
+    }
+
+    /// Sends the next piece of a service's answer if the one before has its OKAY; true when the stream is done with.
+    fn pump(e: &mut Extra, id: u32, max: u32, s: &mut TcpStream) -> bool {
+        if e.awaiting {
+            return false;
+        }
+        if e.queue.is_empty() {
+            if e.close {
+                let _ = Message::new(A_CLSE, id, e.peer, b"").write(s);
+            }
+            return e.close;
+        }
+        let n = e.queue.len().min(max as usize);
+        let piece: Vec<u8> = e.queue.drain(..n).collect();
+        e.awaiting = true;
+        let _ = Message::new(A_WRTE, id, e.peer, &piece).write(s);
+        false
+    }
+
+    /// As `fake_daemon`, with the daemon's greeting given and services of the test's own (the file protocol's tests).
+    pub(crate) fn fake_daemon_with(max: u32, auth: bool, banner: &'static str, services: Option<Services>) -> (u16, Arc<Mutex<(usize, usize)>>) {
         let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = l.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new((0usize, 0usize)));
@@ -529,14 +602,16 @@ pub(crate) mod tests {
         std::thread::spawn(move || {
             while let Ok((mut s, _)) = l.accept() {
                 let seen = seen2.clone();
+                let services = services.clone();
                 std::thread::spawn(move || {
+                    let mut extra: HashMap<u32, Extra> = HashMap::new();
                     let Ok(hello) = Message::read(&mut s) else { return };
-                    assert_eq!((hello.command, hello.arg0, hello.data.as_slice()), (A_CNXN, VERSION, &b"host::\0"[..]));
+                    assert_eq!((hello.command, hello.arg0, hello.data.as_slice()), (A_CNXN, VERSION, HELLO));
                     if auth {
                         let _ = Message::new(A_AUTH, 1, 0, &[7u8; 20]).write(&mut s);
                         return;
                     }
-                    Message::new(A_CNXN, VERSION, max, b"device::\0").write(&mut s).unwrap();
+                    Message::new(A_CNXN, VERSION, max, format!("{banner}\0").as_bytes()).write(&mut s).unwrap();
                     // by our stream number: (the service, bytes still to send, bytes taken in, our OKAY awaited)
                     let mut open: HashMap<u32, (String, usize, usize)> = HashMap::new();
                     let mut next = 100u32;
@@ -550,7 +625,16 @@ pub(crate) mod tests {
                                 let service = String::from_utf8_lossy(&m.data).trim_end_matches('\0').to_string();
                                 next += 1;
                                 let id = next;
-                                if let Some(text) = service.strip_prefix("shell:echo ") {
+                                if let Some(handler) = services.as_ref().and_then(|f| f(&service)) {
+                                    Message::new(A_OKAY, id, m.arg0, b"").write(&mut s).unwrap();
+                                    let mut e = Extra { handler, peer: m.arg0, queue: VecDeque::new(), awaiting: false, close: false };
+                                    let (out, close) = (e.handler)(b"");
+                                    e.queue.extend(out);
+                                    e.close = close;
+                                    if !pump(&mut e, id, max, &mut s) {
+                                        extra.insert(id, e);
+                                    }
+                                } else if let Some(text) = service.strip_prefix("shell:echo ") {
                                     Message::new(A_OKAY, id, m.arg0, b"").write(&mut s).unwrap();
                                     Message::new(A_WRTE, id, m.arg0, format!("{text}\r\n").as_bytes()).write(&mut s).unwrap();
                                     Message::new(A_CLSE, id, m.arg0, b"").write(&mut s).unwrap();
@@ -565,6 +649,25 @@ pub(crate) mod tests {
                                     open.insert(id, (service, n - first, 0));
                                 } else {
                                     Message::new(A_CLSE, 0, m.arg0, b"").write(&mut s).unwrap();
+                                }
+                            }
+                            A_WRTE if extra.contains_key(&m.arg1) => {
+                                let _ = Message::new(A_OKAY, m.arg1, m.arg0, b"").write(&mut s);
+                                let e = extra.get_mut(&m.arg1).unwrap();
+                                if !e.close {
+                                    let (out, close) = (e.handler)(&m.data);
+                                    e.queue.extend(out);
+                                    e.close = close;
+                                }
+                                if pump(e, m.arg1, max, &mut s) {
+                                    extra.remove(&m.arg1);
+                                }
+                            }
+                            A_OKAY if extra.contains_key(&m.arg1) => {
+                                let e = extra.get_mut(&m.arg1).unwrap();
+                                e.awaiting = false;
+                                if pump(e, m.arg1, max, &mut s) {
+                                    extra.remove(&m.arg1);
                                 }
                             }
                             A_WRTE => {
@@ -598,6 +701,7 @@ pub(crate) mod tests {
                             }
                             A_CLSE => {
                                 open.remove(&m.arg1);
+                                extra.remove(&m.arg1);
                             }
                             _ => {}
                         }

@@ -6,6 +6,7 @@ use nocry_vm_core::machine::{self, Machine};
 use std::path::Path;
 
 mod console;
+mod files;
 
 const USAGE: &str = "usage: nocry-vm <command>
   list                               the printers
@@ -47,6 +48,11 @@ const USAGE: &str = "usage: nocry-vm <command>
   adb ID [COMMAND]                   on a printer made with adb=ADBD: a shell through its adb service in this terminal
                                      (Ctrl-] leaves), or COMMAND run there and its output. No adb program is needed;
                                      one's own `adb connect 127.0.0.1:PORT` works beside it
+  ls ID [PATH]                       files on the running printer, through its adb service (a printer made with adb=ADBD):
+  push ID [-n] LOCAL... FOLDER       a folder's names; files and folders of this computer into a folder of the printer;
+  pull ID [-n] REMOTE... FOLDER      files and folders of the printer into a folder of this computer. Folders go with all in
+  rm ID PATH... | mkdir ID PATH...   them; a file that is there is replaced (-n: left as it is); a link to a file goes as that
+  mv ID FROM TO                      file, links to folders are not followed. rm removes folders with all in them, without asking
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
   gcode ID COMMAND                   a G-code command to the running printer's Klipper (over its network), and its answer
   lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N
@@ -184,6 +190,12 @@ fn go(args: &[String]) -> Result<()> {
             std::io::stdout().write_all(&out)?;
         }
         "adb" => console::run(&id()?, "adb")?,
+        "ls" => files::ls(&id()?, args.get(2).map(String::as_str).unwrap_or("/"))?,
+        "push" => files::push(&id()?, &args[2.min(args.len())..])?,
+        "pull" => files::pull(&id()?, &args[2.min(args.len())..])?,
+        "rm" => files::rm(&id()?, &args[2.min(args.len())..])?,
+        "mv" => files::mv(&id()?, &args[2.min(args.len())..])?,
+        "mkdir" => files::mkdir(&id()?, &args[2.min(args.len())..])?,
         "delete" => id()?.delete()?,
         "run" => nocry_vm_core::runner::run(&id()?)?,
         _ => {

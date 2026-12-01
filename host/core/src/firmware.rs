@@ -167,6 +167,10 @@ pub fn unpacked(firmware: &Path, say: &dyn Fn(&str)) -> Result<PathBuf> {
     if root.join("usr/share/klipper/config").is_dir() && root.join("usr/share/klipper/fw").is_dir() {
         return Ok(root);
     }
+    // the K1 family's CFS-C line keeps Klipper and the chips' firmware in apps/ of its squashfs
+    if root.join("apps/usr/share/klipper/config").is_dir() && root.join("apps/lib/firmware").is_dir() {
+        return Ok(root);
+    }
     say("reading the firmware's Klipper files");
     // a swupdate archive (Creality's Allwinner printers) has the system image as its "rootfs";
     // anything else is nocry's business
@@ -184,7 +188,7 @@ pub fn unpacked(firmware: &Path, say: &dyn Fn(&str)) -> Result<PathBuf> {
     };
     let tmp = root.with_extension("part");
     let _ = std::fs::remove_dir_all(&tmp);
-    extract(rootfs, &["usr/share/klipper/config", "usr/share/klipper/fw"], &tmp)
+    extract(rootfs, &["usr/share/klipper/config", "usr/share/klipper/fw", "apps/usr/share/klipper/config", "apps/lib/firmware"], &tmp)
         .with_context(|| format!("reading the system image of {}", name.to_string_lossy()))?;
     let _ = std::fs::remove_dir_all(&root);
     std::fs::rename(&tmp, &root)?;

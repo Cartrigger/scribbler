@@ -1204,8 +1204,9 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             }
         } else {
         let root = firmware::unpacked(&os, say)?;
-        let cfg = root.join("usr/share/klipper/config").join(m["config"].as_str().unwrap_or(""));
-        let fw = root.join("usr/share/klipper/fw").join(m["fwdir"].as_str().unwrap_or(""));
+        // where the firmware keeps them, where it is not usr/share/klipper (the K1 family's CFS-C line: under apps/)
+        let cfg = root.join(m["config_dir"].as_str().unwrap_or("usr/share/klipper/config")).join(m["config"].as_str().unwrap_or(""));
+        let fw = root.join(m["fw_dir"].as_str().unwrap_or("usr/share/klipper/fw")).join(m["fwdir"].as_str().unwrap_or(""));
         if !cfg.is_dir() || !fw.is_dir() {
             bail!("this firmware has no configuration \"{}\" or chip firmware \"{}\"", m["config"].as_str().unwrap_or(""), m["fwdir"].as_str().unwrap_or(""));
         }

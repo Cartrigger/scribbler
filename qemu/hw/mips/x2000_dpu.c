@@ -8,8 +8,10 @@
  * is drawn from the descriptor when the window refreshes.
  *
  * Layouts: Ingenic's kernel driver (drivers/video/fbdev/ingenic/fb_stage: dpu_reg.h,
- * dpu_dma_desc.h).  Not modelled: writeback, rotation, the colour-space registers (video
- * layers use fixed BT.601), the controller's own address translation, MIPI and "smart" panels.
+ * dpu_dma_desc.h).  Writeback: a frame descriptor with wb_en and without direct_en is composed
+ * into memory, not shown (32 bits a pixel only).  Not modelled: the layers' own rotation, the
+ * colour-space registers (video layers use fixed BT.601), the controller's own address
+ * translation, MIPI and "smart" panels.  The separate rotator unit is at the end of this file.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -64,6 +66,7 @@ typedef struct X2000Dpu {
     uint32_t frame, chain;          /* descriptor being shown / next one to take */
     uint32_t shown, shown_srd;      /* what the window draws from (0: nothing) */
     bool shown_is_srd;
+    uint32_t wb;                    /* frame descriptor to compose into memory (0: none) */
 } X2000Dpu;
 
 static void dpu_irq(X2000Dpu *d)
@@ -78,11 +81,17 @@ static void dpu_read_mem(hwaddr addr, void *buf, size_t len)
     }
 }
 
+static void dpu_writeback(X2000Dpu *d);
+
 static void dpu_vsync(void *opaque)
 {
     X2000Dpu *d = opaque;
     uint32_t desc[11];
 
+    if (d->wb) {
+        /* a frame composed into memory, not shown (the simple-read chain goes on showing) */
+        dpu_writeback(d);
+    }
     if (d->cmp) {
         dpu_read_mem(d->frame, desc, sizeof(desc));
         d->shown = d->frame;
@@ -102,7 +111,13 @@ static void dpu_vsync(void *opaque)
         d->shown_srd = d->chain;
         d->shown_is_srd = true;
         d->st |= desc[4] & (ST_SRD_START | ST_SRD_END | ST_DISP_END);
-        if (desc[3] & 2) {                      /* go on with the composer */
+        uint32_t ctrl = 0;
+
+        dpu_read_mem(d->reg[DC_FRM_CFG_ADDR >> 2] + 8, &ctrl, 4);
+        if ((desc[3] & 2) && (le32_to_cpu(ctrl) & 6) == 2) {
+            /* the composer only writes frames back (the rotator's pictures): showing goes on */
+            d->chain = desc[0];
+        } else if (desc[3] & 2) {               /* go on with the composer */
             d->srd = false;
             d->cmp = true;
         } else if (!(desc[3] & 1)) {            /* not the end of the chain */
@@ -110,7 +125,7 @@ static void dpu_vsync(void *opaque)
         }
     }
     dpu_irq(d);
-    if (d->cmp || d->srd) {
+    if (d->cmp || d->srd || d->wb) {
         timer_mod(d->vsync, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / REFRESH_HZ);
     }
 }
@@ -147,6 +162,20 @@ static void dpu_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     switch (addr) {
     case DC_FRM_CFG_CTRL:
         if (val & 1) {
+            uint32_t ctrl;
+
+            /*
+             * A frame that is written back to memory and not shown (FrameCtrl wb_en without
+             * direct_en): the CFS-C line's Linux 5.10 composes each frame so, has the rotator
+             * turn it, and shows the result through the simple-read chain, which runs on.
+             */
+            dpu_read_mem(d->reg[DC_FRM_CFG_ADDR >> 2] + 8, &ctrl, 4);
+            ctrl = le32_to_cpu(ctrl);
+            if ((ctrl & 6) == 2) {
+                d->wb = d->reg[DC_FRM_CFG_ADDR >> 2];
+                dpu_kick(d);
+                break;
+            }
             d->frame = d->reg[DC_FRM_CFG_ADDR >> 2];
             d->cmp = true;
             d->srd = false;
@@ -308,6 +337,49 @@ static void draw_layer(X2000Dpu *d, const uint32_t *l, bool scaled)
     }
 }
 
+/*
+ * The frame descriptor d->wb composed into its writeback buffer (32 bits a pixel, stride in
+ * pixels; wb_format 0 is the only one seen), its events raised; the chain followed unless the
+ * descriptor says "stop".
+ */
+static void dpu_writeback(X2000Dpu *d)
+{
+    uint32_t f[11], l[12];
+    uint32_t *keep = d->pic;
+    int keep_w = d->pic_w, keep_h = d->pic_h, w, h, stride, z, n, y;
+
+    dpu_read_mem(d->wb, f, sizeof(f));
+    w = f[1] & 0xfff;
+    h = (f[1] >> 16) & 0xfff;
+    stride = f[4] ? f[4] : w;
+    if (w > 0 && h > 0 && stride >= w && f[3]) {
+        d->pic = g_new0(uint32_t, w * h);
+        d->pic_w = w;
+        d->pic_h = h;
+        for (z = 0; z < 4; z++) {               /* bottom to top */
+            for (n = 0; n < 4; n++) {
+                if ((f[9] >> (4 + n) & 1) && ((f[9] >> (8 + 2 * n)) & 3) == z) {
+                    dpu_read_mem(f[5 + n], l, sizeof(l));
+                    draw_layer(d, l, f[9] >> n & 1);
+                }
+            }
+        }
+        for (y = 0; y < h * w; y++) {
+            d->pic[y] |= 0xff000000;            /* the written frame has no transparency */
+        }
+        for (y = 0; y < h; y++) {
+            address_space_write(&address_space_memory, f[3] + (hwaddr)y * stride * 4, MEMTXATTRS_UNSPECIFIED,
+                                d->pic + y * w, w * 4);
+        }
+        g_free(d->pic);
+        d->pic = keep;
+        d->pic_w = keep_w;
+        d->pic_h = keep_h;
+    }
+    d->st |= f[10] & (ST_CMP_START | ST_CMP_END | ST_DISP_END | (1u << 15));
+    d->wb = (f[2] & 1) ? 0 : f[0];
+}
+
 static bool dpu_update(void *opaque)
 {
     X2000Dpu *d = opaque;
@@ -422,14 +494,173 @@ void x2000_dpu_reset(X2000State *s)
     d->reg[0x8000 >> 2] = 0x000000e0;
     d->st = 0;
     d->cmp = d->srd = d->shown_is_srd = false;
-    d->frame = d->chain = d->shown = d->shown_srd = 0;
+    d->frame = d->chain = d->shown = d->shown_srd = d->wb = 0;
     timer_del(d->vsync);
     dpu_irq(d);
 }
 
+/*
+ * ---- the rotator (0x13070000, interrupt 29) ----
+ *
+ * A memory-to-memory unit that turns a picture by 0, 90, 180 or 270 degrees.  The CFS-C
+ * line's Linux 5.10 uses it for every frame: its soc_fb.ko (is_rotated=1, rotator_angle=1)
+ * gives programs an 800 x 480 frame buffer and has each frame turned into the 480 x 800
+ * panel's, and boot_display does the same through /dev/jz_rotator.  Layout, read from that
+ * firmware's soc_rotator.ko (no source): registers 0x00 descriptor address, 0x04 height << 16 |
+ * width, 0x08 configuration (angle bits 4-5, 1 = 90 degrees; flips bits 6, 7; destination
+ * format bits 12-14; source format bits 24-27), 0x0c control (bit 0 start), 0x10 status
+ * (bit 2 frame end, bit 1 stop acknowledged), 0x14 write 1 to clear, 0x18 interrupt enable.
+ * Descriptor (0x20 bytes): next, source address, source stride (pixels), 1, destination
+ * address, destination stride (pixels), flags.  The whole frame is done when started.
+ * The direction of a quarter turn is taken as clockwise: the K1's window turns the panel's
+ * picture back by 270 degrees, as for the older firmware that turned its pictures itself.
+ */
+typedef struct X2000Rot {
+    X2000State *s;
+    MemoryRegion io;
+    uint32_t reg[0x40 / 4];
+    uint32_t st;
+} X2000Rot;
+
+#define ROT_IRQ     29
+
+static void rot_irq(X2000Rot *r)
+{
+    qemu_set_irq(r->s->irq[ROT_IRQ], !!(r->st & r->reg[0x18 >> 2] & 6));
+}
+
+/* bytes per pixel of the unit's own format numbers (soc_rotator.ko's tables) */
+static int rot_src_bpp(unsigned f)
+{
+    return f == 4 || f == 5 ? 4 : f == 6 ? 1 : 2;
+}
+
+static int rot_dst_bpp(unsigned f)
+{
+    return f == 0 ? 4 : f == 4 ? 1 : 2;
+}
+
+static uint32_t rot_pixel(const uint8_t *p, int from, int to)
+{
+    uint32_t v = from == 4 ? ldl_le_p(p) : from == 2 ? lduw_le_p(p) : *p;
+
+    if (from == 2 && to == 4) {             /* RGB565 -> XRGB8888 */
+        uint32_t r = (v >> 11) & 31, g = (v >> 5) & 63, b = v & 31;
+        v = 0xff000000u | ((r << 19 | r << 14) & 0xff0000) | ((g << 10 | g << 4) & 0xff00) | (b << 3 | b >> 2);
+    } else if (from == 4 && to == 2) {      /* XRGB8888 -> RGB565 */
+        v = ((v >> 8) & 0xf800) | ((v >> 5) & 0x07e0) | ((v >> 3) & 0x001f);
+    }
+    return v;
+}
+
+static void rot_run(X2000Rot *r)
+{
+    uint32_t desc[8];
+    uint32_t cfg = r->reg[0x08 >> 2];
+    int w = r->reg[0x04 >> 2] & 0x7ff, h = (r->reg[0x04 >> 2] >> 16) & 0x7ff;
+    int angle = (cfg >> 4) & 3, sb = rot_src_bpp((cfg >> 24) & 15), db = rot_dst_bpp((cfg >> 12) & 7);
+    bool flip_x = cfg & (1 << 6), flip_y = cfg & (1 << 7);
+    uint8_t *src, *dst;
+    int ow, oh;
+
+    dpu_read_mem(r->reg[0] & 0x1fffffff, desc, sizeof(desc));
+    for (int i = 0; i < 8; i++) {
+        desc[i] = le32_to_cpu(desc[i]);
+    }
+    hwaddr sa = desc[1] & 0x1fffffff, da = desc[4] & 0x1fffffff;
+    int ss = desc[2] ? desc[2] : w, ds = desc[5];
+    ow = angle & 1 ? h : w;
+    oh = angle & 1 ? w : h;
+    if (!ds) {
+        ds = ow;
+    }
+    if (w > 0 && h > 0) {
+        src = g_malloc((size_t)ss * h * sb);
+        dst = g_malloc0((size_t)ds * oh * db);
+        dpu_read_mem(sa, src, (size_t)ss * h * sb);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                int fx = flip_x ? w - 1 - x : x, fy = flip_y ? h - 1 - y : y, tx, ty;
+                switch (angle) {
+                case 1:  tx = h - 1 - fy; ty = fx; break;           /* a quarter turn clockwise */
+                case 2:  tx = w - 1 - fx; ty = h - 1 - fy; break;
+                case 3:  tx = fy; ty = w - 1 - fx; break;
+                default: tx = fx; ty = fy; break;
+                }
+                uint32_t v = rot_pixel(src + ((size_t)y * ss + x) * sb, sb, db);
+                uint8_t *o = dst + ((size_t)ty * ds + tx) * db;
+                if (db == 4) {
+                    stl_le_p(o, v);
+                } else if (db == 2) {
+                    stw_le_p(o, v);
+                } else {
+                    *o = v;
+                }
+            }
+        }
+        address_space_write(&address_space_memory, da, MEMTXATTRS_UNSPECIFIED, dst, (size_t)ds * oh * db);
+        g_free(src);
+        g_free(dst);
+    }
+    r->reg[0x0c >> 2] &= ~1u;
+    r->st |= 1u << 2;                       /* frame end */
+    rot_irq(r);
+}
+
+static uint64_t rot_read(void *opaque, hwaddr addr, unsigned size)
+{
+    X2000Rot *r = opaque;
+
+    if (addr == 0x10) {
+        return r->st;
+    }
+    return addr == 0x14 ? 0 : r->reg[(addr & 0x3f) >> 2];
+}
+
+static void rot_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    X2000Rot *r = opaque;
+
+    switch (addr) {
+    case 0x10:
+        return;
+    case 0x14:
+        r->st &= ~(uint32_t)val;
+        rot_irq(r);
+        return;
+    case 0x0c:
+        r->reg[3] = val;
+        if (val & ((1 << 1) | (1 << 2))) {  /* quick or general stop: acknowledged at once */
+            r->reg[3] &= ~1u;
+            if (val & (1 << 2)) {
+                r->st |= 1u << 1;
+            }
+            rot_irq(r);
+        } else if (val & 1) {
+            rot_run(r);
+        }
+        return;
+    default:
+        r->reg[(addr & 0x3f) >> 2] = val;
+        if (addr == 0x18) {
+            rot_irq(r);
+        }
+    }
+}
+
+static const MemoryRegionOps rot_ops = {
+    .read = rot_read, .write = rot_write, .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+};
+
 void x2000_dpu_init(X2000State *s, MemoryRegion *sysmem)
 {
     X2000Dpu *d = g_new0(X2000Dpu, 1);
+    X2000Rot *r = g_new0(X2000Rot, 1);
+
+    r->s = s;
+    memory_region_init_io(&r->io, OBJECT(s), &rot_ops, r, "x2000.rotator", 0x10000);
+    memory_region_add_subregion(sysmem, 0x13070000, &r->io);
 
     s->dpu = d;
     d->s = s;

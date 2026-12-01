@@ -44,6 +44,17 @@ static void other_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     v = deposit64(v, (addr & 3) * 8, size * 8, val);
     qemu_log_mask(LOG_UNIMP, "x2000: write %08" HWADDR_PRIx " = %08x\n", reg, v);
     g_hash_table_insert(s->other, GUINT_TO_POINTER(reg), GUINT_TO_POINTER(v));
+    if (reg == 0x13540000 && (v & 3)) {
+        /*
+         * The efuse's control register: a read (RDEN, bit 0) or a write (WREN, bit 1) is done
+         * at once - RD_DONE / WR_DONE in its state register (0x13540008); the data registers
+         * read what was last written to them (0: a blank efuse). The CFS-C line's Linux 5.10
+         * reads the SOCINFO segment in setup_arch and waits for RD_DONE; from the blank
+         * efuse it concludes "invalid soc id 0", "SOC: UNKNOWN", and goes on.
+         */
+        uint32_t st = GPOINTER_TO_UINT(g_hash_table_lookup(s->other, GUINT_TO_POINTER(0x13540008)));
+        g_hash_table_insert(s->other, GUINT_TO_POINTER(0x13540008), GUINT_TO_POINTER(st | (v & 3)));
+    }
 }
 
 static const MemoryRegionOps other_ops = {

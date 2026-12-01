@@ -2864,3 +2864,55 @@ load.sh; sh.py / mon.py: the test printer's shell and monitor).
   with CFS" ready, an SV08 with screen=knob ready with its LCD. A plain `ninja` in the build
   directory fails at QEMU's own unit test test-timed-average (cpu_get_clock twice, with the
   patched stubs/cpu-get-clock.c) - pre-existing.
+
+## The Ender-3 V4 (F009) runs: self-check from the screen, a print to its end (2026-11-30 / 12-01)
+
+Notes with the log lines and every run: ~/nocry-work/src/v4-bringup.md; runs, pictures and
+scripts in ~/nocry-work/src/v4-work/ (run1..run6; tools/: pad.py taps and pictures in the
+320 x 240 picture, a/g/gl/q through our adbd on 127.0.0.1:5555, scl.sh the self-check's lines,
+endwatch.sh). Printer "V4 work" (update 1.1.0.57), model state "works".
+- **The Hi's board as it is**, one variant more: boards.json "v4" = the Hi's machine with
+  rotate=90 - the V4's panel is mounted the other way round (its boot JPEGs are the Hi's turned
+  by 180 degrees; with the Hi's rotation everything stood on its head). Kernel log: the Hi's own
+  lines only. Chips: the same three handshakes, mcu0_140_G31 / noz0_110_G30, the bed chip runs
+  the tool head's firmware ("we should keep only one firmware file for bed0_110_G30 board!",
+  as on the Hi). Klipper ready at 107-122 s on this host (load 4-7).
+- **The update's start-up picture**: only the V4's update has a member besides the slots,
+  `new_logo` (FAT with bootlogo.bmp) for boot-resource. allwinner.rs `direct_writes()` writes
+  what an update's sw-description writes into a partition by name; U-Boot shows the Creality
+  mark from about 2 s ("unable to open logo file bootlogo.bmp" gone).
+- **Simulator** (printer_boards.c, cfg.rs; other models' descriptions byte for byte unchanged):
+  the cutter rule's "end" also for a lever at the high end (the V4's CALIBRATE_CUT_POS runs
+  EXTRUDE_POS_DETECT after the cutter: X against the frame at the low end on the same stall
+  line; -7.6, found -6.50); `cutter_held()` with a stand-alone test; **the switch at the cutter
+  without boxes** for a model with `"cut_switch": true` (its CUT_POS_DETECT wants "cut sensor
+  detected" before the search and not after, else key866 / screen TC2866): the tool head's
+  emulator works the pin, told by the mainboard's; the box module reads the pin as configured
+  (`nozzle_mcu:PB1`, no "!"), so it rests high (`cut_switch_high`); a non-inverted filament
+  switch that pauses on run-out is "held_high" where a printer has no inverted one; the fan
+  hint "hotend" keeps the pin's "!" (the V4's `!nozzle_mcu:PA9` at full speed read as standing:
+  CF0109 "Abnormal heat break fan").
+- **Seen from the screen** (run 6, fresh image): language, obstructions, privacy, Wi-Fi
+  (joined), time zone (Skip), Creality Cloud (Skip), Self-Check: nozzle heating, hot-bed heating
+  (BED_HEADER_POWER_CALIBRATION), heat-break fan, model fan, camera (fails: none), cutter
+  ("cut xpos:227.509", "extrude xpos:-6.495", both saved), input shaping (x zv 52.6 Hz, y zv
+  43.4 Hz - the simulator's own), auto-levelling (G29: 7 x 7 mesh saved); display-server "self
+  test esult: 0x10" (only the camera's bit), 13.5 minutes. Then a print of Creality's "Wheel
+  logo" from the screen (spool holder set to Generic PLA first, or "Spoolholder Filament does
+  not match print file"; filament put in with `control v4-work filament0=in`): heating, G28,
+  the levelling before the print, 237 s of printing, 217.6 mm of filament (158.8 in the file +
+  60 purged), "Finished SD card print", print_stats "complete", no key in klippy.log - three times; the
+  screen goes dark at END_PRINT, and woken by a tap on its top bar shows "Print complete"
+  (0h03m, 1.0g; v4-work/run6/print-complete.png).
+- **Open**: (1) once (run 3, load 7) the screen's master-server dropped its Klipper connection
+  in input shaping ("Actively disconnect", after ~11 s without a status while Klipper's Python
+  turned 1 MB of accelerometer samples over) and never learnt that INPUTSHAPER finished: the
+  self-check stood at that item. Not seen in runs 4 and 6; the i7 had a 13.7 s gap there and
+  went on. `set ID busy_slow=3` (time slowed while accelerometers measure) would shorten the gap
+  in the printer's time - not tried. (2) The i7 (and the i8 on its board) has the same inverted
+  hot-end fan pin at fan_speed 0.9: its description takes the fan as running with the pin high;
+  its self-check passed, very probably by the soft PWM's short high pulses - not looked at, its
+  description left as it is. (3) Creality's G29 on the V4 calls ZDOWN_SWITCH and Z_TILT_ADJUST,
+  which its configuration does not have ("key61 Unknown command", answered as information; the
+  mesh goes on) - the firmware's own. (4) Not seen: a filament load from the screen, a longer
+  print, the self-check from the Settings page.

@@ -31,7 +31,7 @@ the firmware is replaced or patched.
 | K1 Max | Ingenic X2000E | starts, homes; web page and LAN protocol over Ethernet; no print yet |
 | K1C | Ingenic X2000E | listed, not tried |
 | **Creality Hi (F018)** | **Allwinner T113** | first start, Wi-Fi, and the whole self-check except the camera (below) |
-| Ender-3 V4 (F009) | Allwinner T113 (the Hi's mainboard) | not started; needs nothing new on the Linux side (its device tree is the Hi's, byte for byte); its X switch on the tool head and its cutter search are described now, by the i7's rules |
+| **Ender-3 V4 (F009)** | **Allwinner T113 (the Hi's mainboard)** | boots to its interface, Wi-Fi, three controller chips, Klipper ready, the first-start pages and the whole self-check from the screen except the camera, Creality's sample "Wheel logo" printed to its end (below) |
 | **K2 (F021)** | **Allwinner T113** | boots to its 480 x 800 interface, Wi-Fi list, Klipper ready, and the whole first-start self-check (below) |
 | K2 Pro (F012) | Allwinner T113 (the K2's firmware) | boots, Klipper ready, the self-check to its end in one run with the cutter's lever misplaced; the cutter item passed after that was put right |
 | K2 Plus (F008) | Allwinner T113 | not started; its screen and belt-tension modules are there now; missing are its Wi-Fi chip (Broadcom) on this board and closed-loop Z motors |
@@ -229,6 +229,40 @@ sound card off; it has a buzzer), a print from start to end (not tried yet). Mea
 computer the emulated T113 runs at about a quarter of a real one's speed. Started from the
 launcher the Hi reaches its interface with Klipper ready; the self-check above was run with
 the scripts.
+
+### The Ender-3 V4 (F009), firmware 1.1.0.57
+
+    nocry-vm create "My V4" ender3-v4
+    nocry-vm start my-v4
+
+The Hi's mainboard (the same device tree, byte for byte, the same three chips) in a bed slinger
+with ordinary stepper drivers on X and Y, one Z motor and no filament box. Seen in runs through
+the launcher:
+
+- U-Boot's start-up picture from the second second (the V4's update is the only one that
+  carries one, written where the update writes it), then Creality's boot pictures and the
+  interface, upright (the V4's panel is mounted the other way round from the Hi's), in about
+  75 seconds; touch; the Wi-Fi list, joining, DHCP.
+- All three chips through the printer's update tool, Klipper ready after about two minutes;
+  its RS-485 line has nobody on it, and the printer's tools wait for the boxes and motors it
+  might have and go on.
+- The first-start pages (language, obstructions, privacy, Wi-Fi, time zone, Creality Cloud) and
+  the self-check from the screen, with no filament loaded: nozzle heating, hot-bed heating,
+  heat-break fan, model fan, cutter check, input shaping and auto-levelling (7 x 7) pass; the
+  camera check fails - no camera is emulated.
+- A print from the screen: Creality's sample "Wheel logo" from the printer's own files, with
+  the levelling before it, to its end, three times ("Print complete" on the screen, which goes dark at the end of a
+  print until touched). The screen wants the spool holder's
+  filament set first (the spool icon, Edit: Generic PLA and a colour).
+
+New in the simulated machine with it: the place the V4 purges at is found the way its cutter
+is, by running X against the frame at the other end until the X driver says "stalled"; the
+switch at the cutter (its blade at rest, or the lever pushed in) works without a filament
+box; the filament switch and the hot-end fan read the way the V4's configuration has them.
+`nocry-vm control ID filament0=out` takes the filament out (the self-check wants none);
+`=in` puts it back (for printing). Assumed: where the cutter's lever and the frame stand (in
+the middle of what the firmware accepts), how far the lever moves the switch, that the X switch
+gives a high level when pressed.
 
 ### The K2 (F021) and K2 Pro (F012), firmware 1.1.7.1
 
@@ -560,7 +594,7 @@ Not there yet, in the order planned:
 
 1. The
    filament box's own firmware in an emulated chip. Then the other T113 printers one by one: the
-   Ender-3 V4 (the Hi's mainboard, listed, not run), the K2 Plus, the mBox; the SPARKX i7's
+   K2 Plus, the mBox; the SPARKX i7's
    third filament unit (the CFS mini) and a sliced multi-colour print with the two it has,
    and the i8 on the i7's board.
    A whole print on the Hi and the K2.

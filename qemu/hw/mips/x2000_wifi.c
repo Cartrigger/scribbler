@@ -79,6 +79,9 @@ typedef struct X2000Wifi {
     const NocryAP *want;            /* the network the driver asked for last, NULL: none of ours */
     NocryAPLink link;               /* the key agreement with it */
     QEMUTimer *eapol_timer;
+    QEMUTimer *scan_timer;          /* a scan's results come when this runs out (wifi_scan_done) */
+    uint16_t scan_sync;             /* the scan's number, for its results */
+    bool on_air;                    /* the board has a network: without one a scan finds nothing */
     uint32_t reason;                /* of the next event */
     uint32_t intstatus, hostintmask;
 
@@ -201,12 +204,31 @@ static size_t wifi_bss_info(const NocryAP *ap, uint8_t *out)
     return sizeof(b) + n;
 }
 
+/*
+ * A scan's results and its end ("escan" events), some time after it was asked for, as a real
+ * chip's come after it has listened on each channel.  Sent at once - right behind the answer
+ * to the request - they reached Broadcom's driver before it had marked its scan as running
+ * ("wl_escan_handler : escan is not ready"), were dropped, and the scan ended in its own
+ * time-out ten seconds later with nothing found ("wl_scan_timeout : scanned AP count (0)"):
+ * now and then with networks, every time without (a printer with network "none").
+ */
 static void wifi_scan(X2000Wifi *w, uint16_t sync_id)
 {
+    w->scan_sync = sync_id;
+    timer_mod(w->scan_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 300);
+}
+
+static void wifi_scan_done(void *opaque)
+{
+    X2000Wifi *w = opaque;
+    uint16_t sync_id = w->scan_sync;
     uint8_t r[12 + 256];
     int i;
 
-    for (i = 0; i < NOCRY_AP_COUNT; i++) {
+    if (!w->running) {
+        return;                             /* the chip was reset meanwhile */
+    }
+    for (i = 0; w->on_air && i < NOCRY_AP_COUNT; i++) {
         size_t n = wifi_bss_info(nocry_ap(i), r + 12);
 
         stl_le_p(r, 12 + n);
@@ -255,6 +277,8 @@ static void wifi_join(X2000Wifi *w, bool up)
         return;
     }
     if (up) {
+        /* a scan still under way is given up for the join, as the driver has given it up by now */
+        timer_del(w->scan_timer);
         w->ap = w->want;
         w->joined = true;
         w->link.state = 0;
@@ -364,11 +388,18 @@ static void wifi_command(X2000Wifi *w, const uint8_t *req, size_t reqlen)
         }
         break;
     case 26:                                                    /* join a network: length, name */
-        w->want = inlen >= 4 ? nocry_ap_by_ssid((const uint8_t *)in + 4, MIN(ldl_le_p(in), 32)) : NULL;
+        w->want = inlen >= 4 && w->on_air ? nocry_ap_by_ssid((const uint8_t *)in + 4, MIN(ldl_le_p(in), 32)) : NULL;
         do_join = true;
         break;
     case 29: stl_le_p(out, WIFI_CHANNEL); stl_le_p(out + 4, WIFI_CHANNEL); break;
-    case 50: do_scan = true; break;
+    case 50:
+        /*
+         * WLC_SCAN: Broadcom's driver here scans with "escan" and sends this only to give a
+         * scan up (wl_cfg80211_scan_abort: one channel, number -1) - after joining, say.  So
+         * nothing answers it; results for it found no scan running ("escan is not ready").
+         */
+        timer_del(w->scan_timer);
+        break;
     case 52: do_leave = true; break;
     case 98:                                                    /* chip and board revisions */
         stl_le_p(out, 0x14e4); stl_le_p(out + 4, 0x43e2); stl_le_p(out + 12, 1); stl_le_p(out + 16, 39);
@@ -401,10 +432,15 @@ static void wifi_command(X2000Wifi *w, const uint8_t *req, size_t reqlen)
         } else if (!strcmp(name, "cur_etheraddr")) {
             memcpy(w->mac, val, 6);
         } else if (!strcmp(name, "escan")) {
+            /* struct wl_escan_params: version, action (1 start, 3 abort), sync id, ... */
             sync_id = lduw_le_p(val + 6);
-            do_scan = true;
+            if (lduw_le_p(val + 4) == 3) {
+                timer_del(w->scan_timer);           /* given up by the driver: no results come */
+            } else {
+                do_scan = true;
+            }
         } else if (!strcmp(name, "join")) {
-            w->want = nocry_ap_by_ssid((const uint8_t *)val + 4, MIN(ldl_le_p(val), 32));
+            w->want = w->on_air ? nocry_ap_by_ssid((const uint8_t *)val + 4, MIN(ldl_le_p(val), 32)) : NULL;
             do_join = true;
         } else if (!strcmp(name, "bus:txglom") || !strcmp(name, "bus:rxglom")) {
             status = BCME_UNSUPPORTED;                          /* frames are sent one by one */
@@ -845,6 +881,7 @@ static void wifi_reset(DeviceState *dev)
     memset(&w->xfer, 0, offsetof(typeof(w->xfer), buf));
     g_hash_table_remove_all(w->regs);
     w->running = w->joined = false;
+    timer_del(w->scan_timer);
     w->link.state = 0;
     w->intstatus = w->hostintmask = 0;
     w->f0[0x00] = 0x32;                         /* card register layout 2, SDIO 2.0 */
@@ -909,6 +946,8 @@ void x2000_wifi_init(X2000State *m, BusState *sdbus)
     wifi_build_erom(w);
     w->ap = nocry_ap(0);
     w->eapol_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, wifi_eapol_start, w);
+    w->scan_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, wifi_scan_done, w);
+    w->on_air = nd != NULL;     /* (-nic none: no network in range, as for a printer far from any) */
     if (nd) {
         w->conf.macaddr = nd->macaddr;
         w->conf.peers.ncs[0] = nd->netdev;

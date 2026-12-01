@@ -40,7 +40,7 @@ the firmware is replaced or patched.
 | mBox (F038) | Allwinner T113 | not started; its storage (SPI-NAND) and Wi-Fi chip are there now, from the K3 |
 | **K3 (F039)** | **Allwinner T113** | boots from its NAND flash to the interface, Wi-Fi, both controller chips run Creality's firmware, homing, nozzle changes, the first-start self-check through to the home screen (not every item read), its feed unit (CFS nano) with load and unload, a four-colour print with nozzle changes to its end (below) |
 | Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | blocked: its update carries no firmware for its controller chips |
-| **Sovol SV08** | **Allwinner H616 (64-bit, BigTreeTech CB1 design)** | Sovol's own image and chip firmware: Klipper on both controller chips (STM32F103 on USB), gantry levelling, bed mesh, the knob LCD with its knob in the window, Sovol's sample Benchy printed to its end (below) |
+| **Sovol SV08** | **Allwinner H616 (64-bit, BigTreeTech CB1 design)** | Sovol's own image and chip firmware: Klipper on both controller chips (STM32F103 on USB), gantry levelling, bed mesh, the knob LCD with its knob in the window, the optional HDMI touch screen with KlipperScreen, Sovol's sample Benchy printed to its end (below) |
 
 Which printers are Allwinner was read from Creality's public firmware catalogue and from the
 packages themselves (2026-11-29), and what each needs from its device tree and its Klipper
@@ -450,13 +450,29 @@ What was seen (2026-11-30), started from the launcher:
   "Communication timeout during homing probe"; once, with the computer's disk busy, the board
   stood still for about a minute two thirds into a print and Klipper stopped (not
   understood). The main chip's emulator still falls behind by up to 36 ms now and then while
-  printing. No accelerometer (its bus is there, nothing on it), Ethernet, camera, sound or
-  HDMI screen.
+  printing. No accelerometer (its bus is there, nothing on it), Ethernet, camera or sound.
+- **The optional 5-inch HDMI touch screen** (`screen=touch` or `screen=both`): Sovol's image
+  runs KlipperScreen on it, under X on the kernel's framebuffer. **A framebuffer stands in for
+  the HDMI display engine**: the H616's display engine, TCON and HDMI controller are not
+  emulated, so the machine gives the kernel a `simple-framebuffer` instead (a driver the image
+  has) by adding it to the device tree in memory as the kernel starts - nothing in Sovol's
+  files changes. 800 x 480, shown turned the way the panel is mounted (the image draws upside
+  down for it). The touch is a USB multi-touch panel on the board's USB; the mouse is the
+  finger, a drag scrolls. With `screen=both` the touch screen sits above the knob LCD and its
+  knob, as wide as the window. Seen: KlipperScreen drawn and in touch with Klipper; taps
+  through its panels; Home All from it homing the machine; a list scrolled by a drag; with
+  both screens, Preheat PLA from the knob shown on the touch screen and Preheat ABS and
+  Cooldown from the touch screen shown on the LCD.
 
 Settings of its own: `screen=knob` (the default: the standard printer, without the optional
 HDMI touch screen; Sovol's system starts KlipperScreen and an X server anew every second for
 ever when there is no screen, so its start link is taken out of this printer's copy of the
-image) or `screen=stock` (the copy untouched); `touch` and `both` are named and not emulated.
+image), `screen=stock` (the copy untouched), `screen=touch` (the HDMI touch screen alone,
+KlipperScreen's start link as published) and `screen=both` (the knob LCD and the touch
+screen). The setting changes the printer's copy of the image, so it is set while the printer
+is off, and after a run only once its system was shut down (Mainsail's power menu:
+Shutdown, then switch it off): a printer switched off while running keeps changes in its
+file system's journal, which only its own next start puts in place.
 For development, `create ... shell=on` adds a unit of our own with a root shell on the
 board's spare serial port (the printer's "shell" socket); nobody logs in.
 

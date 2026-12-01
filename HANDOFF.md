@@ -2813,3 +2813,49 @@ cnxn.py: a bare greeting and what a daemon answers; shots/).
   term::tests::one_holder_of_a_port fails now and then when the whole suite runs (1 in 3
   here) and passes alone; probably the lock file's flock inherited for a moment by a process
   another test starts (between fork and exec) - not established, not from this change, not fixed.
+
+## The SV08's optional HDMI touch screen: screen=touch and screen=both (2026-11-30 night)
+
+Notes with every measurement: ~/nocry-work/src/sv08-bringup.md section 15. Pictures, scripts,
+load figures: ~/nocry-work/src/sv08-work/touch/ (play.sh: the window with selftest steps;
+load.sh; sh.py / mon.py: the test printer's shell and monitor).
+
+- **A framebuffer stands in for the HDMI display engine** (route b of the notes). The
+  H616's display engine, TCON and DW-HDMI are not modelled (sized at 1000-1500 lines against a
+  vendor driver whose source is not in hand; not built). `-M sovol-sv08,touch-screen=on`
+  (qemu/hw/arm/h616.c): at the first entry to EL1 (the kernel's start) a `simple-framebuffer`
+  node is added to the top of the device tree U-Boot gave the kernel, in memory, within the
+  room boot.cmd's `fdt resize` leaves; the image's simplefb module binds it, /dev/fb0
+  appears, Sovol's X (fbdev, Rotate UD) and KlipperScreen run, the restart loop ends.
+  800 x 480 x8r8g8b8 in 2 MiB of its own at RAM end + 16 MiB, shown turned 180 degrees as the
+  panel is mounted. Nothing on the eMMC changes. Under /chosen the node does not work with
+  this kernel (no device is made for a module that is not loaded yet).
+- **Touch**: `h616-usb-touch`, a USB HID multi-touch panel (one finger) on USB2's
+  full-speed controller, in the panel's coordinates (Sovol's calibration matrix turns them);
+  hid-multitouch takes it. The window's mouse is the finger; a drag scrolls KlipperScreen's
+  lists.
+- **Launcher**: screen = knob | stock | touch | both all accepted. `runner::screen_ends`:
+  touch - the board's display is "vnc", the LCD is shown nowhere; both - LCD "vnc", touch
+  screen "touch-vnc" (status `touch_screen`, FFI `nvm_screen_open_at`). KlipperScreen's start
+  link: out for knob, in for stock/touch/both. Window with both: one column, the touch screen
+  on top as wide as the column, the LCD and its knob under it; no wider than before. Selftest
+  "touch tap|drag|shot".
+- **Changing the setting after a run**: refused while the ext4 journal holds changes (any
+  SV08 switched off while running). Shut its system down first (Mainsail: Shutdown, or
+  Moonraker POST /machine/shutdown; console "reboot: Power down"), then stop, set, start -
+  seen working both ways (touch -> both -> knob -> touch on one printer).
+- **Seen** (test printer "SV08 touch", Sovol image 2.3.3): KlipperScreen on the touch screen,
+  connected to Klipper; taps into Move and Home; Home All from the touch screen homed X, Y, Z
+  (Moonraker homed_axes "xyz"); with both: Preheat PLA from the knob - 200/65 on the touch
+  screen; Preheat ABS from the touch screen - 220/90 on the LCD; Cooldown from the touch
+  screen - targets 0 on the LCD; a drag scrolled the temperature list. Pictures:
+  touch/p1-after.png, b2-sheet.png, b4-sheet.png, b5-sheet.png, both-window.png.
+- **Idle load** (120 s, host load 3-5): the board's emulator 43.9 % of a core with knob,
+  56.9 % with touch, 58.0 % with both (KlipperScreen 9 % of a guest core, Xorg 1 %).
+- **Restart of the system** (Mainsail's Reboot, Moonraker /machine/reboot) works now: TF-A's
+  PSCI reset switches the watchdog on with its shortest time and "reset the system"; h616.c
+  resets the board at once on that write (before: "PANIC in EL3", the board stood still - for
+  every SV08). The touch screen comes back after it.
+- **Not done**: the real display engine (DE33, TCON, DW-HDMI); a `stop` that shuts the SV08's
+  system down first; the real panel's USB IDs; the -kernel path's device-tree hook (built,
+  not run).

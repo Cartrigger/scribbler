@@ -27,6 +27,8 @@
  *   four USB hosts: EHCI + OHCI pairs at 0x05101000, 0x05200000, 0x05310000, 0x05311000
  *   the Ethernet controller's management bus answers "no PHY" (the AC200 is absent), so
  *   eth0 exists and cannot be brought up
+ *   the watchdogs (0x030090a0, R_WDOG 0x07020400) only as far as a restart goes: switched on
+ *   with the shortest time and "reset the system" configured, they reset the board at once
  *   everything else between 0x01000000 and 0x0a000000 - clocks (CCU, R_CCU), pins (PIO,
  *   R_PIO), RTC, watchdog, USB PHY, display, sound, Ethernet - as registers that read back
  *   what was written, with the PLL lock bits following the enable bits.  "-d unimp" lists
@@ -73,6 +75,7 @@
 #include "target/arm/cpu.h"
 #include "system/block-backend.h"
 #include "system/reset.h"
+#include "system/runstate.h"
 #include "target/arm/gtimer.h"
 #include <libfdt.h>
 #include "target/arm/arm-powerctl.h"
@@ -104,6 +107,8 @@
 #define H616_THS        0x05070400u
 #define H616_R_TWI      0x07081400u
 #define H616_CPUCFG     0x09010000u
+#define H616_WDOG       0x030090a0u
+#define H616_R_WDOG     0x07020400u
 /* shared interrupts, as the device tree counts them */
 #define H616_IRQ_UART0  0
 #define H616_IRQ_TWI3   9
@@ -293,6 +298,15 @@ static void h616_soft_write(void *opaque, hwaddr addr, uint64_t value, unsigned 
                 arm_set_cpu_off(arm_cpu_mp_affinity(s->cpu[n]));
             }
         }
+    }
+    if ((a == H616_WDOG + 0x18 || a == H616_R_WDOG + 0x18) && (value & 1) && !(value & 0xf0) &&
+        (s->soft[(a - 4 - H616_IO) >> 2] & 3) == 1) {
+        /*
+         * A watchdog set to reset the whole system (its configuration, 0x14 = 1) and switched
+         * on with the shortest time (0.5 s): how TF-A's PSCI and Linux's sunxi-wdt restart
+         * the board.  The board is reset at once.  Other watchdog times run nowhere.
+         */
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
     }
     if (a == H616_EMAC0 + 0x48 || a == H616_EMAC1 + 0x48 || a == H616_EMAC0 + 0x04 || a == H616_EMAC1 + 0x04) {
         /*

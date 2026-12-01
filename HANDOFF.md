@@ -2973,3 +2973,52 @@ the check scripts in ~/nocry-work/src/ubifs-work/k3run.
   and keeps its configuration in a volume user_data) - what each needs is in ubifs.md.
   `adb`/`without` cannot be changed after creation yet, though the overlay could now be
   rewritten.
+
+## The SPARKX i8 on its own board (CR3SUF030C10): ready with its RISC-V controller (2026-12-01)
+
+Notes: ~/nocry-work/src/i8-bringup.md part C (part B the study); runs, logs, pictures in
+~/nocry-work/src/i8-work/own/. Printer "i8 own" (model `sparkx-i8-own`; left off).
+- **Board** (boards.json variant `i8`): the T113 machine from NAND (`storage=nand`) with new
+  t113.c options `sd=1` (the SD card on the second SD controller; its card detect PF6 reads
+  "in"; no SDIO Wi-Fi then) and `console-uart=3` (the console's UART is the first -serial);
+  `chip-id=6000` (this board's OP-TEE checks the word only for CAN and accepts 0x6000 or
+  0x3400 - it has no "hardware check" at start-up), CAN0, LED strip, touch TWI2/PD19,
+  EEPROM TWI3, the i7's panel. No network (its Wi-Fi is an Altobeam chip on USB).
+- **nand.rs `Layout`** (boards.json `"nand"`): the volume that takes the rest (user_data here,
+  UDISK on the K3), U-Boot environment values (console ttyS3, earlycon 0x02500c00), a blank SD
+  card (the firmware's tf_fdisk makes exFAT + ext4 itself). Same chip and geometry as the K3
+  (GD5F2GM7UEYIG; LEB 258048, min I/O 4096). The K3's image, environment and card as before.
+- **A fourth emulator, `qemu-system-riscv64`** (build.sh, release workflow; Windows/macOS
+  packaging written, not tried), machine `t113-c906` (qemu/hw/riscv/t113_c906.c, hooked in by
+  hw/riscv/Kconfig and meson.build of the QEMU tree, in the patch): the C906 with what
+  Creality's controller program `amp_rv0.bin` uses of the chip (memory, T-Head PLIC, CLINT timer
+  at 24 MHz, UART2 with its DesignWare USR/HALT, CCU and pins as plain registers, the two
+  ADCs with fixed readings: `adc` property). QEMU 11.1.3's thead-c906 already has the M-mode
+  CSRs. The program never executes wfi: 80-85 % of a host core at all times.
+- **Joined**: cfg.rs describes that "mcu" as `"core"` (family sun8iw20p1; other models'
+  descriptions unchanged); runner.rs starts the core's emulator held (-S), its UART2 on the
+  chip's socket with the tap, the board's UART5 on the other end, and a control socket on
+  which t113.c (`rv-control`) says 'R'/'H' when Linux writes the RISC-V reset (CCU 0xf20 bit
+  0, key 0x16aa): remoteproc start/stop resets and runs, or holds, the core.
+- **Seen**: language page at ~94 s, adb at ~20 s of uptime, user_data formatted by the kernel
+  on the first mount, remoteproc "running"; Klipper **"Printer is ready"** with the core, tool
+  head and bed chips (~100 s); FIRMWARE_RESTART holds and releases the core and Klipper is
+  ready again (33 s); M104 S80 reaches 80 C. The core's lag: mean under 1 ms, peaks 6-36 ms;
+  up to 0.64 s while the host compiled. The core's pins are not simulated: TMC "Unable to read
+  tmc uart" (not fatal), the bed reads 25 C always and M140 ends in "Heater heater_bed not
+  heating at expected rate" (key565; Creality's verify_heater does not shut down); homing
+  would fail.
+- **Simulator fix**: a heater whose pin Klipper inverts (`!nozzle_mcu:PB8` on this board) is
+  described with `"heat_low": true` and heats with its pin low (printer_boards.c Heater.low);
+  before, Klipper shut down at 320 C ("ADC out of range").
+- **The owner's open launcher is an older build** that does not know `sparkx-i8-own`: it starts
+  the printer, but assigns no adb port (set by hand: machine.json `"adb_port": 5556`). A
+  rebuilt launcher does.
+- **Next: step 5** (the simulator in the RISC-V process; its own job, i8-bringup.md C.5):
+  printer_boards.c split into a target-independent core plus chip adapters (GD32 as now;
+  sun8iw20 through t113-c906's pin controller, GPADC/TPADC, the CLINT time), built into
+  qemu-system-riscv64; the core's lag reported into the world; the core's pins (X PE8/PE4/!PE6,
+  TMC UART PE11, DIAG PD15, switch PF1; Y PE9/PE13/PF3/PE0/PE5; Z PE10/PE7/PE1; bed PB6 + ADC0;
+  fan PG9). Touches every working printer: run the whole regression set.
+- Naming (for the owner): proposed "SPARKX i8" for this model and "SPARKX i8 (i7 board)" for
+  `sparkx-i8`; nothing renamed.

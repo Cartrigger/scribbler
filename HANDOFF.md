@@ -2957,7 +2957,9 @@ the check scripts in ~/nocry-work/src/ubifs-work/k3run.
   blocks, the big LPT model, refusals, LZO, damaged volumes without a panic, and a fixture -
   testdata/k3-journal.ubifs.gz, 23 KB - of a volume whose journal the K3's own kernel wrote
   before the plug was pulled). Two ignored ones in nand.rs read and write a real image
-  (NOCRY_UBIFS_IMAGE, NOCRY_UBIFS_OUT; see their comments).
+  (NOCRY_UBIFS_IMAGE, NOCRY_UBIFS_OUT; see their comments). Second opinion on the host:
+  ubi_reader 0.8.16 (local venv) read our volumes, the sample's 158 md5s equal; it only
+  stumbles on 4-byte device numbers, the kernel's own encoding (ubifs.md).
 - **Open**: the rewrite carries the printer's own files through untouched, dropbear's host keys
   in UDISK among them (never shown). The mBox and the i8's own board: UBIFS parameters checked
   read-only (same kernel options; the mBox's mkfs.ubifs is the K3's; the i8's image has none

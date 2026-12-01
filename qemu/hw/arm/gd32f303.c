@@ -1306,10 +1306,22 @@ static int64_t tim_period_ns(GD32Timer *t)
     return MAX(tim_tick_ns(t, (t->reg[TIM_CAR] & 0xffff) + 1), 500);
 }
 
+/*
+ * The end of a period is only an event when something waits for it: the update interrupt, the
+ * DMA request (TIMER1's lights), or a single pulse that stops the counter.  A timer that only
+ * makes PWM (the units' motors and lights, 40 to 50 kHz) is not woken at every period: that was
+ * 150 000 events a second in the CFS mini's emulator, a whole host core.  Its count is reckoned
+ * from t0 when read, and a polled update flag when the flags are read (tim_read()).
+ */
+static bool tim_wanted(GD32Timer *t)
+{
+    return (t->reg[TIM_DMAINTEN] & 1) || (t->n == 0 && (t->reg[TIM_DMAINTEN] & (1 << 8))) || (t->reg[TIM_CTL0] & (1 << 3));
+}
+
 static void tim_update(GD32Timer *t)
 {
     qemu_set_irq(t->irq, t->reg[TIM_INTF] & t->reg[TIM_DMAINTEN] & 1);
-    if (t->reg[TIM_CTL0] & 1) {
+    if ((t->reg[TIM_CTL0] & 1) && tim_wanted(t)) {
         timer_mod(t->timer, t->t0 + tim_period_ns(t));
     } else {
         timer_del(t->timer);
@@ -1333,6 +1345,14 @@ static void tim_expired(void *opaque)
 
 static uint32_t tim_read(GD32Timer *t, unsigned reg)
 {
+    if (reg / 4 == TIM_INTF && (t->reg[TIM_CTL0] & 1) && !tim_wanted(t)) {
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), period = tim_period_ns(t);
+
+        if (now >= t->t0 + period) {
+            t->t0 += (now - t->t0) / period * period;   /* periods have ended unwatched: the flag is up */
+            t->reg[TIM_INTF] |= 1;
+        }
+    }
     if (reg / 4 == TIM_CNT && (t->reg[TIM_CTL0] & 1)) {
         int64_t tick = tim_tick_ns(t, 1);
 

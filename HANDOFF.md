@@ -3648,3 +3648,73 @@ never run). Printer "K1C CFS-C work" left off, with `cfs=on`.
   (PROBE_PRES_INFO lines, homed xyz); a 1.3.3.5 K1 of my own G28 on its load cells (homed
   xyz; the first try ended "Unable to read tmc uart 'stepper_y' register IFCNT" at load 11,
   FIRMWARE_RESTART and the second homed). Both deleted.
+
+## Filament units on their own firmware, second stage: one unit frame, bxCAN, the i7's nano, lite and mini (2026-12-01)
+
+Studies: ~/nocry-work/src/units-firmware-rs485.md, units-firmware-can.md. What was built and
+seen, with each comparison against the model: ~/nocry-work/src/units-firmware-build.md; scripts,
+stand-alone runs and pictures: ~/nocry-work/src/units-fw-work/ (scripts/run-unit.sh runs one
+unit's emulator alone in a titled terminal; canbus.py / litebus.py / minibus.py / nano-bus.py
+are a printer's side of its socket; con.py types at the program's shell).
+- **One frame for every unit** (`qemu/hw/arm/unit_frame.c/.h`): machine `creality-unit,board=NAME`
+  (nano, nano-can, lite, mini; `cfs-nano-unit` stays the nano's name): chip, flash file, loader and
+  program, the loader's block at 0x100 (board name, kind), the program's RTT console found by its
+  signature, store, CfsLink (each unit's filament in the head's switch as 1 + 4 * box + slot, a
+  unit clearing only its own: `box=N`), control / status / couple, `index=N` with the chip's lag
+  in the shared clock file (NocryClock.unit_pct[8], appended at its end: every emulator of a
+  printer must be this build), the bus on -serial 0 (RS-485 bytes, or CAN frames as 16-byte
+  records), `NOCRY_UNIT_PINS=1` logs every pin the chip drives. Boards: `nano_board.c` (the old
+  nano_unit.c world; `heads 1` for the i7), `lite_board.c`, `mini_board.c`; shared parts
+  `unit_bus.c` (bit-banged I2C with EEPROM and AHT20/30, SPI slave, WS2812, DC motor with current
+  sense; `cc -DUNIT_BUS_TEST`).
+- **bxCAN** (`bxcan.c/.h`, `cc -DBXCAN_TEST`) as the GD32's CAN0 in the whole-chip mode only
+  (interrupts 19..22); there too ADC1/ADC2 and stub USART0/UART3/UART4. **Cost** (the owner saw a
+  stand-alone lite at a whole core and falling behind): device reads are done in place for unit
+  chips, a read of SysTick's count is a 1 us busy-wait step (RT-Thread's us-delays: the lite's
+  endless tag-reader retries on soft I2C), and TIMER1..6 are woken only for an interrupt, a DMA
+  request or a single pulse (the units' PWM timers at 40-50 kHz were 150 000 events a second).
+  Seen: lite 96 % -> ~40 % of a core, mini 104 % -> ~33 %. A stand-alone unit slows its own time
+  as a printer does (no clock file: its own NocryClock; seen factor 7-10 holding the lag at ms).
+- **Loader** `firmware/unit-boot/` (was nano-boot): one source, `build.sh` builds nano, nano-can,
+  cfs, lite, mini (stays in the loader when the mini marked 0x2000BFFF with 0x8a), rfd1; CAN pieces
+  go out back to back in request order. `.gitignore` lets these images in.
+- **The line** (`t113_rs485.c`): `rs485-unit=ID[:ID...]`, the far end a list with each unit's
+  frames relayed to the others; on the i7's CAN hook the far ends carry CAN records and only 431 /
+  435 reach the printer, as whole answers queued as the models' (other ids dropped, said once).
+- **Launcher**: `feed_unit_emulation=firmware` also on the i7 (program fw/cfsnano/cfs4_015);
+  `units.rs`: `cfs_emulation=model|firmware` (the i7's CFS lite) and `cfs_mini=on|off` (the i7's
+  CFS mini - no model exists); the runner starts them before the board (sockets lite / mini,
+  lite.txt, *-flash.bin, *-state.txt, *-console.log, *.err); the status shows them as boxes of
+  "cfs" (lite box 1, the mini after the printer's boxes) so the window's box block works; control
+  `cfs1a=out`, `cfs2a=out` ... reach their emulators; a lone mini is coupled as a box.
+- **Seen** (printers "unit K3", "unit i7", made for this and deleted; host load 5-13):
+  - K3, the nano (300 / 326) with the new frame: first-start wizard and the whole self-check,
+    mcu_util_485 "addr [35] dev [cfs_nano] update: done", Klipper "CFS_TYPE:12,CFS-Nano-Pro",
+    four tagged spools, Load and Unload of slot 1 from the screen ("BOX_LOAD_MATERIAL ok", "cut to
+    return OK", "BOX_QUIT_MATERIAL ok"). This run was on the build before bxCAN and the cost
+    changes; the nano alone was rechecked on the final build (tool dialogue, heartbeat, events).
+  - i7, the nano's CAN build (015 / 154): mcu_util_can "addr: [35], dev: cfsnano, mode: boot",
+    version and sector read; Klipper's 0a / 08 heartbeat; the "CFS nano" tab; Load and Unload of
+    slot 1 from the screen to BOX_LOAD_MATERIAL_END / BOX_QUIT_MATERIAL_END. The program pre-loads
+    a filament put in to 468 mm by itself (the model parks it).
+  - i7, the CFS lite (cfs2_000_054): found (address 90, boot), the "CFS lite" tab with four spools
+    and "34%RH" from the AHT on its I2C, Load and Unload of slot 1 to their END. The program
+    pre-tensions filaments put in to ~325 mm by itself.
+  - i7, the CFS mini (cfs3_000_062), new: found (address 95, boot, "send ADDR_CFSMINI"), numbered 1
+    by Klipper (MB table, a2 answered "MINI"), the "CFS mini" tab with its two spools, Load
+    ("SMART_RACK_LOAD_MATERIAL_END", the path drawn to the head) and Unload (cut, retract). The
+    software as shipped on the i7 knows it (box.cfg `[smart_filament_rack]`).
+- **Found on the way**: the first mini load ended in key1101 because the lite and the mini both
+  wrote CfsLink.at_toolhead and the head's switch flickered (fixed: `box=`); a CFS mini alone got
+  no coupling to the machine (fixed: box_member); after taking filament out by hand
+  (`filament0=out`) the i7 said key1172 / FR0122 "Spool holder filament in use" once.
+- **Open**: tags are never read (FM15L013 / FM176xx not modelled: the slots are "?"); the lite's
+  and mini's mechanics (speeds, current levels, buffer curves, the mini's feed-in place) are
+  chosen; the mini's 0d / 31 / 59 not looked at; lite + mini together on one head is not a real
+  printer's case; step 5 (the first CFS box cfs0 on a Hi or K2: 512 KiB, TIMER0 PWM, MT6826S,
+  FM175xx readers, AES tags) not begun; the window has no block of its own for the mini (it is a
+  box of "cfs"); the K3 nano was not re-run on the final build in a printer.
+- Regression: four emulators build; cargo test 80; stand-alone tests (RS-485 all passed,
+  printer_boards 37, unit_bus 14, bxcan 21); chip-check basics PASS on the K1's GD32F303 (0.9981)
+  and the SV08's STM32F103 (1.0000) on the final build; describe-all byte-identical
+  between the committed launcher and this one (all 12).

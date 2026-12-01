@@ -192,7 +192,8 @@ pub fn without_firmware_boxes(text: &str, model: &Value, settings: &Value) -> St
 /// The command line of a unit's emulator, after the program's name.
 pub fn args(u: &Unit, dir: &Path, run: &Path, program: Option<&Path>, ends: &mut crate::qmp::Endpoints) -> Vec<std::ffi::OsString> {
     let comma = |p: &Path| p.display().to_string().replace(',', ",,");
-    let mut machine = format!("creality-unit,board={},index={},desc={},flash={},loader={},link={},store={}", u.board, u.index,
+    let box_ = u.prefix.trim_start_matches("cfs").parse::<u32>().unwrap_or(1).saturating_sub(1);
+    let mut machine = format!("creality-unit,board={},index={},box={box_},desc={},flash={},loader={},link={},store={}", u.board, u.index,
                               comma(&dir.join(desc_file(u))), comma(&dir.join(flash_file(u))), comma(&run.join(loader_file(u))),
                               comma(&run.join(crate::cfs::LINK)), comma(&dir.join(store_file(u))));
     if let Some(p) = program {
@@ -277,7 +278,7 @@ mod tests {
         assert_eq!(control_words(&w[1], "cfs2b=jam cfs2=off"), ("minib=jam mini=off".into(), "".into()));
         let mut ends = crate::qmp::Endpoints::new(Path::new("/m/run"));
         let line: Vec<String> = args(&w[1], Path::new("/m"), Path::new("/m/run"), None, &mut ends).iter().map(|a| a.to_string_lossy().to_string()).collect();
-        assert!(line.join(" ").contains("-M creality-unit,board=mini,index=2,desc=/m/mini.txt,flash=/m/mini-flash.bin,loader=/m/run/mini-boot.bin,"));
+        assert!(line.join(" ").contains("-M creality-unit,board=mini,index=2,box=1,desc=/m/mini.txt,flash=/m/mini-flash.bin,loader=/m/run/mini-boot.bin,"));
         assert!(&LOADER_LITE[0x100..0x10d] == b"cfs2_030_G31\x05" && &LOADER_MINI[0x100..0x10d] == b"cfs3_013_G31\x06");
     }
 }

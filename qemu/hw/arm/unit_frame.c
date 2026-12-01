@@ -27,6 +27,7 @@
  * link: the file shared with the simulated machine (creality_cfs.h, CfsLink).  Without it the
  *   machine is a stand-in: the property "couple" says where the extruder is and so on.
  * store: where the board writes how it was left, when nothing moves.
+ * box: which of the printer's filament boxes it is (from 0): its filament in the head's switch is said as 1 + 4 * box + slot.
  * index: which of the printer's units this is (0..7): how far behind its chip runs is said in the
  *   shared clock file (NocryClock.unit_pct[index]), and slows the printer's time as the chips' lag does.
  * The bus: -serial 0.  For a unit on RS-485 the bytes of the chip's USART1; for one on CAN, CAN
@@ -323,7 +324,21 @@ static void frame_tick(void *opaque)
     if (b->loaded) {
         qatomic_set(&l->loaded, b->loaded(u));
     }
-    qatomic_set(&l->at_toolhead, b->at_toolhead ? b->at_toolhead(u) : 0);
+    {
+        /*
+         * "A filament of mine is in the tool head's switch": 1 + 4 * box + slot.  Several units
+         * share the field (the i7's lite and mini): each sets it when it has the filament there
+         * and clears it only when it was its own - else they would take turns, and the printer
+         * saw its switch flicker (it sent the mini's stage 2 again and again: key1101).
+         */
+        int mine = b->at_toolhead ? b->at_toolhead(u) : 0, said = qatomic_read(&l->at_toolhead);
+
+        if (mine) {
+            qatomic_set(&l->at_toolhead, mine + 4 * (int)u->box);
+        } else if (said > 4 * (int)u->box && said <= 4 * (int)u->box + 4) {
+            qatomic_set(&l->at_toolhead, 0);
+        }
+    }
     qatomic_set(&l->box_seq, l->box_seq + 1);
 
     console_look(u, now);
@@ -704,6 +719,20 @@ UNIT_PATH_PROPERTY(program, program_path)
 UNIT_PATH_PROPERTY(link, link_path)
 UNIT_PATH_PROPERTY(store, store_path)
 
+static void frame_get_box(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_uint32(v, name, &UNIT_MACHINE(obj)->box, errp);
+}
+
+static void frame_set_box(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    uint32_t n;
+
+    if (visit_type_uint32(v, name, &n, errp)) {
+        UNIT_MACHINE(obj)->box = n;
+    }
+}
+
 static void frame_get_index(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
 {
     visit_type_uint32(v, name, &UNIT_MACHINE(obj)->index, errp);
@@ -749,6 +778,8 @@ static void frame_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "store", "A file that keeps how the unit was left");
     object_class_property_add(oc, "index", "uint32", frame_get_index, frame_set_index, NULL, NULL);
     object_class_property_set_description(oc, "index", "Which of the printer's units this is, 0 to 7 (its lag in the shared clock file)");
+    object_class_property_add(oc, "box", "uint32", frame_get_box, frame_set_box, NULL, NULL);
+    object_class_property_set_description(oc, "box", "Which of the printer's filament boxes this is, from 0 (CfsLink.at_toolhead says 1 + 4 * box + slot)");
     object_class_property_add_str(oc, "control", NULL, frame_set_control);
     object_class_property_set_description(oc, "control", "What a person does to the unit (the board's words: nano_a=out, ...; nano=off, =on)");
     object_class_property_add_str(oc, "couple", NULL, frame_set_couple);

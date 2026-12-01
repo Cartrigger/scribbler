@@ -68,6 +68,7 @@ struct UnitFrame {
     void *b;                            /* the board's state */
     char *board_name, *desc_path, *flash_path, *loader_path, *program_path, *link_path, *store_path;
     uint32_t index;                     /* which of the printer's units (NocryClock.unit_pct) */
+    uint32_t box;                       /* which of its filament boxes (CfsLink.at_toolhead) */
     uint8_t uid[12];
     char version[26];                   /* the 25 characters the loader says: board, "-", program */
     bool has_unit_line;

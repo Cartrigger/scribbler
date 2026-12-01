@@ -354,7 +354,8 @@ impl Machine {
             }
             return Some(b);
         }
-        if cfs::count(&self.model(), &self.meta["settings"]) > 0 {
+        if cfs::count(&self.model(), &self.meta["settings"]) > 0 || !crate::units::wanted(&self.model(), &self.meta["settings"]).is_empty() {
+            // (a CFS mini alone, running its own program, is coupled as a box: units.rs)
             Some(cfg::box_coupling(&cfg))
         } else if nano::fitted(&self.model(), &self.meta["settings"]) {
             let mut b = cfg::box_coupling(&cfg);

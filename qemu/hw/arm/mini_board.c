@@ -42,7 +42,7 @@
 #define MINI_CUTTER     5.0
 #define MINI_NOZZLE     60.0
 #define MINI_JOINT      80.0            /* mm from the inlets to where the two ways join (chosen) */
-#define FEEDIN          35.0            /* the feed-in sensor (chosen: the program moves a filament put in some 28 mm by itself) */
+#define FEEDIN          35.0            /* the feed-in sensor (chosen; SEEN: the program pre-feeds a filament put in until this sensor sees it, then backs it off ~15 mm) */
 #define HAND            20.0            /* how far a hand pushes a filament in (chosen) */
 #define MINI_EEPROM     2048
 

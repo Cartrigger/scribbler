@@ -421,6 +421,14 @@ Seen in runs through the launcher (2026-11-30):
   default and was corrected from what the program showed
   (`~/nocry-work/src/cfs-nano-compare.md` has the comparison).
 
+- **Which units have a firmware option** (each the program of your printer's own firmware package,
+  in an emulated chip behind our loader `firmware/unit-boot`; the model stays the default):
+  the CFS nano on a K3 (RS-485) and on a SPARKX i7 (CAN, board 015) - `feed_unit_emulation=firmware`;
+  the SPARKX i7's CFS lite - `cfs_emulation=firmware`; and the CFS mini on a SPARKX i7 -
+  `cfs_mini=on`, which has no model at all. Seen for each: found by the printer's power-on tool,
+  shown on its screen, a load and an unload from the screen. Not yet: the first CFS box and the
+  CFS Pro (RS-485, Hi / K2), the tag boards; no unit reads tags in this form yet.
+
 - A print with nozzle changes: Creality's "4-Color Benchy_PLA.gcode" from the K3's SD card,
   started from the screen, ran to "Print completed" (42 minutes of the printer's time). The
   printer loaded all four filaments itself before it began, changed nozzle three times in the

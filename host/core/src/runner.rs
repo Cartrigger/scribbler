@@ -590,8 +590,10 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
 fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends: &mut Endpoints, children: &mut Vec<Child>) -> Result<()> {
     let setting = |key: &str, default: &str| setting(&m.meta["settings"], key, default);
     let board = m.board()?;
-    let slow = [("NOCRY_SLOW", setting("slow", "1")), ("NOCRY_BUSY_SLOW", setting("busy_slow", "1")),
-                // (a model whose emulated board is known to need it has its own "probe_slow": the SV08)
+    // (a model whose emulated board is known to need it has its own "slow": the SPARKX i8, whose X
+    // is homed on a switch that another chip reads, which the emulated board's Klipper keeps up with
+    // only with time slowed throughout - and its own "probe_slow": the SV08)
+    let slow = [("NOCRY_SLOW", setting("slow", &m.model()["slow"].as_u64().unwrap_or(1).to_string())), ("NOCRY_BUSY_SLOW", setting("busy_slow", "1")),
                 ("NOCRY_PROBE_SLOW", setting("probe_slow", &m.model()["probe_slow"].as_u64().unwrap_or(1).to_string())),
                 ("NOCRY_LAG_SLOW", setting("lag_slow", "20"))];
     // Nothing of this printer runs (see `run`): only then may the files its emulators share be

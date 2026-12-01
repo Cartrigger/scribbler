@@ -633,8 +633,9 @@ pub fn count(c: &Connection, path: &str, cap: u64) -> Result<(u64, bool)> {
 pub fn places(m: &Machine) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if let Ok(b) = m.board() {
-        let root = match (b.data_card_dir().or(b.data_home().map(|(dir, _)| dir)), b.data_partition()) {
-            (Some(dir), _) => Some(dir.to_string()),
+        // (seen on a Hi: /mnt/UDISK/printer_data; on a K3, whose data is on its SD card: /mnt/SDCARD/cxsw/printer_data)
+        let root = match (b.data_card_dir().map(|dir| format!("/mnt/SDCARD{dir}")).or(b.data_home().map(|(dir, _)| dir.to_string())), b.data_partition()) {
+            (Some(dir), _) => Some(dir),
             (None, "UDISK") => Some("/mnt/UDISK".to_string()),
             (None, "userdata") => Some("/usr/data".to_string()),
             _ => None,

@@ -2563,3 +2563,71 @@ and what was corrected: ~/nocry-work/src/cfs-nano-compare.md; work, traces, pict
   its own settings dialog does not know the new settings: set them with `nocry-vm set`.
   Printers "K3 nano firmware" and "K3 nano model" are left off (filaments at 771 mm, slots
   filled); "i7 work" off as before.
+
+## Files over adb: `adbfiles.rs`, the Files tab, `nocry-vm ls / push / pull / rm / mv / mkdir` (2026-12-01)
+
+- **Library** (`host/core/src/adbfiles.rs`, tests in `adbfiles/tests.rs`): `Sync` is a
+  "sync:" stream of the adb `Connection` (STAT, LIST, RECV, SEND, QUIT as the earlier notes
+  say; checked on a Hi and a K3 now). A daemon whose greeting names `stat_v2` / `ls_v2`
+  (`Connection::features`; ours says them in its own CNXN: `adb::HELLO`) is asked LST2 / LIS2
+  - the seam is `Sync::open`; that path has only run against the daemon inside the tests,
+  ~/my-projects/nocry-adbd did not exist when this was written. Everything sync lacks is
+  `sh(conn, command)`: its own "shell:COMMAND" stream, `( COMMAND ) 2>&1; echo "MARKER:$?"`
+  with a marker new each time, the command's text returned as the error. Paths go through
+  `quote` only (single quotes, `'\''`, "./" before a leading dash, NUL and empty refused)
+  and `clean` (absolute, no "." / ".."). Used on the printers' busybox: `mv --`, `rm -rf
+  --`, `mkdir [-p] --`, `chmod`, `df -Pk --`, `readlink --` (present on the Hi and the K3;
+  neither has `stat`). `pull` / `push` copy trees with a `Control` (progress for each item
+  asked for, cancel that closes the stream, the caller's answer for files that are there).
+- **What the old daemon (android-tools 4.2.2) does**, seen: 4096 bytes a message with an
+  OKAY for each - about 150-350 KiB/s to a Hi's or K3's storage, 600 KiB/s to /tmp; SEND
+  unlinks the file that is there and writes in place, makes missing folders, gives group
+  and others the owner's bits (0644 arrives as 0666); when the stream is closed before DONE
+  it removes its half file (so a cancel while replacing leaves nothing of that name); a
+  FAIL for a place it cannot write to comes at once and `Sync::send` stops sending; RECV
+  follows links, STAT / LIST do not; LIST of something that is no folder is just DONE
+  (`Sync::list` then asks STAT to say why). A client that vanishes in the middle of a RECV
+  without closing the stream left the K3's daemon deaf for some tens of seconds - so the
+  window stops its copies properly before it goes (`nvm_copy_free` waits up to 2 s).
+  Sizes are 32 bits in STAT / LIST: a larger file's size shows wrapped; sending one of
+  4 GiB or more is refused (the protocol itself would carry it - it was a choice not to
+  send what cannot be checked afterwards).
+- **Choices**: a link to a file is copied as the file (how the daemon serves it), a link to
+  a folder is not followed and noted, devices / pipes / sockets are left out and noted;
+  downloads go to `.NAME.nocry-part` and are renamed when whole; uploads go straight to
+  their name as `adb push` does (a temporary name would show up in Moonraker's file list);
+  names that are no UTF-8 are listed greyed and cannot be acted on; names Windows cannot
+  have are refused there (`host_name_for`, tested on Linux only).
+- **FFI** (`host/ffi/src/files.rs`): `nvm_files_list_json`, `nvm_files_places_json`,
+  `nvm_files_do_json` (mkdir, rename, delete, count, space, stat), `nvm_copy_*` (a copy on
+  a thread of its own; state as JSON, answer, cancel, free). All on the window's `Link`.
+  Places: `adbfiles::places` from boards.json's "data" - /mnt/UDISK/printer_data (T113
+  boards), /mnt/SDCARD/cxsw/printer_data (K3), /usr/data/printer_data (Ingenic: not seen,
+  those boards have no adb), the SV08's data dir; only those that exist are offered.
+- **Window** (`gui/files.h`, `FilesPage`; added in `PrinterWindow::addTerminals` after the
+  terminals, page name "files"): the connection row is the adb page's twin (same `Link`).
+  For pictures, `PrinterWindow::play` passes words on to `FilesPage::play`: remote PATH,
+  local PATH, hidden on|off, select A;;B, lselect A;;B, upload, download, newfolder, rename,
+  delete, copypath, drop A;;B (local paths, as if dropped on the printer's side), dropback
+  A;;B (names of the folder shown, as if dropped on this computer's side), cancel, clear,
+  sort N [down], fill TEXT / press BUTTON / grabdialog FILE for the dialog in front; and
+  for the adb page: newshell, newtab.
+- **The adb page**: `Session::on_adb` opens no second shell by itself (`ended` / `again`,
+  `nvm_term_ended`, `nvm_term_again`); a new shell or connection feeds a separator instead
+  of resetting the screen (`Inner::connected`, for ports without a log); `AdbPage(id,
+  extra)` and `PrinterWindow::addShellTab` are the extra shell tabs.
+- **Seen** (a Hi and a K3 of this job, deleted afterwards; pictures and scripts in
+  ~/nocry-work/src/terminal-work/files/): see the commit messages and the pictures hi-*.png,
+  k3-*.png, adb-*.png. Everything in the window was driven through the hooks above.
+- **Not exercised**: any real mouse action - drag and drop between the panes and from/to a
+  desktop file manager (the drop handlers are the same functions the "drop" / "dropback"
+  hooks call, the drag side and the mime types have never run), context menus, keyboard
+  shortcuts (Del, F2, F5, Backspace), the Places menu's entries, "Open in the file
+  manager"; macOS and Windows entirely (`cargo check --target x86_64-pc-windows-gnu` passes
+  for library, FFI and CLI; the Qt page is untested there; permission bits are sent as 0644
+  from Windows); a K2 or i7; the new daemon's v2 protocol against a real daemon.
+- **Open**: no drag out to the desktop (it would need the files downloaded before the drop
+  is known to happen, or Qt's delayed data, which behaves differently on X11, Wayland,
+  macOS and Windows - Download into the shown folder instead); no chmod in the window
+  (`adbfiles::chmod` exists); counts say "N file(s)" (the program has no plural forms);
+  one question dialog at a time holds up the progress display of other copies while open.

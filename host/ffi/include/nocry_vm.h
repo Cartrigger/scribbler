@@ -209,7 +209,8 @@ char *nvm_files_do_json(const char *id, const char *what, const char *a, const c
  *           "error":"why it could not begin"}   ("over": its thread is done, nothing changes any more)
  * While "asking" is set the copy waits for nvm_copy_answer (0 replace, 1 leave, 2 stop the copy;
  * for_all: the same answer to every later question). nvm_copy_cancel stops it (the stream is
- * closed under it); nvm_copy_free also does, and ends the handle. */
+ * closed under it); nvm_copy_free also does, waits up to two seconds for it to end, and ends the
+ * handle. */
 typedef struct nvm_copy nvm_copy;
 nvm_copy *nvm_copy_start(const char *id, int upload, const char *sources_json, const char *dest);
 char *nvm_copy_state_json(const nvm_copy *c);

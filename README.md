@@ -108,6 +108,26 @@ the window is closed.
   protocol itself - no adb program is needed - and one's own `adb connect 127.0.0.1:PORT`
   works beside it. `nocry-vm adb ID` is that shell in one's own terminal, `nocry-vm adb ID
   COMMAND` a command's output.
+  A tab has one shell: when it is left with `exit` the tab says so and "New shell" starts
+  another below a line (the old screen stays readable); "New shell tab" opens one more shell
+  at the same time in a tab of its own ("adb 2", ...), on the same connection.
+  Such a printer also has a **Files** tab: this computer's files on the left, the printer's
+  on the right (path bars, "Places" with the printer's G-code, configuration and log
+  folders, hidden files, sortable columns), on that same connection. Upload and Download copy
+  what is marked - folders with all in them - as do drags between the two sides and files
+  dropped on the printer's side from the desktop's file manager; New folder, Rename, Delete
+  (it counts first and asks) and Copy path work on the printer's side. Copies are listed
+  below with their progress and can be cancelled; what was not copied stays in the list with
+  the printer's own words ("Read-only file system"). A file that is there already is asked
+  about: replace, skip, the same for all, or stop. From a terminal: `nocry-vm ls ID [PATH]`,
+  `push ID LOCAL... FOLDER`, `pull ID REMOTE... FOLDER` (`-n` leaves files that are there),
+  `rm`, `mv`, `mkdir`. What to know: the printers' adb daemon is an old one - about a third
+  of a MiB a second; an upload replaces a file in place, so cancelling in the middle of
+  replacing one leaves neither the old nor the new (a download is written beside its place
+  and moved there whole); uploaded files end up writable by everybody; a link to a file is
+  copied as the file, links to folders are not followed; files of 4 GiB or more are not
+  sent. Dragging from the printer's side out to the desktop is not offered (Download into
+  the folder shown instead).
 - **Network:** Ethernet on the boards that have the socket (K1 Max, the default there), and
   as a choice on the K1, whose firmware loads the same driver; Wi-Fi on the Nebula Pad. The
   printer's own web page is put on a port of this computer.

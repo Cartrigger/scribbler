@@ -468,17 +468,14 @@ public:
         const QString last = QSettings().value("files/local-folder").toString();
         localGo(!last.isEmpty() && QDir(last).exists() ? last : QDir::homePath());
 
+        // (the program going away with a copy under way: stopped properly first, so that no half file stays)
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { stopCopies(); });
         auto *t = new QTimer(this);
         connect(t, &QTimer::timeout, this, [this] { look(); });
         t->start(150);
         look();
     }
-    ~FilesPage() override
-    {
-        for (Job &j : jobs)
-            if (j.copy)
-                nvm_copy_free(j.copy);
-    }
+    ~FilesPage() override { stopCopies(); }
 
     // For the selftest's pictures (PrinterWindow::play): things done to this page without a
     // mouse. Dialogs these open are answered by "fill" and "press"; true if the word was ours.
@@ -1043,6 +1040,18 @@ private:
         questioning = false;
         // the answer has to arrive before the next look, or the same question is found again
         QThread::msleep(30);
+    }
+
+    void stopCopies()
+    {
+        for (Job &j : jobs)
+            if (j.copy)
+                nvm_copy_cancel(j.copy);
+        for (Job &j : jobs)
+            if (j.copy) {
+                nvm_copy_free(j.copy);
+                j.copy = nullptr;
+            }
     }
 
     void cancelCopies()

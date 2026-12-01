@@ -174,12 +174,17 @@ pub unsafe extern "C" fn nvm_copy_cancel(c: *const nvm_copy) {
     s.answered.notify_all();
 }
 
-/// Stops it if it still runs.
+/// Stops it if it still runs, and gives it a moment (two seconds at most) to end: the stream is
+/// closed properly and a half-written file taken away even when the program is about to go.
 #[no_mangle]
 pub unsafe extern "C" fn nvm_copy_free(c: *mut nvm_copy) {
     if !c.is_null() {
         let c = Box::from_raw(c);
         c.0.ctl.cancel();
         c.0.answered.notify_all();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !c.0.over.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }

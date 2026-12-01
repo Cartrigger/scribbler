@@ -3067,3 +3067,30 @@ run's tap-<chip>.log with a chip's dictionary). Printer "i8 work".
 - Regression: the three emulators build; cargo test; both stand-alone tests; chip-check basics
   on the i8's tool-head chip PASS; describe-all identical but the i8 (and the V4's own changes).
   No non-repo QEMU file changed (the patch file untouched). "i8 work" is left off; it works.
+
+## K1C 2025 (X2600, CR4SU200382C13): studied, not built - encrypted firmware (2026-12-01)
+
+Study: ~/nocry-work/src/k1c-2025.md (scratch ~/nocry-work/src/k1c-2025-work/). Static only;
+nothing run, nothing in the repository built, no printer made.
+- **No-go as asked.** The update's kernel part is an "SCBT" container (0x800-byte header) with
+  an encrypted payload (no magic, entropy 7.997, repeated 16-byte cipher blocks; flag 2 at
+  0x210). Creality's eight programs in the application ext4 (`vectorp` - the interface -,
+  `quintusp`, `nexusp`, `solusp`, `onyxp`, `alchemistp`, `thirteenthp`, `mdns`) are `.bin` SCBT
+  files with the same flag, linked from `/usr/bin/<name>` to `/tmp/apps/<name>`; nothing plain
+  writes `/tmp/apps`, so the decryption is in the encrypted kernel's initramfs, where seed.sh is
+  too. The key is on the board; extracting it is off-limits, so neither Creality's kernel nor its
+  interface can run here. Same in the K1 Max 2025 and Ender-3 V3 Neo (F033) packages.
+- Plain: the deplib squashfs (SCBT header, squashfs at +0x800: `unsquashfs -o 2048`), the
+  application ext4 (Klipper .pyc and configurations `*-x2600-cfs-c`, the three Klipper firmwares,
+  init scripts, 5.10.186 MIPS32_R5 modules).
+- Hardware learnt: the X2600 is two XBurst2 cores (our CPU model) plus an rv32imc "Victory0"
+  core at 0x12a00000 on which Klipper's main MCU runs (`/dev/rpmsg_mcu`, `klipper_main_ipc.bin`
+  at 0x0ff00000; motors on the SoC's pins - the SPARKX i8's design); tool head and bed chips are
+  **CH32V203x8** (RISC-V), not GD32; SoC CAN for the CFS-C; AIC8800 Wi-Fi; MB85RC64 FRAM.
+  Peripheral map against the X2000E in the study's section 2 (from Ingenic's GPL 4.4 tree,
+  which has soc-x2600 and the halley7 board).
+- Options for the owner (study section 6): A, a "Klipper machine" from the 2025's plain parts
+  with our own kernel (the 4.4 tree) and start script - no Creality interface, needs an X2600
+  variant, the Victory0 core joined by shared-memory rpmsg, two CH32V chips; B, the original K1C
+  on the CFS-C line's X2000E build (`CR4CU220812S12_ota_X2000E_V1.1.0.27.*`, all plain, Linux
+  5.10, our X2000E model; its boot loader is not on disk). Waiting for the owner's choice.

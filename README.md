@@ -45,7 +45,9 @@ the firmware is replaced or patched.
 Which printers are Allwinner was read from Creality's public firmware catalogue and from the
 packages themselves (2026-11-29), and what each needs from its device tree and its Klipper
 configuration. Those marked "not started" have not been run. Not Allwinner, and not Ingenic X2000E either: the
-Ender-3 V3 Neo and the "2025" K1 Max and K1C are Ingenic X2600, which is not modelled. The
+Ender-3 V3 Neo and the "2025" K1 Max and K1C are Ingenic X2600, which is not modelled: their
+kernel and Creality's own programs (the interface among them) are shipped encrypted with a key
+the printer holds, so they cannot be run as shipped (HANDOFF, "K1C 2025"). The
 K2 SE's update is a password-protected archive and was not looked into.
 
 All of them are in the launcher's list (below); it shows only the printers seen to work

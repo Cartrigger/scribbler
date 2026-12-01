@@ -592,24 +592,16 @@ Existing front ends (virt-manager, GNOME Boxes, Quickgui, UTM) drive one emulato
 devices through libvirt; a printer here is two to four emulators, a shared world, a custom
 machine and a config-derived description, so none of them fits.
 
-00. **The slow-downs are off by default since 2026-11-29, on trust** (the owner's decision:
-   assume the indexed TLB lookup made them unnecessary, keep them as settings for slower
-   computers: `busy_slow` / `probe_slow` in a printer's settings, BUSY_SLOW / PROBE_SLOW for
-   run-machine.sh). What that rests on: the K1's input-shaping sweep with BUSY_SLOW=1 ran to
-   its end twice (once in the A/B measurement, once on 2026-11-29 with a firmware being
-   unpacked beside it); before the index it died of "Move queue overflow" every time.
-   **Not shown, to do with a spare hour and nothing else running** -
-   `tools/checks/slowdowns-off.sh` does all of it and writes one verdict line per run:
-   - the K1 sweep three times with BUSY_SLOW=1 (passed: "Recommended shaper_type_y");
-   - the CR-10 SE's whole first-start self-check twice with PROBE_SLOW=1 and BUSY_SLOW=1
-     (CR-Touch on the other chip than the Z motor: before, "Communication timeout during
-     homing z" without the slow-down). **Never run with it off**;
-   - then, by hand: a whole K1 print and a KE print with nothing slowed (the KE has neither
-     case: its accelerometer is not simulated and its probe is on the Z motor's chip).
-   If the CR-10 SE fails, give `cr10-se` in models.json a `probe_slow` of 3 as its default
-   rather than slowing every printer again. The scripts in tools/checks were the session's
-   scratch scripts (they expect ~/nocry-work/vm/images/k1-work.img and cr10se.img and the
-   unpacked firmware in ~/nocry-work/k1rootfs and f003rootfs).
+00. **Time slows by itself, no fixed factors (since 2026-12-01; see "Dynamic slow-down" at the
+   end).** The emulators see a chip falling behind (lag), the board's processors busy
+   (cpu-timers.c) and Klipper's trsync deadlines coming near (printer_boards.c kw_*); the
+   models' fixed `slow` (i8) and `probe_slow` (SV08) are gone, `slow` / `busy_slow` /
+   `probe_slow` stay as a printer's own floors. Proven so far: the K1's input-shaping sweep
+   once, the i8's X homing 8 of 10. **Still to run** (with nothing fixed set, `uptime`
+   recorded): the K1 sweep a second time; the SV08's G28 + QUAD_GANTRY_LEVEL + mesh and a short
+   print; the CR-10 SE's self-check (homing and probing at least); a K3 or Hi to "Printer is
+   ready" and a G28; one run on a deliberately loaded host; a printer with the nano unit in
+   firmware and the i8 own board started (all emulators read the new clock file).
 0. From the night of 2026-11-29 (the owner's list). **The indexed guest-TLB lookup is
    measured and in the patch** (one run each way, K1 input shaping at full speed with
    BUSY_SLOW=1, nothing else running): `r4k_map_address` falls from 9.5 % of the pad
@@ -3177,3 +3169,82 @@ screenshot, `tools/waitlog.sh` waits for a klippy.log line). Printer "K1C CFS-C 
   every model (i8-on-i7 and v4 differ from the i7 job's old "after" set, as before this work);
   a fresh 1.3.3.5 K1 ("K1 cfsc-check") boots on this build to its language page with Klipper
   'ready', then deleted. No non-repo QEMU file changed (patch file untouched).
+
+## Dynamic slow-down: the board and Klipper's deadlines seen (2026-12-01)
+
+Notes and runs: ~/nocry-work/src/dynslow-work/ (run1, run2: K1 baseline; i8run2-4: i8 homing
+series; k1run3: K1 sweep passing; tools: clk.py samples the shared clock file, slack.py and
+tapdict.py read a tap log's step schedule, t/kwrun.c runs the C watcher over a tap log).
+Printers "dyn K1" and "dyn i8" (off) are this job's.
+
+**What the chips could not see, measured** (K1, input-shaping sweep at full speed, host load
+~11 from other jobs): it failed both times ("Move queue overflow" at 89 Hz, then at 133 Hz).
+- The board's vCPU threads' own CPU time said ~70 % (both cores) - but sampling inside QEMU
+  whether each processor is halted said **95-99 % (busiest) / 80-97 % (mean) throughout the
+  sweep**, 25-40 % with the printer idle (i8's T113 at its first-start page: 65 / 49). The
+  difference is time the guest wanted to run and did not: descheduled, or waiting for the
+  main loop's lock.
+- The step schedule on the mainboard's wire (slack.py): normally 1.0-2.3 s ahead. In run 1 it
+  fell to 0.2 s over 2 s (the board sent 400 B/s), then a 20 KB/s catch-up filled the chip's
+  move queue (3780 of 3804) - overflow. In run 2 no such dip was visible at 1 s resolution;
+  the board was simply saturated. So the step reach is kept (state line `steps_ahead=`) but
+  does not slow time: it also runs down to nothing at the end of every move.
+- i8 (i7 board), X homed on the tool head's switch: trsync deadlines 25 ms after each chip's
+  report; failures are deadlines reached.
+
+**Built.**
+- `system/cpu-timers.c` (QEMU tree, in the patch): the shared clock file is now a struct
+  (`NocryClock`, include/system/cpu-timers.h): `wanted` (chip 0's lag/accelerometer/probe
+  factor, as before), `board_pct` + `board_busy`/`board_mean`/`board_seq` (the board's),
+  `klipper` (a bit per chip that has seen Klipper's dictionary), `chip_pct[8]` (each chip's
+  own request). The factor in force is the largest of them. Mapped grow-only. **Every
+  emulator of a printer must be this build: a printer started before must be restarted.**
+- The board's emulator (the one without -icount) runs a thread "board-watch": every 1 ms
+  whether each processor is halted; every 10 ms the busiest one's share, smoothed (~100 ms);
+  above 93 % +3 % per 10 ms, below 80 % -1 % per 10 ms, at most NOCRY_LAG_SLOW; only once
+  `klipper` is set (a starting board has no deadlines). No board file changed: all board
+  families (X2000E, T113, H616) get it from the core; the RISC-V core and the nano unit are
+  -icount and only follow the factor.
+- `printer_boards.c` kw_* (pure part, in the stand-alone test) and the emulator part: each
+  chip reads Klipper's messages on its own line (gd32f303.c USART both ways, stm32_usbfs.c
+  OUT packets and taken IN packets: `GD32State.line_bytes`), takes the formats from the
+  dictionary its firmware sends (identify_response pieces, zlib + QEMU's JSON; negative ids
+  as the i8's firmware has), keeps its clock from its "clock" answers, follows
+  trsync_start / set_timeout / trigger / state and reset_step_clock / queue_step. Factor
+  asked (`chip_pct[chip]`): span / time left of the nearest trsync deadline (25/20 = 1.25 at
+  20 ms left, 20 at the end), the highest held 2 s of host time, then 2 %/host-ms down. Each
+  episode is a line "Klipper late at ..." on the chip's stderr. Timer: every 1 ms of chip
+  time, every left/8 near a deadline.
+- Reported: `qom-get /machine state` adds `factor= board=NN%busy/F deadlines=a/b/c
+  steps_ahead=`; status JSON's `slow` is now the factor in force and `slow_for` adds "busy
+  board" and "Klipper late" (the launcher's status bar shows it as it is).
+- Fixed factors: models.json `sparkx-i8 "slow": 3` and `sovol-sv08 "probe_slow": 3` removed;
+  runner.rs takes slow/busy_slow/probe_slow from a printer's own settings only (default 1).
+  Kept as floors for a computer too slow even for the dynamic one (help and launcher texts
+  say so). **NOCRY_IMU_SLOW (the K3's LSM6DSO, 3) is kept**: its homing by the knock has a
+  deadline of Creality's own that kw_* does not read; not tried without it.
+
+**Seen** (each through the owner's launcher unless said; load 5-11 from the other jobs):
+| run | result | factor |
+|---|---|---|
+| K1 sweep, measure-only build | Move queue overflow at 133 Hz | lag only, 1-5 |
+| K1 sweep, this build, nothing set (load 5.3) | "Recommended shaper_type_y = ei, 52.2 Hz" | 1.3-12 during the sweep; 20 during the shaper's computation after it (CPU-bound, ~2 min); 34 % of the run under 1.5 |
+| i8 G28 X x10, watcher not yet reading (identify bug) | 5 of 10 | board's only, 1-20 |
+| i8 x10, guard from half the span, no hold | 5 of 10 | deadlines reached at 20 |
+| i8 x10, final (CLI start + one view window: the owner's launcher is too old to give the i8 adb) | **8 of 10**, the failures the 1st and 3rd | board avg 4, deadline guard 1.2-20 |
+Earlier fixed numbers for comparison: i8 full speed 1 of 3, slow=3 throughout 15 of 16.
+
+**Open.**
+- i8: the first homings of a series can still fail - the board answered nothing for over
+  ~100 ms of host time even at 20 (the guard's budget is about four spans). A longer hold, or
+  a floor while any trsync is armed carried from the last session, are the next things to try.
+- The board's factor sits at 20 while Klipper computes after a sweep (harmless, costs nothing
+  the computation did not), and at 2-6 at times on the T113 boards at rest after Klipper
+  starts (the i8's board is ~65 % busy idle, 100 % for stretches). Watch the cost on prints.
+- Not run: second K1 sweep, SV08, CR-10 SE, K3/Hi control, loaded host, nano-unit firmware
+  printer and i8 own board on the new clock file (see to-do 00).
+- The launcher (gui/) was not rebuilt: its texts changed only.
+
+Regression: four emulators build; cargo test (76 passed); stand-alone tests (printer_boards
+33 checks, 9 new for kw_*; RS-485 all passed); chip-check basics PASS on the K1's GD32F303 and
+the SV08's STM32F103 (clock 1.0000); describe-all byte-identical before and after.

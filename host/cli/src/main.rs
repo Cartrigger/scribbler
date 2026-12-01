@@ -31,7 +31,9 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      read), =on, tag_a=pla/FF0000/80 (another spool), tags=off (the readers' cable pulled), =on
   mods ID                            the parts that can be fitted, and the free pins
   mod ID MOD [key=value ...]         fit a part;  unmod ID MOD  takes it off
-  set ID key=value ...               settings: name, network (none|wifi|ethernet), rotate, slow, busy_slow, probe_slow, lag_slow,
+  set ID key=value ...               settings: name, network (none|wifi|ethernet), rotate, lag_slow (time slows by itself up to
+                                     this many times, 20; 1: never), slow, busy_slow, probe_slow (floors for a slow computer: throughout,
+                                     while an accelerometer measures, while probing on another chip; none unless set),
                                      wifi (the Wi-Fi chip, on boards with a choice: aic8800dc|rtl8189fs|none)
                                      cfs (filament boxes, on printers that know them: on|off|1..4), cfs_slots (what is
                                      in them: 1A=pla/FF0000/80,1B=unknown,1C=none ...)

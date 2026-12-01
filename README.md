@@ -75,9 +75,12 @@ unless "Show untested printers" is ticked, and for those it cannot run yet it sa
   rows as of 2026-11-29.
 - **Timing on a busy computer.** The emulators keep real time with room to spare on a quiet
   computer for most printers; some (the K1's input shaping, homing across two chips on the i8
-  and the CR-10 SE, the SV08's probing) run close to the edge and depend on the slow-down that
-  keeps the emulators in step - which is being extended to see the board running Klipper, not
-  only the controller chips.
+  and the CR-10 SE, the SV08's probing) run close to the edge. Since 2026-12-01 time slows by
+  itself for them, as far as it takes (at most 20 times): the emulators see a controller chip
+  falling behind, the board's processors busy, and a deadline of Klipper's coming near on a
+  chip's line; no printer has a fixed slow-down any more. Seen so far: the K1's input shaping
+  to its end at full speed, the i8's X homing 8 of 10 (the first two of a series can still
+  fail); the SV08, the CR-10 SE and a loaded computer not yet run with it.
 - **Listed and never started:** the K2 Plus and the mBox. **Cameras** are not emulated on any
   printer (their self-check items fail).
 
@@ -469,11 +472,13 @@ own firmware drives it, and the simulated disc answers as its firmware wants (on
 place's pattern counts). `nocry-vm status` shows the disc's angle and place;
 `control ID filament0=out` ... `filament3=in` are its four filament switches.
 
-**Time runs three times slower** on this printer (models.json `"slow": 3`; `set ID slow=N`
-changes it): its X is homed on the tool head's switch while the mainboard's chip steps it, so
-Klipper's homing spans two chips with 25 ms to pass each one's word on, which the emulated
-board kept only one time in three at full speed (nine in ten slowed). Klipper is ready about
-2 min 40 s after power-on; the self-check takes about 20 minutes.
+**Homing X spans two chips**: X is homed on the tool head's switch while the mainboard's chip
+steps it, so Klipper has 25 ms to pass each chip's word on, which the emulated board kept
+only one time in three at full speed. Until 2026-12-01 time ran three times slower
+throughout (nine in ten); now each chip's emulator watches that deadline and slows time as
+it comes near, holding the factor for two seconds: 8 homings in 10 passed (the two failures
+the first of the series). `set ID slow=3` still slows throughout, for a computer that needs
+it. Klipper is ready about 2 min 40 s after power-on; the self-check takes about 20 minutes.
 
 Seen: the interface by touch, Wi-Fi, LED strip, CAN, the three chips, Klipper ready; the
 selector by G-code from every place to every other; the first-start pages and the self-check
@@ -534,9 +539,9 @@ What was seen (2026-11-30), started from the launcher:
   the inductive probe); `QUAD_GANTRY_LEVEL` on a gantry that starts askew (0.74 mm between
   the probe points, 0.03 mm after one round); Sovol's `Z_OFFSET_CALIBRATION` on the nozzle's
   pressure switch; a 9 x 9 bed mesh; bed and hot end to temperature with the fan's speed read.
-  While Z comes down on the probe, time is slowed threefold (`probe_slow`): Klipper must pass
-  each chip's word on to the other within 25 ms then, and on the emulated board it is late
-  now and then.
+  While Z comes down on the probe, Klipper must pass each chip's word on to the other within
+  25 ms, and on the emulated board it is late now and then: time slows as that deadline comes
+  near (until 2026-12-01 a fixed threefold `probe_slow`, which a printer can still be given).
 - **The knob LCD** is drawn by the main chip (a UC1701 on a bit-banged bus) and shown in the
   window's Screen tab at a whole-number scale, with the knob under it: a step left, the round
   knob, a step right. The mouse wheel over the knob (or the LCD) turns it, dragging its rim
@@ -650,9 +655,10 @@ simulated printer. Klipper reports "Printer is ready"; the self-check heats nozz
 and passes both fan tests; X and Y home against the frame (CoreXY, the drivers' stall
 signal), Z homes on the four load cells under the bed, and input shaping runs to its end
 against a simulated accelerometer (it finds the simulated tool head's resonance). On a slower
-computer, where Klipper on the emulated pad cannot keep up with that test, time can pass
-slower for the whole printer while the accelerometer measures (`BUSY_SLOW=2`, or the
-printer's settings in the launcher; off unless asked for). Bed
+computer, where Klipper on the emulated pad cannot keep up with that test, time passes slower
+for the whole printer while the pad's processors are busy (by itself; seen 2026-12-01: 1.3 to
+12 times during the sweep, which ended in its recommendation at full speed and failed without
+it; `BUSY_SLOW=2`, or the printer's `busy_slow`, adds a floor). Bed
 levelling probes its 5 x 5 points and saves the mesh, and Creality's own sample Benchy from
 the K1's image prints to its end at full speed (27 minutes with heating and calibration;
 `VIEW=1` shows it in the K1's box, the bed going down). Not yet: Wi-Fi (the K1's chip is
@@ -666,12 +672,13 @@ in the simulator. The CR-10 SE (two chips; image from `nocry fetch F003`) passes
 first-start self-check: heating, homing X and Y without end switches and Z with its CR-Touch
 on the other chip, the Z offset from the pressure sensor behind its nozzle, a 7 x 7 bed
 mesh, input shaping. While its CR-Touch probes, Klipper has 25 ms to pass each chip's
-"still homing" on to the other; where the emulated SoC is too often late for that, time can
-pass slower meanwhile (`PROBE_SLOW=3`, likewise off unless asked for).
+"still homing" on to the other; time slows as that deadline comes near (by itself;
+`PROBE_SLOW=3` adds a floor).
 
 On a busy host the emulators of one printer's chips drift apart, and Klipper ends a print
 with an internal error; so each says how far behind it is, and time is slowed for the whole
-printer by what the one furthest behind needs (`LAG_SLOW`). A K1 print that died within
+printer by what the one furthest behind needs (`LAG_SLOW`, also the limit of the board's and
+the deadlines' slowing: 20). A K1 print that died within
 half a minute of the host being loaded now prints on, a little slower. The tool
 also describes the K1C, K1 Max and K1 Max SE; those have not been run.
 

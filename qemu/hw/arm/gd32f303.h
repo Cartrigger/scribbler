@@ -65,6 +65,8 @@ struct GD32State {
     void (*motor_sense)(void *board, int motor, bool driven, const double volts[2], double seconds, double sense[2]);
     /* an H737 times a signal's edges on a timer's capture input (gd32h737.c): its frequency on that pin, Hz; 0: none */
     double (*capture_hz)(void *board, int pin);
+    /* what crosses the chip's line to the printer's system, either way (printer_boards.c reads Klipper's deadlines in it) */
+    void (*line_bytes)(void *board, bool to_chip, const uint8_t *buf, int size);
 
     /* SysTick and the cycle counter, from one count of CPU cycles */
     uint32_t st_ctrl, st_load;

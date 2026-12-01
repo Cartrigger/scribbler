@@ -1387,10 +1387,10 @@ index 758c7ac..c04f627 100644
   * qht_resize - resize a QHT
   * @ht: QHT to be resized
 diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
-index a1abed0..440093b 100644
+index a1abed0..e485d57 100644
 --- a/include/system/cpu-timers.h
 +++ b/include/system/cpu-timers.h
-@@ -35,6 +35,13 @@ int64_t cpu_get_ticks(void);
+@@ -35,6 +35,28 @@ int64_t cpu_get_ticks(void);
   * the time between vm_start and vm_stop
   */
  int64_t cpu_get_clock(void);
@@ -1401,6 +1401,21 @@ index a1abed0..440093b 100644
 +extern bool icount_idle_catch_up;
 +void cpu_clock_set_slow(int pct);   /* change that, for all emulators sharing the factor; 0: back to the start's */
 +void *cpu_clock_share_file(const char *path, size_t size);
++/* nocry: the shared clock file (NOCRY_CLOCK_FILE), each word read and written atomically */
++#define NOCRY_CLOCK_CHIPS   8
++typedef struct NocryClock {
++    int32_t wanted;         /* the factor the chips' emulators ask for, per cent (cpu_clock_set_slow) */
++    int32_t board_pct;      /* the factor the board's emulator asks for, its processors being busy: 0 or 100 and up */
++    int32_t board_busy;     /* how busy the board's busiest processor was over the last 10 ms, per mille */
++    int32_t board_mean;     /* ... and all of them on average */
++    uint32_t board_seq;     /* counts those reports */
++    int32_t klipper;        /* a bit for each chip whose line has carried Klipper's dictionary: Klipper on the board runs */
++    int32_t spare[2];
++    int32_t chip_pct[NOCRY_CLOCK_CHIPS];    /* what each chip's emulator asks for by itself: 0 or 100 and up */
++} NocryClock;
++/* the factor in force is the largest of what is asked for */
++void cpu_clock_ask_slow(int chip, int pct);  /* a chip's own request (Klipper's deadlines on its line); 0: none */
++NocryClock *cpu_clock_shared(void);   /* to read, and for the chips to mark NocryClock.klipper */
  
  void qemu_timer_notify_cb(void *opaque, QEMUClockType type);
  
@@ -1417,10 +1432,10 @@ index c7d1529..d1ed0e2 100644
  void tcg_gen_plugin_cb(unsigned from);
  void tcg_gen_plugin_mem_cb(TCGv_i64 addr, unsigned meminfo);
 diff --git a/stubs/cpu-get-clock.c b/stubs/cpu-get-clock.c
-index 53b9c83..ba45f52 100644
+index 53b9c83..aae8e56 100644
 --- a/stubs/cpu-get-clock.c
 +++ b/stubs/cpu-get-clock.c
-@@ -6,3 +6,8 @@ int64_t cpu_get_clock(void)
+@@ -6,3 +6,19 @@ int64_t cpu_get_clock(void)
  {
      return get_clock_realtime();
  }
@@ -1429,8 +1444,19 @@ index 53b9c83..ba45f52 100644
 +void cpu_clock_set_slow(int pct)
 +{
 +}
++
++void cpu_clock_ask_slow(int chip, int pct)
++{
++}
++
++NocryClock *cpu_clock_shared(void)
++{
++    static NocryClock none;
++
++    return &none;
++}
 diff --git a/system/cpu-timers.c b/system/cpu-timers.c
-index 9919b46..c3bbbb3 100644
+index 9919b46..8e5ed4e 100644
 --- a/system/cpu-timers.c
 +++ b/system/cpu-timers.c
 @@ -23,6 +23,9 @@
@@ -1443,7 +1469,7 @@ index 9919b46..c3bbbb3 100644
  #include "qemu/cutils.h"
  #include "migration/vmstate.h"
  #include "qapi/error.h"
-@@ -31,6 +34,7 @@
+@@ -31,12 +34,14 @@
  #include "qemu/main-loop.h"
  #include "qemu/option.h"
  #include "qemu/seqlock.h"
@@ -1451,7 +1477,14 @@ index 9919b46..c3bbbb3 100644
  #include "system/replay.h"
  #include "system/runstate.h"
  #include "hw/core/cpu.h"
-@@ -71,13 +75,71 @@ int64_t cpu_get_ticks(void)
+ #include "system/cpu-timers.h"
+ #include "system/cpu-timers-internal.h"
+ #include "exec/icount.h"
++#include "qemu/rcu.h"
+ 
+ /* clock and ticks */
+ 
+@@ -71,13 +76,92 @@ int64_t cpu_get_ticks(void)
      return ticks;
  }
  
@@ -1466,8 +1499,10 @@ index 9919b46..c3bbbb3 100644
 + *                            changes it for all
 + */
 +int cpu_clock_slow_pct = 100;
-+static int32_t slow_local = 100, slow_base = 100;
-+static int32_t *slow_wanted = &slow_local;
++static int32_t slow_base = 100;
++static NocryClock slow_local = { .wanted = 100 };
++static NocryClock *slow_share = &slow_local;
++static int32_t *slow_wanted = &slow_local.wanted;
 +static QemuSpin slow_lock;
 +static int64_t slow_from_host, slow_from_guest;
 +
@@ -1482,7 +1517,10 @@ index 9919b46..c3bbbb3 100644
 +    return m ? MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, size) : NULL;    /* both stay open with the emulator */
 +#else
 +    int fd = open(path, O_RDWR | O_CREAT, 0600);
-+    void *p = fd < 0 || ftruncate(fd, size) < 0 ? MAP_FAILED : mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    struct stat st;
++    /* only ever made larger: another emulator may have it mapped at a larger size */
++    bool grow = fd >= 0 && (fstat(fd, &st) < 0 || st.st_size < (off_t)size);
++    void *p = fd < 0 || (grow && ftruncate(fd, size) < 0) ? MAP_FAILED : mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 +
 +    if (fd >= 0) {
 +        close(fd);
@@ -1496,11 +1534,27 @@ index 9919b46..c3bbbb3 100644
 +    qatomic_set(slow_wanted, pct >= 100 ? pct : slow_base);
 +}
 +
++void cpu_clock_ask_slow(int chip, int pct)
++{
++    if (chip >= 0 && chip < NOCRY_CLOCK_CHIPS) {
++        qatomic_set(&slow_share->chip_pct[chip], pct > 100 ? pct : 0);
++    }
++}
++
++NocryClock *cpu_clock_shared(void)
++{
++    return slow_share;
++}
++
 +/* the host's clock, slowed: continuous where the factor changes */
 +static int64_t host_clock_slowed(void)
 +{
 +    int64_t now = get_clock(), time;
-+    int pct = qatomic_read(slow_wanted);
++    int pct = MAX(qatomic_read(slow_wanted), qatomic_read(&slow_share->board_pct)), i;
++
++    for (i = 0; i < NOCRY_CLOCK_CHIPS; i++) {
++        pct = MAX(pct, qatomic_read(&slow_share->chip_pct[i]));
++    }
 +
 +    qemu_spin_lock(&slow_lock);
 +    time = slow_from_guest + MAX(now - slow_from_host, 0) * 100 / cpu_clock_slow_pct;
@@ -1524,7 +1578,7 @@ index 9919b46..c3bbbb3 100644
      }
  
      return time;
-@@ -110,7 +172,7 @@ void cpu_enable_ticks(void)
+@@ -110,7 +194,7 @@ void cpu_enable_ticks(void)
                         &timers_state.vm_clock_lock);
      if (!timers_state.cpu_ticks_enabled) {
          timers_state.cpu_ticks_offset -= cpu_get_host_ticks();
@@ -1533,7 +1587,7 @@ index 9919b46..c3bbbb3 100644
          timers_state.cpu_ticks_enabled = 1;
      }
      seqlock_write_unlock(&timers_state.vm_clock_seqlock,
-@@ -266,9 +328,62 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
+@@ -266,9 +350,172 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
  
  TimersState timers_state;
  
@@ -1570,6 +1624,114 @@ index 9919b46..c3bbbb3 100644
 +    }
 +}
 +
++/*
++ * nocry-vm: the board's own processors, watched.  The chips' emulators see when one of them
++ * falls behind the host's time (printer_boards.c, lag_tick()); what they cannot see is the
++ * board's Linux running late - Klipper's program there, which feeds the chips, falls behind
++ * when the emulated processors have more to do than the host can run in real time.  So the
++ * board's emulator (the one without -icount among a printer's) samples every millisecond
++ * whether each of its processors is running or halted (waiting for an interrupt: WFI, MIPS
++ * "wait"), and publishes in the shared clock file how busy they were (NocryClock.board_*).
++ * A thread of its own, not a timer of the main loop: a main loop that stalls is one of the
++ * things to see.  A processor that is not halted counts as busy whether it runs or waits for
++ * the host (descheduled, or for the main loop's lock): either way the guest has work it has
++ * not done.  Measured on the K1's input-shaping sweep (Klipper's Python crunching 3200
++ * accelerometer readings a second): 95-99 % for the busiest processor throughout, 80-97 % on
++ * average, where the threads' own CPU time said 70 %; 25-40 % with the printer idle.
++ *   From that, the factor the board asks for (board_pct): while the busiest processor,
++ * smoothed over about 100 ms, is busier than 93 %, 3 % more every 10 ms; below 80 %, 1 % less
++ * every 10 ms (3 to 1 in a second, 20 to 1 in three); in between it stays - the band in which
++ * the board keeps up.  Slow to let go: a factor that swung from 20 to 1 in a second (the first
++ * version) left the chips' emulators running to catch up, and Klipper sees that as a clock
++ * that bends.  At most NOCRY_LAG_SLOW (20).  Only once Klipper on the board talks to a chip
++ * (NocryClock.klipper, set by the chips' emulators): a board busy starting up has no
++ * deadlines yet, and slowing it would only make the start take longer.
++ */
++#define WATCH_TICK_US       1000
++#define WATCH_WINDOW_NS     (10 * SCALE_MS)
++#define WATCH_NCPU          8
++#define WATCH_HIGH          930         /* per mille, smoothed: slower above */
++#define WATCH_LOW           800         /* ... faster below */
++
++/* the next factor the board asks for, per cent (0: none), from the last one and how busy it was (per mille, smoothed) */
++static int board_want_pct(int pct, int busy, int max_pct)
++{
++    pct = MAX(pct, 100);
++    if (busy > WATCH_HIGH) {
++        pct = MIN(max_pct, pct + pct * 3 / 100 + 1);
++    } else if (busy < WATCH_LOW) {
++        pct = MAX(100, pct - pct / 100 - 1);
++    }
++    return pct > 100 ? pct : 0;
++}
++
++static void *board_watch_thread(void *opaque)
++{
++    int64_t start, now;
++    int samples = 0, run[WATCH_NCPU] = { 0 }, smooth = 0, pct = 0;
++    const char *lim = getenv("NOCRY_LAG_SLOW");
++    int max_pct = lim && atof(lim) >= 1 ? atof(lim) * 100 + 0.5 : 2000;
++    CPUState *cpu;
++
++    rcu_register_thread();
++    while (!first_cpu || !runstate_is_running()) {
++        g_usleep(10 * 1000);
++    }
++    if (icount_enabled()) {             /* a chip's emulator: the chips see themselves */
++        rcu_unregister_thread();
++        return NULL;
++    }
++    start = get_clock();
++    for (;;) {
++        g_usleep(WATCH_TICK_US);
++        if (runstate_is_running()) {
++            WITH_RCU_READ_LOCK_GUARD() {
++                CPU_FOREACH(cpu) {
++                    if (cpu->cpu_index < WATCH_NCPU && !qatomic_read(&cpu->halted)) {
++                        run[cpu->cpu_index]++;
++                    }
++                }
++            }
++            samples++;
++        }
++        now = get_clock();
++        if (now - start >= WATCH_WINDOW_NS) {
++            int i, n = 0, most = 0, sum = 0;
++
++            WITH_RCU_READ_LOCK_GUARD() {
++                CPU_FOREACH(cpu) {
++                    n += cpu->cpu_index < WATCH_NCPU;
++                }
++            }
++            for (i = 0; i < WATCH_NCPU && samples; i++) {
++                int pm = run[i] * 1000 / samples;
++
++                most = MAX(most, pm);
++                sum += pm;
++                run[i] = 0;
++            }
++            qatomic_set(&slow_share->board_busy, most);
++            qatomic_set(&slow_share->board_mean, n ? sum / n : 0);
++            qatomic_set(&slow_share->board_seq, slow_share->board_seq + 1);
++            smooth += (most - smooth) / 10;     /* about 100 ms */
++            pct = qatomic_read(&slow_share->klipper) ? board_want_pct(pct, smooth, max_pct) : 0;
++            qatomic_set(&slow_share->board_pct, pct);
++            samples = 0;
++            start = now;
++        }
++    }
++    return NULL;
++}
++
++static void board_watch_init(void)
++{
++    static QemuThread thread;
++
++    if (getenv("NOCRY_CLOCK_FILE")) {
++        qemu_thread_create(&thread, "board-watch", board_watch_thread, NULL, QEMU_THREAD_DETACHED);
++    }
++}
++
  /* initialize timers state and the cpu throttle for convenience */
  void cpu_timers_init(void)
  {
@@ -1578,20 +1740,22 @@ index 9919b46..c3bbbb3 100644
 +    lifeline_init();
 +
 +    if (slow && atof(slow) >= 1) {
-+        slow_base = slow_local = atof(slow) * 100 + 0.5;
++        slow_base = slow_local.wanted = atof(slow) * 100 + 0.5;
 +    }
 +    if (file) {
-+        void *p = cpu_clock_share_file(file, sizeof(int32_t));
++        void *p = cpu_clock_share_file(file, sizeof(NocryClock));
 +
 +        if (!p) {
 +            error_report("NOCRY_CLOCK_FILE: cannot share %s", file);
 +            exit(1);
 +        }
-+        slow_wanted = p;
++        slow_share = p;
++        slow_wanted = &slow_share->wanted;
 +        if (*slow_wanted < 100) {
 +            *slow_wanted = slow_base;
 +        }
 +    }
++    board_watch_init();
 +
      seqlock_init(&timers_state.vm_clock_seqlock);
      qemu_spin_init(&timers_state.vm_clock_lock);

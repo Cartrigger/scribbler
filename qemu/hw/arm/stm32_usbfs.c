@@ -313,10 +313,16 @@ static void cable_message(Stm32Usb *u, char type, unsigned ea, const uint8_t *bo
             break;
         }
         packet_in(u, i, body, MIN(len, UCL_MAX_PACKET), false);
+        if (u->chip->line_bytes) {
+            u->chip->line_bytes(u->chip->board, true, body, MIN(len, UCL_MAX_PACKET));
+        }
         break;
     case 'I':
         u->seen[ea]++;
         u->again[ea] = true;
+        if (u->chip->line_bytes && u->told_len[ea] > 5 && u->told[ea][4] == UCL_VALID) {
+            u->chip->line_bytes(u->chip->board, false, u->told[ea] + 5, u->told_len[ea] - 5);   /* the packet it had on offer */
+        }
         i = ep_reg(u, ea, true);
         if (i < 0 || stat_tx(u->epr[i]) != STAT_VALID || (is_double(u->epr[i]) && u->blocked[i])) {
             u->dropped++;

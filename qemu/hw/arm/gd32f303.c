@@ -678,6 +678,9 @@ static void usart_receive(void *opaque, const uint8_t *buf, int size)
 {
     GD32State *s = opaque;
 
+    if (s->line_bytes) {
+        s->line_bytes(s->board, true, buf, size);
+    }
     if (s->whole) {
         int i;
 
@@ -836,6 +839,9 @@ static void usart_send(GD32State *s, uint8_t ch)
         /* sent at once as far as the chip is concerned: the register is free again */
         if (s->us_tx_len < sizeof(s->us_tx)) {
             s->us_tx[s->us_tx_len++] = ch;
+        }
+        if (s->line_bytes) {
+            s->line_bytes(s->board, false, &ch, 1);
         }
         s->us_sent++;
         qemu_bh_schedule(s->us_tx_bh);

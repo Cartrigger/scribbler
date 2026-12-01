@@ -30,6 +30,7 @@
 #ifdef PRINTER_BOARDS_TEST
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <math.h>
@@ -47,6 +48,7 @@
 #include "qobject/qlist.h"
 #include "qobject/qnum.h"
 #include "qobject/qjson.h"
+#include <zlib.h>
 #include "qemu/sockets.h"
 #include "qemu/error-report.h"
 #include "hw/core/boards.h"
@@ -193,6 +195,394 @@ static bool cutter_held(double at, bool below, double end, double x)
     return below ? x <= at || x >= end : x >= at || (end < 1e8 && x <= end);
 }
 
+/*
+ * ---- Klipper's deadlines, as a chip sees them on its line (kw_*) ----
+ * Klipper on the board must answer some of what a chip says within a time the chip keeps:
+ * while homing or probing on a switch that another chip reads, each chip's "trsync" expires
+ * unless the board renews it (trsync_set_timeout) before its clock - 25 ms after the chip's
+ * last report - and the homing fails ("Communication timeout during homing x").  The chips'
+ * emulators each keep to the host's time, but the board's Linux runs as fast as the host
+ * lets it, and sometimes answers 30-40 ms late (the SPARKX i8 on the i7's board, the CR-10
+ * SE, the SV08).  So each chip's emulator reads the Klipper messages on its own line - their
+ * formats from the dictionary the chip's firmware sends when asked ("identify") - and keeps
+ * the deadlines it has been given against its own clock.  The closer the nearest one, the
+ * slower time passes for the whole printer (kw_want_pct()): by the span the board was given
+ * over what is left of it, at most NOCRY_LAG_SLOW times - which leaves the board about four
+ * spans of the host's time (100 ms for Klipper's 25) where it had one.  Klipper's own clock
+ * slows with the chips', so for it nothing has changed; it only gets more of the host's time
+ * before the deadline comes.  The highest factor asked for is held for two seconds of the
+ * host's time, then let go as lag lets go (2 % a millisecond): a homing is several passes,
+ * and a board late in one is late in the next - on the SPARKX i8 a guard that let go at
+ * once, and another at half the span, still lost half the homings; slowing throughout was
+ * what had worked.
+ *   Steps are kept as well (kw_step_ahead(): how far ahead of the chip's clock the queued
+ * steps reach), for the state line; they do not slow time: at the end of every move that
+ * reach runs down to nothing with nobody late, and the K1's "Move queue overflow" came with
+ * the reach at 1.5 s and the board busy - which the board's emulator sees (cpu-timers.c).
+ */
+#define KW_IDS          1024            /* message ids -512 to 511 (Klipper gives some responses negative ones) */
+#define KW_ID(id)       ((id) + KW_IDS / 2)
+#define KW_OIDS         64
+#define KW_ARGS         10
+#define KW_BLOCK_MAX    64
+
+enum { KW_NONE, KW_IDENTIFY_RESPONSE, KW_CLOCK, KW_TRSYNC_STATE, KW_RESET_STEP_CLOCK, KW_QUEUE_STEP,
+       KW_TRSYNC_START, KW_TRSYNC_SET_TIMEOUT, KW_TRSYNC_TRIGGER };
+enum { KW_OID, KW_A, KW_B, KW_C };      /* where in a message the arguments that matter are */
+
+typedef struct KwFormat {
+    uint8_t kind, nargs;                /* KW_... (KW_NONE: known, of no interest) and how many arguments; nargs 0xff: unknown id */
+    char type[KW_ARGS];                 /* 'v' a number, 's' bytes with their count before them */
+    int8_t at[4];                       /* KW_OID ...: which argument */
+} KwFormat;
+
+typedef struct KWatch {
+    KwFormat fmt[2][KW_IDS];            /* [0] to the chip (commands), [1] from it (responses) */
+    bool known;                         /* the dictionary is in */
+    double freq;                        /* the chip's clock, Hz (CLOCK_FREQ) */
+    uint8_t buf[2][2 * KW_BLOCK_MAX];
+    int len[2];
+    /* the chip's clock: clk0 at the machine's time ns0 (its answers to get_clock), rate per ns */
+    bool have_clk;
+    int64_t ns0, rate_ns;
+    uint32_t clk0, rate_clk;
+    double rate;
+    uint32_t step_last[KW_OIDS];        /* each stepper's last step queued */
+    uint32_t step_end;                  /* ... and the latest of them */
+    bool step_any;
+    bool trs_on[KW_OIDS];               /* a trsync with a deadline */
+    uint32_t trs_timeout[KW_OIDS], trs_report[KW_OIDS];
+    /* the dictionary as it comes, zlib-compressed: identify_response's pieces */
+    uint8_t *zdict;
+    uint32_t zlen, zcap;
+    bool zdone;                         /* whole: for the emulator to unpack (kw_dictionary()) */
+    unsigned blocks;                    /* whole blocks seen, both ways */
+} KWatch;
+
+static int kw_vlq(const uint8_t *p, int n, int *i, int64_t *v)
+{
+    uint8_t c;
+    int64_t x;
+
+    if (*i >= n) {
+        return 0;
+    }
+    c = p[(*i)++];
+    x = c & 0x7f;
+    if ((c & 0x60) == 0x60) {
+        x |= -0x20;
+    }
+    while (c & 0x80) {
+        if (*i >= n) {
+            return 0;
+        }
+        c = p[(*i)++];
+        x = x * 128 + (c & 0x7f);
+    }
+    *v = x;
+    return 1;
+}
+
+static uint16_t kw_crc16(const uint8_t *p, int n)
+{
+    uint16_t crc = 0xffff;
+    int i;
+
+    for (i = 0; i < n; i++) {
+        uint8_t b = p[i] ^ (crc & 0xff);
+
+        b ^= b << 4;
+        crc = ((uint16_t)b << 8 | crc >> 8) ^ (b >> 4) ^ ((uint16_t)b << 3);
+    }
+    return crc;
+}
+
+/* a message's format, "name arg=%c arg=%u ...", under its id; to_chip: a command */
+static void kw_format(KWatch *k, bool to_chip, int id, const char *f)
+{
+    static const struct { const char *name; uint8_t kind; const char *args[4]; } want[] = {
+        { "identify_response", KW_IDENTIFY_RESPONSE, { NULL, "offset" } },
+        { "clock", KW_CLOCK, { NULL, "clock" } },
+        { "trsync_state", KW_TRSYNC_STATE, { "oid", "can_trigger", "clock" } },
+        { "reset_step_clock", KW_RESET_STEP_CLOCK, { "oid", "clock" } },
+        { "queue_step", KW_QUEUE_STEP, { "oid", "interval", "count", "add" } },
+        { "trsync_start", KW_TRSYNC_START, { "oid", "report_clock" } },
+        { "trsync_set_timeout", KW_TRSYNC_SET_TIMEOUT, { "oid", "clock" } },
+        { "trsync_trigger", KW_TRSYNC_TRIGGER, { "oid" } },
+    };
+    KwFormat *m;
+    const char *p = f, *sp;
+    size_t nl = strcspn(f, " ");
+    int j, n = 0;
+
+    if (KW_ID(id) < 0 || KW_ID(id) >= KW_IDS) {
+        return;
+    }
+    m = &k->fmt[!to_chip][KW_ID(id)];
+    memset(m, 0, sizeof(*m));
+    memset(m->at, -1, sizeof(m->at));
+    for (j = 0; j < (int)(sizeof(want) / sizeof(want[0])); j++) {
+        if (strlen(want[j].name) == nl && !strncmp(f, want[j].name, nl)) {
+            m->kind = want[j].kind;
+        }
+    }
+    if (!strchr(f, '=')) {
+        /* an "output" message, printf's way: its arguments are what its % say */
+        for (sp = strchr(f, '%'); sp && n < KW_ARGS; sp = strchr(sp + 1, '%')) {
+            if (sp[1] == '%') {
+                sp++;
+                continue;
+            }
+            m->type[n++] = sp[strspn(sp + 1, ".*hlu0123456789") + 1] == 's' ? 's' : 'v';
+        }
+        m->nargs = n;
+        return;
+    }
+    while ((sp = strchr(p, ' ')) && n < KW_ARGS) {
+        const char *eq, *arg = sp + 1;
+        size_t al;
+
+        p = arg;
+        eq = strchr(arg, '=');
+        if (!eq || (strchr(arg, ' ') && strchr(arg, ' ') < eq)) {
+            continue;
+        }
+        al = eq - arg;
+        m->type[n] = strstr(eq, "s") && (!strchr(eq, ' ') || strstr(eq, "s") < strchr(eq, ' ')) ? 's' : 'v';
+        for (j = 0; j < (int)(sizeof(want) / sizeof(want[0])); j++) {
+            int a;
+
+            if (want[j].kind != m->kind) {
+                continue;
+            }
+            for (a = 0; a < 4; a++) {
+                if (want[j].args[a] && strlen(want[j].args[a]) == al && !strncmp(arg, want[j].args[a], al)) {
+                    m->at[a] = n;
+                }
+            }
+        }
+        n++;
+    }
+    m->nargs = n;
+}
+
+/* forget all: a chip that starts again, a board that asks for the dictionary from its start */
+static void kw_reset(KWatch *k)
+{
+    uint8_t *z = k->zdict;
+    uint32_t zc = k->zcap;
+    int d, i;
+
+    memset(k, 0, sizeof(*k));
+    k->zdict = z;
+    k->zcap = zc;
+    for (d = 0; d < 2; d++) {
+        for (i = 0; i < KW_IDS; i++) {
+            k->fmt[d][i].nargs = 0xff;
+        }
+    }
+    kw_format(k, false, 0, "identify_response offset=%u data=%.*s");
+    kw_format(k, true, 1, "identify offset=%u count=%c");
+}
+
+/* the chip's clock at the machine's time ns */
+static uint32_t kw_clock(const KWatch *k, int64_t ns)
+{
+    return k->clk0 + (uint32_t)(int64_t)llround((double)(ns - k->ns0) * k->rate);
+}
+
+static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int8_t *at, const uint8_t *data, int dlen, int64_t ns)
+{
+    int oid = at[KW_OID] >= 0 ? (int)v[at[KW_OID]] : 0;
+    uint32_t a = at[KW_A] >= 0 ? (uint32_t)v[at[KW_A]] : 0;
+
+    if (oid < 0 || oid >= KW_OIDS) {
+        return;
+    }
+    switch (kind) {
+    case KW_IDENTIFY_RESPONSE:
+        if (a == 0) {
+            k->zlen = 0;
+            k->zdone = false;
+        }
+        if (a == k->zlen && !k->zdone && dlen >= 0) {
+            if (k->zlen + dlen > k->zcap) {
+                k->zcap = MAX(k->zcap * 2, k->zlen + dlen + 4096);
+                k->zdict = realloc(k->zdict, k->zcap);
+            }
+            memcpy(k->zdict + k->zlen, data, dlen);
+            k->zlen += dlen;
+            k->zdone = dlen < 40;           /* the board asks for 40 at a time: a shorter piece is the last */
+        }
+        break;
+    case KW_CLOCK:
+        if (k->have_clk && ns - k->rate_ns > 200 * 1000 * 1000) {
+            k->rate = (double)(uint32_t)(a - k->rate_clk) / (ns - k->rate_ns);
+            k->rate_ns = ns;
+            k->rate_clk = a;
+        } else if (!k->have_clk) {
+            k->rate = k->freq / 1e9;
+            k->rate_ns = ns;
+            k->rate_clk = a;
+        }
+        k->have_clk = true;
+        k->ns0 = ns;
+        k->clk0 = a;
+        break;
+    case KW_TRSYNC_STATE:
+        if (at[KW_B] >= 0) {
+            k->trs_report[oid] = (uint32_t)v[at[KW_B]];
+        }
+        if (!a) {
+            k->trs_on[oid] = false;         /* it has triggered or expired: no deadline any more */
+        }
+        break;
+    case KW_RESET_STEP_CLOCK:
+        k->step_last[oid] = a;
+        break;
+    case KW_QUEUE_STEP:
+        if (at[KW_B] >= 0 && at[KW_C] >= 0) {
+            int64_t count = v[at[KW_B]], add = v[at[KW_C]];
+
+            k->step_last[oid] += (uint32_t)(count * (int64_t)a + add * count * (count - 1) / 2);
+            if (!k->step_any || (int32_t)(k->step_last[oid] - k->step_end) > 0) {
+                k->step_end = k->step_last[oid];
+            }
+            k->step_any = true;
+        }
+        break;
+    case KW_TRSYNC_START:
+        k->trs_on[oid] = false;             /* a deadline comes with the next message */
+        k->trs_report[oid] = a;
+        break;
+    case KW_TRSYNC_SET_TIMEOUT:
+        k->trs_on[oid] = true;
+        k->trs_timeout[oid] = a;
+        break;
+    case KW_TRSYNC_TRIGGER:
+        k->trs_on[oid] = false;
+        break;
+    }
+}
+
+/* bytes on the chip's line at the machine's time ns: dir 0 to the chip, 1 from it */
+static void kw_bytes(KWatch *k, int dir, const uint8_t *p, int n, int64_t ns)
+{
+    uint8_t *b = k->buf[dir];
+
+    while (n > 0) {
+        int take = MIN(n, (int)sizeof(k->buf[dir]) - k->len[dir]), at = 0;
+
+        memcpy(b + k->len[dir], p, take);
+        k->len[dir] += take;
+        p += take;
+        n -= take;
+        for (;;) {
+            int len, i;
+            int64_t id;
+
+            while (at < k->len[dir] && (b[at] < 5 || b[at] > KW_BLOCK_MAX)) {
+                at++;
+            }
+            if (k->len[dir] - at < 5 || k->len[dir] - at < b[at]) {
+                break;
+            }
+            len = b[at];
+            if (b[at + len - 1] != 0x7e || kw_crc16(b + at, len - 3) != (b[at + len - 3] << 8 | b[at + len - 2])) {
+                at++;
+                continue;
+            }
+            k->blocks++;
+            for (i = at + 2; i < at + len - 3 && kw_vlq(b, at + len - 3, &i, &id);) {
+                const KwFormat *f = KW_ID(id) >= 0 && KW_ID(id) < KW_IDS ? &k->fmt[dir][KW_ID(id)] : NULL;
+                int64_t v[KW_ARGS] = { 0 };
+                const uint8_t *data = NULL;
+                int a, dlen = -1;
+
+                if (!f || f->nargs == 0xff) {
+                    break;                  /* not in the dictionary (yet): the rest of the block cannot be read */
+                }
+                for (a = 0; a < f->nargs; a++) {
+                    if (f->type[a] == 's') {
+                        if (i >= at + len - 3) {
+                            break;
+                        }
+                        dlen = b[i++];
+                        data = b + i;
+                        i += dlen;
+                        if (i > at + len - 3) {
+                            break;
+                        }
+                    } else if (!kw_vlq(b, at + len - 3, &i, &v[a])) {
+                        break;
+                    }
+                }
+                if (a < f->nargs) {
+                    break;
+                }
+                if (f->kind) {
+                    kw_message(k, dir, f->kind, v, f->at, data, dlen, ns);
+                }
+            }
+            at += len;
+        }
+        memmove(b, b + at, k->len[dir] - at);
+        k->len[dir] -= at;
+        if (k->len[dir] == (int)sizeof(k->buf[dir])) {
+            k->len[dir] = 0;                /* nothing readable in all of it */
+        }
+    }
+}
+
+/* the nearest trsync deadline from the machine's time ns, ns of the chip's time; INT64_MAX: none.  span: what the board gave */
+static int64_t kw_trsync_left(KWatch *k, int64_t ns, int64_t *span)
+{
+    int64_t best = INT64_MAX;
+    uint32_t now;
+    int i;
+
+    if (!k->have_clk || k->rate <= 0) {
+        return best;
+    }
+    now = kw_clock(k, ns);
+    for (i = 0; i < KW_OIDS; i++) {
+        if (k->trs_on[i]) {
+            int64_t left = (int64_t)((int32_t)(k->trs_timeout[i] - now) / k->rate);
+
+            if (left < 0) {
+                k->trs_on[i] = false;       /* passed: it expired, or ended in a way not seen here */
+            } else if (left < best) {
+                best = left;
+                *span = (int64_t)((int32_t)(k->trs_timeout[i] - k->trs_report[i]) / k->rate);
+            }
+        }
+    }
+    return best;
+}
+
+/* how far ahead of the chip's clock the queued steps reach, ns; 0: none ahead */
+static int64_t kw_step_ahead(const KWatch *k, int64_t ns)
+{
+    int32_t d;
+
+    if (!k->have_clk || !k->step_any || k->rate <= 0) {
+        return 0;
+    }
+    d = (int32_t)(k->step_end - kw_clock(k, ns));
+    return d > 0 ? (int64_t)(d / k->rate) : 0;
+}
+
+/* the factor a deadline asks for, per cent: the span the board was given over what is left of it */
+static int kw_want_pct(int64_t left, int64_t span, int max_pct)
+{
+    int64_t guard = span;
+
+    if (left == INT64_MAX || span <= 0 || left >= guard) {
+        return 100;
+    }
+    return left * max_pct <= guard * 100 ? max_pct : (int)(guard * 100 / left);
+}
+
 #ifdef PRINTER_BOARDS_TEST
 
 static int checks, failed;
@@ -252,6 +642,47 @@ static void linefit(const double a[2], const double b[2], double out[2])
 {
     out[0] = (b[1] - a[1]) / (b[0] - a[0]);
     out[1] = a[1] - out[0] * a[0];
+}
+
+/* a block with one message: id (as bytes), up to four numbers (-1: none), as the line carries it */
+static void kw_test_send(KWatch *k, int dir, int64_t ns, const char *id, int64_t a, int64_t b, int64_t c, int64_t d)
+{
+    uint8_t blk[64];
+    int64_t v[4] = { a, b, c, d };
+    int n = 2, i, len = strlen(id);
+    uint16_t crc;
+
+    if (id[0] == 9) {
+        len = 6;                            /* the output message: its id, a number and a string of three */
+    }
+    memcpy(blk + n, id, len);
+    n += len;
+    for (i = 0; i < 4 && v[i] >= 0; i++) {
+        uint32_t x = (uint32_t)v[i];
+        int32_t sv = (int32_t)x;
+
+        /* Klipper's encoding of a 32-bit number */
+        if (sv >= 0xc000000 || sv < -0x4000000) {
+            blk[n++] = (x >> 28 & 0x7f) | 0x80;
+        }
+        if (sv >= 0x180000 || sv < -0x80000) {
+            blk[n++] = (x >> 21 & 0x7f) | 0x80;
+        }
+        if (sv >= 0x3000 || sv < -0x1000) {
+            blk[n++] = (x >> 14 & 0x7f) | 0x80;
+        }
+        if (sv >= 0x60 || sv < -0x20) {
+            blk[n++] = (x >> 7 & 0x7f) | 0x80;
+        }
+        blk[n++] = x & 0x7f;
+    }
+    blk[0] = n + 3;
+    blk[1] = 0x10;
+    crc = kw_crc16(blk, n);
+    blk[n++] = crc >> 8;
+    blk[n++] = crc & 0xff;
+    blk[n++] = 0x7e;
+    kw_bytes(k, dir, blk, n, ns);
 }
 
 int main(void)
@@ -454,6 +885,78 @@ int main(void)
               "a lever at the high end without a place at the low end (as before)");
         CHECK(cutter_held(-12.9, true, 1e9, -13) && !cutter_held(-12.9, true, 1e9, 230) && cutter_held(-12.9, true, 255, 256),
               "a lever at the low end, with and without the frame at the high end (the i7, the K2)");
+    }
+    {
+        /* Klipper's deadlines on a chip's line: a dictionary, a get_clock answer, a trsync and steps */
+        static KWatch k;
+        int64_t span = 0, left, ns;
+        int pct;
+
+        kw_reset(&k);
+        {
+            /* the dictionary in two pieces, as the board asks for it: 40 bytes, then the 5 left */
+            uint8_t blk[64];
+            int n, i, off;
+
+            for (off = 0; off <= 40; off += 40) {
+                int len = off ? 5 : 40;
+                uint16_t crc;
+
+                n = 2;
+                blk[n++] = 0;                       /* identify_response */
+                blk[n++] = off;
+                blk[n++] = len;
+                for (i = 0; i < len; i++) {
+                    blk[n++] = off + i;
+                }
+                blk[0] = n + 3;
+                blk[1] = 0x10;
+                crc = kw_crc16(blk, n);
+                blk[n++] = crc >> 8;
+                blk[n++] = crc & 0xff;
+                blk[n++] = 0x7e;
+                kw_bytes(&k, 1, blk, n, 0);
+            }
+            CHECK(k.zdone && k.zlen == 45 && k.zdict[44] == 44, "kw: the dictionary's pieces put together (%u bytes)", k.zlen);
+        }
+        k.freq = 120e6;
+        kw_format(&k, false, 7, "clock clock=%u");
+        kw_format(&k, false, -30, "trsync_state oid=%c can_trigger=%c trigger_reason=%c clock=%u");   /* (the i8's firmware's id) */
+        kw_format(&k, false, 9, "Stats %u %s");
+        kw_format(&k, true, 20, "trsync_start oid=%c report_clock=%u report_ticks=%u expire_reason=%c");
+        kw_format(&k, true, 21, "trsync_set_timeout oid=%c clock=%u");
+        kw_format(&k, true, 22, "queue_step oid=%c interval=%u count=%hu add=%hi");
+        kw_format(&k, true, 23, "reset_step_clock oid=%c clock=%u");
+        kw_format(&k, true, 24, "get_clock");
+        CHECK(k.fmt[0][KW_ID(22)].kind == KW_QUEUE_STEP && k.fmt[0][KW_ID(22)].nargs == 4 && k.fmt[0][KW_ID(22)].at[KW_C] == 3
+              && k.fmt[1][KW_ID(9)].nargs == 2 && k.fmt[1][KW_ID(9)].type[1] == 's', "kw: formats read (queue_step's add is its fourth argument, an output's %%s a string)");
+        /* the chip answers get_clock at 1 s with 120000000, then at 2 s; 120 MHz */
+        kw_test_send(&k, 1, 1000000000, "\x07", 120000000u, -1, -1, -1);
+        kw_test_send(&k, 1, 2000000000, "\x09\x05\x03" "abc", -1, -1, -1, -1);     /* an output message with a string */
+        kw_test_send(&k, 1, 2000000000, "\x07", 240000000u, -1, -1, -1);
+        CHECK(k.have_clk && fabs(k.rate - 0.12) < 1e-6 && kw_clock(&k, 2500000000) == 300000000u, "kw: the chip's clock from its answers (%.4f per ns)", k.rate);
+        /* trsync started at the chip's clock 300000000, reports every 10 ms, timeout 25 ms after the report */
+        kw_test_send(&k, 0, 2500000000, "\x14", 2, 300000000u, 1200000, 2);
+        kw_test_send(&k, 0, 2500000000, "\x15", 2, 303000000u, -1, -1);
+        ns = 2500000000 + 5000000;          /* 5 ms on: 20 left of 25 */
+        left = kw_trsync_left(&k, ns, &span);
+        pct = kw_want_pct(left, span, 2000);
+        CHECK(left > 19900000 && left < 20100000 && span > 24900000 && span < 25100000 && pct == 125,
+              "kw: 20 ms of 25 left: 25 / 20 (%.2f ms left of %.2f, %d %%)", left / 1e6, span / 1e6, pct);
+        left = kw_trsync_left(&k, 2500000000 + 21000000, &span);
+        pct = kw_want_pct(left, span, 2000);
+        CHECK(pct > 610 && pct < 640, "kw: 4 ms left of 25: 25 / 4, %d %%", pct);
+        left = kw_trsync_left(&k, 2500000000 + 24990000, &span);
+        CHECK(kw_want_pct(left, span, 2000) == 2000, "kw: at the deadline: as slow as allowed");
+        CHECK(kw_trsync_left(&k, 2500000000 + 26000000, &span) == INT64_MAX && !k.trs_on[2], "kw: a deadline that has passed is dropped");
+        kw_test_send(&k, 1, 2600000000, "\x62", 2, 0, 0, 312000000u);   /* the chip says it is done (id -30) */
+        CHECK(!k.trs_on[2], "kw: trsync_state can_trigger=0 ends it");
+        /* steps: from clock 312000000, 100 steps 1200 apart (1 ms each), then 10 more with each 10 longer */
+        kw_test_send(&k, 0, 2600000000, "\x17", 1, 312000000u, -1, -1);
+        kw_test_send(&k, 0, 2600000000, "\x16", 1, 1200, 100, 0);
+        kw_test_send(&k, 0, 2600000000, "\x16", 1, 1200, 10, 10);
+        CHECK(k.step_last[1] == 312000000u + 120000 + 12000 + 450, "kw: queue_step reckoned as the chip does (last step at %u)", k.step_last[1]);
+        CHECK(llabs(kw_step_ahead(&k, 2600000000) - 1103750) < 1000, "kw: the steps reach %.3f ms ahead", kw_step_ahead(&k, 2600000000) / 1e6);
     }
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
@@ -1010,6 +1513,12 @@ struct BoardState {
     uint32_t lag_seen[NMCU];
     int lag_quiet[NMCU], lag_peak_pct, lag_peak_us, lag_worst;
     int64_t lag_since;
+    /* Klipper's deadlines on this chip's line: see kw_tick() */
+    KWatch kw;
+    QEMUTimer *kw_timer;
+    int kw_pct, kw_peak_pct, kw_top;    /* the factor asked for now, the most in this episode, the one held */
+    int64_t kw_top_rt;                  /* ... since when (host's time) */
+    int64_t kw_rt, kw_since, kw_least;  /* when it was last reckoned (host's time); the episode's start; least time left, ns */
 
     Accel accel[NACCEL];
 
@@ -1867,7 +2376,11 @@ static void accel_sample(void *opaque)
  *   what is left for the SoC to be late by grows from 13 to 20 ms only; it was late by 19.
  * NOCRY_BUSY_SLOW is the factor for the first, NOCRY_PROBE_SLOW for the second; 1, and
  * neither given, leaves time alone.  Both were needed (2 and 3) until the SoC's emulator got
- * its indexed TLB lookup; they stay for slower computers.  With both at once the larger counts.  Every
+ * its indexed TLB lookup; since 2026-12-01 neither is set by default anywhere: time slows
+ * by itself as far as the board needs (cpu-timers.c: its processors busy; kw_*: Klipper's
+ * deadlines).  They stay as floors for a computer slower than that can make up for.  NOT yet
+ * NOCRY_IMU_SLOW (the K3's LSM6DSO, 3 unless given): its homing by the knock has a deadline of
+ * Creality's own that kw_* does not read, and nothing has shown the dynamic one is enough there.  With both at once the larger counts.  Every
  * change is reported on the emulator's stderr.
  */
 static int slow_factor_pct(const char *name, int otherwise)
@@ -1968,6 +2481,127 @@ static void lag_tick(void *opaque)
         }
     }
     timer_mod(s->lag_timer, now + LAG_TICK_NS);
+}
+
+/*
+ * Klipper's deadlines (kw_*, above): the dictionary unpacked when the chip has sent all of it,
+ * and every millisecond of the chip's time - more often as a deadline comes near - the factor
+ * this chip asks for (NocryClock.chip_pct, through cpu_clock_ask_slow()).  Each episode is a
+ * line on the emulator's stderr, as lag's are.
+ */
+static void kw_dictionary(BoardState *s)
+{
+    KWatch *k = &s->kw;
+    static const char *const groups[] = { "commands", "responses", "output" };
+    uLongf size = 1 << 20;
+    g_autofree char *text = g_malloc(size + 1);
+    QObject *o;
+    QDict *d, *config;
+    int g;
+
+    k->zdone = false;
+    if (uncompress((Bytef *)text, &size, k->zdict, k->zlen) != Z_OK) {
+        return;
+    }
+    text[size] = 0;
+    o = qobject_from_json(text, NULL);
+    d = qobject_to(QDict, o);
+    if (!d) {
+        qobject_unref(o);
+        return;
+    }
+    for (g = 0; g < 3; g++) {
+        QDict *group = qdict_get_qdict(d, groups[g]);
+        const QDictEntry *e;
+
+        for (e = group ? qdict_first(group) : NULL; e; e = qdict_next(group, e)) {
+            QNum *id = qobject_to(QNum, qdict_entry_value(e));
+            int64_t v;
+
+            if (id && qnum_get_try_int(id, &v)) {
+                kw_format(k, g == 0, v, qdict_entry_key(e));
+            }
+        }
+    }
+    config = qdict_get_qdict(d, "config");
+    if (config && qdict_haskey(config, "CLOCK_FREQ")) {
+        QObject *f = qdict_get(config, "CLOCK_FREQ");
+
+        k->freq = qobject_type(f) == QTYPE_QNUM ? qnum_get_double(qobject_to(QNum, f)) : atof(qdict_get_try_str(config, "CLOCK_FREQ") ?: "0");
+    }
+    k->known = k->freq > 0;
+    qobject_unref(d);
+    if (k->known) {
+        qatomic_or(&cpu_clock_shared()->klipper, 1 << s->chip);
+    }
+}
+
+static void board_line_bytes(void *board, bool to_chip, const uint8_t *buf, int size)
+{
+    BoardState *s = ((McuLink *)board)->board;
+
+    kw_bytes(&s->kw, !to_chip, buf, size, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    if (s->kw.zdone) {
+        kw_dictionary(s);
+    }
+}
+
+/* some chip of the printer asks for time to pass slower, for a deadline of Klipper's */
+static bool kw_late(void)
+{
+    const NocryClock *c = cpu_clock_shared();
+    int i;
+
+    for (i = 0; i < NOCRY_CLOCK_CHIPS; i++) {
+        if (qatomic_read(&c->chip_pct[i]) > 100) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void kw_tick(void *opaque)
+{
+    BoardState *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), rt = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+    int64_t span = 0, left = s->kw.known ? kw_trsync_left(&s->kw, now, &span) : INT64_MAX, next = SCALE_MS;
+    int max_pct = slow_factor_pct("NOCRY_LAG_SLOW", 2000), want = kw_want_pct(left, span, max_pct), cur = MAX(s->kw_pct, 100);
+
+    if (want >= s->kw_top) {
+        s->kw_top = want;
+        s->kw_top_rt = rt;
+    }
+    if (want < cur && s->kw_rt) {
+        /* held for 2 s, then back down as lag does: 2 % a millisecond - of the host's time, which the factor stretches */
+        cur = rt - s->kw_top_rt < 2 * NANOSECONDS_PER_SECOND ? s->kw_top
+              : MAX(want, MAX(100, (int)(cur * exp(-0.0202 * (rt - s->kw_rt) / 1e6))));
+        if (cur < s->kw_top) {
+            s->kw_top = cur;
+        }
+    } else {
+        cur = want;
+    }
+    s->kw_rt = rt;
+    if (cur > 100 && s->kw_pct <= 100) {
+        s->kw_since = now;
+        s->kw_peak_pct = 0;
+        s->kw_least = INT64_MAX;
+    }
+    if (cur > 100) {
+        s->kw_peak_pct = MAX(s->kw_peak_pct, cur);
+        s->kw_least = MIN(s->kw_least, left);
+    } else if (s->kw_pct > 100) {
+        fprintf(stderr, "Klipper late at %.3f s: a trsync deadline was down to %.1f ms away; time passed at down to 1/%.3g for %.2f s\n",
+                now / 1e9, s->kw_least / 1e6, s->kw_peak_pct / 100.0, (now - s->kw_since) / 1e9);
+    }
+    if (cur != s->kw_pct) {
+        s->kw_pct = cur;
+        cpu_clock_ask_slow(s->chip, cur);
+    }
+    if (left != INT64_MAX) {
+        next = MAX(MIN(next, left / 8), 20 * SCALE_US);
+    }
+    timer_mod(s->kw_timer, now + next);
 }
 
 /*
@@ -3782,6 +4416,9 @@ static void board_init(BoardState *s)
         s->lag_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, lag_tick, s);
         timer_mod(s->lag_timer, now + NANOSECONDS_PER_SECOND);     /* not while the emulators are being started */
     }
+    kw_reset(&s->kw);
+    s->kw_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, kw_tick, s);
+    timer_mod(s->kw_timer, now + NANOSECONDS_PER_SECOND);
     s->touch_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, touch_pulse_end, s);
     touch_update(s);
     for (i = 0; i < NACCEL; i++) {
@@ -4627,6 +5264,7 @@ static void boards_init(MachineState *machine)
     mcu->adc_read = board_adc_read;
     mcu->motor_sense = board_motor_sense;
     mcu->capture_hz = board_capture_hz;
+    mcu->line_bytes = board_line_bytes;
     if (d->stm32[s->chip]) {
         /* its line to the printer is its USB port: the first "serial" is that cable (usb_chip_link.h), no UART */
         stm32f103(mcu, s->chip, serial_hd(0));
@@ -4756,6 +5394,19 @@ static char *boards_get_state(Object *obj, Error **errp)
         }
         g_string_append_printf(out, "ms slowed=%.2f", MAX(s->w->lag_pct, 100) / 100.0);
     }
+    {
+        /* the factor in force and who asks for what: the board, being busy; each chip, for Klipper's deadlines */
+        const NocryClock *c = cpu_clock_shared();
+
+        g_string_append_printf(out, " factor=%.2f board=%d%%busy/%.2f", MAX(cpu_clock_slow_pct, 100) / 100.0,
+                               qatomic_read(&c->board_busy) / 10, MAX(qatomic_read(&c->board_pct), 100) / 100.0);
+        for (i = 0; i < d->nmcu && i < NOCRY_CLOCK_CHIPS; i++) {
+            g_string_append_printf(out, "%s%.2f", i ? "/" : " deadlines=", MAX(qatomic_read(&c->chip_pct[i]), 100) / 100.0);
+        }
+        if (s->kw.known) {
+            g_string_append_printf(out, " steps_ahead=%.0fms", kw_step_ahead(&s->kw, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)) / 1e6);
+        }
+    }
     return g_string_free(out, false);
 }
 
@@ -4838,11 +5489,12 @@ static char *boards_get_status(Object *obj, Error **errp)
     heater_advance(s, &s->hotend);
     heater_advance(s, &s->bed);
     g_string_append_printf(o, "\"x\": %.3f, \"y\": %.3f, \"z\": %.3f, \"e\": %.3f, \"hotend\": %.1f, \"bed\": %.1f, "
-                           "\"heating\": [%d, %d], \"slow\": %.2f, \"slow_for\": \"%s%s%s\", \"behind_ms\": [",
+                           "\"heating\": [%d, %d], \"slow\": %.2f, \"slow_for\": \"%s%s%s%s%s\", \"behind_ms\": [",
                            coordinate(s, AXIS_X), coordinate(s, AXIS_Y), coordinate(s, AXIS_Z), coordinate(s, AXIS_E),
                            s->hotend.temp, s->bed.temp, w->heat_on & 1, w->heat_on >> 1 & 1,
                            MAX(cpu_clock_slow_pct, 100) / 100.0, w->slow & SLOW_ACCEL_ANY ? "accelerometer " : "",
-                           w->slow & SLOW_PROBE ? "probe " : "", w->lag_pct > 100 ? "busy host" : "");
+                           w->slow & SLOW_PROBE ? "probe " : "", w->lag_pct > 100 ? "busy host " : "",
+                           qatomic_read(&cpu_clock_shared()->board_pct) > 100 ? "busy board " : "", kw_late() ? "Klipper late" : "");
     for (i = 0; i < d->nmcu; i++) {
         g_string_append_printf(o, "%s%.1f", i ? ", " : "", w->lag_us[i] / 1e3);
     }

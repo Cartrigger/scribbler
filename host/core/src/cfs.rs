@@ -50,17 +50,29 @@ pub fn supported(model: &Value) -> bool {
     model["cfs"]["version"].as_str().is_some_and(|v| v.len() == 25)
 }
 
+/// The K1 family's CFS-C kit (a box version "cfsc..."): one box and a cutter module on a CAN bus
+/// behind a USB adapter (qemu/hw/mips/x2000_cfsc.c), not boxes on an RS-485 line.
+pub fn kit(model: &Value) -> bool {
+    model["cfs"]["version"].as_str().is_some_and(|v| v.starts_with("cfsc"))
+}
+
+/// Where in the board's emulator the boxes' cfs-control and cfs-status are.
+pub fn qom_path(model: &Value) -> &'static str {
+    if kit(model) { "/machine/cfsc" } else { "/chardevs/rs485" }
+}
+
 /// How many boxes the printer's settings fit it with (0: none).
 pub fn count(model: &Value, settings: &Value) -> usize {
     if !supported(model) {
         return 0;
     }
+    let max = if kit(model) { 1 } else { 4 };
     match &settings["cfs"] {
         Value::Bool(true) => 1,
-        Value::Number(n) => n.as_u64().filter(|n| *n <= 4).unwrap_or(0) as usize,
+        Value::Number(n) => n.as_u64().filter(|n| *n <= max).unwrap_or(0) as usize,
         Value::String(s) => match s.as_str() {
             "on" | "true" | "yes" => 1,
-            n => n.parse::<usize>().ok().filter(|n| *n <= 4).unwrap_or(0),
+            n => n.parse::<usize>().ok().filter(|n| *n as u64 <= max).unwrap_or(0),
         },
         _ => 0,
     }

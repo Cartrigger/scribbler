@@ -86,4 +86,13 @@ bool cfs_save(const Cfs *c, char *out, int max);
 /* everything about the boxes at this moment, as JSON, into `out` */
 void cfs_status(const Cfs *c, char *out, int max);
 
+/* the K1 family's CFS-C kit (cfsc_kit.c): a box that has no address yet, by its number and kind */
+bool cfs_box_unaddressed(const Cfs *c, int i, uint8_t uid[12], uint8_t *kind);
+/* the contents of a box's state push: address, climate, the slots' and the joint's switches */
+bool cfs_box_sensors(const Cfs *c, int i, uint8_t *addr, int *temp, int *humidity, uint8_t *slots, uint8_t *joint);
+/* the cutter module: its blade cuts at mm from the hubs; its light barrier sees filament at mm; where it is */
+void cfs_cut_at(Cfs *c, double mm);
+bool cfs_filament_at(const Cfs *c, double mm);
+double cfs_module_at(const Cfs *c);
+
 #endif

@@ -26,6 +26,7 @@
 #define X2000_IRQ_MSC2  48
 #define X2000_IRQ_I2C0  61          /* I2C n: 61 - n */
 #define X2000_IRQ_GMAC0 55
+#define X2000_IRQ_OTG   1
 
 /* physical addresses */
 #define X2000_CPM       0x10000000
@@ -35,6 +36,7 @@
 #define X2000_UART      0x10030000
 #define X2000_I2C       0x10050000
 #define X2000_GMAC0     0x134b0000
+#define X2000_OTG       0x13500000
 #define X2000_OST       0x12000000
 #define X2000_CORE_OST  0x12100000
 #define X2000_CCU       0x12200000
@@ -131,6 +133,7 @@ struct X2000State {
     struct X2000Vpu *vpu;           /* video unit (JPEG decoder) */
     uint32_t rotate;                /* the window shows the picture turned clockwise by 0, 90, 180 or 270 degrees */
     bool ethernet;                  /* the board has its Ethernet socket and PHY fitted (K1 Max) */
+    char *cfs, *cfs_link, *cfs_store;  /* the CFS-C kit's USB-to-CAN adapter on it, with box and cutter module (x2000_cfsc.c) */
 };
 
 #define TYPE_X2000_MSC "x2000-msc"

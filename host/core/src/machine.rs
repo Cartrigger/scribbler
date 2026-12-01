@@ -639,10 +639,10 @@ impl Machine {
                     }
                 }
             }
-            // its filament boxes, which are on the board's RS-485 line
+            // its filament boxes, which are on the board's RS-485 line (or the CFS-C kit's CAN bus)
             if cfs::count(&model, &self.meta["settings"]) > 0 {
                 s["cfs"] = self.endpoints().find("pad-qmp")
-                    .and_then(|e| ask(&e, "qom-get", json!({"path": "/chardevs/rs485", "property": "cfs-status"})).ok())
+                    .and_then(|e| ask(&e, "qom-get", json!({"path": cfs::qom_path(&model), "property": "cfs-status"})).ok())
                     .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
                     .unwrap_or(Value::Null);
             }
@@ -698,7 +698,7 @@ impl Machine {
         }
         if !boxes.is_empty() {
             let pad = self.endpoints().find("pad-qmp").ok_or_else(|| anyhow!("the printer is not running"))?;
-            ask(&pad, "qom-set", json!({"path": "/chardevs/rs485", "property": "cfs-control", "value": boxes}))?;
+            ask(&pad, "qom-set", json!({"path": cfs::qom_path(&self.model()), "property": "cfs-control", "value": boxes}))?;
             if words.is_empty() {
                 return Ok(());
             }

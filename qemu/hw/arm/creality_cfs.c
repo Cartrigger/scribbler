@@ -123,6 +123,8 @@ enum {
     OP_PULL_SLOT,   /* pull until the filament is back in its slot */
     OP_PRELOAD,     /* pre-loading asked for by the printer */
     OP_INSERT,      /* pre-loading by itself, of a spool put in or found at the start: no answer */
+    OP_PULL_TO,     /* the kit: pull until the front end is back at op.mm (command 24 stage 1, 31 back) */
+    OP_PUSH_TO,     /* the kit: push until the front end is at op.mm (24 stage 3, 31 forward) */
 };
 
 typedef struct CfsSlot {
@@ -141,6 +143,8 @@ typedef struct CfsBox {
     char sn[20];
     bool off;                   /* its cable is pulled */
     bool lite;                  /* a CFS lite (head comment) */
+    bool kit;                   /* the K1 family's CFS-C kit's box (cfsc_kit.c; version "cfsc...") */
+    uint8_t cut_len;            /* the kit: mm pushed into the cutter module (command 26) */
     bool sync;                  /* the lite: a "connect sync" is open - the state answer tells the slots' events */
     uint8_t changed;            /* the lite: a bit a slot with an event not yet said to have changed */
     int wheel_slot;             /* the lite: the channel the odometer's count belongs to */
@@ -176,6 +180,7 @@ struct Cfs {
     int nbox;
     CfsBox box[CFS_BOXES_MAX];
     double tube, speed;
+    double module_at;           /* the kit: from the hub to the cutter module's light barrier, mm ("module") */
     int64_t now;
     double e_mm, e_seen;
     uint32_t cuts, cuts_seen;
@@ -278,8 +283,10 @@ bool cfs_describe(Cfs *c, const char *line)
         strcpy(box->version, b);
         memset(box->sn, '0', 19);               /* the box says 19 characters: zeros before a shorter one */
         memcpy(box->sn + 19 - strlen(d), d, strlen(d));
-        box->loader = true;                     /* as switched on */
+        box->loader = strncmp(b, "cfsc", 4) != 0;  /* as switched on (the kit's box: no loader at power-on, cfs-c.md 3.5) */
         box->lite = !strncmp(b, "cfs2", 4);
+        box->kit = !strncmp(b, "cfsc", 4);
+        box->cut_len = 35;
         box->addr = box->lite ? 0x31 : 0xfe;
         box->out = -1;
         box->temp = 25;
@@ -338,6 +345,10 @@ bool cfs_describe(Cfs *c, const char *line)
         if (s->present && v > 0 && v <= s->total_mm) {
             s->left_mm = v;
         }
+        return true;
+    }
+    if (!strcmp(word, "module") && sscanf(line, "%*s %lf", &v) == 1 && v >= 50 && v <= 2000) {
+        c->module_at = v;
         return true;
     }
     if (!strcmp(word, "tube") && sscanf(line, "%*s %lf", &v) == 1 && v >= 200 && v <= 2400) {
@@ -568,6 +579,20 @@ static void box_op(Cfs *c, CfsBox *b)
                 b->slot[i].read |= b->slot[i].present && (b->op.slot >> i & 1);
             }
             cfs_say(c, b->addr, 0, b->op.cmd, NULL, 0, 0);
+        }
+        break;
+    case OP_PULL_TO:
+        b->hub = -1;
+        if (b->out < 0 || b->tip <= b->op.mm || still >= 3000 * MS || ran >= 30000 * MS) {
+            op_end(b);
+            cfs_say(c, b->addr, b->out < 0 || b->tip <= b->op.mm + 1 ? 0 : 0x14, b->op.cmd, NULL, 0, 0);
+        }
+        break;
+    case OP_PUSH_TO:
+        b->hub = 1;
+        if (b->out < 0 || b->tip >= b->op.mm || still >= 3000 * MS || ran >= 30000 * MS) {
+            op_end(b);
+            cfs_say(c, b->addr, b->out >= 0 && b->tip >= b->op.mm - 1 ? 0 : 0x0e, b->op.cmd, NULL, 0, 0);
         }
         break;
     case OP_INSERT:
@@ -902,6 +927,51 @@ static void box_command(Cfs *c, CfsBox *b, bool answer, uint8_t cmd, const uint8
     uint8_t mode = box_mode(b);
     bool busy = b->op.kind != OP_NONE && b->op.kind != OP_INSERT;
 
+    if (b->kit) {
+        /* the kit's own commands (cfs-c.md 4.2; lengths as the printer sends them, not read from the box) */
+        switch (cmd) {
+        case 0x16:                      /* emergency stop */
+            op_end(b);
+            b->hub = 0;
+            b->hub_by_hand = false;
+            b->printing = false;
+            cfs_say(c, b->addr, 0, cmd, NULL, 0, 0);
+            return;
+        case 0x25:                      /* reset into the loader: taken, nothing more (no loader here) */
+        case 0x0b:                      /* the lights */
+            cfs_say(c, b->addr, 0, cmd, NULL, 0, 0);
+            return;
+        case 0x26:                      /* how far the filament goes into the cutter */
+            if (len >= 1 && data[0]) {
+                b->cut_len = data[0];
+            }
+            cfs_say(c, b->addr, 0, cmd, NULL, 0, 0);
+            return;
+        case 0x14:                      /* version: text to a zero byte, then the serial number */
+            n = snprintf((char *)d, 12, "V1.0.0.27") + 1;
+            memcpy(d + n, b->sn, 19);
+            cfs_say(c, b->addr, 0, cmd, d, n + 19, 0);
+            return;
+        case 0x24:                      /* stage 1: back to the module's barrier; 3: into the cutter */
+        case 0x31:                      /* so many mm: 00 forward, 01 back */
+            if (len < 2 || busy || b->out < 0 || (cmd == 0x24 && data[1] != 1 && data[1] != 3)) {
+                cfs_say(c, b->addr, b->out < 0 ? 0x08 : busy ? 3 : 1, cmd, NULL, 0, 0);
+                return;
+            }
+            if (cmd == 0x24 && data[1] == 1) {
+                op_start(c, b, OP_PULL_TO, b->out, cmd);
+                b->op.mm = cfs_module_at(c);
+            } else if (cmd == 0x24) {
+                op_start(c, b, OP_PUSH_TO, b->out, cmd);
+                b->op.mm = b->tip + b->cut_len;
+            } else {
+                op_start(c, b, data[0] ? OP_PULL_TO : OP_PUSH_TO, b->out, cmd);
+                b->op.mm = b->tip + (data[0] ? -1 : 1) * data[len - 1];
+            }
+            b->hub = b->op.kind == OP_PULL_TO ? -1 : 1;
+            return;                     /* answered when it is there */
+        }
+    }
     /* a newer printer's state question carries a byte (filament at the extruder): taken too */
     if (!want || (len + 3 != want && !(cmd == 0x0a && len == 1))) {
         if (answer) {
@@ -1370,6 +1440,71 @@ int cfs_frame(Cfs *c, int64_t now, const uint8_t *f, int len, CfsReply out[CFS_R
         }
     }
     return c->nout;
+}
+
+/* ---- for the K1 family's CFS-C kit (cfsc_kit.c): what its frame layer and its cutter module need ---- */
+
+/* box i's program runs without an address yet (the kit's box then says so by itself): its number, its kind */
+bool cfs_box_unaddressed(const Cfs *c, int i, uint8_t uid[12], uint8_t *kind)
+{
+    const CfsBox *b = &c->box[i];
+
+    if (i >= c->nbox || b->off || b->loader || b->addr != 0xfe) {
+        return false;
+    }
+    memcpy(uid, b->uid, 12);
+    *kind = box_kind(b);
+    return true;
+}
+
+/* what box i's state push (aa, flag 00) holds: its address; temperature, humidity; the slots' switches, the joint's */
+bool cfs_box_sensors(const Cfs *c, int i, uint8_t *addr, int *temp, int *humidity, uint8_t *slots, uint8_t *joint)
+{
+    const CfsBox *b = &c->box[i];
+    int k;
+
+    if (i >= c->nbox || b->off || b->loader || b->addr == 0xfe) {
+        return false;
+    }
+    *addr = b->addr;
+    *temp = b->temp;
+    *humidity = b->humidity;
+    *slots = 0;
+    for (k = 0; k < 4; k++) {
+        *slots |= b->slot[k].present << k;
+    }
+    *joint = b->out >= 0 ? 1 << b->out : 0;
+    return true;
+}
+
+/* the cutter module's blade at `mm` from the hubs: what is beyond it is cut off */
+void cfs_cut_at(Cfs *c, double mm)
+{
+    int i;
+
+    for (i = 0; i < c->nbox; i++) {
+        if (c->box[i].out >= 0 && c->box[i].tip > mm) {
+            c->box[i].tip = mm;
+        }
+    }
+}
+
+/* filament reaches `mm` from the hubs (the cutter module's light barrier) */
+bool cfs_filament_at(const Cfs *c, double mm)
+{
+    int i;
+
+    for (i = 0; i < c->nbox; i++) {
+        if (c->box[i].out >= 0 && c->box[i].tip >= mm) {
+            return true;
+        }
+    }
+    return false;
+}
+
+double cfs_module_at(const Cfs *c)
+{
+    return c->module_at > 0 ? c->module_at : 400;
 }
 
 /* ---- the person at the box ---- */

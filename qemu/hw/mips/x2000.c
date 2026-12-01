@@ -22,6 +22,8 @@
 #include "hw/sd/sd.h"
 #include "hw/i2c/designware_i2c.h"
 #include "hw/net/npcm_gmac.h"
+#include "hw/usb/hcd-dwc2.h"
+#include "hw/usb/usb.h"
 #include "net/net.h"
 #include "system/address-spaces.h"
 #include "system/block-backend.h"
@@ -179,6 +181,31 @@ static void x2000_init(MachineState *ms)
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->irq[X2000_IRQ_GMAC0]);
     }
 
+    /*
+     * USB: the SoC's one controller, a Synopsys DWC2 in OTG form (0x13500000, interrupt 1);
+     * QEMU's model is a host-only core, and the kernel takes it as a host (its "otg" in the
+     * device tree gives way to what the core says it can).  Only where asked for (QEMU's own usb=on,
+     * or the CFS-C kit: cfs=FILE) - the older firmware lines were never run with a controller
+     * there.  The kit's USB-to-CAN adapter is plugged into its one port (x2000_cfsc.c).
+     */
+    if (machine_usb(ms) || s->cfs) {
+        DeviceState *dev = qdev_new(TYPE_DWC2_USB);
+
+        object_property_add_const_link(OBJECT(dev), "dma-mr", OBJECT(sysmem));
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, X2000_OTG);
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->irq[X2000_IRQ_OTG]);
+        if (s->cfs) {
+            USBDevice *ad = USB_DEVICE(qdev_new("x2000-cfsc-adapter"));
+
+            qdev_prop_set_string(DEVICE(ad), "cfs", s->cfs);
+            qdev_prop_set_string(DEVICE(ad), "cfs-link", s->cfs_link ? s->cfs_link : "");
+            qdev_prop_set_string(DEVICE(ad), "cfs-store", s->cfs_store ? s->cfs_store : "");
+            object_property_add_child(OBJECT(ms), "cfsc", OBJECT(ad));
+            usb_realize_and_unref(ad, &DWC2_USB(dev)->bus, &error_fatal);
+        }
+    }
+
     /* MSC1: the Wi-Fi chip */
     x2000_wifi_init(s, qdev_get_child_bus(DEVICE(s->msc[1]), "sd-bus"));
 
@@ -214,9 +241,31 @@ static void x2000_set_ethernet(Object *obj, bool value, Error **errp)
     X2000_MACHINE(obj)->ethernet = value;
 }
 
+#define X2000_STR_PROP(name, field) \
+    static char *x2000_get_##field(Object *obj, Error **errp) \
+    { \
+        return g_strdup(X2000_MACHINE(obj)->field ? X2000_MACHINE(obj)->field : ""); \
+    } \
+    static void x2000_set_##field(Object *obj, const char *value, Error **errp) \
+    { \
+        g_free(X2000_MACHINE(obj)->field); \
+        X2000_MACHINE(obj)->field = *value ? g_strdup(value) : NULL; \
+    }
+X2000_STR_PROP("cfs", cfs)
+X2000_STR_PROP("cfs-link", cfs_link)
+X2000_STR_PROP("cfs-store", cfs_store)
+
 static void x2000_machine_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
+
+    object_class_property_add_str(oc, "cfs", x2000_get_cfs, x2000_set_cfs);
+    object_class_property_set_description(oc, "cfs",
+        "The CFS-C kit plugged in: its USB-to-CAN adapter, box and cutter module; FILE describes the box");
+    object_class_property_add_str(oc, "cfs-link", x2000_get_cfs_link, x2000_set_cfs_link);
+    object_class_property_set_description(oc, "cfs-link", "File shared with the controller chips' emulators (filament, extruder)");
+    object_class_property_add_str(oc, "cfs-store", x2000_get_cfs_store, x2000_set_cfs_store);
+    object_class_property_set_description(oc, "cfs-store", "File that keeps how the box was left");
 
     object_class_property_add_bool(oc, "ethernet", x2000_get_ethernet, x2000_set_ethernet);
     object_class_property_set_description(oc, "ethernet",

@@ -622,7 +622,7 @@ index b59cb2f..62e2160 100644
  
  config MIPS_CPS
      bool
-@@ -86,3 +87,15 @@ config MIPS_BOSTON
+@@ -86,3 +87,16 @@ config MIPS_BOSTON
  
  config FW_CFG_MIPS
      bool
@@ -638,6 +638,7 @@ index b59cb2f..62e2160 100644
 +    select UNIMP
 +    select NPCM_GMAC
 +    select DESIGNWARE_I2C
++    select USB_DWC2
 diff --git a/hw/mips/meson.build b/hw/mips/meson.build
 index 390f0fd..4819dec 100644
 --- a/hw/mips/meson.build
@@ -646,7 +647,7 @@ index 390f0fd..4819dec 100644
  common_ss.add(when: 'CONFIG_LOONGSON3V', if_true: files('loongson3_bootp.c'))
  mips_ss.add(when: 'CONFIG_LOONGSON3V', if_true: files('loongson3_virt.c'))
  mips_ss.add(when: 'CONFIG_MALTA', if_true: files('malta.c'))
-+mips_ss.add(when: 'CONFIG_X2000', if_true: files('x2000.c', 'x2000_soc.c', 'x2000_msc.c', 'x2000_dpu.c', 'x2000_wifi.c', 'x2000_touch.c', 'x2000_eeprom.c', 'x2000_vpu.c'))
++mips_ss.add(when: 'CONFIG_X2000', if_true: files('x2000.c', 'x2000_soc.c', 'x2000_msc.c', 'x2000_dpu.c', 'x2000_wifi.c', 'x2000_touch.c', 'x2000_eeprom.c', 'x2000_vpu.c', 'x2000_cfsc.c', 'cfsc_kit.c', '../arm/creality_cfs.c'))
  mips_ss.add(when: 'CONFIG_MIPS_CPS', if_true: files('cps.c'))
  
  if 'CONFIG_TCG' in config_all_accel

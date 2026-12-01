@@ -3132,3 +3132,48 @@ nothing run, nothing in the repository built, no printer made.
   variant, the Victory0 core joined by shared-memory rpmsg, two CH32V chips; B, the original K1C
   on the CFS-C line's X2000E build (`CR4CU220812S12_ota_X2000E_V1.1.0.27.*`, all plain, Linux
   5.10, our X2000E model; its boot loader is not on disk). Waiting for the owner's choice.
+
+## K1C on the CFS-C firmware line (X2000E V1.1.0.27): to the interface, Klipper ready (2026-12-01)
+
+Notes: ~/nocry-work/src/k1c-cfsc.md (what was seen, with log lines; what is left, steps 2-6);
+scratch, screenshots, console logs and helpers in ~/nocry-work/src/k1c-cfsc-work/ (`tools/sh.py
+RUN 'cmd'` runs a command on the console shell, `tools/tap.sh X Y NAME WAIT` taps and saves a
+screenshot, `tools/waitlog.sh` waits for a klippy.log line). Printer "K1C CFS-C work"
+(`k1c-cfs-c-work`, model `k1c-cfsc`), left off.
+- **Boot loader and layout**: the update's parts (rtos "zero", uImage `linux-xImage`, squashfs)
+  are for mmcblk0p3..p8, and the K1 1.3.x package's GPT has exactly those partitions in that
+  order, large enough. The 1.3.x SPL starts them unchanged: the rtos header is the ordinary
+  kind, the uImage has the 1.3.x kernel's load address, and the kernel takes its command line
+  from its built-in DTB only. So the model is the K1's board with `"boot":
+  ["CR4CU220812S11_*.ingenic"]`; nocry-core already writes this container. Creality's "USB
+  stick first" was not needed. Klipper and chip files are under apps/ of this squashfs: the
+  model keys `config_dir` / `fw_dir` (machine.rs, firmware.rs).
+- **Access**: the initramfs's inittab runs `getty -n -l /bin/sh` on ttyS2 - a root shell on the
+  console, Creality's own; nothing put into the image.
+- **What Linux 5.10 needed of the X2000E machine** (x2000_soc.c, x2000_dpu.c; both SEEN working):
+  efuse control reports read/write done (it hung in setup_arch; blank efuse -> "SOC:
+  UNKNOWN"); the rotator at 0x13070000 (layout from soc_rotator.ko, no source: soc_fb.ko turns
+  every 800 x 480 frame through it into the 480 x 800 panel); DPU writeback frames (wb_en
+  without direct_en) composed into memory while the simple-read chain goes on showing.
+- **SEEN**: SPL, boot-logo program, "Linux version 5.10.186", vectorp's language page upright,
+  touch, first-start pages (language, screws, welcome, privacy, network, time zone, binding,
+  self-check), Klipper with the kit's chip images ("Configured MCU" x3; check_fw.py finds no
+  chip loader and goes on), self-check items nozzle heating, bed heating, heat-break fan,
+  mainboard fan.
+- **Stuck: input shaping's Z homing.** The bed has four CS1237s on this line (`pres_cs0..3_pin`;
+  bed firmware `config_prtouch_pres` / `start_prtouch_pres`), described since 24e655d (before,
+  three were undescribed, their clocks logged on every edge and the bed chip's emulator fell so
+  far behind that time was slowed 20 times). With all four the bed chip still uses ~85 % of a
+  core and the printer is slowed ~12 times; Z moves on past -290 mm and nothing triggers
+  (`qom-get /machine state` on the bed chip: gauges at rest, 82968..83005, z=-276). To look at:
+  whether the gauges' conversions run (the cs1237 path with four sensors, the firmware's
+  config-register read-back), the bed chip's cost of four bit-banged CS1237 at 1280 Hz, and
+  the wire PB1 -> PC10. Not a CFS-C matter: any printer with prtouch_v3 under the bed.
+- **Not yet**: input shaping, levelling, a print; the whole kit (DWC2 host, gs_usb, the kit's
+  CAN framing, box flavour, cutter module, `cfs` setting) - k1c-cfsc.md "What is left".
+  Kernel log items left: dwc2 "Bad value for GSNPSID", stmmac without network, Wi-Fi's host-wake
+  pin (the regression job's x2000_wifi.c fix), `creality_rom_manager ... Failed to read`.
+- Regression: four emulators build; cargo test passes; describe-all identical to before for
+  every model (i8-on-i7 and v4 differ from the i7 job's old "after" set, as before this work);
+  a fresh 1.3.3.5 K1 ("K1 cfsc-check") boots on this build to its language page with Klipper
+  'ready', then deleted. No non-repo QEMU file changed (patch file untouched).

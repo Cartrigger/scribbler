@@ -32,7 +32,7 @@ and "Not tested" below it.
 | K1 | Ingenic X2000E | works, being re-tested | 2026-11-29: self-check, levelling, input shaping, Creality's sample Benchy. 2026-12-01: Klipper ready, heating and fans pass; input shaping overflows at full speed unless time is slowed - the dynamic slow-down is being extended to cover it; Wi-Fi now joins (fix not yet committed) |
 | K1 Max | Ingenic X2000E | partly | starts, homes; web page and LAN protocol over Ethernet; no self-check or print yet; re-test pending |
 | K1C | Ingenic X2000E | being tested (first time) | boots, Klipper ready with all four controllers, the first-start pages up to the self-check |
-| K1C on Creality's CFS-C firmware line (X2000E build 1.1.0.27) | Ingenic X2000E | in progress | boots to Creality's interface; the CFS-C kit itself not yet |
+| K1C on Creality's CFS-C firmware line (X2000E build 1.1.0.27) | Ingenic X2000E | in progress | boots to Creality's interface (Linux 5.10, on the K1 package's boot loader); Klipper ready with the three chips; the first-start pages by touch; the self-check's heating and fan items. Not yet: input shaping and levelling (Z homing on the four bed sensors does not end), a print, the CFS-C kit itself (below) |
 | **Creality Hi (F018)** | **Allwinner T113** | **works** | first start, Wi-Fi, the whole self-check except the camera; a CFS box fitted: load, change, unload, a two-colour job |
 | **Ender-3 V4 (F009)** | **Allwinner T113 (the Hi's mainboard)** | **works** | interface, Wi-Fi, three controller chips, Klipper ready, the first-start pages and the whole self-check except the camera, Creality's sample "Wheel logo" to "Print complete" |
 | **K2 (F021)** | **Allwinner T113** | **works** | the 480 x 800 interface, Wi-Fi, Klipper ready, the whole first-start self-check; a CFS box: load and unload |
@@ -626,6 +626,19 @@ Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
   microcontroller, reports "Printer is ready", and the first-start self-check runs: it homes
   X, Y and Z, heats nozzle and bed, wipes the nozzle, measures the Z offset with the pressure
   sensor and goes on to bed levelling.
+
+The K1C on **Creality's CFS-C firmware line** (model `k1c-cfsc`, from
+`CR4CU220812S12_ota_X2000E_V1.1.0.27.*.img`, the update for K1, K1C, K1 Max and K1 SE fitted
+with the CFS-C kit): Linux 5.10 with its root file system inside the kernel, Creality's newer
+interface `vectorp`. The update has no boot loader; its parts go into the K1's own partition
+layout, and the K1 1.3.x package's boot loader starts them. For it the X2000E machine has the
+efuse's "done" bits, the rotator unit (every frame is turned through it into the 480 x 800
+panel) and the display controller's writeback. A root shell is on the serial console (the
+firmware's own `getty -n -l /bin/sh`). Seen: the interface, the first-start pages by touch,
+Klipper ready with the kit's chip firmware, the self-check's heating and fan items. Not yet:
+Z homing on the bed's four CS1237 sensors (input shaping, levelling, printing wait on it),
+and the kit - its USB-to-CAN adapter needs the SoC's USB controller, then a gs_usb device, the
+kit's frame layer, the box and the cutter module (HANDOFF; `~/nocry-work/src/k1c-cfsc.md`).
 
 The `k1` machine (K1 firmware 1.3.3.5, an image made with `nocry restore --model "CR-K1"
 --board CR4CU220812S12`): loader, boot-logo program, kernel and Creality's interface start;

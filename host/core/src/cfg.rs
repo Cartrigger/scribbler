@@ -754,7 +754,9 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         if let (Some(cs), Some(a0), Some(clk), Some(mosi)) = (p.pin(s.get("cs_pin")), p.pin(s.get("a0_pin")), p.pin(s.get("spi_software_sclk_pin")), p.pin(s.get("spi_software_mosi_pin"))) {
             d.insert("lcd".into(), json!({"type": "uc1701", "cs": cs, "a0": a0, "rst": pin_json(p.pin(s.get("rst_pin"))), "clk": clk, "mosi": mosi,
                                           "encoder_a": pin_json(enc.first().cloned().flatten()), "encoder_b": pin_json(enc.get(1).cloned().flatten()),
-                                          "click": pin_json(p.pin(s.get("click_pin"))), "click_low": p.inverted(s.get("click_pin"))}));
+                                          "click": pin_json(p.pin(s.get("click_pin"))), "click_low": p.inverted(s.get("click_pin")),
+                                          // the beeper beside it ([output_pin beeper], a pin that is on or off)
+                                          "beeper": pin_json(p.sec("output_pin beeper").and_then(|b| p.pin(b.get("pin"))))}));
         }
     }
 

@@ -560,6 +560,11 @@ impl Machine {
                            "net_port": self.meta["net_port"], "adb_port": self.meta["adb_port"], "dir": self.dir.display().to_string(),
                            "board": self.board().map(|b| b.summary()).unwrap_or(Value::Null),
                            "disk_bytes": disk_usage(&self.image())});
+        // a small screen of the printer's own with a knob to turn and press (the description has one: the SV08's LCD)
+        let lcd = &self.desc()["lcd"];
+        if lcd["encoder_a"].is_string() || lcd["click"].is_string() {
+            s["knob"] = json!(true);
+        }
         // a board that was given a Wi-Fi chip by the printer's settings has that network too
         if let (Ok(b), Some(kinds)) = (self.board(), s["networks"].as_array_mut()) {
             if !kinds.iter().any(|k| k == "wifi") && b.network_with("wifi", &self.meta["settings"]).is_some() {

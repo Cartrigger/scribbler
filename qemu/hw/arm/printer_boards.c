@@ -525,7 +525,7 @@ typedef struct BoardDesc {
      * SV08's: a UC1701 of 128 x 64 dots on a software SPI bus; "lcd").  clk NOPIN: none.
      */
     struct {
-        int cs, a0, rst, clk, mosi, enc[2], click;
+        int cs, a0, rst, clk, mosi, enc[2], click, beeper;
         bool click_low;
     } lcd;
     struct {                        /* strips of WS2812 lights ("NeoPixel"), or pin NOPIN */
@@ -867,6 +867,9 @@ struct BoardState {
         QEMUTimer *knob_timer, *click_timer;
         int knob_turns, knob_phase;             /* detents still to turn (minus: the other way); where in the four steps of one */
         bool pressed;
+        bool beep_on;                           /* the beeper: sounding; how often it has; since when */
+        unsigned beeps;
+        int64_t beep_since;
     } lcd;
     /* a descent of Z towards a switch probe that another chip reads (probe_descent()) */
     int64_t down_steps, down_at;
@@ -930,6 +933,7 @@ static bool i2c_pin(I2cDev *d, int pin, int level);
 static void board_slow(BoardState *s, int reason, bool on, const char *why);
 static void probe_descent(BoardState *s, bool up);
 static void lcd_clock(BoardState *s, int level);
+static void lcd_beeper(BoardState *s, int level);
 static void lcd_reset(BoardState *s);
 static void probe_descent_rest(BoardState *s, int64_t now);
 static void changer_update(BoardState *s);
@@ -3094,6 +3098,10 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
         lcd_clock(s, level);
         return;
     }
+    if (pin == d->lcd.beeper && d->lcd.beeper != NOPIN) {
+        lcd_beeper(s, level);
+        return;
+    }
     if (d->lcd.clk != NOPIN && (pin == d->lcd.mosi || pin == d->lcd.cs || pin == d->lcd.a0 || pin == d->lcd.rst)) {
         if (pin == d->lcd.rst && level == 0) {
             lcd_reset(s);
@@ -3237,6 +3245,8 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
  * The picture is the emulator's display (a QEMU console, so "-vnc" shows it), four pixels a
  * dot.  The knob: a turn of the mouse wheel is one detent - the two encoder lines go through
  * their four steps, 5 ms apart (Klipper looks every 2 ms) - and the left button is the press.
+ *   The beeper beside it is a pin that is on or off: counted, said on stderr with how long it
+ *   sounded, and in "status" ("beeper": on, beeps).  No sound is made.
  */
 #define LCD_W       128
 #define LCD_H       64
@@ -3280,6 +3290,23 @@ static void lcd_byte(BoardState *s, uint8_t b, bool picture)
     case 0x81: case 0xf8: case 0xac: case 0xad: s->lcd.want = b; break;
     }
     s->lcd.dirty = true;
+}
+
+static void lcd_beeper(BoardState *s, int level)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    bool on = level == 1;
+
+    if (on == s->lcd.beep_on) {
+        return;
+    }
+    s->lcd.beep_on = on;
+    if (on) {
+        s->lcd.beeps++;
+        s->lcd.beep_since = now;
+    } else {
+        fprintf(stderr, "beeper at %.3f s: sounded for %.0f ms (%u so far)\n", now / 1e9, (now - s->lcd.beep_since) / 1e6, s->lcd.beeps);
+    }
 }
 
 static void lcd_clock(BoardState *s, int level)
@@ -3377,7 +3404,14 @@ static void knob_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
     } else if ((evt->btn.button == INPUT_BUTTON_WHEEL_UP || evt->btn.button == INPUT_BUTTON_WHEEL_DOWN) && evt->btn.down &&
                d->lcd.enc[0] != NOPIN && d->lcd.enc[1] != NOPIN) {
         /* a few detents may wait their turn; a wheel spun round does not go on for seconds */
-        int way = evt->btn.button == INPUT_BUTTON_WHEEL_UP ? -1 : 1;
+        /*
+         * Which way: the wheel down is a turn to the right, and that goes down a list in
+         * Sovol's menu (their Klipper has the two ways exchanged against Klipper's own, with
+         * the encoder's pins named the other way round in their printer.cfg; which of the
+         * board's two lines leads on a real SV08 turned clockwise has not been seen - this
+         * is chosen so that right is down the list with Sovol's firmware and configuration).
+         */
+        int way = evt->btn.button == INPUT_BUTTON_WHEEL_UP ? 1 : -1;
 
         if (!s->lcd.knob_turns) {
             s->lcd.knob_turns = way;
@@ -4260,6 +4294,7 @@ static const BoardDesc *desc_load(const char *path)
     d->lcd.enc[1] = desc_pin(sub, "encoder_b");
     d->lcd.click = desc_pin(sub, "click");
     d->lcd.click_low = sub && qdict_get_try_bool(sub, "click_low", false);
+    d->lcd.beeper = desc_pin(sub, "beeper");
     sub = qdict_get_qdict(o, "thermistor_tables");
     for (i = 0; i < 2; i++) {
         const QDict *t = sub ? qdict_get_qdict(sub, i ? "bed" : "hotend") : NULL;
@@ -4584,6 +4619,9 @@ static char *boards_get_status(Object *obj, Error **errp)
     }
     if (d->pad.pin != NOPIN) {
         g_string_append_printf(o, ", \"pad\": %s", w->pad_hit ? "true" : "false");
+    }
+    if (d->lcd.clk != NOPIN && d->lcd.beeper != NOPIN && pin_here(s, d->lcd.clk)) {
+        g_string_append_printf(o, ", \"beeper\": {\"on\": %s, \"beeps\": %u}", s->lcd.beep_on ? "true" : "false", s->lcd.beeps);
     }
     if (d->changer.nplace) {
         /* the nozzle changer: its places, and where each hot end is (the place's number; the number of places: in the head) */

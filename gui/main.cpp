@@ -61,6 +61,7 @@ public:
         auto *hl = new QGridLayout(holder);
         hl->setContentsMargins(0, 0, 0, 0);
         hl->addWidget(screen);
+        screenGrid = hl;        // (a knob comes under the screen where the printer has one: showKnob)
         // the middle of the window: the screen, and a terminal on each of the board's serial ports
         screenPage = holder;
         pages = new QTabWidget;
@@ -286,10 +287,46 @@ public:
 
     void fitToScreen()
     {
-        if (zoom <= 0 || isMaximized() || isFullScreen() || pages->currentWidget() != screenPage)
+        if (isMaximized() || isFullScreen() || pages->currentWidget() != screenPage)
+            return;
+        if (knobPanel) {
+            // a small screen with its knob under it: the window keeps its width, and is made as
+            // high as the picture needs at the whole scale its width allows (up to four times),
+            // with the knob under it
+            const QSize dots = screen->knobDots();
+            const int k = qBound(1, (screenPage->width() - 8) / dots.width(), 4);
+            const int want = dots.height() * k + 8 + knobPanel->sizeHint().height() + qMax(0, screenGrid->verticalSpacing());
+            resize(width(), height() + want - screenPage->height());
+            return;
+        }
+        if (zoom <= 0)
             return;
         // the window as much larger or smaller as the screen is than the room it has now
         resize(size() + screen->sizeHint() - screenPage->size());
+    }
+
+    // A printer whose own small screen has a knob (the description has such a display: the SV08's
+    // LCD): the knob under the picture, to turn and press.
+    void showKnob(const QJsonObject &s)
+    {
+        if (!s["knob"].toBool())
+            return;
+        if (!knobPanel) {
+            // the picture and the knob under it, together in the middle of the room
+            knobPanel = new KnobPanel(screen);
+            screen->setKnob(true);
+            screenGrid->removeWidget(screen);
+            screenGrid->addItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding), 0, 0);
+            screenGrid->addWidget(screen, 1, 0);
+            screenGrid->addWidget(knobPanel, 2, 0);
+            screenGrid->addItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding), 3, 0);
+            screenGrid->setRowStretch(0, 1);
+            screenGrid->setRowStretch(3, 1);
+            QTimer::singleShot(0, this, [this] { fitToScreen(); });
+        }
+        knobPanel->setRunning(running && !s["paused"].toBool());
+        const QJsonObject beeper = s["printer"].toObject()["beeper"].toObject();
+        knobPanel->setBeeper(running && beeper["on"].toBool(), running ? beeper["beeps"].toInt() : 0);
     }
 
     // a finger on the screen for a moment, at x, y from 0 to 1 across it (the selftest)
@@ -438,6 +475,76 @@ public:
             addShellTab();
         } else if (adbPage && what == "newshell") {
             adbPage->newShell();
+        } else if (what == "knob" && knobPanel) {
+            // the knob, by the window's own ways in: "right" / "left" / "press" (its three buttons), "click"
+            // (a click on the dial), "wheel N" (the wheel over the dial, N notches up), "drag DEGREES" (the dial
+            // dragged round), "key Right|Left|Up|Down|Enter" (the keyboard with the screen in focus),
+            // "lcdwheel N" and "lcdclick" (the wheel and a click on the LCD's picture)
+            const QString how = arg.section(' ', 0, 0), n = arg.section(' ', 1, 1);
+            auto *dial = knobPanel->dial;
+            const QPointF mid(dial->width() / 2.0, dial->height() / 2.0);
+            auto mouse = [](QWidget *w, QEvent::Type t, QPointF at, Qt::MouseButtons held) {
+                QMouseEvent e(t, at, w->mapToGlobal(at), Qt::LeftButton, held, Qt::NoModifier);
+                QApplication::sendEvent(w, &e);
+            };
+            auto wheel = [](QWidget *w, int notches) {
+                QPointF at(w->width() / 2.0, w->height() / 2.0);
+                QWheelEvent e(at, w->mapToGlobal(at), QPoint(), QPoint(0, notches * 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                QApplication::sendEvent(w, &e);
+            };
+            if (how == "right")
+                knobPanel->right->click();
+            else if (how == "left")
+                knobPanel->left->click();
+            else if (how == "press" || how == "click") {        // a click in the knob's middle
+                mouse(dial, QEvent::MouseButtonPress, mid, Qt::LeftButton);
+                mouse(dial, QEvent::MouseButtonRelease, mid, Qt::NoButton);
+            } else if (how == "wheel")
+                wheel(dial, n.toInt());
+            else if (how == "lcdwheel")
+                wheel(screen, n.toInt());
+            else if (how == "lcdclick")
+                tap(0.5, 0.5);
+            else if (how == "drag") {
+                const double r = dial->width() * 0.3;
+                auto at = [&](double deg) { return mid + QPointF(qSin(qDegreesToRadians(deg)), -qCos(qDegreesToRadians(deg))) * r; };
+                mouse(dial, QEvent::MouseButtonPress, at(0), Qt::LeftButton);
+                for (int k = 1; k <= 8; k++)
+                    mouse(dial, QEvent::MouseMove, at(n.toDouble() * k / 8), Qt::LeftButton);
+                mouse(dial, QEvent::MouseButtonRelease, at(n.toDouble()), Qt::NoButton);
+            } else if (how == "key") {
+                const int key = n == "Right" ? Qt::Key_Right : n == "Left" ? Qt::Key_Left : n == "Up" ? Qt::Key_Up : n == "Down" ? Qt::Key_Down : Qt::Key_Return;
+                // (to whoever has the keyboard, as a key pressed would go: the screen after a click on it
+                // or with the mouse over it)
+                // (this window's own focus: it holds also while another program's window is the active one)
+                QPointer<QWidget> to = focusWidget();
+                if (to) {
+                    QKeyEvent down(QEvent::KeyPress, key, Qt::NoModifier);
+                    QApplication::sendEvent(to, &down);
+                    QTimer::singleShot(150, this, [to, key] {
+                        QKeyEvent up(QEvent::KeyRelease, key, Qt::NoModifier);
+                        if (to)
+                            QApplication::sendEvent(to, &up);
+                    });
+                }
+            } else if (how == "hover") {        // "hover lcd|dial|out": the mouse comes over one of them, or leaves both
+                const QPointF at(4, 4);
+                QEnterEvent in(at, at, at);
+                QEvent out(QEvent::Leave);
+                if (n == "lcd")
+                    QApplication::sendEvent(screen, &in);
+                else if (n == "dial")
+                    QApplication::sendEvent(knobPanel, &in);
+                else {
+                    QApplication::sendEvent(screen, &out);
+                    QApplication::sendEvent(knobPanel, &out);
+                }
+            } else if (how == "shot") {         // "shot FILE": the small screen's own picture
+                screen->image().save(n);
+            } else if (how == "who") {          // who has the keyboard now, on stderr
+                QWidget *f = focusWidget();
+                fprintf(stderr, "keys go to: %s%s\n", f ? f->metaObject()->className() : "nobody", f == screen ? " (the screen)" : "");
+            }
         } else if (what == "grab") {
             grab().save(arg);
         } else if (t && what == "type") {
@@ -796,6 +903,7 @@ private:
         pauseAct->setEnabled(running);
         pauseAct->setChecked(paused);
         screen->setInteractive(running && !paused);
+        showKnob(s);
         const QJsonArray b = s["bed"].toArray();
         if (!sized && b.size() == 3) {
             plan->setBed(b[0].toDouble(), b[1].toDouble(), b[2].toDouble());
@@ -987,6 +1095,8 @@ private:
     QSlider *tiltX = nullptr, *tiltY = nullptr, *bow = nullptr;
     QLabel *nozzle, *bed, *head, *fed, *probe, *timeLabel, *tempLabel;
     QString title, networkSig;
+    QGridLayout *screenGrid = nullptr;
+    KnobPanel *knobPanel = nullptr;
     double zoom = 1;
     bool busy = false, built = false, running = false, sized = false, settingBed = false;
     QJsonObject boxes;                  // the printer's filament boxes, as its status has them

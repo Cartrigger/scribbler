@@ -2,6 +2,7 @@
 #pragma once
 #include <QtWidgets>
 #include <QtConcurrent>
+#include <QtMath>
 #include <functional>
 #include "nocry_vm.h"
 
@@ -57,6 +58,69 @@ public:
         interactive = on;
         setCursor(on ? Qt::PointingHandCursor : Qt::ArrowCursor);
     }
+    // A screen with a knob under it (the SV08's LCD of 128 x 64 dots, which the emulator shows
+    // four pixels a dot): the picture keeps to whole pixels a dot, and with the keyboard's
+    // focus the arrow keys turn the knob and Enter presses it.
+    void setKnob(bool on)
+    {
+        knob = on;
+        setFocusPolicy(on ? Qt::ClickFocus : Qt::NoFocus);     // (not by Tab, nor at the window's start)
+        QSizePolicy sp = sizePolicy();
+        sp.setHeightForWidth(on);
+        setSizePolicy(sp);
+        updateGeometry();
+        update();
+    }
+    // The knob turned by so many detents: to the right (clockwise, the way that goes down a
+    // menu's list) above zero. On the wire a detent is a notch of the mouse wheel, down for right.
+    void turnKnob(int detents)
+    {
+        if (!img.isNull() && interactive && detents)
+            nvm_screen_wheel(screen, img.width() / 2, img.height() / 2, -detents);
+    }
+    // ... and pressed, or let go (the left mouse button on the wire)
+    void pressKnob(bool down)
+    {
+        if (!img.isNull() && interactive && down != knobDown) {
+            // a press lasts at least 120 ms: the firmware looks at the button every few ms
+            // of its own time, and a click of the mouse can be quicker than that
+            if (!down && knobHeld.isValid() && knobHeld.elapsed() < 120) {
+                QTimer::singleShot(int(120 - knobHeld.elapsed()), this, [this] { pressKnob(false); });
+                return;
+            }
+            knobDown = down;
+            if (down)
+                knobHeld.start();
+            nvm_screen_pointer(screen, img.width() / 2, img.height() / 2, down);
+        }
+    }
+    // a short press
+    void clickKnob()
+    {
+        pressKnob(true);
+        QTimer::singleShot(150, this, [this] { pressKnob(false); });
+    }
+    // The mouse came over the screen or its knob, or left: while it is there the keys go to
+    // the knob, without a click first; whoever had them before gets them back after. (After
+    // a click on the screen they stay, as with any other part of the window.)
+    void hover(bool in)
+    {
+        if (!knob)
+            return;
+        if (in && !hasFocus()) {
+            keysFrom = QApplication::focusWidget();
+            lent = true;
+            setFocus(Qt::OtherFocusReason);
+        } else if (!in && lent) {
+            lent = false;
+            if (hasFocus()) {
+                if (keysFrom && keysFrom->isVisible())
+                    keysFrom->setFocus(Qt::OtherFocusReason);
+                else
+                    clearFocus();
+            }
+        }
+    }
     bool connected() const { return nvm_screen_connected(screen); }
     QImage image() const { return img.copy(); }
     QSize screenSize() const { return img.isNull() ? fallback : img.size(); }
@@ -65,8 +129,23 @@ public:
 
     QSize sizeHint() const override
     {
+        if (knob)       // (the window is not made wider for it: see target())
+            return knobDots() * 2 + QSize(8, 8);
         QSize s = screenSize();
         return zoom > 0 ? s * zoom : s;
+    }
+    // a knob display is as high as its picture at the whole scale that the width allows (the
+    // layout centres it, with its knob, in the room there is)
+    bool hasHeightForWidth() const override { return knob; }
+    int heightForWidth(int w) const override
+    {
+        const QSize dots = knobDots();
+        return knob ? dots.height() * qMax(1, (w - 8) / dots.width()) + 8 : -1;
+    }
+    // the dots of a knob display (the emulator's picture of it: four pixels a dot)
+    QSize knobDots() const
+    {
+        return img.isNull() || img.width() % 4 || img.height() % 4 ? QSize(128, 64) : img.size() / 4;
     }
 
 protected:
@@ -100,6 +179,14 @@ protected:
     QRectF target() const
     {
         QSizeF s = screenSize();
+        if (knob) {
+            // whatever the zoom: as large as fits, in whole pixels a dot of the display (the
+            // emulator's picture has four pixels a dot), centred, down at the knob under it
+            const QSize dots = knobDots();
+            const int k = qMax(1, qMin((width() - 8) / dots.width(), (height() - 8) / dots.height()));
+            s = QSizeF(dots.width() * k, dots.height() * k);
+            return QRectF(QPointF((width() - s.width()) / 2, qMax(0.0, height() - s.height() - 4)), s);
+        }
         if (zoom > 0)
             s *= zoom;
         else
@@ -122,6 +209,10 @@ protected:
         double f = r.width() / img.width();
         p.setRenderHint(QPainter::SmoothPixmapTransform, qAbs(f - qRound(f)) > 0.01);
         p.drawImage(r, img);
+        if (knob && hasFocus()) {               // the keys go to the knob
+            p.setPen(QPen(palette().color(QPalette::Highlight), 2));
+            p.drawRect((r.adjusted(-3, -3, 3, 3) & QRectF(rect()).adjusted(1, 1, -1, -1)));
+        }
     }
 
     void finger(QMouseEvent *e, bool down)
@@ -135,23 +226,63 @@ protected:
     }
     void mousePressEvent(QMouseEvent *e) override
     {
+        if (knob) {
+            setFocus(Qt::MouseFocusReason);
+            lent = false;                       // a click: the keys stay here when the mouse leaves
+        }
         if (e->button() == Qt::LeftButton) {
             pressed = true;
-            finger(e, true);
+            if (knob)                           // a click on the picture presses the knob
+                pressKnob(true);
+            else
+                finger(e, true);
         }
     }
     void mouseMoveEvent(QMouseEvent *e) override
     {
-        if (pressed)
+        if (pressed && !knob)
             finger(e, true);
     }
     void mouseReleaseEvent(QMouseEvent *e) override
     {
         if (e->button() == Qt::LeftButton && pressed) {
             pressed = false;
-            finger(e, false);
+            if (knob)
+                pressKnob(false);
+            else
+                finger(e, false);
         }
     }
+    void keyPressEvent(QKeyEvent *e) override
+    {
+        if (!knob)
+            return QWidget::keyPressEvent(e);
+        switch (e->key()) {
+        case Qt::Key_Right: case Qt::Key_Down: turnKnob(1); break;
+        case Qt::Key_Left: case Qt::Key_Up: turnKnob(-1); break;
+        case Qt::Key_Return: case Qt::Key_Enter: case Qt::Key_Space:
+            if (!e->isAutoRepeat())
+                pressKnob(true);
+            break;
+        default: return QWidget::keyPressEvent(e);
+        }
+    }
+    void keyReleaseEvent(QKeyEvent *e) override
+    {
+        if (knob && !e->isAutoRepeat() && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter || e->key() == Qt::Key_Space))
+            pressKnob(false);
+        else
+            QWidget::keyReleaseEvent(e);
+    }
+    void focusInEvent(QFocusEvent *) override { update(); }
+    void focusOutEvent(QFocusEvent *) override
+    {
+        pressKnob(false);
+        lent = false;
+        update();
+    }
+    void enterEvent(QEnterEvent *) override { hover(true); }
+    void leaveEvent(QEvent *) override { hover(false); }
     // the wheel: on a printer whose screen has a knob (the SV08's LCD) each notch is a turn of it
     void wheelEvent(QWheelEvent *e) override
     {
@@ -174,7 +305,220 @@ private:
     QSize fallback{480, 272};
     quint64 generation = ~quint64(0);
     double zoom = 1;
-    bool pressed = false, interactive = true;
+    bool pressed = false, interactive = true, knob = false, knobDown = false;
+    QElapsedTimer knobHeld;             // since the knob was pressed
+    bool lent = false;                  // the keys are here only while the mouse is (hover)
+    QPointer<QWidget> keysFrom;         // ... and go back to this
+};
+
+// The knob under a screen that has one: a dial to turn (the wheel over it, or dragged round by
+// the mouse) and to press (a click on it), with a button for each of the three beside it, and a
+// lamp for the beeper. It does to the ScreenView what the wheel and a click on the picture do.
+class KnobDial : public QWidget
+{
+public:
+    explicit KnobDial(ScreenView *screen, QWidget *parent = nullptr) : QWidget(parent), screen(screen)
+    {
+        setFixedSize(76, 76);
+        setCursor(Qt::PointingHandCursor);
+        setToolTip(tr("The printer's knob. Turn: the mouse wheel over it, or drag its rim round. Press: click its middle (hold for a long press)."));
+    }
+    // a detent to the right (clockwise) or, below zero, to the left
+    void turn(int detents)
+    {
+        angle += detents * 18;
+        screen->turnKnob(detents);
+        update();
+    }
+    void press(bool down)
+    {
+        held = down;
+        screen->pressKnob(down);
+        update();
+    }
+    void click()
+    {
+        press(true);
+        QTimer::singleShot(150, this, [this] { press(false); });
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QPointF c(width() / 2.0, height() / 2.0);
+        const double r = qMin(width(), height()) / 2.0 - 4;
+        const bool on = isEnabled();
+        // the ring of detents round it
+        p.setPen(QPen(QColor(on ? 150 : 90, on ? 150 : 90, on ? 155 : 95), 1.5));
+        for (int k = 0; k < 20; k++) {
+            const double a = qDegreesToRadians(k * 18.0);
+            p.drawLine(c + QPointF(qSin(a), -qCos(a)) * (r - 4), c + QPointF(qSin(a), -qCos(a)) * r);
+        }
+        // the knob: smaller while pressed in
+        const double kr = (r - 8) * (held ? 0.93 : 1);
+        QRadialGradient g(c - QPointF(kr * 0.3, kr * 0.3), kr * 1.6);
+        g.setColorAt(0, on ? QColor(92, 94, 100) : QColor(60, 60, 64));
+        g.setColorAt(1, on ? QColor(34, 35, 38) : QColor(40, 40, 43));
+        p.setPen(QPen(QColor(16, 16, 18), 2));
+        p.setBrush(g);
+        p.drawEllipse(c, kr, kr);
+        // its middle, where a click presses it
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(on ? QColor(120, 122, 130) : QColor(70, 70, 74), 1));
+        p.drawEllipse(c, (r - 8) * 0.55 * (held ? 0.93 : 1), (r - 8) * 0.55 * (held ? 0.93 : 1));
+        // its mark
+        const double a = qDegreesToRadians(double(angle));
+        p.setPen(Qt::NoPen);
+        p.setBrush(on ? QColor(240, 244, 255) : QColor(120, 120, 125));
+        p.drawEllipse(c + QPointF(qSin(a), -qCos(a)) * kr * 0.7, 3.5, 3.5);
+    }
+    void wheelEvent(QWheelEvent *e) override
+    {
+        wheelTurn += e->angleDelta().y();
+        int notches = wheelTurn / 120;
+        wheelTurn -= notches * 120;
+        if (notches)
+            turn(-notches);                     // the wheel down: to the right, down a list
+        e->accept();
+    }
+    double angleAt(const QPointF &at) const { return qRadiansToDegrees(qAtan2(at.x() - width() / 2.0, height() / 2.0 - at.y())); }
+    // the middle of the knob: a click there presses it (for as long as the button is held);
+    // anywhere else on it the mouse turns it, dragged round
+    bool inMiddle(const QPointF &at) const
+    {
+        return QLineF(at, QPointF(width() / 2.0, height() / 2.0)).length() < (qMin(width(), height()) / 2.0 - 12) * 0.55;
+    }
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (e->button() != Qt::LeftButton)
+            return;
+        down = true;
+        dragged = false;
+        from = e->position();
+        last = angleAt(from);
+        carried = 0;
+        if (inMiddle(from)) {
+            middle = true;
+            press(true);
+        }
+    }
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        if (!down || middle)
+            return;
+        if (!dragged && (e->position() - from).manhattanLength() < 6)
+            return;
+        dragged = true;
+        double now = angleAt(e->position()), d = now - last;
+        d += d > 180 ? -360 : d < -180 ? 360 : 0;
+        last = now;
+        carried += d;
+        int detents = int(carried / 18);
+        carried -= detents * 18;
+        if (detents)
+            turn(detents);
+    }
+    void mouseReleaseEvent(QMouseEvent *e) override
+    {
+        if (e->button() != Qt::LeftButton || !down)
+            return;
+        down = false;
+        if (middle) {
+            middle = false;
+            press(false);
+        } else if (!dragged)
+            click();
+    }
+
+private:
+    ScreenView *screen;
+    int angle = 0, wheelTurn = 0;
+    bool held = false, down = false, dragged = false, middle = false;
+    QPointF from;
+    double last = 0, carried = 0;
+};
+
+class KnobPanel : public QWidget
+{
+public:
+    explicit KnobPanel(ScreenView *screen, QWidget *parent = nullptr) : QWidget(parent), screen(screen)
+    {
+        // under the screen, in one row: a step left, the knob (its middle presses it), a step
+        // right; under them a line of help and the beeper
+        auto *v = new QVBoxLayout(this);
+        v->setContentsMargins(4, 4, 4, 4);
+        v->setSpacing(2);
+        dial = new KnobDial(screen);
+        auto *row = new QHBoxLayout;
+        row->setSpacing(10);
+        left = new QToolButton;
+        left->setArrowType(Qt::LeftArrow);
+        left->setToolTip(tr("Turn the knob one step to the left: up a list (key: Left or Up)"));
+        left->setAutoRepeat(true);
+        right = new QToolButton;
+        right->setArrowType(Qt::RightArrow);
+        right->setToolTip(tr("Turn the knob one step to the right: down a list (key: Right or Down)"));
+        right->setAutoRepeat(true);
+        for (QAbstractButton *b : {left, right})
+            b->setFocusPolicy(Qt::NoFocus);     // the keys stay with the screen
+        row->addStretch(1);
+        row->addWidget(left);
+        row->addWidget(dial);
+        row->addWidget(right);
+        row->addStretch(1);
+        v->addLayout(row);
+        connect(left, &QToolButton::clicked, this, [this] { dial->turn(-1); });
+        connect(right, &QToolButton::clicked, this, [this] { dial->turn(1); });
+        auto *line = new QHBoxLayout;
+        line->setSpacing(10);
+        hint = new QLabel(tr("Turn: wheel or drag - Press: click the middle - Keys (mouse over the screen or knob): arrows, Enter"));
+        hint->setAlignment(Qt::AlignCenter);
+        hint->setWordWrap(true);
+        QFont f = hint->font();
+        f.setPointSizeF(f.pointSizeF() * 0.85);
+        hint->setFont(f);
+        hint->setToolTip(tr("Right and Down (and the wheel down) go down a list, Left and Up go up; Enter presses the knob. "
+                            "The wheel over the screen's picture turns the knob too, and a click on it presses. "
+                            "A frame round the screen shows that the keys go to the knob; after a click on the screen they stay there."));
+        hint->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        beeper = new QLabel;
+        beeper->setFont(f);
+        line->addWidget(hint, 1);
+        line->addWidget(beeper);
+        v->addLayout(line);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);    // (the window is no wider for it)
+        setBeeper(false, 0);
+    }
+    KnobDial *dial;
+    QToolButton *left, *right;
+
+    void setRunning(bool on)
+    {
+        for (QWidget *w : {static_cast<QWidget *>(dial), static_cast<QWidget *>(left), static_cast<QWidget *>(right)})
+            w->setEnabled(on);
+        dial->update();
+    }
+    // the beeper: sounding now, and how often it has sounded since the printer was switched on
+    void setBeeper(bool on, int count)
+    {
+        const bool lit = on || count != beeps;
+        beeps = count;
+        beeper->setText(count ? tr("♪ %1").arg(count) : tr("♪"));
+        beeper->setToolTip(tr("The printer's beeper: lit while it sounds, with how often it has since the start. No sound is played."));
+        beeper->setStyleSheet(lit ? "color: #ffd24a; font-weight: bold" : "color: gray");
+    }
+
+protected:
+    // the mouse over the knob's row: the keys go to the knob, as over the screen
+    void enterEvent(QEnterEvent *) override { screen->hover(true); }
+    void leaveEvent(QEvent *) override { screen->hover(false); }
+
+private:
+    ScreenView *screen;
+    QLabel *beeper, *hint;
+    int beeps = 0;
 };
 
 // The machine from above: the bed, the plastic laid on it, the nozzle. Each new layer is drawn

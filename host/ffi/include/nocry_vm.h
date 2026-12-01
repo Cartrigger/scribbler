@@ -165,6 +165,17 @@ int nvm_term_paste(const nvm_term *t, const char *utf8);
 int nvm_term_bare_lf(const nvm_term *t);
 void nvm_term_set_bare_lf(const nvm_term *t, int on);
 
+/* The printer's adb service (a printer made with it: its terminals then list "adb"), spoken to
+ * directly - no adb program is needed. One connection for each printer in this program, made
+ * only when asked: nvm_adb_connect_json blocks for some seconds at most and answers
+ * {"ok":true} or the reason; after the connection ended (the printer stopped, a disconnect)
+ * it stays ended until asked again. State: {"ok":true,"state":0|1|2,"why":"..."} - not
+ * connected (why: the reason, empty before the first try), connecting, connected.
+ * nvm_term_open(id, "adb") is a shell on that connection: there whenever the connection is. */
+char *nvm_adb_connect_json(const char *id);
+void nvm_adb_disconnect(const char *id);
+char *nvm_adb_state_json(const char *id);
+
 #ifdef __cplusplus
 }
 #endif

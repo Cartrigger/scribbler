@@ -44,6 +44,9 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      on the board's spare UART (a printer made with shell=on) - here, in this terminal.
                                      Ctrl-] leaves. One terminal at a time on a port: the launcher's Console / Shell tab
                                      or this, whichever came first
+  adb ID [COMMAND]                   on a printer made with adb=ADBD: a shell through its adb service in this terminal
+                                     (Ctrl-] leaves), or COMMAND run there and its output. No adb program is needed;
+                                     one's own `adb connect 127.0.0.1:PORT` works beside it
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
   gcode ID COMMAND                   a G-code command to the running printer's Klipper (over its network), and its answer
   lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N
@@ -175,6 +178,12 @@ fn go(args: &[String]) -> Result<()> {
             show(&d);
         }
         "console" => console::run(&id()?, args.get(2).map(String::as_str).unwrap_or("console"))?,
+        "adb" if args.len() > 2 => {
+            use std::io::Write;
+            let out = nocry_vm_core::adb::Connection::to(&id()?)?.run(&args[2..].join(" "))?;
+            std::io::stdout().write_all(&out)?;
+        }
+        "adb" => console::run(&id()?, "adb")?,
         "delete" => id()?.delete()?,
         "run" => nocry_vm_core::runner::run(&id()?)?,
         _ => {

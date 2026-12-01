@@ -349,13 +349,21 @@ public:
         const QJsonArray have = take(nvm_terminals_json(id.toUtf8().constData()))["terminals"].toArray();
         for (const auto &v : have) {
             const QString port = v.toObject()["id"].toString();
+            if (port == "adb") {
+                // a shell through the printer's adb service: connected when asked, not by itself
+                adbPage = new AdbPage(id);
+                terminals << adbPage->terminal;
+                pages->addTab(adbPage, tr("adb"));
+                continue;
+            }
             auto *t = new TerminalView(id, port);
             terminals << t;
             pages->addTab(t, port == "console" ? tr("Console") : port == "shell" ? tr("Shell") : v.toObject()["name"].toString());
         }
         pages->setTabToolTip(0, tr("The printer's touch screen"));
         for (int i = 0; i < terminals.size(); i++)
-            pages->setTabToolTip(i + 1, terminals[i]->port() == "console" ? tr("The board's serial console: what Linux says as it starts, and its login prompt")
+            pages->setTabToolTip(i + 1, terminals[i]->port() == "adb" ? tr("A shell through the printer's adb service (the printer was made with it): connected when asked")
+                                        : terminals[i]->port() == "console" ? tr("The board's serial console: what Linux says as it starts, and its login prompt")
                                                                            : tr("A root shell of our own on the board's spare serial port (the printer was made with it)"));
         showPage(QSettings().value("printer-window/page/" + id).toString());
         connect(pages, &QTabWidget::currentChanged, this, [this](int i) {
@@ -382,6 +390,10 @@ public:
         auto *t = pages->currentIndex() >= 1 ? terminals.value(pages->currentIndex() - 1) : nullptr;
         if (what == "page") {
             showPage(arg);
+        } else if (adbPage && what == "connect") {
+            adbPage->connectNow();
+        } else if (adbPage && what == "disconnect") {
+            adbPage->disconnect();
         } else if (what == "grab") {
             grab().save(arg);
         } else if (t && what == "type") {
@@ -899,6 +911,7 @@ private:
     QWidget *screenPage = nullptr;      // the middle of the window: the screen's page, and the terminals'
     QTabWidget *pages = nullptr;
     QList<TerminalView *> terminals;
+    AdbPage *adbPage = nullptr;
     MachineView *plan;
     Machine3D *solid;
     TempGraph *graph;

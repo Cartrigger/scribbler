@@ -49,6 +49,7 @@ public:
         }
     }
     bool connected() const { return state == 1; }
+    std::function<QString()> whyNot;    // what to say while not connected, where the usual words do not fit (adb)
     QString port() const { return which; }
 
     // Keys as if typed (the selftest): the text's characters, with \r for Enter and \x1b for Escape.
@@ -224,7 +225,9 @@ protected:
         // not connected: what is shown is the end of the port's log, greyed, and why
         p.fillRect(rect().adjusted(0, 0, -bar->width(), 0), QColor(ground.red(), ground.green(), ground.blue(), 120));
         QString why;
-        if (state == 2)
+        if (whyNot)
+            why = whyNot();
+        else if (state == 2)
             why = tr("In use by %1. One terminal at a time can have a port; this is its log so far.").arg(holder);
         else if (running)
             why = tr("Not connected. A printer started before its serial ports could be attached to must be switched off and on once; this is the log so far.");
@@ -474,4 +477,80 @@ private:
     int state = 0, wheel = 0;
     bool running = false, settingBar = false, hasSel = false, marking = false;
     Place selA, selB;
+};
+
+// A shell through the printer's adb service, in the same terminal: connected when asked and
+// only then. The connection is the window's one to that service (nvm_adb_...), which its file
+// transfers use too.
+class AdbPage : public QWidget
+{
+public:
+    explicit AdbPage(const QString &id, QWidget *parent = nullptr) : QWidget(parent), id(id)
+    {
+        auto *l = new QVBoxLayout(this);
+        l->setContentsMargins(0, 0, 0, 0);
+        l->setSpacing(0);
+        auto *row = new QHBoxLayout;
+        row->setContentsMargins(6, 4, 6, 4);
+        button = new QPushButton;
+        label = new QLabel;
+        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        row->addWidget(button);
+        row->addWidget(label, 1);
+        l->addLayout(row);
+        terminal = new TerminalView(id, QStringLiteral("adb"));
+        terminal->whyNot = [this] { return state == 1 ? tr("Connecting…") : tr("Not connected to the printer's adb service. \"Connect\" above opens a shell here."); };
+        l->addWidget(terminal, 1);
+        connect(button, &QPushButton::clicked, this, [this] { state == 2 ? disconnect() : connectNow(); });
+        auto *t = new QTimer(this);
+        connect(t, &QTimer::timeout, this, [this] { look(); });
+        t->start(400);
+        look();
+    }
+    // the window is closing: what it opened goes with it
+    ~AdbPage() override { nvm_adb_disconnect(id.toUtf8().constData()); }
+
+    TerminalView *terminal;
+    void connectNow()
+    {
+        if (state != 0 || asking)
+            return;
+        asking = true;
+        look();
+        QByteArray i = id.toUtf8();
+        async(this, [i] { return take(nvm_adb_connect_json(i.constData())); }, [this](const QJsonObject &) {
+            asking = false;
+            look();
+            if (state == 2)
+                terminal->setFocus();
+        });
+    }
+    void disconnect()
+    {
+        nvm_adb_disconnect(id.toUtf8().constData());
+        look();
+    }
+
+private:
+    void look()
+    {
+        const QJsonObject s = take(nvm_adb_state_json(id.toUtf8().constData()));
+        state = asking ? 1 : s["state"].toInt();
+        const QString why = s["why"].toString();
+        button->setText(state == 2 ? tr("Disconnect") : tr("Connect"));
+        button->setEnabled(state != 1);
+        label->setText(state == 2 ? tr("Connected: a shell on the printer through its adb service")
+                       : state == 1 ? tr("Connecting…")
+                       : why.isEmpty() ? tr("Not connected") : tr("Not connected: %1").arg(why));
+        if (state != shown) {
+            shown = state;
+            terminal->update();
+        }
+    }
+
+    QString id;
+    QPushButton *button;
+    QLabel *label;
+    int state = 0, shown = -1;
+    bool asking = false;
 };

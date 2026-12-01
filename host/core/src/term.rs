@@ -485,6 +485,10 @@ pub fn terminals(m: &Machine) -> Vec<(&'static str, &'static str)> {
     if on && m.board().is_ok_and(|b| b.shell().is_some()) {
         out.push(("shell", "Shell"));
     }
+    // ... and a shell through the printer's adb service, where it was made with that
+    if crate::adb::port(m).is_some() {
+        out.push(("adb", "adb"));
+    }
     out
 }
 
@@ -498,8 +502,11 @@ fn known(which: &str) -> bool {
     matches!(which, "console" | "shell")
 }
 
-/// Where everything the port said since the printer's start is written down.
+/// Where everything the port said since the printer's start is written down (nowhere for adb).
 pub fn log_file(m: &Machine, which: &str) -> PathBuf {
+    if which == "adb" {
+        return PathBuf::new();
+    }
     m.run_dir().join(format!("{}.log", if known(which) { which } else { "console" }))
 }
 
@@ -583,6 +590,10 @@ impl Inner {
 
     /// While nobody is connected: what the log says, anew whenever it changed.
     fn show_log(&self, log: &Path, shown: &mut Option<u64>) {
+        // (a terminal without a log - adb's - keeps what it showed last)
+        if log.as_os_str().is_empty() {
+            return;
+        }
         let len = std::fs::metadata(log).map(|m| m.len()).unwrap_or(0);
         if *shown != Some(len) {
             *shown = Some(len);
@@ -700,6 +711,15 @@ impl Session {
     /// Says whether a line feed alone starts a new line on this port (`Engine::set_bare_lf`).
     pub fn set_bare_lf(&self, on: bool) {
         self.change(|e| e.set_bare_lf(on));
+    }
+
+    /// A shell through a printer's adb service, on the window's connection to it: there
+    /// whenever that connection is, and a new one when a shell was left with "exit".
+    pub fn on_adb(link: std::sync::Arc<crate::adb::Link>) -> Session {
+        Session::open(move || match link.connection().map(|c| c.open("shell:")) {
+            Some(Ok(s)) => Attach::Open(Box::new(s), None),
+            _ => Attach::Off,
+        }, PathBuf::new())
     }
 
     pub fn generation(&self) -> u64 {

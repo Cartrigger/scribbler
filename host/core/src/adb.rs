@@ -1,0 +1,672 @@
+//! A client for the adb daemon on a printer, speaking adb's protocol itself over TCP: no `adb`
+//! program is needed on this computer.
+//!
+//! The daemon is ours (`create ... adb=ADBD`: android-tools 4.2.2 built by
+//! tools/hi/build-adbd.sh, on port 5555 in the printer, forwarded to the printer's `adb_port`
+//! on 127.0.0.1). What that old daemon is: protocol version 0x01000000, at most 4096 bytes in
+//! a message, every message's bytes summed in its header; no authentication (built without
+//! Android's properties it never asks: an AUTH message, should one come, ends the connection
+//! with that said); "shell:" is a shell on a pty with no way to tell it a window size or to
+//! learn a command's exit status; "sync:" is the first version of the file protocol.
+//!
+//! One connection carries many streams (`Connection::open`): a shell for the window's adb tab,
+//! one-shot commands, file transfers. A stream is a `qmp::Stream`, so a terminal
+//! (`term::Session`) sits on it as on a serial port's socket. `Link` is the connection a
+//! printer's window keeps: made when asked, never by itself.
+
+use crate::machine::Machine;
+use crate::qmp::Stream;
+use anyhow::{anyhow, bail, Context, Result};
+use std::collections::{HashMap, VecDeque};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+pub const A_CNXN: u32 = 0x4e58_4e43;
+pub const A_AUTH: u32 = 0x4854_5541;
+pub const A_OPEN: u32 = 0x4e45_504f;
+pub const A_OKAY: u32 = 0x5941_4b4f;
+pub const A_CLSE: u32 = 0x4553_4c43;
+pub const A_WRTE: u32 = 0x4554_5257;
+/// The protocol as android-tools 4.2.2 speaks it, and the most it puts in one message.
+pub const VERSION: u32 = 0x0100_0000;
+pub const MAX_PAYLOAD: u32 = 4096;
+/// What a stream holds unread before it stops telling the daemon to send more.
+const UNREAD_LIMIT: usize = 256 * 1024;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub command: u32,
+    pub arg0: u32,
+    pub arg1: u32,
+    pub data: Vec<u8>,
+}
+
+impl Message {
+    pub fn new(command: u32, arg0: u32, arg1: u32, data: &[u8]) -> Message {
+        Message { command, arg0, arg1, data: data.to_vec() }
+    }
+
+    /// The 24 bytes before the data: command, two arguments, the data's length, the sum of its
+    /// bytes, the command with all bits turned - each 32 bits, low byte first.
+    pub fn header(&self) -> [u8; 24] {
+        let sum = self.data.iter().fold(0u32, |s, b| s.wrapping_add(*b as u32));
+        let mut h = [0u8; 24];
+        for (n, v) in [self.command, self.arg0, self.arg1, self.data.len() as u32, sum, !self.command].iter().enumerate() {
+            h[n * 4..n * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        h
+    }
+
+    pub fn write(&self, to: &mut dyn Write) -> std::io::Result<()> {
+        let mut all = self.header().to_vec();
+        all.extend_from_slice(&self.data);
+        to.write_all(&all)?;
+        to.flush()
+    }
+
+    /// (command, arg0, arg1, data length, data sum) of a header; an error for bytes that are no header.
+    pub fn parse_header(h: &[u8; 24]) -> std::io::Result<(u32, u32, u32, u32, u32)> {
+        let w = |n: usize| u32::from_le_bytes(h[n * 4..n * 4 + 4].try_into().unwrap());
+        if w(0) != !w(5) || w(3) > 1024 * 1024 {
+            return Err(std::io::Error::other("not an adb message"));
+        }
+        Ok((w(0), w(1), w(2), w(3), w(4)))
+    }
+
+    pub fn read(from: &mut dyn Read) -> std::io::Result<Message> {
+        let mut h = [0u8; 24];
+        from.read_exact(&mut h)?;
+        let (command, arg0, arg1, len, sum) = Message::parse_header(&h)?;
+        let mut data = vec![0u8; len as usize];
+        from.read_exact(&mut data)?;
+        if data.iter().fold(0u32, |s, b| s.wrapping_add(*b as u32)) != sum {
+            return Err(std::io::Error::other("an adb message arrived damaged"));
+        }
+        Ok(Message { command, arg0, arg1, data })
+    }
+}
+
+/// One stream's state, shared by its halves and the connection's reader.
+struct Pipe {
+    local: u32,
+    state: Mutex<PipeState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct PipeState {
+    /// the daemon's number for the stream, once it said OKAY to the OPEN
+    remote: Option<u32>,
+    unread: VecDeque<u8>,
+    /// a WRTE of the daemon's not yet answered with OKAY (the reader had too much unread)
+    owed: bool,
+    /// the daemon has said OKAY to our last WRTE (or to the OPEN): the next may go
+    may_write: bool,
+    closed: bool,
+    timeout: Option<Duration>,
+}
+
+struct Shared {
+    socket: Mutex<TcpStream>,
+    pipes: Mutex<HashMap<u32, Arc<Pipe>>>,
+    next: AtomicU32,
+    max: usize,
+    alive: AtomicBool,
+    /// why it ended, for whoever asks
+    ended: Mutex<String>,
+    banner: String,
+}
+
+impl Shared {
+    fn send(&self, m: Message) -> std::io::Result<()> {
+        let mut s = self.socket.lock().unwrap();
+        m.write(&mut *s)
+    }
+
+    fn end(&self, why: &str) {
+        if self.alive.swap(false, Ordering::SeqCst) {
+            *self.ended.lock().unwrap() = why.to_string();
+        }
+        let _ = self.socket.lock().unwrap().shutdown(std::net::Shutdown::Both);
+        for p in self.pipes.lock().unwrap().drain().map(|(_, p)| p) {
+            p.state.lock().unwrap().closed = true;
+            p.changed.notify_all();
+        }
+    }
+}
+
+/// A connection to a printer's adb daemon.
+#[derive(Clone)]
+pub struct Connection(Arc<Shared>);
+
+impl Connection {
+    /// To the daemon behind `port` of this computer.
+    pub fn connect(port: u16) -> Result<Connection> {
+        let s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(3)).context("nothing listens on the printer's adb port")?;
+        Connection::over(s)
+    }
+
+    /// The greeting, on a socket that is connected.
+    pub fn over(mut s: TcpStream) -> Result<Connection> {
+        let _ = s.set_nodelay(true);
+        s.set_read_timeout(Some(Duration::from_secs(6)))?;
+        s.set_write_timeout(Some(Duration::from_secs(20)))?;
+        Message::new(A_CNXN, VERSION, MAX_PAYLOAD, b"host::\0").write(&mut s)?;
+        let hello = Message::read(&mut s).map_err(|e| match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset =>
+                anyhow!("the printer's adb service does not answer (it starts some tens of seconds after the printer; try again)"),
+            _ => anyhow!("the printer's adb service answered with something else: {e}"),
+        })?;
+        match hello.command {
+            A_CNXN => {}
+            A_AUTH => bail!("the adb service asks for a key. The daemon nocry-vm puts on a printer never does; this is another one, and this client has no keys"),
+            _ => bail!("the printer's adb service answered with something else"),
+        }
+        s.set_read_timeout(None)?;
+        let max = hello.arg1.clamp(256, MAX_PAYLOAD) as usize;
+        let banner = String::from_utf8_lossy(&hello.data).trim_end_matches('\0').to_string();
+        let shared = Arc::new(Shared { socket: Mutex::new(s.try_clone()?), pipes: Default::default(), next: AtomicU32::new(1), max, alive: AtomicBool::new(true),
+                                       ended: Default::default(), banner });
+        let me = shared.clone();
+        std::thread::spawn(move || {
+            let why = loop {
+                let m = match Message::read(&mut s) {
+                    Ok(m) => m,
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break "the printer closed the connection (switched off?)".to_string(),
+                    Err(e) => break format!("the connection broke: {e}"),
+                };
+                if !me.alive.load(Ordering::SeqCst) {
+                    break String::new();
+                }
+                let pipe = me.pipes.lock().unwrap().get(&m.arg1).cloned();
+                match (m.command, pipe) {
+                    (A_OKAY, Some(p)) => {
+                        let mut st = p.state.lock().unwrap();
+                        st.remote = Some(m.arg0);
+                        st.may_write = true;
+                        p.changed.notify_all();
+                    }
+                    (A_WRTE, Some(p)) => {
+                        let mut st = p.state.lock().unwrap();
+                        st.unread.extend(m.data.iter());
+                        // the daemon sends its next only after this OKAY: held back while the reader is behind
+                        if st.unread.len() < UNREAD_LIMIT {
+                            drop(st);
+                            let _ = me.send(Message::new(A_OKAY, p.local, m.arg0, b""));
+                        } else {
+                            st.owed = true;
+                        }
+                        p.changed.notify_all();
+                    }
+                    (A_CLSE, Some(p)) => {
+                        me.pipes.lock().unwrap().remove(&p.local);
+                        p.state.lock().unwrap().closed = true;
+                        p.changed.notify_all();
+                    }
+                    // data for a stream that is gone here: tell the daemon so
+                    (A_WRTE, None) => {
+                        let _ = me.send(Message::new(A_CLSE, m.arg1, m.arg0, b""));
+                    }
+                    _ => {}
+                }
+            };
+            me.end(&why);
+        });
+        Ok(Connection(shared))
+    }
+
+    /// Of a printer: its forwarded port, if it was made with the adb service.
+    pub fn to(m: &Machine) -> Result<Connection> {
+        Connection::connect(port(m).ok_or_else(|| anyhow!("this printer has no adb service (it is put on a printer when it is made: create NAME MODEL adb=ADBD, on boards that can have it)"))?)
+    }
+
+    pub fn alive(&self) -> bool {
+        self.0.alive.load(Ordering::SeqCst)
+    }
+
+    /// Why it is not alive any more.
+    pub fn ended(&self) -> String {
+        self.0.ended.lock().unwrap().clone()
+    }
+
+    /// What the daemon said of itself ("device::").
+    pub fn banner(&self) -> &str {
+        &self.0.banner
+    }
+
+    pub fn close(&self) {
+        self.0.end("disconnected");
+    }
+
+    /// Opens a service of the daemon's: "shell:" (a shell on a terminal of its own),
+    /// "shell:COMMAND" (its output, then the end), "sync:" (files).
+    pub fn open(&self, service: &str) -> Result<AdbStream> {
+        if !self.alive() {
+            bail!("not connected");
+        }
+        let local = self.0.next.fetch_add(1, Ordering::SeqCst);
+        let pipe = Arc::new(Pipe { local, state: Default::default(), changed: Condvar::new() });
+        self.0.pipes.lock().unwrap().insert(local, pipe.clone());
+        let mut name = service.as_bytes().to_vec();
+        name.push(0);
+        if name.len() > self.0.max {
+            bail!("too long for the adb service to take: {} bytes of command", name.len());
+        }
+        self.0.send(Message::new(A_OPEN, local, 0, &name))?;
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut st = pipe.state.lock().unwrap();
+        while st.remote.is_none() && !st.closed {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                drop(st);
+                self.0.pipes.lock().unwrap().remove(&local);
+                bail!("the adb service did not answer");
+            }
+            st = pipe.changed.wait_timeout(st, left).unwrap().0;
+        }
+        if st.remote.is_none() {
+            bail!("the adb service refused \"{}\"", service.split(':').next().unwrap_or(service));
+        }
+        drop(st);
+        Ok(AdbStream { shared: self.0.clone(), pipe })
+    }
+
+    /// Runs a command on the printer and returns all it wrote (output and errors together, as
+    /// the old daemon gives them; it does not tell how the command ended).
+    pub fn run(&self, command: &str) -> Result<Vec<u8>> {
+        let mut s = self.open(&format!("shell:{command}"))?;
+        let mut out = Vec::new();
+        s.read_to_end(&mut out)?;
+        Ok(out)
+    }
+}
+
+/// One stream of a connection. Reading gives 0 bytes once the daemon closed it; dropping the
+/// last clone closes it.
+pub struct AdbStream {
+    shared: Arc<Shared>,
+    pipe: Arc<Pipe>,
+}
+
+impl AdbStream {
+    fn close(&self) {
+        let mut st = self.pipe.state.lock().unwrap();
+        if !st.closed {
+            st.closed = true;
+            if let Some(remote) = st.remote {
+                let _ = self.shared.send(Message::new(A_CLSE, self.pipe.local, remote, b""));
+            }
+        }
+        drop(st);
+        self.shared.pipes.lock().unwrap().remove(&self.pipe.local);
+        self.pipe.changed.notify_all();
+    }
+}
+
+impl Read for AdbStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut st = self.pipe.state.lock().unwrap();
+        let until = st.timeout.map(|t| Instant::now() + t);
+        while st.unread.is_empty() {
+            if st.closed {
+                return Ok(0);
+            }
+            match until {
+                Some(u) => {
+                    let left = u.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(std::io::ErrorKind::TimedOut.into());
+                    }
+                    st = self.pipe.changed.wait_timeout(st, left).unwrap().0;
+                }
+                None => st = self.pipe.changed.wait(st).unwrap(),
+            }
+        }
+        let n = buf.len().min(st.unread.len());
+        for (b, v) in buf.iter_mut().zip(st.unread.drain(..n)) {
+            *b = v;
+        }
+        if st.owed && st.unread.len() < UNREAD_LIMIT {
+            st.owed = false;
+            if let Some(remote) = st.remote {
+                drop(st);
+                let _ = self.shared.send(Message::new(A_OKAY, self.pipe.local, remote, b""));
+            }
+        }
+        Ok(n)
+    }
+}
+
+impl Write for AdbStream {
+    /// One message at a time: the next goes when the daemon has said OKAY to this one.
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let gone = || std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the adb stream is closed");
+        let n = buf.len().min(self.shared.max);
+        let mut st = self.pipe.state.lock().unwrap();
+        let until = Instant::now() + st.timeout.unwrap_or(Duration::from_secs(60));
+        while !st.may_write && !st.closed {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            st = self.pipe.changed.wait_timeout(st, left).unwrap().0;
+        }
+        if st.closed {
+            return Err(gone());
+        }
+        let remote = st.remote.ok_or_else(gone)?;
+        st.may_write = false;
+        drop(st);
+        self.shared.send(Message::new(A_WRTE, self.pipe.local, remote, &buf[..n]))?;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Stream for AdbStream {
+    fn try_clone_box(&self) -> std::io::Result<Box<dyn Stream>> {
+        Ok(Box::new(AdbStream { shared: self.shared.clone(), pipe: self.pipe.clone() }))
+    }
+    fn set_timeout(&self, t: Option<Duration>) -> std::io::Result<()> {
+        self.pipe.state.lock().unwrap().timeout = t;
+        Ok(())
+    }
+    fn shutdown(&self) {
+        self.close();
+    }
+}
+
+impl Drop for AdbStream {
+    fn drop(&mut self) {
+        // (the pipe is held by this half, perhaps by clones of it, and by the connection's table until it is closed)
+        if Arc::strong_count(&self.pipe) <= 2 {
+            self.close();
+        }
+    }
+}
+
+/// The port of this computer a printer's adb daemon is behind, if the printer has the service.
+pub fn port(m: &Machine) -> Option<u16> {
+    let s = &m.meta["settings"]["adb"];
+    let on = *s == serde_json::Value::Bool(true) || matches!(s.as_str(), Some("on" | "true" | "yes" | "1")) || s.as_i64() == Some(1);
+    if !on || !m.board().is_ok_and(|b| b.adb().is_some()) {
+        return None;
+    }
+    m.meta["adb_port"].as_u64().map(|p| p as u16)
+}
+
+// ---- the connection a printer's window keeps
+
+pub const LINK_OFF: i32 = 0;
+pub const LINK_CONNECTING: i32 = 1;
+pub const LINK_CONNECTED: i32 = 2;
+
+/// Connected when asked to be, and only then: nothing is opened by itself, and after the
+/// connection ended (the printer stopped, "Disconnect") it stays so until asked again.
+pub struct Link {
+    id: String,
+    conn: Mutex<Option<Connection>>,
+    /// (LINK_..., why not connected: empty before the first try)
+    state: Mutex<(i32, String)>,
+    generation: AtomicU64,
+}
+
+impl Link {
+    pub fn new(id: &str) -> Arc<Link> {
+        Arc::new(Link { id: id.to_string(), conn: Mutex::new(None), state: Mutex::new((LINK_OFF, String::new())), generation: AtomicU64::new(1) })
+    }
+
+    fn set(&self, state: i32, why: &str) {
+        *self.state.lock().unwrap() = (state, why.to_string());
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Connects (a few seconds at most); the outcome is in `state` too.
+    pub fn connect(&self) -> Result<()> {
+        if self.connection().is_some() {
+            return Ok(());
+        }
+        self.set(LINK_CONNECTING, "");
+        let r = Machine::open(&self.id).and_then(|m| {
+            if !m.running() {
+                bail!("the printer is off");
+            }
+            Connection::to(&m)
+        });
+        match r {
+            Ok(c) => {
+                *self.conn.lock().unwrap() = Some(c);
+                self.set(LINK_CONNECTED, "");
+                Ok(())
+            }
+            Err(e) => {
+                self.set(LINK_OFF, &format!("{e:#}"));
+                Err(e)
+            }
+        }
+    }
+
+    pub fn disconnect(&self) {
+        if let Some(c) = self.conn.lock().unwrap().take() {
+            c.close();
+        }
+        self.set(LINK_OFF, "disconnected");
+    }
+
+    /// The connection while it lives. One that ended by itself is noticed here.
+    pub fn connection(&self) -> Option<Connection> {
+        let mut c = self.conn.lock().unwrap();
+        match c.as_ref() {
+            Some(conn) if conn.alive() => Some(conn.clone()),
+            Some(conn) => {
+                let why = conn.ended();
+                *c = None;
+                drop(c);
+                self.set(LINK_OFF, &why);
+                None
+            }
+            None => None,
+        }
+    }
+
+    pub fn state(&self) -> (i32, String) {
+        self.connection();
+        self.state.lock().unwrap().clone()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn a_message_and_its_header() {
+        let m = Message::new(A_CNXN, VERSION, MAX_PAYLOAD, b"host::\0");
+        // as android-tools writes it: "CNXN", version, 4096, 7 bytes, their sum, "CNXN" with all bits turned
+        assert_eq!(m.header(), [0x43, 0x4e, 0x58, 0x4e, 0, 0, 0, 1, 0, 0x10, 0, 0, 7, 0, 0, 0, 0x32, 0x02, 0, 0, 0xbc, 0xb1, 0xa7, 0xb1]);
+        let mut wire = Vec::new();
+        m.write(&mut wire).unwrap();
+        assert_eq!(wire.len(), 31);
+        assert_eq!(Message::read(&mut &wire[..]).unwrap(), m);
+        // a damaged byte, a wrong magic, an absurd length
+        let mut bad = wire.clone();
+        bad[30] ^= 1;
+        assert!(Message::read(&mut &bad[..]).is_err());
+        let mut bad = wire.clone();
+        bad[20] ^= 1;
+        assert!(Message::read(&mut &bad[..]).is_err());
+        let mut h = Message::new(A_WRTE, 1, 2, b"").header();
+        h[12..16].copy_from_slice(&(64u32 << 20).to_le_bytes());
+        assert!(Message::parse_header(&h).is_err());
+        assert_eq!(Message::parse_header(&Message::new(A_OKAY, 5, 9, b"").header()).unwrap(), (A_OKAY, 5, 9, 0, 0));
+    }
+
+    /// A daemon for the tests, as the old one behaves: a greeting; "shell:echo X" answers X and
+    /// closes; "shell:" echoes what it is sent in capitals until "exit"; "big:N" sends N bytes
+    /// in messages of its maximum, each after the OKAY to the one before; "sink:" counts what
+    /// it is sent and says the count at "."; anything else is refused. Returns its port and
+    /// what it saw: (the most data in one message of ours, messages of ours sent before the
+    /// OKAY to the one before).
+    pub(crate) fn fake_daemon(max: u32, auth: bool) -> (u16, Arc<Mutex<(usize, usize)>>) {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new((0usize, 0usize)));
+        let seen2 = seen.clone();
+        std::thread::spawn(move || {
+            while let Ok((mut s, _)) = l.accept() {
+                let seen = seen2.clone();
+                std::thread::spawn(move || {
+                    let Ok(hello) = Message::read(&mut s) else { return };
+                    assert_eq!((hello.command, hello.arg0, hello.data.as_slice()), (A_CNXN, VERSION, &b"host::\0"[..]));
+                    if auth {
+                        let _ = Message::new(A_AUTH, 1, 0, &[7u8; 20]).write(&mut s);
+                        return;
+                    }
+                    Message::new(A_CNXN, VERSION, max, b"device::\0").write(&mut s).unwrap();
+                    // by our stream number: (the service, bytes still to send, bytes taken in, our OKAY awaited)
+                    let mut open: HashMap<u32, (String, usize, usize)> = HashMap::new();
+                    let mut next = 100u32;
+                    while let Ok(m) = Message::read(&mut s) {
+                        {
+                            let mut seen = seen.lock().unwrap();
+                            seen.0 = seen.0.max(m.data.len());
+                        }
+                        match m.command {
+                            A_OPEN => {
+                                let service = String::from_utf8_lossy(&m.data).trim_end_matches('\0').to_string();
+                                next += 1;
+                                let id = next;
+                                if let Some(text) = service.strip_prefix("shell:echo ") {
+                                    Message::new(A_OKAY, id, m.arg0, b"").write(&mut s).unwrap();
+                                    Message::new(A_WRTE, id, m.arg0, format!("{text}\r\n").as_bytes()).write(&mut s).unwrap();
+                                    Message::new(A_CLSE, id, m.arg0, b"").write(&mut s).unwrap();
+                                } else if service == "shell:" || service == "sink:" {
+                                    Message::new(A_OKAY, id, m.arg0, b"").write(&mut s).unwrap();
+                                    open.insert(id, (service, 0, 0));
+                                } else if let Some(n) = service.strip_prefix("big:") {
+                                    let n: usize = n.parse().unwrap();
+                                    Message::new(A_OKAY, id, m.arg0, b"").write(&mut s).unwrap();
+                                    let first = n.min(max as usize);
+                                    Message::new(A_WRTE, id, m.arg0, &vec![b'x'; first]).write(&mut s).unwrap();
+                                    open.insert(id, (service, n - first, 0));
+                                } else {
+                                    Message::new(A_CLSE, 0, m.arg0, b"").write(&mut s).unwrap();
+                                }
+                            }
+                            A_WRTE => {
+                                let Some(o) = open.get_mut(&m.arg1) else { continue };
+                                Message::new(A_OKAY, m.arg1, m.arg0, b"").write(&mut s).unwrap();
+                                if o.0 == "sink:" {
+                                    o.2 += m.data.len();
+                                    if m.data.ends_with(b".") {
+                                        Message::new(A_WRTE, m.arg1, m.arg0, o.2.to_string().as_bytes()).write(&mut s).unwrap();
+                                    }
+                                } else if m.data == b"exit\r" {
+                                    Message::new(A_CLSE, m.arg1, m.arg0, b"").write(&mut s).unwrap();
+                                    open.remove(&m.arg1);
+                                } else {
+                                    Message::new(A_WRTE, m.arg1, m.arg0, &m.data.to_ascii_uppercase()).write(&mut s).unwrap();
+                                }
+                            }
+                            A_OKAY => {
+                                // our OKAY to its WRTE: the next piece of a big answer, or its end
+                                let Some(o) = open.get_mut(&m.arg1) else { continue };
+                                if o.0.starts_with("big:") {
+                                    if o.1 == 0 {
+                                        Message::new(A_CLSE, m.arg1, m.arg0, b"").write(&mut s).unwrap();
+                                        open.remove(&m.arg1);
+                                    } else {
+                                        let n = o.1.min(max as usize);
+                                        o.1 -= n;
+                                        Message::new(A_WRTE, m.arg1, m.arg0, &vec![b'x'; n]).write(&mut s).unwrap();
+                                    }
+                                }
+                            }
+                            A_CLSE => {
+                                open.remove(&m.arg1);
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    #[test]
+    fn a_connection_and_its_streams() {
+        let (port, seen) = fake_daemon(1024, false);
+        let c = Connection::connect(port).unwrap();
+        assert_eq!((c.banner(), c.alive()), ("device::", true));
+        // a one-shot command: its output, then the end
+        assert_eq!(c.run("echo hello there").unwrap(), b"hello there\r\n");
+        // a service the daemon does not have
+        assert!(c.open("nonsense:").err().unwrap().to_string().contains("refused"));
+        // two streams at once on the one connection, each its own
+        let mut a = c.open("shell:").unwrap();
+        let mut b = c.open("shell:").unwrap();
+        a.write_all(b"first").unwrap();
+        b.write_all(b"second").unwrap();
+        let mut buf = [0u8; 16];
+        assert_eq!((b.read(&mut buf).unwrap(), &buf[..6]), (6, &b"SECOND"[..]));
+        assert_eq!((a.read(&mut buf).unwrap(), &buf[..5]), (5, &b"FIRST"[..]));
+        // nothing to read: the time given, then an error of that kind
+        a.set_timeout(Some(Duration::from_millis(50))).unwrap();
+        assert_eq!(a.read(&mut buf).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        a.set_timeout(None).unwrap();
+        // the far end closes a stream: reads end, writes fail; the other stream goes on
+        a.write_all(b"exit\r").unwrap();
+        assert_eq!(a.read(&mut buf).unwrap(), 0);
+        assert!(a.write_all(b"more").is_err());
+        b.write_all(b"still").unwrap();
+        assert_eq!((b.read(&mut buf).unwrap(), &buf[..5]), (5, &b"STILL"[..]));
+        // much data out: in messages no larger than the daemon takes, each after the OKAY to the one before
+        let mut sink = c.open("sink:").unwrap();
+        sink.write_all(&vec![b'y'; 10_000]).unwrap();
+        sink.write_all(b".").unwrap();
+        let n = sink.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"10001");
+        assert_eq!(seen.lock().unwrap().0, 1024);
+        // much data in
+        let mut big = c.open("big:70000").unwrap();
+        let mut all = Vec::new();
+        big.read_to_end(&mut all).unwrap();
+        assert!(all.len() == 70_000 && all.iter().all(|b| *b == b'x'));
+        // closed from here: the connection's streams end
+        c.close();
+        assert_eq!(b.read(&mut buf).unwrap(), 0);
+        assert!(!c.alive() && c.open("shell:").is_err());
+    }
+
+    #[test]
+    fn a_daemon_that_wants_a_key_or_is_not_there() {
+        let (port, _) = fake_daemon(4096, true);
+        assert!(Connection::connect(port).err().unwrap().to_string().contains("asks for a key"));
+        // a port nobody listens on
+        let free = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        assert!(Connection::connect(free).is_err());
+        // something that takes the connection and says nothing sensible
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let _ = s.write_all(b"SSH-2.0-something else entirely....");
+        });
+        assert!(Connection::connect(p).is_err());
+    }
+}

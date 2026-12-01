@@ -22,7 +22,10 @@ pub struct nvm_term(Session);
 #[no_mangle]
 pub unsafe extern "C" fn nvm_term_open(id: *const c_char, which: *const c_char) -> *mut nvm_term {
     let who = format!("the launcher's window of this printer (process {})", std::process::id());
-    Box::into_raw(Box::new(nvm_term(Session::of(&text(id), &text(which), &who))))
+    let (id, which) = (text(id), text(which));
+    // "adb": a shell on the connection the window keeps to the printer's adb service (nvm_adb_...)
+    let session = if which == "adb" { Session::on_adb(adb_link(&id)) } else { Session::of(&id, &which, &who) };
+    Box::into_raw(Box::new(nvm_term(session)))
 }
 
 #[no_mangle]
@@ -110,4 +113,30 @@ pub unsafe extern "C" fn nvm_term_bare_lf(t: *const nvm_term) -> c_int {
 #[no_mangle]
 pub unsafe extern "C" fn nvm_term_set_bare_lf(t: *const nvm_term, on: c_int) {
     (*t).0.set_bare_lf(on != 0);
+}
+
+// ---- the connection to a printer's adb service: one for each printer in this program
+
+fn adb_link(id: &str) -> std::sync::Arc<nocry_vm_core::adb::Link> {
+    static LINKS: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<nocry_vm_core::adb::Link>>>> = std::sync::Mutex::new(None);
+    LINKS.lock().unwrap().get_or_insert_with(Default::default).entry(id.to_string()).or_insert_with(|| nocry_vm_core::adb::Link::new(id)).clone()
+}
+
+/// Connects (blocks for some seconds at most): {"ok":true} or the reason.
+#[no_mangle]
+pub unsafe extern "C" fn nvm_adb_connect_json(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    guarded(move || adb_link(&id).connect().map(|_| json!({})))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_adb_disconnect(id: *const c_char) {
+    adb_link(&text(id)).disconnect();
+}
+
+/// {"ok":true,"state":0|1|2,"why":"..."}: not connected (why: empty before the first try), connecting, connected.
+#[no_mangle]
+pub unsafe extern "C" fn nvm_adb_state_json(id: *const c_char) -> *mut c_char {
+    let (state, why) = adb_link(&text(id)).state();
+    guarded(move || Ok(json!({"state": state, "why": why})))
 }

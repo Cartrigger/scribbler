@@ -4,6 +4,7 @@
 //! microcontroller, kept together by `runner`; everything else talks to those through the
 //! sockets in the printer's run directory.
 
+pub mod adb;
 pub mod allwinner;
 pub mod board;
 pub mod cfg;

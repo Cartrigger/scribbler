@@ -63,7 +63,15 @@ pub fn run(m: &Machine, which: &str) -> Result<()> {
               have.iter().map(|(id, _)| *id).collect::<Vec<_>>().join(", "));
     };
     let name = m.name();
-    let port = match term::attach(m, which, &format!("nocry-vm console in a terminal (process {})", std::process::id())) {
+    // "adb": not a port of the board's but a shell through the printer's adb service
+    let through_adb = *which == "adb";
+    let attached = if through_adb {
+        let s = nocry_vm_core::adb::Connection::to(m).and_then(|c| c.open("shell:"))?;
+        Attach::Open(Box::new(s), None)
+    } else {
+        term::attach(m, which, &format!("nocry-vm console in a terminal (process {})", std::process::id()))
+    };
+    let port = match attached {
         Attach::Open(s, hold) => (s, hold),
         Attach::Held(who) => bail!("the {which} of \"{name}\" is in use by {who}: the emulator serves one terminal at a time on a port"),
         Attach::Off => bail!("\"{name}\" is not running - or it was started by a nocry-vm from before its serial ports could be attached to: switch it off and on"),
@@ -156,6 +164,7 @@ pub fn run(m: &Machine, which: &str) -> Result<()> {
     port.0.shutdown();
     drop(raw);
     drop(port);
-    println!("{}", if left { format!("Left the {which} of \"{name}\"; the printer goes on.") } else { format!("The {which} of \"{name}\" closed: the printer was switched off.") });
+    println!("{}", if left { format!("Left the {which} of \"{name}\"; the printer goes on.") } else if through_adb { format!("The shell on \"{name}\" ended.") }
+                   else { format!("The {which} of \"{name}\" closed: the printer was switched off.") });
     Ok(())
 }

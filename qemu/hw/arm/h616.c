@@ -523,10 +523,11 @@ static void h616_fb_modify_dtb(const struct arm_boot_info *info, void *fdt)
     }
 }
 
+/* x8r8g8b8: the panel ignores the top byte, which X leaves as it happens to be (0 here, 0xff there) */
 static void h616_fb_draw(void *opaque, uint8_t *d, const uint8_t *src, int width, int deststep)
 {
     for (; width > 0; width--, src += 4, d += deststep) {
-        *(uint32_t *)d = ldl_le_p(src);
+        *(uint32_t *)d = ldl_le_p(src) | 0xff000000u;
     }
 }
 

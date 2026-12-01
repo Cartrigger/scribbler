@@ -799,7 +799,11 @@ impl Machine {
                     bail!("screen: the printer's storage is changed for it, so only while it is off");
                 }
                 let image = self.image();
-                self.may_write(&crate::sovol::root(&image)?)?;
+                self.may_write(&crate::sovol::root(&image)?).map_err(|e| {
+                    anyhow!("{e} For the screen: start the printer, shut its system down (Mainsail's power menu: Shutdown; \
+                             or Moonraker's POST /machine/shutdown), wait until the console says \"reboot: Power down\", \
+                             switch it off, then change the setting.")
+                })?;
                 crate::sovol::set_screen(&image, v.as_str().unwrap_or(""))?;
                 self.meta["settings"][k] = v.clone();
             } else if k == "wifi" {

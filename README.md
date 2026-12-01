@@ -258,6 +258,24 @@ Seen in runs through the launcher (2026-11-30):
   unloading a slot from the screen ran to "completed", the cut included.
   `nocry-vm control my-k3 nano_a=out` (in, empty, jam, ok; `nano=off`) is the person at the unit.
 
+- The feed unit can also run **its own program**: `nocry-vm set my-k3 feed_unit_emulation=firmware`
+  (back with `=model`). Then the file your printer's firmware ships for the unit
+  (`cfs4_300_G31-cfs4_326_000.bin`; nocry-vm carries none of Creality's programs) runs in an
+  emulated chip of the unit's kind, in an emulator of its own on the printer's RS-485 line,
+  behind a small boot loader that is ours (`firmware/nano-boot`: Creality's is in no firmware
+  package). The unit's board is simulated on the chip's pins: its two motors, the selector
+  cam and its home sensor, the inlet and buffer sensors, the odometer wheels, the four lights.
+  The printer's power-on tool finds it, Klipper connects (as "CFS-Nano-Pro": that is what the
+  program of board 300 says it is), filaments pushed in are pre-loaded and their tags read,
+  loading, unloading and printing with nozzle changes work as with the model, and
+  `feed_unit_program=blank` shows the printer writing the program into the unit at power-on.
+  `feed_unit_hardware=200` is the other board the K3's firmware has a program for (no
+  buffers). `nocry-vm log my-k3 unit-console` is the program's own log. It is the real
+  program in a pretend world: what the program says and does is its own; the mechanics and
+  sensor levels around it, and the boot loader, are our assumptions. The model is the
+  default and was corrected from what the program showed
+  (`~/nocry-work/src/cfs-nano-compare.md` has the comparison).
+
 - A print with nozzle changes: Creality's "4-Color Benchy_PLA.gcode" from the K3's SD card,
   started from the screen, ran to "Print completed" (42 minutes of the printer's time). The
   printer loaded all four filaments itself before it began, changed nozzle three times in the
@@ -503,6 +521,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/arm/h616.c` | the Sovol SV08's Linux board (Allwinner H616, 64-bit): what boot ROM and SPL do, the power chip, identity and temperature, USB hosts, the SD hosts and the Wi-Fi chip from the T113; plain read-back registers for the rest |
 | `qemu/hw/arm/creality_cfs.c` | Creality's CFS filament box as the printer's bus sees it, with the filament's way to the tool head; also the SPARKX i7's CFS lite |
 | `qemu/hw/arm/creality_nano.c` | the filament feed unit (CFS nano) as the printer's bus sees it: four filaments, each to its own hot end (K3) or joining before one tool head (SPARKX i7) |
+| `qemu/hw/arm/nano_unit.c` | the feed unit as its own chip (a GD32F303 with the unit's real program) and its board on the chip's pins; `firmware/nano-boot/` is the boot loader in front of the program |
 | `qemu/hw/arm/t113_rs485.c` | the boards on a printer's RS-485 line (and the same frames cut up for the i7's CAN bus): closed-loop motor drives, belt-tension modules, the RFID board - their boot loaders and their own protocol, from a description of which the printer has |
 | `qemu/hw/arm/t113_dma.c`, `t113_spi.c` | the T113's DMA controller, and its SPI controller with a SPI-NAND flash chip (the K3's storage) |
 | `qemu/hw/arm/t113_ledc.c`, `t113_can.c` | the T113's LED strip controller and its CAN controller (the SPARKX i7's light strip, and the bus its filament units hang on) |

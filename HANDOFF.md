@@ -2481,3 +2481,85 @@ sh.py: the development shell - the viewer's Shell tab holds that socket while it
   levelling; the ADXL345 is not there at all.
 - A `stop` followed within a second or two by `start` loses the new run's sockets (the old
   run removes "*.sock" after `stop` has returned): wait a few seconds.
+
+## The K3's feed unit a second way: its own firmware in an emulated chip (2026-11-30 / 12-01)
+
+`nocry-vm set ID feed_unit_emulation=firmware` (default `model`) runs the CFS nano's real
+program - the file the printer's own firmware package ships, `cfs4_300_G31-cfs4_326_000.bin` -
+in an emulated GD32F303 in an emulator of its own on the printer's RS-485 line, behind a boot
+loader of ours, with the unit's board simulated on the chip's pins. Study and design:
+~/nocry-work/src/cfs-nano-firmware.md; the comparison with the model, what the program showed
+and what was corrected: ~/nocry-work/src/cfs-nano-compare.md; work, traces, pictures:
+~/nocry-work/src/cfs-work/nano-fw/ (runs/, scripts/).
+- **Files**: `qemu/hw/arm/nano_unit.c` (machine `cfs-nano-unit`: the chip, flash file,
+  steppers counted from STEP / DIR / EN, cam with home flag, four filaments with buffers,
+  inlet and buffer voltages, odometer edges, lights decoded from TIMER1's DMA stream, the
+  program's log and shell read from its SEGGER RTT buffers in RAM, CfsLink, control / status
+  as the model's); `gd32f303.c` `gd32_whole()` (clock by the RCU, flash the FMC writes, chip
+  number and flash size, TIMER1..6, DMA0, the UART's receiver timeout and a paced receive
+  queue, CAN0's registers - only for a chip that asks; the SV08's STM32F103 builds on it);
+  `firmware/nano-boot/` (the loader: source, build.sh for clang + lld, the 3.2 KiB image the
+  launcher carries); `t113_rs485.c` `t113_rs485_far()` and the machine option `rs485-unit=ID`
+  (the line goes on to the unit's socket; frames come back whole, traced with "(unit)");
+  launcher: `nano.rs` (`feed_unit_emulation`, `feed_unit_hardware=300|200`,
+  `feed_unit_program=package|blank`), `runner.rs` (the unit's emulator before the board's;
+  run/unit-console.log, unit.err), `machine.rs` (status / control to `unit-qmp`; the unit's
+  programs in the printer's `fw-units/cfs_nano`, fetched from the unpacked package for a
+  printer made earlier; `log ID unit-console`).
+- **The loader** is our own program (Creality's is in no package; none was found anywhere):
+  found on class fa as kind 8 / mode 1, takes address 35, says board + program version
+  (`..._000_000` without a whole program), "sector" c1 (the only kind of value with which the
+  K3's tool sends data: 252 bytes a frame), writes page by page, DONE on the last frame,
+  checks the image's own CRC-16 (every Creality image has version, CRC-16 and length at
+  0x200; polynomial 8005 for the nano), starts the program on `f0 02`, on `0b 01`, or after
+  30 s by itself. Interrupt-driven with WFI: a polling loop cannot keep time under -icount.
+- **What the program showed that the study had wrong**: its log is RTT, not USART2; it ends
+  a frame by the UART's receiver timeout (a chip model without it never gets an answer);
+  the odometer is 2.33 mm per edge; board 300's program says kind 12 ("CFS-Nano-Pro" in
+  Klipper), board 200's 8; filaments present at its start are not reported; pre-load is
+  40 + 580 mm without pulling back - so a K3's tubes are longer than 620 mm (path 700 now).
+- **Seen on a K3** (4.0.3.3.17; printers "K3 nano firmware" and "K3 nano model", copies of
+  "K3 after self-check"):
+  - the printer's power-on tool finds the loader ("dev: cfs_nano, mode: boot", address 35) and,
+    with `feed_unit_program=blank`, writes the program through it: "old version:
+    cfs4_300_G31-cfs4_000_000, will update: cfs4_300_G31-cfs4_326_000", "update cost time:
+    9167 ms", "update: ok"; the program then runs (its log: "cfs nano start...", "homing end
+    ok"); the tag board at 11 beside it as before;
+  - Klipper connects: **"CFS_TYPE:12,CFS-Nano-Pro"** (board 200 / program 231 is the plain
+    "CFS-Nano", kind 8 - seen with the scripted bus only); first-sight frames as for the model;
+  - filaments put in (`control ID nano_a=out`, then `=in`): pre-loaded by the program (28 s),
+    tags read, four spools with colour and material on the Filament page;
+  - Load and Unload of slot 1 from the screen ("BOX_LOAD_MATERIAL ok", "Load completed";
+    "cut to return OK", "BOX_QUIT_MATERIAL ok");
+  - the four-colour Benchy from the SD card: four loads by the printer, three nozzle changes
+    (`08`, `04 MASK 00`), "Print completed 42m 16g", filament_used 5231 mm, no key8xx / key12xx;
+  - run-out of the channel printed from (status 50, "FILAMENT_ERR[0x50]"; a new filament:
+    pre-load, the printer loads again and resumes by itself), a jam at a load (the program's
+    retry, status 09, key847 "[FB3247] Filament may tangled"), the cable pulled (key831
+    "[FS3231] CFS Nano communication error"; put back: answers again at once);
+  - with the corrected model on the same printer: kind 12, four spools from their tags at the
+    first start, load, unload, the same print to "Print completed"; on "i7 work" a load and
+    an unload of its one-head unit.
+  All of it with the host very busy (load up to 33): 90 minutes for a 42-minute print.
+- **The model was corrected** from it (creality_nano.c; one-head unit of the i7 unchanged):
+  kind by board; no events or pre-load at a start (the cause of tagged spools showing "?":
+  the printer heard "pre-loaded" without "put in") - a unit that never ran gets its
+  filaments 5 s after the printer first asks; pre-load 620 mm, no back-off; 37.9 mm/s; cam
+  by angle, "let go" to the place before; odometer in edges, counting as the unit last
+  moved (the K3's cut check: -4.66, -6.99, -11.65 with both, no "tooth" warning); buffer
+  byte 1; no error 9 after a feed that ran. Stand-alone test 561 checks. The loaders in the
+  models keep "sector" 04 on purpose (comment in t113_rs485.c).
+- **Assumed in the firmware kind** (nano_unit.c's head comment): the home flag's width, which
+  cam angles grip, the buffer's travel (30 mm, hard ends) and its sensor's curve, inlet
+  voltages, the dead stop at the extruder's gears, the path's numbers; the loader's 30 s,
+  c1, DONE and CRC check. It is the real program in a pretend world, not a real unit.
+- **Open**: board 200 / program 231 on a printer; what Klipper does differently for
+  kind 12 (1d and 05 never came); the window does not draw the unit's lights and the firmware
+  kind's status has no mode / error (the program's RAM); an interrupted update was not tried;
+  the last two fixes (cam place 2633511, whole frames to the unit ed6e43e - before it 12 of
+  4800 state questions went unanswered on the busy host) were checked by a short start only,
+  not by a print. Launcher window: an open launcher from before the build started the
+  printers correctly with `nocry-vm-gui --start ID` (the runner is the new program), but
+  its own settings dialog does not know the new settings: set them with `nocry-vm set`.
+  Printers "K3 nano firmware" and "K3 nano model" are left off (filaments at 771 mm, slots
+  filled); "i7 work" off as before.

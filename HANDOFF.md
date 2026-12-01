@@ -2859,3 +2859,8 @@ load.sh; sh.py / mon.py: the test printer's shell and monitor).
 - **Not done**: the real display engine (DE33, TCON, DW-HDMI); a `stop` that shuts the SV08's
   system down first; the real panel's USB IDs; the -kernel path's device-tree hook (built,
   not run).
+- **Checked on the final build**: three emulators, cargo test 63 passed, the two stand-alone
+  tests, chip-check basics on the K1's GD32 PASS, the twelve descriptions byte-identical, "Hi
+  with CFS" ready, an SV08 with screen=knob ready with its LCD. A plain `ninja` in the build
+  directory fails at QEMU's own unit test test-timed-average (cpu_get_clock twice, with the
+  patched stubs/cpu-get-clock.c) - pre-existing.

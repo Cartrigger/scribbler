@@ -3597,3 +3597,54 @@ Regression: four emulators build; cargo test 76 passed; stand-alone tests (print
 RS-485 all passed); chip-check basics PASS on the K1's GD32F303 (clock 0.9987, host busy) and
 the SV08's STM32F103 (1.0000), both with a shared clock file; describe-all byte-identical with
 the previous before/after sets.
+
+## K1C on the CFS-C line: bed gauges, self-check, print; the CFS-C kit runs (2026-12-01)
+
+Notes: ~/nocry-work/src/k1c-cfsc.md (sections "The four gauges under the bed", "Self-check,
+print", "The CFS-C kit"); scratch in ~/nocry-work/src/k1c-cfsc-work/ (new helpers:
+`tools/ktap.py` decodes a run's tap-CHIP.log with a chip's dictionary, `tools/kq.sh` /
+`tools/kgc.sh` talk to Klipper's API socket from the console shell, `tools/put.sh` copies a
+small file in, `tools/waitready.sh`, `scripts/watchbed.sh`, `scripts/factorlog.sh`,
+`scripts/pydis.py` disassembles the firmware's Python 3.8 .pyc with uv's python3.8 - read only,
+never run). Printer "K1C CFS-C work" left off, with `cfs=on`.
+- **The four gauges**: this line's bed chip firmware reads them as HX711s (25 clocks, bits
+  after the falling edge, no CS1237 commands; `pres_use_hx711: True` in its printer.cfg); they
+  were described as CS1237s, whose model converts again only after a 27th clock, so they kept
+  their rest value. cfg.rs honours `pres_use_hx711`; the lever-rule share and the HX711 line
+  are plain functions with a four-gauge case in the stand-alone test (37 checks).
+- **The bed chip's cost** (GD32E230 only, gd32f303.c): register accesses in place
+  (tcg_io_in_place) and SysTick polled without its interrupt worked out when read, the wait
+  counted as run at once (`cpu_io_wait_ns()`, new in the patch's cputlb.c): its emulator from
+  128 % of a core and factor 10-14 to 34 % and 2-2.7 during Z homing; the mainboard chip is
+  now the one behind (it polls the swap pin in its main loop) - left. NOCRY_IO_IN_PLACE=0,
+  NOCRY_SYSTICK_SKIP=0 switch them off.
+- **SEEN, nothing fixed set** (no slow / busy_slow / probe_slow): G28 on the gauges; the whole
+  self-check from the screen - "Self-Check Completed" (input shaping ei 53.4 Hz, the sweep to
+  120 Hz, no move-queue overflow on this line; 7 x 7 levelling); a two-layer test print to
+  "Finished SD card print"; factor median 1, at most 11.9.
+- **The kit**: QEMU's DWC2 on the X2000E (only with the kit or `usb=on`), a candleLight
+  gs_usb adapter with the kit's CAN bus, frame layer, box (creality_cfs.c's "cfsc" flavour)
+  and cutter module inside the emulator (x2000_cfsc.c, cfsc_kit.c; stand-alone test of
+  cfs-c.md's frames). SEEN: enumerated, can0 up, box and module addressed by Klipper, four
+  spools on the home page, load, unload with the module's cut, a two-colour test print (T0,
+  T1) to its end.
+- **Open**: Creality's update check of the kit ("CFS-C upgrade failed" at start: the devices'
+  loaders and cmd_iap are not emulated); after the self-check's SAVE_CONFIG restart check_fw
+  left the nozzle chip shut down (FIRMWARE_RESTART cured it); about one start in four the board
+  hung after "lcd found" (core 0 back in the loader's mdelay; a restart got past it); the
+  flat bed meshed to -0.20..+0.05 mm (80 readings a second); the E230's clock at half its
+  stated 72 MHz (older); the kit's screen pages not tried.
+- **Another job worked in this repository at the same time** (CFS nano / unit files:
+  firmware/nano-boot renamed and staged, nano_unit.c removed, bxcan.c, unit_*.c, t113*.c,
+  nano.rs, gd32f303.c and its QEMU-tree changes; its printers "unit i7", "unit K3"). None of
+  it is in these commits: files were committed by name, and the patch file was rebuilt from
+  the committed one plus this work's two hunks, not from the QEMU tree (which holds that job's
+  changes too) - regenerate it with care.
+- Regression (load 4-11 from the other job's emulators): the four emulators build; cargo test
+  80 passed; stand-alone printer_boards 37 / RS-485 / kit all passed; chip-check basics PASS on
+  the K1's mcu0_110_G32 (0.9980) - the E230 bed images FAIL the same with the changes off
+  (their clock at 0.50); describe-all byte-identical except k1c-cfsc (cs1237 false for the four
+  gauges, the guess text); a Hi of my own "Printer is ready" and G28 on its nozzle probe
+  (PROBE_PRES_INFO lines, homed xyz); a 1.3.3.5 K1 of my own G28 on its load cells (homed
+  xyz; the first try ended "Unable to read tmc uart 'stepper_y' register IFCNT" at load 11,
+  FIRMWARE_RESTART and the second homed). Both deleted.

@@ -32,7 +32,7 @@ and "Not tested" below it.
 | K1 | Ingenic X2000E | works (re-tested 2026-12-01) | Wi-Fi joined from the screen (new: the chip's interrupt pin), G28 and heating over the LAN protocol, the whole first-start self-check, Creality's 7-minute test print to its end; input shaping only with time slowed by hand (`busy_slow=3`): at full speed it ended in "Move queue overflow" twice |
 | K1 Max | Ingenic X2000E | works (2026-12-01) | G28 and heating over the LAN protocol on Ethernet, the whole first-start self-check (input shaping with `busy_slow=3`), Creality's sample Benchy (16 min) started from the screen to "Print complete" |
 | K1C | Ingenic X2000E | partly: input shaping fails (first run 2026-12-01) | Klipper ready with all four controllers, the first-start pages, Auto Leveling, Creality's 7-minute test print to "Print complete"; input shaping ended in "Move queue overflow" at full speed and twice with `busy_slow=3` on a busy host |
-| K1C on Creality's CFS-C firmware line (X2000E build 1.1.0.27) | Ingenic X2000E | in progress | boots to Creality's interface (Linux 5.10, on the K1 package's boot loader); Klipper ready with the three chips; the first-start pages by touch; the self-check's heating and fan items. Not yet: input shaping and levelling (Z homing on the four bed sensors does not end), a print, the CFS-C kit itself (below) |
+| K1C on Creality's CFS-C firmware line (X2000E build 1.1.0.27) | Ingenic X2000E | works | boots to Creality's interface (Linux 5.10, on the K1 package's boot loader); Klipper ready with the three chips; the first-start pages and the whole self-check from the screen (heating, both fans, input shaping, 7 x 7 levelling on the bed's four pressure sensors: "Self-Check Completed"); a two-layer test print by G-code to its end. With the CFS-C kit (`set cfs=on`: its USB-to-CAN adapter, box and cutter module, all in the emulator): the box and module found and addressed, four spools on the home page, a load, an unload with the module's cut, a two-colour test print. Not working: Creality's update check of the kit ("CFS-C upgrade failed", the devices' loaders are not emulated) |
 | **Creality Hi (F018)** | **Allwinner T113** | **works** | first start, Wi-Fi, the whole self-check except the camera; a CFS box fitted: load, change, unload, a two-colour job |
 | **Ender-3 V4 (F009)** | **Allwinner T113 (the Hi's mainboard)** | **works** | interface, Wi-Fi, three controller chips, Klipper ready, the first-start pages and the whole self-check except the camera, Creality's sample "Wheel logo" to "Print complete" |
 | **K2 (F021)** | **Allwinner T113** | **works** | the 480 x 800 interface, Wi-Fi, Klipper ready, the whole first-start self-check; a CFS box: load and unload |
@@ -407,7 +407,7 @@ Seen in runs through the launcher (2026-11-30):
   (back with `=model`). Then the file your printer's firmware ships for the unit
   (`cfs4_300_G31-cfs4_326_000.bin`; nocry-vm carries none of Creality's programs) runs in an
   emulated chip of the unit's kind, in an emulator of its own on the printer's RS-485 line,
-  behind a small boot loader that is ours (`firmware/nano-boot`: Creality's is in no firmware
+  behind a small boot loader that is ours (`firmware/unit-boot`: Creality's is in no firmware
   package). The unit's board is simulated on the chip's pins: its two motors, the selector
   cam and its home sensor, the inlet and buffer sensors, the odometer wheels, the four lights.
   The printer's power-on tool finds it, Klipper connects (as "CFS-Nano-Pro": that is what the
@@ -633,7 +633,7 @@ running the box's firmware. Seen on a Hi and a K2 with one box: the printer find
 power-on, the screen shows its four colours, loading, changing and unloading from the screen
 work, the K2 shows Creality's errors for a slot that runs out and for a jam, and a two-colour
 job on the Hi changed slot in mid-print and finished. Not tried: several boxes, running out
-during a print. The other boxes (CFS lite and mini on CAN, the K1's CFS-C kit) are not there; the K3's CFS
+during a print. The CFS-C kit of the K1 family is described with the K1C on that line below; the CFS mini is not there; the K3's CFS
 nano is described with the K3.
 
 ## The first Ingenic board, as found (2026-11-28; history - the table above is current)
@@ -666,10 +666,14 @@ layout, and the K1 1.3.x package's boot loader starts them. For it the X2000E ma
 efuse's "done" bits, the rotator unit (every frame is turned through it into the 480 x 800
 panel) and the display controller's writeback. A root shell is on the serial console (the
 firmware's own `getty -n -l /bin/sh`). Seen: the interface, the first-start pages by touch,
-Klipper ready with the kit's chip firmware, the self-check's heating and fan items. Not yet:
-Z homing on the bed's four CS1237 sensors (input shaping, levelling, printing wait on it),
-and the kit - its USB-to-CAN adapter needs the SoC's USB controller, then a gs_usb device, the
-kit's frame layer, the box and the cutter module (HANDOFF; `~/nocry-work/src/k1c-cfsc.md`).
+Klipper ready with the kit's chip firmware, the whole self-check ("Self-Check Completed"; the
+bed's four pressure sensors are read as HX711s, as this line's bed chip firmware reads them) and a
+test print. The CFS-C kit (`set cfs=on`): the SoC's USB controller (QEMU's DWC2) with a
+candleLight USB-to-CAN adapter on it, the kit's CAN bus, its box and its cutter-and-buffer module,
+all inside the emulator; seen: both found and addressed by Klipper, four spools on the home page,
+load, unload with the module's cut, a two-colour test print. Creality's update check of the kit
+fails ("CFS-C upgrade failed" at start; the devices' loaders are not there) (HANDOFF;
+`~/nocry-work/src/k1c-cfsc.md`).
 
 The `k1` machine (K1 firmware 1.3.3.5, an image made with `nocry restore --model "CR-K1"
 --board CR4CU220812S12`): loader, boot-logo program, kernel and Creality's interface start;
@@ -745,7 +749,9 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/arm/h616.c` | the Sovol SV08's Linux board (Allwinner H616, 64-bit): what boot ROM and SPL do, the power chip, identity and temperature, USB hosts, the SD hosts and the Wi-Fi chip from the T113; plain read-back registers for the rest |
 | `qemu/hw/arm/creality_cfs.c` | Creality's CFS filament box as the printer's bus sees it, with the filament's way to the tool head; also the SPARKX i7's CFS lite |
 | `qemu/hw/arm/creality_nano.c` | the filament feed unit (CFS nano) as the printer's bus sees it: four filaments, each to its own hot end (K3) or joining before one tool head (SPARKX i7) |
-| `qemu/hw/arm/nano_unit.c` | the feed unit as its own chip (a GD32F303 with the unit's real program) and its board on the chip's pins; `firmware/nano-boot/` is the boot loader in front of the program |
+| `qemu/hw/arm/unit_frame.c`, `unit_frame.h` | a filament unit as its own chip (a GD32F303 with the unit's real program): flash, loader and program, the program's console, the link to the printer (RS-485 or CAN), status and controls; `firmware/unit-boot/` is the boot loader in front of the program, one source built for each kind of unit |
+| `qemu/hw/arm/nano_board.c`, `lite_board.c`, `mini_board.c` | the boards on those chips' pins: the CFS nano (K3 on RS-485, SPARKX i7 on CAN), the CFS lite, the CFS mini |
+| `qemu/hw/arm/unit_bus.c`, `bxcan.c` | small parts on a unit's pins (I2C with an EEPROM and a humidity sensor, SPI, WS2812 lights, DC motors with current sense); the bxCAN-style CAN controller of the units' chips |
 | `qemu/hw/arm/t113_rs485.c` | the boards on a printer's RS-485 line (and the same frames cut up for the i7's CAN bus): closed-loop motor drives, belt-tension modules, the RFID board - their boot loaders and their own protocol, from a description of which the printer has |
 | `qemu/hw/arm/t113_dma.c`, `t113_spi.c` | the T113's DMA controller, and its SPI controller with a SPI-NAND flash chip (the K3's storage) |
 | `qemu/hw/arm/t113_ledc.c`, `t113_can.c` | the T113's LED strip controller and its CAN controller (the SPARKX i7's light strip, and the bus its filament units hang on) |

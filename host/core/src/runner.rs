@@ -252,7 +252,11 @@ pub fn run(m: &Machine) -> Result<()> {
         bail!("this printer is running already");
     }
     let run = m.run_dir();
+    // a run before this one may still be tidying up (`stop` waits for it, a start by other means may not)
+    wait_gone(&m.dir, Duration::from_secs(10));
     std::fs::create_dir_all(&run)?;
+    let mine = std::process::id().to_string();
+    std::fs::write(owner_file(&m.dir), &mine)?;
     // The description is made here once more: the launcher that prepared this start may be a
     // window opened before this program was built, with older rules and an older list of models.
     if let Err(e) = m.prepare() {
@@ -277,14 +281,61 @@ pub fn run(m: &Machine) -> Result<()> {
         let _ = c.kill();
         let _ = c.wait();
     }
+    tidy(&m.dir, &run, &mine);
+    result
+}
+
+/// The file that names the `nocry-vm run` a printer's run directory belongs to (its process
+/// number), from that run's start until it has tidied up. It lies beside the run directory,
+/// which a start makes anew.
+pub fn owner_file(dir: &Path) -> std::path::PathBuf {
+    dir.join("run.owner")
+}
+
+#[cfg(unix)]
+fn process_lives(pid: u32) -> bool {
+    // (no signal is sent; EPERM would mean somebody else's process: there)
+    pid > 0 && pid <= i32::MAX as u32 && (unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
+
+#[cfg(not(unix))]
+fn process_lives(_pid: u32) -> bool {
+    true // not asked here: `wait_gone` then waits for the file to go, or for its limit
+}
+
+/// Waits until the run that owned this printer's run directory has gone (it removes its
+/// sockets at its end - they must not be a newer run's). False: it is still there after `limit`.
+/// A file left by a run that was killed is cleared away.
+pub fn wait_gone(dir: &Path, limit: Duration) -> bool {
+    let file = owner_file(dir);
+    let until = Instant::now() + limit;
+    loop {
+        let Ok(text) = std::fs::read_to_string(&file) else { return true };
+        if !text.trim().parse::<u32>().is_ok_and(process_lives) {
+            let _ = std::fs::remove_file(&file);
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A run's end: its sockets are removed - unless the run directory is another run's by now.
+fn tidy(dir: &Path, run: &Path, mine: &str) {
+    let file = owner_file(dir);
+    if std::fs::read_to_string(&file).is_ok_and(|t| t.trim() != mine) {
+        return;
+    }
     if cfg!(unix) {
-        for f in crate::cfg::matching(&run, "*.sock") {
+        for f in crate::cfg::matching(run, "*.sock") {
             let _ = std::fs::remove_file(f);
         }
     } else {
         let _ = std::fs::remove_file(run.join("endpoints.json"));
     }
-    result
+    let _ = std::fs::remove_file(&file);
 }
 
 /// The command line of a chip's emulator, after the program's name. One emulator for each
@@ -908,6 +959,37 @@ mod tests {
                    "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=1,world=world -kernel /m/fw/Sv08_klipper_7.22.bin \
                     -serial unix:extra_mcu.sock,server=on,wait=off -monitor unix:extra_mcu-mon.sock,server=on,wait=off -qmp unix:extra_mcu-qmp.sock,server=on,wait=off");
         assert!(chips(&json!({"mcus": [{"name": "mcu", "serial": "/dev/ttyUSB0", "firmware": "x.bin"}]})).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_run_that_ends_leaves_a_newer_runs_sockets() {
+        let dir = std::env::temp_dir().join(format!("nocry-vm-owner-test-{}", std::process::id()));
+        let run = dir.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let sock = run.join("pad-qmp.sock");
+        // the old run ends while it still owns the directory: its sockets go, and its mark
+        std::fs::write(owner_file(&dir), "111").unwrap();
+        std::fs::write(&sock, "").unwrap();
+        std::fs::write(run.join("endpoints.json"), "{}").unwrap();
+        tidy(&dir, &run, "111");
+        assert!(!owner_file(&dir).exists());
+        assert!(if cfg!(unix) { !sock.exists() } else { !run.join("endpoints.json").exists() });
+        // a newer run has taken the directory: the old one's end touches nothing
+        std::fs::write(owner_file(&dir), "222").unwrap();
+        std::fs::write(&sock, "").unwrap();
+        std::fs::write(run.join("endpoints.json"), "{}").unwrap();
+        tidy(&dir, &run, "111");
+        assert!(sock.exists() && run.join("endpoints.json").exists() && owner_file(&dir).exists());
+        // waiting for a run: one that lives (this process) is waited for, to the limit; a mark that names
+        // no process (here: no number) is cleared away at once
+        std::fs::write(owner_file(&dir), std::process::id().to_string()).unwrap();
+        let t = Instant::now();
+        assert!(!wait_gone(&dir, Duration::from_millis(200)));
+        assert!(t.elapsed() >= Duration::from_millis(200));
+        std::fs::write(owner_file(&dir), "gone").unwrap();
+        assert!(wait_gone(&dir, Duration::from_secs(5)) && !owner_file(&dir).exists());
+        assert!(wait_gone(&dir, Duration::from_secs(5)));
         let _ = std::fs::remove_dir_all(dir);
     }
 

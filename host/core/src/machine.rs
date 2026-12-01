@@ -452,6 +452,8 @@ impl Machine {
             return Ok((None, None));
         }
         self.quit_emulators();
+        // (a run just stopped by other means than `stop` may still be removing its sockets)
+        crate::runner::wait_gone(&self.dir, Duration::from_secs(10));
         let note = self.prepare()?;
         let network = self.meta["settings"]["network"].as_str().unwrap_or("none").to_string();
         if network != "none" && !self.meta["net_port"].is_u64() {
@@ -526,6 +528,9 @@ impl Machine {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+        // ... and its `nocry-vm run` has ended: it removes its sockets last, and a start right
+        // after this must not lose its own to that
+        crate::runner::wait_gone(&self.dir, Duration::from_secs(10));
         Ok(())
     }
 

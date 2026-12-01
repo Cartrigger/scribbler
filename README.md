@@ -99,8 +99,13 @@ Windows folder and a macOS disk image when it is run; until one is published, bu
 A program for the printers, as VirtualBox has for its machines: make one from its firmware
 (Ender-3 V3 KE, CR-10 SE, K1, K1 Max, the Hi, K2 and K2 Pro; others are listed as untested
 or not yet possible), start it, and it
-gets a window of its own with its screen (the mouse is the finger), a picture of the machine
-from above with the plastic it lays, and what one can do to it while it runs. Qt Widgets on
+gets a window of its own with its screen (the mouse is the finger), the machine in 3D with
+the plastic it lays (or flat, from above), and what one can do to it while it runs. The 3D
+view draws each model as itself, at its real proportions, from a description in
+`gui/looks.json` (frame, base, screen, spool holders, tool head, a filament box where one is
+fitted; the enclosed K1, K2 and K3 families without their panels, doors and lids, so that the
+printing inside stays in sight); what moves - head, bed or gantry, a nozzle changer's hot
+ends, the i8's selector - follows the simulated machine. Qt Widgets on
 a Rust library, as [nocry](https://github.com/destinal/nocry)'s window is built: `host/core`
 knows the printers, `host/ffi` is its C interface, `gui/` the window. Needs Qt 6, CMake,
 cargo, the emulators (`build.sh`), and e2fsprogs' `debugfs` for reading and changing a

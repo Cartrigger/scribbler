@@ -1246,7 +1246,8 @@ Open items that have a cause to find or a piece to build; the sections above hav
   whatever the guest's Python spends its time on (floating point: XBurst2's FPU and MSA paths
   in QEMU's MIPS target). The per-ASID TLB parking was tried and is slower: do not retry it.
   Every change checked on the KE, CR-10 SE and K1 (boot, Klipper ready, self-check items).
-- **Rework the printers' 3D models in the window's machine view** (added 2026-12-01, the
+- **DONE 2026-12-01, see "The printers' looks in the 3D view" at the end (what remains is
+  listed there).** **Rework the printers' 3D models in the window's machine view** (added 2026-12-01, the
   owner's wish: "many of them are really rough, just a few rectangles, and many don't look
   anything like the printers they're supposed to be"). gui/view3d.h draws two generic shapes
   (`setKind(corexy)`: a box frame or a bed slinger) plus two special cases (the SV08's flying
@@ -3248,3 +3249,123 @@ Earlier fixed numbers for comparison: i8 full speed 1 of 3, slow=3 throughout 15
 Regression: four emulators build; cargo test (76 passed); stand-alone tests (printer_boards
 33 checks, 9 new for kw_*; RS-485 all passed); chip-check basics PASS on the K1's GD32F303 and
 the SV08's STM32F103 (clock 1.0000); describe-all byte-identical before and after.
+
+## The printers' looks in the 3D view (2026-12-01)
+
+The launcher window's machine view (gui/view3d.h, Machine3D) draws each model as itself, from
+a description in **gui/looks.json** (built into the program as a Qt resource; `NOCRY_VM_LOOKS=
+FILE` reads another file instead, to try a look without building). Before: two generic shapes
+(`setKind(corexy)`: a box or a bed slinger) plus the SV08's gantry and the K3's rack.
+
+**Why a file of its own beside the window, not fields in models.json**: the looks are the
+window's business only (the core and the command line never read them), they are long (one
+part per line), and models.json is the file every other job edits; the look is found by the
+same id (`status` gives it as "model"), so a model needs no new field. A model without a look
+gets `_box` (CoreXY), `_slinger` (cartesian) or `_flying` (four Z motors from the simulator):
+the old plain shapes, now themselves data.
+
+**The format** (also at the head of looks.json, "_about"): `colours` (names to #rrggbb),
+`heads` (named sets of parts: tool heads, the hot end; a part {"use": NAME} brings a set in),
+`looks` keyed by models.json id. A look:
+- `like` (another look it starts from), `frame` (box | slinger | flying), `outer` [W, D, H]
+  (outer size without spool holder or filament box), `base` (how far the floor is below Z 0),
+  `offset` [dx, dy] (the outer middle from the bed's middle: a screen box on one side),
+  `colours`, `parts` (replaces the parts it is like), `more` (adds), `drop` [part names],
+  `head` (a name in heads or a list), `selector` [x, y, z] (the i8's disc on the head),
+  `changer` {y, x: [...]} (the K3's rack while the simulator gives none), `flying` {rails:
+  [x left, x right, y front, y back] in bed coordinates, up}, `unit_default` (the K3).
+- World: mm, X right, Y away from the front, Z up; the bed's front left corner at X 0, Y 0;
+  Z 0 the bed at its lowest (box) or the bed (slinger, flying).
+- A part: `kind` box (c middle, s size, tilt degrees its top leans back, turn about Z) | bar
+  (from, to, w, h) | edges (from, to, p: the twelve edges of a box; bottom/top/verticals false
+  to leave some out) | disc (c, r, t, axis) | spool (c, r, t, axis; col the filament's);
+  `col`; `on` frame (x, y from the frame's front left corner, z the world's) | bed | gantry
+  (x as the frame, y and z from the nozzle: the bridge of a box, the X beam of a slinger) |
+  head (from the nozzle tip) | selector (turns with the disc); `to_on` for a bar's other end
+  (a filament tube from the frame to the head); `when` cfs | !cfs | unit | !unit; `mirror`
+  (again on the other side of the bed's middle); `repeat` n with `step`.
+- Numbers may be little sums of W, D, H, BX, BY, BZ (bed and build height from models.json),
+  FLOOR, TOP, X0, Y0 (the bed's corner in frame coordinates), CFS, UNIT.
+
+**To describe a new printer**: copy the nearest look (a box, a slinger or the SV08), set
+`outer` from the maker's page, `base` so that the top sits a little above the gantry (the
+box looks use "H-BZ-130"), move the screen, spool holder and filament box to where the photos
+show them; give it a head from `heads` or a new set. Take its pictures (below) and look.
+
+**How it is drawn and fed**: the look is read when the window learns the model, the bed or
+what is fitted (`setLook`, `setBed`, `setKind`, `setFitted` from the printer's settings:
+"cfs" boxes, "feed_unit"); the parts that stand still go into one buffer once
+(`frameBoxes`), those standing on top of the frame (a spool, a CFS) at its end, left out when
+looking from above (they would hide the bed in the top view); the bed's plate and parts and
+the head's parts are each one buffer drawn shifted to where they are; the gantry, the tubes to
+the head and a selector are placed for each picture.
+Unchanged and still driven by the status: the head's position, the bed's (Y on a slinger, Z
+on a box), the SV08's gantry corners and its tilt (forty times over), the K3's rack, hot ends,
+filament guides and clamp, the laid plastic. New from the status: the i8's selector disc turns
+with "selector".angle (main.cpp, setSelector). A printer that is off now shows its whole look
+(the SV08 level, the K3's four hot ends in the rack). The camera presets (corner, front, top;
+NOCRY_VM_VIEW=0|1|2) keep their angles and now stand as near as lets the whole look into the
+picture (fitted to the look's extent and the panel's shape). The LED strips are not drawn
+(they were not before either).
+
+**Per printer** (dimensions W x D x H mm; [pub] from a published page, [est] estimated from
+reviews or photos - check against a photo when a printer looks wrong):
+| Printer | Outer used | Source | What it shows now |
+|---|---|---|---|
+| Ender-3 V3 KE | 433 x 366 x 490 | [pub] creality.com/support/creality-ender-3-v3-ke | base with Y rods, bed carriage with levelling knobs, two 20x40 uprights, top bar with the Z belt, X beam with its Z carriages, the screen box at the right front tilted 45 degrees, spool on top; Sprite-style head with its probe |
+| CR-10 SE | 490 x 470 x 625 | [pub] review sites (the3dprinterbee, B&H) | taller base, Y rails, angled covers at the uprights' feet, LED bar under the top bar, the screen on an arm at the right upright, spool on top; Sprite head |
+| K1, K1C, K1C (CFS-C) | 355 x 355 x 480 (K1C 482) | [pub] Creality blog; creality.com/support/k1c-carbon-3d-printer | frame edges, base block and its outline, feet, top outline (no panels, door or lid), the screen at the front of the base bottom right [est], Y rails with their motors, three Z screws, bed arms, the bridge, the filament tube from the back to the head, spool at the back; K1C adds the camera and a light strip; K1 head (fan front) |
+| K1 Max | 435 x 462 x 526 | [pub] creality.com/support/creality-k1-max-3d-printer | as the K1, larger, the chamber fan on the right; the head with its lidar on the left [pub] |
+| K2, K2 Pro, K2 Plus | 404 x 436 x 545; 445 x 477 x 573; 495 x 515 x 640 | [pub] store.creality.com/pages/machine-comparison | silver frame edges, base and top outlines, the screen at the top right of the front [pub for the Plus], two Z screws and four rods, nozzle wiper, spool on the right side; with a CFS (setting cfs): the CFS on top (379 x 314 x 276 [pub]), its buffer at the back, the tube to the head; Pro and Plus a chamber heater, the Plus its chamber camera; K2 head (grey front, light, camera) |
+| K3 | 420 x 482 x 536 | [pub] comparigon.com, 3dprinting.com (no Creality page) | white frame edges and outlines (top open), the screen at the top right [pub], spools on both sides [pub, disputed], the feed unit behind it when fitted [est], the rack and four hot ends (the simulator's, or the look's default rack while off) |
+| Hi | 409 x 392 x 477 | [pub] B&H, 3dwithus (Creality's own page says 483 x 379 x 390, which cannot hold its 300 mm Z) | grey die-cast base and towers, Z motors at the towers' feet, Y rods, the fold-out screen at the top of the right tower [est], spool on top; with a CFS: the CFS beside it on the right [est], the buffer on the gantry, the tube; Hi head with the cutter |
+| Ender-3 V4 | 396 x 359 x 456 | [pub] creality.com/products/ender-3-v4-3d-printer | the U-shaped gantry, single Y rail, screen box at the right front [est], spool on top; Hi-style head |
+| Ender-3 V3 Mega | 590 x 588 x 697.5 | [pub] creality.com/products/ender-3-v3-mega | large base, two Y rails and two Y motors, Z screws, screen box [est], spool on top; Sprite head |
+| SPARKX i7 | 470 x 423 x 456 (CFS Lite 362 x 227 x 364) | [pub] store.creality.com/products/sparkx-i7-3d-printer | white covered base with the light strip at the front, single Y rail, covered tower feet, the screen at the right front angled [pub], spool on top; with the nano: four spools on the top beam and the tube; with the CFS Lite: the box beside it; white head with its four-way hub |
+| SPARKX i8 (both entries) | the i7's (none published) | makers101.com: the i7's spec | as the i7, four spools on top with four tubes to the head; the head's selector disc turns with the status |
+| mBox | 290 x 340 x 335 | [pub] 3dprintingindustry.com (axis order not labelled) | white frame edges, a blue light strip, the screen at the front [est], the sealed spool chamber at the back with its 250 g spool [pub] |
+| SV08 | 550 x 537 x 575 | [pub] store listings (Micro Center, 3DJake); sovol3d.com not reached | 30 mm frame edges, base with its handles, the four Z motors in the corners, the bed standing on its support, the flying gantry (as before, level while off), the knob LCD and knob at the front right [est], spool at the back; SV08 head with the inductive probe |
+
+**Pictures** (taken off-screen on a private Xvfb :87 with QT_QPA_PLATFORM=xcb and
+WAYLAND_DISPLAY unset - this desktop is Wayland, where Qt ignores DISPLAY - from scratch
+printers in a work directory of their own, NOCRY_VM_WORK, one per model plus hi, k2, k2-plus
+with a CFS and the i7 with a CFS lite or a nano; all off):
+~/nocry-work/src/view3d-work/before/ and after/ (ID-0|1|2.png: corner, front, top; the whole
+window), contact sheets before/contact-sheet.png and after/contact-sheet.png (the 3D panel
+cut out: a row per printer, its three views). shoot.sh and sheet.py there take them again.
+
+**Frame time** (the view's own measure, `NOCRY_VM_FRAME_STATS=1`: 25 forced redraws a second, each
+waited for to its end with glFinish, mean of 250 frames written to stderr; kept in view3d.h).
+Measured with Mesa's software renderer (llvmpipe) on the private Xvfb - a worst case: no window
+was opened on the owner's display, so the GPU was not measured - beside my running "view K1"
+(Klipper up), the host loaded by the other jobs (load 10-20, `uptime` 04:51-05:10):
+| build, K1, corner view | mean ms (each 3-4 x 250 frames) | boxes |
+|---|---|---|
+| before (the old view3d.h with the measure added) | 1.82, 1.52, 1.55, 1.55 | 48 |
+| new looks, before culling | 1.94, 1.91 | 95 |
+| new code drawing the plain box (the K1 look taken out) | 1.41 | 48 |
+| **final** (back faces culled: every box is closed and wound outward) | **1.19, 1.20** | 95 |
+The window's own view (--view, the view the launcher remembers) before 1.3-2.2 ms, new looks
+before culling 1.8-2.3 ms; the window's process 171-173 % CPU in both (its screen too, on
+the software renderer). Software rendering's cost is per triangle: the richer looks cost
+about 0.4 ms more before culling; culling (which also halves the plastic's triangles) brings
+it under the old view's. What stands still is built once (`reshape()`), the bed and the head
+are each one buffer drawn shifted to where they are, only the gantry, the tubes and a
+selector are rebuilt per frame.
+
+**Open**:
+- Many placements are estimates: the K1 family's screen (bottom right of the front, inferred),
+  the Hi's screen (top of the right tower) and its CFS beside it, the V4's and V3 Mega's
+  screens, the SV08's knob LCD and spool, the K3's spools (two on each side; one source says
+  a feed unit at the back - drawn as a light box behind it when fitted) and the mBox (its
+  screen, its sealed spool chamber at the back). The i8's size is the i7's (none published).
+- Heads are simple boxes after the makers' photos; the K3's head is still the changer's own.
+- The LED strips (status "leds", the i7) could colour the i7's light strip: not done.
+- The i8's selector turning was built but **not seen** with a running i8 (no i8 of this job's
+  was started; the scratch pictures show it at its rest angle). The K3's and SV08's moving
+  parts were not seen running either (only built from the same status as before); a running
+  K1 was ("view K1", its pictures before/ and after/running-view-k1-corner.png; deleted since).
+- Seen on Mesa's software renderer only; the owner's GPU was not tried (built for Linux only
+  here; Qt only, no platform calls, so macOS and Windows should build - not built).
+- gui/build/nocry-vm-gui was rebuilt (the open launcher's file moved aside to
+  nocry-vm-gui.running-1502173): the new looks show from the launcher's next start.

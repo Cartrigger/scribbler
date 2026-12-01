@@ -646,8 +646,12 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             // chip's firmware wants the reading to rise by 4000, 4500 and 5000 on three samples
             // in a row, 1280 of them a second, at 5 mm/s: a stiff nozzle
             let pins: Vec<String> = t.get("pres_cs0_pin").map(|v| v.split(',').filter_map(|x| p.pin(Some(&x.trim().to_string()))).collect()).unwrap_or_default();
+            // pres_use_hx711 (the K1 family's CFS-C line sets it): the chip's firmware reads
+            // them as HX711s - 25 clocks, no configuration register (that line's bed0_110_G21
+            // has no CS1237 command in it) - and that is what they are taken to be
+            let hx711 = t.get("pres_use_hx711").is_some_and(|v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1");
             if pins.len() == 2 {
-                gauges.push(json!({"clock": pins[0], "data": pins[1], "cs1237": true, "x": 0.0, "y": 0.0}));
+                gauges.push(json!({"clock": pins[0], "data": pins[1], "cs1237": !hx711, "x": 0.0, "y": 0.0}));
                 d.insert("gauge_per_mm".into(), json!(450000));
                 guesses.push("how stiff the nozzle's pressure sensor is: 450000 per mm".into());
             }
@@ -661,10 +665,11 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
                 gauges[0]["x"] = json!(corners[0].0);
                 gauges[0]["y"] = json!(corners[0].1);
                 for (i, m) in more.iter().enumerate() {
-                    gauges.push(json!({"clock": m[0], "data": m[1], "cs1237": true, "x": corners[i + 1].0, "y": corners[i + 1].1}));
+                    gauges.push(json!({"clock": m[0], "data": m[1], "cs1237": !hx711, "x": corners[i + 1].0, "y": corners[i + 1].1}));
                 }
                 guesses.pop();
-                guesses.push("four pressure sensors (CS1237) under the bed, at its corners in the order given; how stiff the bed is: 450000 per mm".into());
+                guesses.push(format!("four pressure sensors ({}) under the bed, at its corners in the order given; how stiff the bed is: 450000 per mm",
+                                     if hx711 { "HX711, as the firmware reads them" } else { "CS1237" }));
             }
         }
     }

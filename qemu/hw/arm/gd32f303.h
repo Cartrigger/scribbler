@@ -71,6 +71,7 @@ struct GD32State {
     /* SysTick and the cycle counter, from one count of CPU cycles */
     uint32_t st_ctrl, st_load;
     bool st_armed;
+    bool st_skip;                       /* a busy wait on SysTick: the time skipped to its end (the E230; systick_read()) */
     uint64_t st_zero_at;            /* cycle at which the count reaches zero */
     int64_t cyc_offset;
     uint32_t dwt_ctrl;

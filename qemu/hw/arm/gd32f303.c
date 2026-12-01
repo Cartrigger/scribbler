@@ -26,6 +26,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/sysbus.h"
 #include "system/address-spaces.h"
+#include "exec/cputlb.h"
 #include "gd32f303.h"
 #include "gd32h737.h"
 #include "t113_rs485.h"
@@ -77,12 +78,41 @@ int64_t gd32_cycles_time(GD32State *s, uint64_t cyc)
     return cycles_at(s, cyc);
 }
 
+/*
+ * Polled (st_skip, the E230): without its interrupt the count running out is only seen in
+ * COUNTFLAG, so it is worked out when the firmware reads it (systick_catch_up()), not by a
+ * timer - setting a timer takes the processor out of its run of instructions, many thousands
+ * of times a second in the bed chip's waits of 1 and 2 us.
+ */
+static bool systick_polled(GD32State *s)
+{
+    return s->st_skip && !(s->st_ctrl & 2);
+}
+
 static void systick_arm(GD32State *s)
 {
-    if (s->st_armed && (s->st_ctrl & 1)) {
+    if (s->st_armed && (s->st_ctrl & 1) && !systick_polled(s)) {
         timer_mod(s->st_timer, cycles_at(s, s->st_zero_at));
     } else {
         timer_del(s->st_timer);
+    }
+}
+
+/* the count has run out (perhaps more than once) by now: COUNTFLAG, the interrupt, the reload */
+static void systick_catch_up(GD32State *s)
+{
+    uint64_t now = gd32_cycles(s);
+
+    while (s->st_armed && (s->st_ctrl & 1) && now >= s->st_zero_at) {
+        s->st_ctrl |= 1 << 16;                  /* COUNTFLAG */
+        if (s->st_ctrl & 2) {
+            qemu_irq_pulse(s->st_irq);
+        }
+        if (s->st_load) {
+            s->st_zero_at += s->st_load + 1;
+        } else {
+            s->st_armed = false;                /* a reload value of zero stops it */
+        }
     }
 }
 
@@ -90,19 +120,7 @@ static void systick_expired(void *opaque)
 {
     GD32State *s = opaque;
 
-    if (!s->st_armed || gd32_cycles(s) < s->st_zero_at) {
-        systick_arm(s);
-        return;
-    }
-    s->st_ctrl |= 1 << 16;                      /* COUNTFLAG */
-    if (s->st_ctrl & 2) {
-        qemu_irq_pulse(s->st_irq);
-    }
-    if (s->st_load) {
-        s->st_zero_at += s->st_load + 1;
-    } else {
-        s->st_armed = false;                    /* a reload value of zero stops it */
-    }
+    systick_catch_up(s);
     systick_arm(s);
 }
 
@@ -111,10 +129,22 @@ static uint64_t systick_read(void *opaque, hwaddr addr, unsigned size)
     GD32State *s = opaque;
     uint64_t now, v;
 
+    if (systick_polled(s)) {
+        systick_catch_up(s);
+    }
     switch (addr) {
     case 0x0:
         v = s->st_ctrl;
         s->st_ctrl &= ~(1 << 16);
+        if (systick_polled(s) && !(v & (1 << 16)) && (v & 1) && s->st_armed) {
+            /*
+             * Polled, and not run out yet: a busy wait (the bed chip's 1 and 2 us between gauge
+             * clock edges, many thousands a second).  The wait's instructions are counted as
+             * run now (as many as there are before the next timer), and the loop reads
+             * COUNTFLAG set next time round.
+             */
+            cpu_io_wait_ns(cycles_at(s, s->st_zero_at) - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+        }
         return v;
     case 0x4:
         return s->st_load;
@@ -129,6 +159,9 @@ static void systick_write(void *opaque, hwaddr addr, uint64_t val, unsigned size
 {
     GD32State *s = opaque;
 
+    if (systick_polled(s)) {
+        systick_catch_up(s);
+    }
     switch (addr) {
     case 0x0:
         s->st_ctrl = (s->st_ctrl & (1 << 16)) | (val & 7);
@@ -1850,6 +1883,17 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     if (e230) {
         memory_region_init_io(&s->io_gpio, owner, &e230_gpio_ops, s, n_gpio, 0x400 * GD32_NPORT);
         memory_region_add_subregion(&s->mem, 0x48000000, &s->io_gpio);
+        /*
+         * The K1 family's bed chip: while it samples its four strain gauges, Creality's
+         * firmware (bed0_110_G21) does nothing else - it polls each gauge's data line between
+         * SysTick waits of 1 and 2 us, a register read every few instructions.  QEMU's way
+         * with such reads (gd32h737.c, tcg_io_in_place) cost the emulator four to eight times
+         * the chip's time there, and the printer's time was slowed 10 to 20 times while it
+         * probed.  NOCRY_IO_IN_PLACE=0 for QEMU's way.
+         */
+        tcg_io_in_place = g_strcmp0(getenv("NOCRY_IO_IN_PLACE"), "0") != 0;
+        /* and its waits on SysTick between them skipped (systick_read()); NOCRY_SYSTICK_SKIP=0: waited out */
+        s->st_skip = g_strcmp0(getenv("NOCRY_SYSTICK_SKIP"), "0") != 0;
     }
 
     object_initialize_child(owner, name, &s->armv7m, TYPE_ARMV7M);

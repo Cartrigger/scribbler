@@ -117,10 +117,18 @@ index b2f4c80..aae3ff7 100644
  
  /* Return the current PC from CPU, which may be cached in TB. */
 diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
-index dc83f3b..229a3e8 100644
+index dc83f3b..83ceca9 100644
 --- a/accel/tcg/cputlb.c
 +++ b/accel/tcg/cputlb.c
-@@ -45,6 +45,7 @@
+@@ -30,6 +30,7 @@
+ #include "accel/tcg/cpu-ldst-common.h"
+ #include "accel/tcg/cpu-mmu-index.h"
+ #include "exec/cputlb.h"
++#include "exec/icount.h"
+ #include "exec/tb-flush.h"
+ #include "system/ramblock.h"
+ #include "exec/mmu-access-type.h"
+@@ -45,6 +46,7 @@
  #include "tb-internal.h"
  #include "trace.h"
  #include "tb-hash.h"
@@ -128,7 +136,7 @@ index dc83f3b..229a3e8 100644
  #include "tlb-bounds.h"
  #include "internal-common.h"
  #include "system-page-protection.h"
-@@ -407,6 +408,38 @@ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
+@@ -407,6 +409,38 @@ static void tlb_flush_by_mmuidx_async_work(CPUState *cpu, run_on_cpu_data data)
      }
  }
  
@@ -167,7 +175,7 @@ index dc83f3b..229a3e8 100644
  void tlb_flush_by_mmuidx(CPUState *cpu, MMUIdxMap idxmap)
  {
      tlb_debug("mmu_idx: 0x%" PRIx16 "\n", idxmap);
-@@ -554,6 +587,26 @@ static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
+@@ -554,6 +588,26 @@ static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
      tb_jmp_cache_clear_page(cpu, addr);
  }
  
@@ -194,7 +202,7 @@ index dc83f3b..229a3e8 100644
  /**
   * tlb_flush_page_by_mmuidx_async_1:
   * @cpu: cpu on which to flush
-@@ -1270,6 +1323,23 @@ static inline void cpu_unaligned_access(CPUState *cpu, vaddr addr,
+@@ -1270,6 +1324,23 @@ static inline void cpu_unaligned_access(CPUState *cpu, vaddr addr,
                                            mmu_idx, retaddr);
  }
  
@@ -218,7 +226,7 @@ index dc83f3b..229a3e8 100644
  static MemoryRegionSection *
  io_prepare(hwaddr *out_offset, CPUState *cpu, CPUTLBEntryFull *full,
             vaddr addr, uintptr_t retaddr)
-@@ -1281,13 +1351,31 @@ io_prepare(hwaddr *out_offset, CPUState *cpu, CPUTLBEntryFull *full,
+@@ -1281,13 +1352,59 @@ io_prepare(hwaddr *out_offset, CPUState *cpu, CPUTLBEntryFull *full,
      mr_offset = full->xlat_offset + addr;
      cpu->mem_io_pc = retaddr;
      if (!cpu->neg.can_do_io) {
@@ -248,10 +256,38 @@ index dc83f3b..229a3e8 100644
 +    }
 +}
 +
++/*
++ * nocry: a device sees the guest wait in a loop for a moment `ns` ahead (gd32f303.c's SysTick,
++ * polled for its count to run out): the instructions of the wait are counted as run now -
++ * taken from what the processor may run before the next timer, no more - and the loop goes
++ * round once more instead of thousands of times.  What the guest sees of the time is the same
++ * (a few instructions of the loop less).  From the device's access only: the instructions of
++ * the block after this one, which are counted already (io_prepare()), are left alone.
++ */
++int64_t cpu_io_wait_ns(int64_t ns)
++{
++    CPUState *cpu = current_cpu;
++    int64_t want, take, keep, low;
++
++    if (!icount_enabled() || !cpu || !cpu->neg.can_do_io || ns <= 0) {
++        return 0;
++    }
++    want = ns / icount_to_ns(1);
++    take = MIN(want, (int64_t)cpu->icount_extra);
++    cpu->icount_extra -= take;
++    keep = io_in_place ? io_in_place - 1 : 0;
++    low = MIN(want - take, (int64_t)cpu->neg.icount_decr.u16.low - keep);
++    if (low > 0) {
++        cpu->neg.icount_decr.u16.low -= low;
++        take += low;
++    }
++    return icount_to_ns(take);
++}
++
  static void io_failed(CPUState *cpu, CPUTLBEntryFull *full, vaddr addr,
                        unsigned size, MMUAccessType access_type, int mmu_idx,
                        MemTxResult response, uintptr_t retaddr)
-@@ -1949,6 +2037,7 @@ static uint64_t int_ld_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
+@@ -1949,6 +2066,7 @@ static uint64_t int_ld_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
          r = memory_region_dispatch_read(mr, mr_offset, &val,
                                          this_mop, full->attrs);
          if (unlikely(r != MEMTX_OK)) {
@@ -259,7 +295,7 @@ index dc83f3b..229a3e8 100644
              io_failed(cpu, full, addr, this_size, type, mmu_idx, r, ra);
          }
          if (this_size == 8) {
-@@ -1978,8 +2067,10 @@ static uint64_t do_ld_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
+@@ -1978,8 +2096,10 @@ static uint64_t do_ld_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
      mr = section->mr;
  
      BQL_LOCK_GUARD();
@@ -272,7 +308,7 @@ index dc83f3b..229a3e8 100644
  }
  
  static Int128 do_ld16_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
-@@ -2001,6 +2092,7 @@ static Int128 do_ld16_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
+@@ -2001,6 +2121,7 @@ static Int128 do_ld16_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
                          MMU_DATA_LOAD, ra, mr, mr_offset);
      b = int_ld_mmio_beN(cpu, full, ret_be, addr + size - 8, 8, mmu_idx,
                          MMU_DATA_LOAD, ra, mr, mr_offset + size - 8);
@@ -280,7 +316,7 @@ index dc83f3b..229a3e8 100644
      return int128_make128(b, a);
  }
  
-@@ -2462,6 +2554,7 @@ static uint64_t int_st_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
+@@ -2462,6 +2583,7 @@ static uint64_t int_st_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
          r = memory_region_dispatch_write(mr, mr_offset, val_le,
                                           this_mop, full->attrs);
          if (unlikely(r != MEMTX_OK)) {
@@ -288,7 +324,7 @@ index dc83f3b..229a3e8 100644
              io_failed(cpu, full, addr, this_size, MMU_DATA_STORE,
                        mmu_idx, r, ra);
          }
-@@ -2492,8 +2585,10 @@ static uint64_t do_st_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
+@@ -2492,8 +2614,10 @@ static uint64_t do_st_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
      mr = section->mr;
  
      BQL_LOCK_GUARD();
@@ -301,7 +337,7 @@ index dc83f3b..229a3e8 100644
  }
  
  static uint64_t do_st16_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
-@@ -2510,10 +2605,14 @@ static uint64_t do_st16_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
+@@ -2510,10 +2634,14 @@ static uint64_t do_st16_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
      mr = section->mr;
  
      BQL_LOCK_GUARD();
@@ -1296,15 +1332,21 @@ index 243cd1f..d04133a 100644
  };
  
 diff --git a/include/exec/cputlb.h b/include/exec/cputlb.h
-index f7f7020..d8b9c50 100644
+index f7f7020..51e706b 100644
 --- a/include/exec/cputlb.h
 +++ b/include/exec/cputlb.h
-@@ -174,6 +174,10 @@ void tlb_flush_page_by_mmuidx_all_cpus_synced(CPUState *cpu, vaddr addr,
+@@ -174,6 +174,16 @@ void tlb_flush_page_by_mmuidx_all_cpus_synced(CPUState *cpu, vaddr addr,
   * MMU indexes.
   */
  void tlb_flush_by_mmuidx(CPUState *cpu, MMUIdxMap idxmap);
 +/* nocry: device I/O in the middle of a translated block is done in place (cputlb.c) */
 +extern bool tcg_io_in_place;
++/*
++ * nocry: from a device during an access: the guest waits in a loop for a moment `ns` ahead
++ * (a counter polled); it is taken as having run that wait's instructions now - as many as
++ * there are before the next timer.  Counting instructions (-icount) only.  Returns the ns taken.
++ */
++int64_t cpu_io_wait_ns(int64_t ns);
 +void tlb_flush_page_by_mmuidx_keep_jmp(CPUState *cpu, vaddr addr, MMUIdxMap idxmap);
 +void tlb_flush_by_mmuidx_keep_jmp(CPUState *cpu, MMUIdxMap idxmap, bool (*keep)(uint32_t tb_flags));
  

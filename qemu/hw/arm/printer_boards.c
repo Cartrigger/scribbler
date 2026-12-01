@@ -583,6 +583,65 @@ static int kw_want_pct(int64_t left, int64_t span, int max_pct)
     return left * max_pct <= guard * 100 ? max_pct : (int)(guard * 100 / left);
 }
 
+/*
+ * Strain gauges under a bed (the K1 family: four, one at each corner): a stiff plate on
+ * supports at the corners of a rectangle, each carrying by the lever rule - its share of a
+ * load at (px, py) is the product of how near the load is to it along X and along Y.  The
+ * shares of the four add up to 1.  One gauge alone carries all.
+ */
+static double gauge_share(int n, const double *gx, const double *gy, int me, double px, double py)
+{
+    double far_x = gx[me], far_y = gy[me];
+    int i;
+
+    for (i = 0; i < n; i++) {
+        if (gx[i] != gx[me]) {
+            far_x = gx[i];
+        }
+        if (gy[i] != gy[me]) {
+            far_y = gy[i];
+        }
+    }
+    return (far_x == gx[me] ? 1 : MAX(0, MIN(1, (far_x - px) / (far_x - gx[me])))) *
+           (far_y == gy[me] ? 1 : MAX(0, MIN(1, (far_y - py) / (far_y - gy[me]))));
+}
+
+/*
+ * An HX711's data line (and a CS1237's, read as one: the K1 family's CFS-C line reads its four
+ * that way, 25 clocks and no configuration register): low when a conversion is ready; at each
+ * rising clock edge the next bit, top bit first; after the 24th the line goes high, and stays
+ * high until the next conversion - a 25th to 27th pulse only chooses the next one's input.
+ * Pulses while no conversion waits change nothing.  hx711_rise() is the line's level after a
+ * rising edge (-1: unchanged); `converting` is set when the read is over - the caller then
+ * starts the next conversion - and hx711_ready() is that conversion done.
+ */
+typedef struct HX711Line {
+    uint32_t value;                 /* the conversion being clocked out, 24 bits */
+    int bit;                        /* rising edges of this read so far */
+    bool converting;                /* no conversion waits: the line is high */
+} HX711Line;
+
+static int hx711_rise(HX711Line *h)
+{
+    if (h->converting) {
+        return -1;
+    }
+    h->bit++;
+    if (h->bit <= 24) {
+        return h->value >> (24 - h->bit) & 1;
+    }
+    h->converting = true;
+    return 1;
+}
+
+static int hx711_ready(HX711Line *h, int32_t value)
+{
+    h->value = (uint32_t)value & 0xffffff;
+    h->bit = 0;
+    h->converting = false;
+    return 0;
+}
+
 #ifdef PRINTER_BOARDS_TEST
 
 static int checks, failed;
@@ -958,6 +1017,78 @@ int main(void)
         CHECK(k.step_last[1] == 312000000u + 120000 + 12000 + 450, "kw: queue_step reckoned as the chip does (last step at %u)", k.step_last[1]);
         CHECK(llabs(kw_step_ahead(&k, 2600000000) - 1103750) < 1000, "kw: the steps reach %.3f ms ahead", kw_step_ahead(&k, 2600000000) / 1e6);
     }
+    {
+        /*
+         * Four gauges under a 220 mm bed, at its corners 15 mm in (the K1C on its CFS-C
+         * line), read as its bed chip's firmware reads them (bed0_110_G21): per gauge, clock
+         * low and look at the data line; low: 24 rising edges, each bit taken after the
+         * falling edge, and a 25th; high: not ready, next pass.  The nozzle goes down at
+         * 5 mm/s at (60, 150), touching at t = 0.5 s; the gauges convert 80 times a second.
+         */
+        const double gx[4] = { 15, 205, 15, 205 }, gy[4] = { 15, 15, 205, 205 }, per_mm = 450000;
+        const int64_t conv = 12500000, pass = 2000000;
+        HX711Line h[4] = { 0 };
+        int64_t ready_at[4], t;
+        int32_t first[4] = { 0 }, last[4] = { 0 };
+        double sum = 0, at_mid = 0, z = 0;
+        int32_t want[4] = { 0 };
+        int i, reads[4] = { 0 }, busy_reads = 0, n_read, bad_end = 0, bad_value = 0;
+
+        for (i = 0; i < 4; i++) {
+            sum += gauge_share(4, gx, gy, i, 60, 150);
+            at_mid += fabs(gauge_share(4, gx, gy, i, 110, 110) - 0.25);
+        }
+        CHECK(fabs(sum - 1) < 1e-12 && at_mid < 1e-12 && gauge_share(4, gx, gy, 0, 15, 15) == 1 && gauge_share(4, gx, gy, 3, 15, 15) == 0,
+              "four gauges: the shares add up to 1 (%.6f), a quarter each in the middle, all on the corner pressed", sum);
+        for (i = 0; i < 4; i++) {
+            h[i].converting = true;
+            ready_at[i] = conv + i * 1000000;
+        }
+        for (t = 0; t < 1000000000; t += pass) {
+            z = 2.5 - 5 * t / 1e9;                       /* the nozzle's height over the bed */
+            for (i = 0; i < 4; i++) {
+                int line = 1, b;
+                uint32_t v = 0;
+
+                if (h[i].converting && t >= ready_at[i]) {
+                    want[i] = 83000 + (int32_t)(z < 0 ? -z * per_mm * gauge_share(4, gx, gy, i, 60, 150) : 0);
+                    line = hx711_ready(&h[i], want[i]);
+                } else if (!h[i].converting) {
+                    line = 0;
+                }
+                if (line) {
+                    /* not ready: the firmware clocks nothing; a clock now would change nothing */
+                    busy_reads += hx711_rise(&h[i]) == -1;
+                    continue;
+                }
+                for (b = 0, n_read = 0; b < 25; b++) {
+                    int l = hx711_rise(&h[i]);
+
+                    line = l < 0 ? line : l;
+                    if (b < 24) {
+                        v = v << 1 | line;
+                        n_read++;
+                    }
+                }
+                ready_at[i] = t + conv;
+                last[i] = (int32_t)(v << 8) >> 8;
+                if (!reads[i]++) {
+                    first[i] = last[i];
+                }
+                bad_end += n_read != 24 || line != 1 || !h[i].converting;
+                bad_value += last[i] != want[i];
+            }
+        }
+        for (i = 0, sum = 0; i < 4; i++) {
+            sum += last[i] - 83000;
+        }
+        CHECK(!bad_end && !bad_value, "HX711: every read gives the conversion's value, and leaves the line high, a conversion under way");
+        CHECK(first[0] == 83000 && first[3] == 83000 && reads[0] >= 70 && reads[0] <= 80 && busy_reads > 0,
+              "HX711: rest reads 83000; %d reads a second, the clock ignored while converting (%d times)", reads[0], busy_reads);
+        CHECK(last[2] > last[0] && last[0] > last[3] && last[2] > last[1] && fabs(sum - -z * per_mm) < 0.03 * -z * per_mm,
+              "four gauges: pressed %.3f mm at (60, 150): %d %d %d %d over rest, the nearest corner most, %.0f together",
+              -z, last[0] - 83000, last[1] - 83000, last[2] - 83000, last[3] - 83000, sum);
+    }
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }
@@ -1260,6 +1391,7 @@ typedef struct Gauge {
     uint8_t command, shift, config; /* the register access under way; the configuration register */
     double z[2];                    /* the bed's height at the last two conversions */
     int64_t z_at;
+    HX711Line hx;                   /* an HX711's (gauge_clock()) */
 } Gauge;
 
 /*
@@ -2009,21 +2141,14 @@ static void gauge_ready(void *opaque)
     s->gauge_noise = s->gauge_noise * 1103515245 + 12345;
     v += (int)(s->gauge_noise >> 16 & 63) - 32;
     if (d->ngauge > 1) {
-        /* a stiff plate on supports at the corners of a rectangle: each carries by the lever rule */
-        const typeof(d->gauge[0]) *me = &d->gauge[g->index];
-        double x = coordinate(s, AXIS_X), y = coordinate(s, AXIS_Y), far_x = me->x, far_y = me->y;
+        double gx[NGAUGE], gy[NGAUGE];
         int i;
 
         for (i = 0; i < d->ngauge; i++) {
-            if (d->gauge[i].x != me->x) {
-                far_x = d->gauge[i].x;
-            }
-            if (d->gauge[i].y != me->y) {
-                far_y = d->gauge[i].y;
-            }
+            gx[i] = d->gauge[i].x;
+            gy[i] = d->gauge[i].y;
         }
-        share = (far_x == me->x ? 1 : MAX(0, MIN(1, (far_x - x) / (far_x - me->x)))) *
-                (far_y == me->y ? 1 : MAX(0, MIN(1, (far_y - y) / (far_y - me->y))));
+        share = gauge_share(d->ngauge, gx, gy, g->index, coordinate(s, AXIS_X), coordinate(s, AXIS_Y));
     }
     if (height < 0) {
         v += -height * d->gauge_per_mm * share;
@@ -2056,10 +2181,13 @@ static void gauge_ready(void *opaque)
             return;
         }
         g->ready = true;
+        g->value = v & 0xffffff;
+        g->bit = 0;
+        pin_set(s, d->gauge[g->index].data_pin, 0);
+        return;
     }
     g->value = v & 0xffffff;
-    g->bit = 0;
-    pin_set(s, d->gauge[g->index].data_pin, 0);
+    pin_set(s, d->gauge[g->index].data_pin, hx711_ready(&g->hx, v));
 }
 
 /*
@@ -2127,18 +2255,11 @@ static void gauge_clock(Gauge *g, int level)
         gauge_clock_cs1237(g, level);
         return;
     }
-    if (level <= 0) {
-        return;
-    }
-    if (timer_pending(g->timer)) {
-        return;                                 /* nothing ready: the line stays high */
-    }
-    g->bit++;
-    if (g->bit <= 24) {
-        pin_set(s, data, g->value >> (24 - g->bit) & 1);
-    } else {
-        pin_set(s, data, 1);
-        timer_mod(g->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / GAUGE_HZ);
+    if (level > 0 && !g->hx.converting) {
+        pin_set(s, data, hx711_rise(&g->hx));
+        if (g->hx.converting) {
+            timer_mod(g->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / GAUGE_HZ);
+        }
     }
 }
 
@@ -4523,6 +4644,7 @@ static void board_init(BoardState *s)
             continue;
         }
         g->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gauge_ready, g);
+        g->hx.converting = true;                /* the first conversion is under way */
         pin_set(s, d->gauge[i].data_pin, 1);
         timer_mod(g->timer, now + NANOSECONDS_PER_SECOND / GAUGE_HZ + i * SCALE_MS);
     }

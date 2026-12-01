@@ -66,10 +66,27 @@ START=11
 USE_PROCD=1
 start_service() {
 \tprocd_open_instance
-\tprocd_set_param command /bin/sh -c \"stty -F /dev/ttyS1 115200 raw -echo; exec /bin/sh </dev/ttyS1 >/dev/ttyS1 2>&1\"
+\tprocd_set_param command /bin/sh -c \"stty -F /dev/ttyS1 115200 sane; [ -x /usr/bin/python3 ] && exec /usr/bin/python3 /usr/bin/nocry-shell /dev/ttyS1; exec /bin/sh </dev/ttyS1 >/dev/ttyS1 2>&1\"
 \tprocd_set_param respawn
 \tprocd_close_instance
 }
+";
+
+/// What the shell's service runs: the shell in a session of its own with the UART as its
+/// terminal, so that it has job control and Ctrl+C stops a command (without that an endless
+/// command could only be ended by switching the printer off). The firmware's busybox has no
+/// setsid, cttyhack or getty; its Python can do it. Where there is no Python the service
+/// starts the shell without (as it did before this helper: no job control).
+const SHELL_HELPER: &str = "#!/usr/bin/python3
+# nocry-vm: the development shell on the spare UART, with that UART as its controlling terminal
+import fcntl, os, sys, termios
+os.setsid()
+fd = os.open(sys.argv[1], os.O_RDWR)
+fcntl.ioctl(fd, termios.TIOCSCTTY, 1)
+for i in (0, 1, 2):
+    os.dup2(fd, i)
+os.environ.setdefault(\"TERM\", \"xterm\")
+os.execv(\"/bin/sh\", [\"/bin/sh\"])
 ";
 
 const ADB_SERVICE: &str = "#!/bin/sh /etc/rc.common
@@ -418,6 +435,12 @@ fn development(image: &Path, o: &Options, say: &dyn Fn(&str)) -> Result<()> {
     }
     if o.shell {
         let uart = shell_uart(o);
+        std::fs::write(&tmp, SHELL_HELPER)?;
+        fs.mkdirs("/upper/usr/bin")?;
+        let r = fs.write("/upper/usr/bin/nocry-shell", &tmp);
+        let _ = std::fs::remove_file(&tmp);
+        r?;
+        fs.script(&["sif /upper/usr/bin/nocry-shell mode 0100755".to_string()])?;
         service("nocry-shell", 11, &SHELL_SERVICE.replace("ttyS1", &format!("ttyS{uart}")))?;
         say(&format!("shell: a service on the printer runs a shell on its spare UART (ttyS{uart})"));
     }

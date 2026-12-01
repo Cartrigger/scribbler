@@ -921,7 +921,7 @@ static int cmd_len(uint8_t cmd, bool lite)
 
 static void box_command(Cfs *c, CfsBox *b, bool answer, uint8_t cmd, const uint8_t *data, int len)
 {
-    uint8_t d[64] = { 0 }, status = 0;
+    uint8_t d[64] = { 0 }, status = 0, padded[16];
     char text[4 * 44 + 1];
     int n = 0, i, slot, want = cmd_len(cmd, b->lite);
     uint8_t mode = box_mode(b);
@@ -971,6 +971,13 @@ static void box_command(Cfs *c, CfsBox *b, bool answer, uint8_t cmd, const uint8
             b->hub = b->op.kind == OP_PULL_TO ? -1 : 1;
             return;                     /* answered when it is there */
         }
+    }
+    if (b->kit && want && len + 3 < want && len >= 1 && want - 3 <= (int)sizeof(padded)) {
+        /* the kit's printer leaves trailing bytes out (10: mask and stage only, 02 for stage 7): taken as zeros */
+        memset(padded, 0, sizeof(padded));
+        memcpy(padded, data, len);
+        data = padded;
+        len = want - 3;
     }
     /* a newer printer's state question carries a byte (filament at the extruder): taken too */
     if (!want || (len + 3 != want && !(cmd == 0x0a && len == 1))) {

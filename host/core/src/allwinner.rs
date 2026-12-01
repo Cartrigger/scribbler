@@ -93,9 +93,11 @@ const ADB_SERVICE: &str = "#!/bin/sh /etc/rc.common
 # nocry-vm: adb over the network for development (chosen when the printer was made). This
 # stands in the place of the firmware's own /etc/init.d/adbd, which starts the same daemon for
 # USB only; two of them fight over a port, and the firmware's will not do anyway: its \"adb
-# shell\" is a login prompt. The daemon is one's own build (tools/hi/build-adbd.sh): its shell
-# is /bin/sh. The network is a USB adapter in the printer's USB socket (-device usb-net), which
-# its kernel has a driver for; 10.0.2.15 is the address QEMU's own network expects.
+# shell\" is a login prompt. The daemon is one's own build (tools/hi/build-adbd.sh, nocry-adbd):
+# its shell is /bin/sh; it listens where it is told (nocry-adbd listens nowhere by default;
+# android-tools' adbd, put on printers made before 2026-12, takes no options and listens on
+# 5555 anyway). The network is a USB adapter in the printer's USB socket (-device usb-net),
+# which its kernel has a driver for; 10.0.2.15 is the address QEMU's own network expects.
 START=80
 STOP=99
 USE_PROCD=1
@@ -103,7 +105,7 @@ start_service() {
 \t(while ! ifconfig usb0 >/dev/null 2>&1; do sleep 1; done
 \t ifconfig usb0 10.0.2.15 netmask 255.255.255.0 up; route add default gw 10.0.2.2) &
 \tprocd_open_instance
-\tprocd_set_param command /usr/bin/nocry-adbd
+\tprocd_set_param command /usr/bin/nocry-adbd --tcp 0.0.0.0:5555
 \tprocd_set_param stdout 1
 \tprocd_set_param stderr 1
 \tprocd_set_param respawn
@@ -460,6 +462,15 @@ fn development(image: &Path, o: &Options, say: &dyn Fn(&str)) -> Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn the_adb_service_says_where_to_listen() {
+        // nocry-adbd listens nowhere unless told; android-tools' adbd of older printers ignores the option
+        let line = "\tprocd_set_param command /usr/bin/nocry-adbd --tcp 0.0.0.0:5555\n";
+        assert!(ADB_SERVICE.contains(line));
+        // tools/hi-image.py, which makes such an image by hand, has the same
+        assert!(include_str!("../../../tools/hi-image.py").contains(line));
+    }
 
     #[test]
     fn version_of_an_update() {

@@ -60,7 +60,8 @@ ADB_SERVICE = """#!/bin/sh /etc/rc.common
 # nocry-vm: adb over the network for development (tools/hi-image.py --adb).  This stands in
 # the place of the firmware's own /etc/init.d/adbd, which starts the same daemon for USB only;
 # two of them fight over a port, and the firmware's will not do anyway: its "adb shell" is a
-# login prompt.  The daemon is our own build (tools/hi/build-adbd.sh): its shell is /bin/sh.  The network is a USB adapter in the printer's USB socket
+# login prompt.  The daemon is our own build (tools/hi/build-adbd.sh, nocry-adbd): its shell is /bin/sh,
+# and it listens where it is told (android-tools' adbd of older builds ignores the option).  The network is a USB adapter in the printer's USB socket
 # (-device usb-net), which its kernel has a driver for; 10.0.2.15 is the address QEMU's own
 # network expects.
 START=80
@@ -70,7 +71,7 @@ start_service() {
 	(while ! ifconfig usb0 >/dev/null 2>&1; do sleep 1; done
 	 ifconfig usb0 10.0.2.15 netmask 255.255.255.0 up; route add default gw 10.0.2.2) &
 	procd_open_instance
-	procd_set_param command /usr/bin/nocry-adbd
+	procd_set_param command /usr/bin/nocry-adbd --tcp 0.0.0.0:5555
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_set_param respawn

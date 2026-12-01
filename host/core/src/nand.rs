@@ -632,12 +632,13 @@ pub fn new_card(path: &Path) -> Result<()> {
 const AUTO_EXEC: &str = "#!/bin/sh
 # nocry-vm: development services (chosen when the printer was made). The printer's firmware
 # runs this file from a USB stick by itself (udisk_auto_exec.sh); nothing on the printer is changed.
+# The daemon (nocry-adbd) listens where it is told; android-tools' adbd of older sticks ignores it.
 cp /mnt/exUDISK/.test/nocry-adbd /tmp/nocry-adbd && chmod 755 /tmp/nocry-adbd || exit 1
 (while ! ifconfig usb0 >/dev/null 2>&1; do sleep 1; done
  ifconfig usb0 10.0.2.15 netmask 255.255.255.0 up; route add default gw 10.0.2.2) &
 killall nocry-adbd 2>/dev/null
 cd /
-while true; do /tmp/nocry-adbd; sleep 1; done
+while true; do /tmp/nocry-adbd --tcp 0.0.0.0:5555; sleep 1; done
 ";
 
 /// bytes of the development services' USB stick
@@ -690,6 +691,12 @@ pub fn development(stick: &Path, o: &allwinner::Options, say: &dyn Fn(&str)) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sticks_adb_says_where_to_listen() {
+        // nocry-adbd listens nowhere unless told; android-tools' adbd of older sticks ignores the option
+        assert!(AUTO_EXEC.contains("\nwhile true; do /tmp/nocry-adbd --tcp 0.0.0.0:5555; sleep 1; done\n"));
+    }
 
     #[test]
     fn checksums_and_headers() {

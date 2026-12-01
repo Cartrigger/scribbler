@@ -771,6 +771,23 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     }
     d.insert("held_low".into(), Value::Object(low));
 
+    // [filament_selector_opt] (the SPARKX i8): a disc on the tool head that a DC motor turns to
+    // one of position_count places, each with its pattern of three light barriers
+    // (position_encodings). The tool head's firmware reads photo_pins[0] as the pattern's top
+    // bit and photo_pins[2] as its lowest (not as Creality's notes have it), a barrier counting
+    // as lit at photo_active_state's level, and wants none lit between places (code 0 is never
+    // a place). The levels of the three pins at each place and between places, for the simulator.
+    if let Some(t) = p.sec("filament_selector_opt") {
+        let photo: Vec<Option<String>> = t.get("photo_pins").map(|v| v.split(',').map(|x| p.pin(Some(&x.trim().to_string()))).collect()).unwrap_or_default();
+        let codes: Vec<u32> = t.get("position_encodings").map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()).unwrap_or_default();
+        let lit = num(Some(t), "photo_active_state", 0.0) != 0.0;
+        if let ([Some(a), Some(b), Some(c)], Some(m1), Some(m2)) = (photo.as_slice(), p.pin(t.get("motor_pin1")), p.pin(t.get("motor_pin2"))) {
+            let levels = |code: u32| json!((0..3).map(|i| u32::from((code >> (2 - i) & 1 == 1) == lit)).collect::<Vec<_>>());
+            d.insert("selector".into(), json!({"motor1": m1, "motor2": m2, "photo0": a, "photo1": b, "photo2": c,
+                                               "places": codes.iter().map(|&c| levels(c)).collect::<Vec<_>>(), "dark": levels(0)}));
+        }
+    }
+
     // fans whose speed the firmware checks: the speed signals are given, which fan each belongs to is not
     static COLON: OnceLock<Regex> = OnceLock::new();
     static FANPIN: OnceLock<Regex> = OnceLock::new();
@@ -1260,5 +1277,27 @@ cut_pos_max:-10
         let p = Printer::new(&cfg, mcus, HashSet::new());
         assert_eq!(p.pin(s("PH3").as_ref()), None);
         assert_eq!(p.adc(s("PC2").as_ref()), Some((0, 12)));
+    }
+
+    #[test]
+    fn the_i8s_filament_selector() {
+        let dir = std::env::temp_dir().join(format!("nocry-vm-cfg-sel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("printer.cfg");
+        let sel = "[filament_selector_opt]\nphoto_pins: nozzle_mcu:PC6, nozzle_mcu:PC7, nozzle_mcu:PC8\nmotor_pin1: nozzle_mcu:PB0\n\
+                   motor_pin2: nozzle_mcu:PB1\nposition_count: 4\nposition_encodings: 7, 6, 3, 5\nphoto_active_state: 1\n";
+        std::fs::write(&path, format!("{I7_LIKE}{sel}")).unwrap();
+        let (d, _) = describe(&path, None).unwrap();
+        // the first photo pin is the pattern's top bit: 6 = PC6 and PC7 lit; 3 = PC7 and PC8; 5 = PC6 and PC8
+        assert_eq!(d["selector"], json!({"motor1": "1:PB0", "motor2": "1:PB1", "photo0": "1:PC6", "photo1": "1:PC7", "photo2": "1:PC8",
+                                         "places": [[1, 1, 1], [1, 1, 0], [0, 1, 1], [1, 0, 1]], "dark": [0, 0, 0]}));
+        // lit at the low level: the same patterns the other way up
+        std::fs::write(&path, format!("{I7_LIKE}{}", sel.replace("photo_active_state: 1", "photo_active_state: 0"))).unwrap();
+        let (d, _) = describe(&path, None).unwrap();
+        assert_eq!((&d["selector"]["places"][1], &d["selector"]["dark"]), (&json!([0, 0, 1]), &json!([1, 1, 1])));
+        // without one, nothing
+        std::fs::write(&path, I7_LIKE).unwrap();
+        assert_eq!(describe(&path, None).unwrap().0.get("selector"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

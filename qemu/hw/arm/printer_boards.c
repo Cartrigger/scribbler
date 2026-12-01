@@ -145,6 +145,37 @@ static bool pad_closed(double pad_x, double pad_y, double reach, double top, dou
     return fabs(x - pad_x) <= reach && fabs(y - pad_y) <= reach && nozzle <= top;
 }
 
+/*
+ * A filament selector on the tool head (the SPARKX i8's, [filament_selector_opt]): a disc
+ * turned by a DC motor through a ring of npos places, each with its own pattern of three
+ * light barriers, and all three dark between the places.  The tool head's firmware runs the
+ * motor (two pins, forward with the first high) until it has seen the next place's pattern
+ * for 10 ms, place after place, and brakes at the one it wants (selector_tick() below).
+ * Forward turns the disc so that place k + 1 follows place k.
+ *   selector_place: the place shown with the disc at "angle" (degrees), or -1 between places
+ *   selector_turn:  the angle after "seconds" with the motor's two pins at a and b
+ */
+#define SEL_DEG_PER_S   180.0       /* half a second from place to place (four places) */
+#define SEL_WINDOW_DEG  10.0        /* a place's pattern is seen this far either side of it */
+
+static int selector_place(double angle, int npos)
+{
+    double step = 360.0 / npos, k = floor(angle / step + 0.5), off = angle - k * step;
+
+    return fabs(off) <= SEL_WINDOW_DEG ? (int)k % npos : -1;
+}
+
+static int selector_dir(int a, int b)
+{
+    return a > 0 && b <= 0 ? 1 : b > 0 && a <= 0 ? -1 : 0;     /* both high: braked; both low (or let go): off */
+}
+
+static double selector_turn(double angle, int a, int b, double seconds)
+{
+    angle = fmod(angle + selector_dir(a, b) * SEL_DEG_PER_S * seconds, 360);
+    return angle < 0 ? angle + 360 : angle;
+}
+
 /* how many timer ticks (each a quarter of a two-pulse fan's half period) between changes of a speed signal with ppr pulses a turn */
 static int tach_ticks(double ppr)
 {
@@ -329,6 +360,46 @@ int main(void)
         thermistor_coefficients(epcos_t, epcos_r, c);
         CHECK(thermistor_reading(c, 4700, 25) == 3911 && thermistor_reading(c, 4700, 250) == 188,
               "the built-in thermistor reads as before (%u at 25, %u at 250)", thermistor_reading(c, 4700, 25), thermistor_reading(c, 4700, 250));
+    }
+    /*
+     * The filament selector (the SPARKX i8): its tool head's firmware as read from
+     * noz0_110_G31-noz0_031_000 - shortest way round (ties forward), a 1 ms sampler, a pattern
+     * held 10 ms, only the next place's, none sooner than 200 ms after the start or the last
+     * place, a brake at the target, 12 s to get there - from every place to every other.
+     */
+    {
+        int from, to, worst_ms = 0, reached = 0;
+        double inside = 0;
+
+        CHECK(selector_place(0, 4) == 0 && selector_place(90, 4) == 1 && selector_place(275, 4) == 3 && selector_place(355, 4) == 0 &&
+              selector_place(45, 4) == -1 && selector_place(100.5, 4) == -1, "selector: four places 90 degrees apart, each seen 10 degrees either side");
+        CHECK(fabs(selector_turn(350, 1, 0, 0.1) - 8) < 1e-9 && fabs(selector_turn(5, 0, 1, 0.1) - 347) < 1e-9 && selector_turn(5, 1, 1, 1) == 5 && selector_turn(5, -1, -1, 1) == 5,
+              "selector: forward and back round the ring; braked or let go, it stands");
+        for (from = 0; from < 4; from++) {
+            for (to = 0; to < 4; to++) {
+                double angle = from * 90.0 + (from & 1 ? 8 : -8);     /* stood where the brake left it last time */
+                int cur = from, fwd = (to - from + 4) % 4, back = (from - to + 4) % 4, dir = back < fwd ? -1 : 1;
+                int ms, last = -2, held = 0, since = 0, done = from == to;
+
+                for (ms = 1; !done && ms <= 12000; ms++) {
+                    int seen;
+
+                    angle = selector_turn(angle, dir > 0, dir < 0, 0.001);
+                    seen = selector_place(angle, 4);
+                    held = seen == last ? held + 1 : 0;
+                    last = seen;
+                    if (ms - since >= 200 && held >= 10 && seen == (cur + dir + 4) % 4) {
+                        cur = seen, since = ms;
+                        done = cur == to;
+                    }
+                    worst_ms = MAX(worst_ms, ms);
+                }
+                reached += done && selector_place(angle, 4) == to;
+                inside = MAX(inside, fabs(remainder(angle - to * 90.0, 360)));
+            }
+        }
+        CHECK(reached == 16 && worst_ms < 3000 && inside < SEL_WINDOW_DEG,
+              "selector: every place to every other, the longest in %d ms (12 s allowed), stopped within %.1f degrees of the place", worst_ms, inside);
     }
     /* the fan's speed signal: the timer ticks 4 * 4800 / 60 times a second; Klipper counts rising edges for ppr pulses a turn */
     {
@@ -586,6 +657,13 @@ typedef struct BoardDesc {
     int box_cut_switch;             /* the switch that says the cutter's blade is at rest, or NOPIN */
     int box_paths;                  /* 0: boxes with one filament path to the tool head; 4: a feed unit with a filament for
                                        each hot end of a nozzle changer (the K3's CFS nano, creality_nano.c) */
+    /* a filament selector on the tool head (selector_place()): its motor's two pins, its three light
+       barriers, and their levels at each place and between places; sel_npos 0: none */
+    struct {
+        int npos;
+        int motor[2], photo[3];
+        uint8_t level[8][3], dark[3];
+    } sel;
 } BoardDesc;
 
 /* what heaters are made of, where the description does not say: 60 W in the hotend that would
@@ -790,6 +868,8 @@ typedef struct World {
     /* a gantry on four Z motors: where the second, third and fourth are, in microsteps (the first: pos[AXIS_Z]) */
     int64_t zpos[NZMOTOR];
     int32_t pad_hit;                /* the nozzle's pressure switch is closed */
+    double sel_angle;               /* a filament selector's disc, degrees: 0 is its first place */
+    int32_t sel_dir;                /* ... and its motor: 1 forward, -1 back, 0 standing */
 } World;
 
 /* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
@@ -915,6 +995,10 @@ struct BoardState {
     QEMUTimer *box_timer;
     bool box_cut;                   /* the cutter's lever is pushed home */
     int8_t stop_told[NAXIS];        /* an end switch on another chip: what that chip was last told of it (0 nothing, 1 open, 2 pressed) */
+    /* a filament selector (selector_tick()): its motor's pins as the chip drives them, when the disc was last moved */
+    int sel_pin[2];
+    int64_t sel_at;
+    QEMUTimer *sel_timer;
 };
 
 #define IFCNT       0x02
@@ -3019,6 +3103,62 @@ static void zmotor_step(BoardState *s, int n, int level)
 #define MOTOR_TRACK_HZ  200.0
 #define MOTOR_SENSE_MID 1.65
 
+/*
+ * ---- a filament selector on the tool head (the SPARKX i8) ----
+ *
+ * As the tool head's firmware drives it (read from noz0_110_G31-noz0_031_000, its handlers of
+ * selector_sel and its 1 ms sampler): the motor on two plain output pins - forward with the
+ * first high, back with the second, braked with both high, off with both low (20 ms after a
+ * stop); the three light barriers read as one pattern, which must stay 10 ms, and only the
+ * pattern of the next place in the direction of travel counts, not sooner than 200 ms after
+ * the start or the last place.  The firmware learns where the disc is only once, when Klipper
+ * configures it (an unknown pattern counts as the first place), so the disc keeps its angle
+ * across the chip's restarts (it is in the world, as the person at the printer would find it).
+ * The disc stands where the motor left it: no inertia, no detent.
+ */
+static void selector_show(BoardState *s)
+{
+    const BoardDesc *d = s->d;
+    int k = selector_place(s->w->sel_angle, d->sel.npos), i;
+
+    for (i = 0; i < 3; i++) {
+        pin_set(s, d->sel.photo[i], k < 0 ? d->sel.dark[i] : d->sel.level[k][i]);
+    }
+}
+
+/* the disc turned on to now, by the motor as its pins have stood since it was last looked at */
+static void selector_move(BoardState *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    s->w->sel_angle = selector_turn(s->w->sel_angle, s->sel_pin[0], s->sel_pin[1], (now - s->sel_at) / 1e9);
+    s->sel_at = now;
+}
+
+static void selector_tick(void *opaque)
+{
+    BoardState *s = opaque;
+
+    selector_move(s);
+    selector_show(s);
+    if (s->w->sel_dir) {
+        timer_mod(s->sel_timer, s->sel_at + SCALE_MS);
+    }
+}
+
+static void selector_pin(BoardState *s, int which, int level)
+{
+    selector_move(s);
+    s->sel_pin[which] = level;
+    s->w->sel_dir = selector_dir(s->sel_pin[0], s->sel_pin[1]);
+    selector_show(s);
+    if (s->w->sel_dir) {
+        timer_mod(s->sel_timer, s->sel_at + SCALE_MS);
+    } else {
+        timer_del(s->sel_timer);
+    }
+}
+
 static void board_motor_sense(void *opaque, int motor, bool driven, const double volts[2], double seconds, double sense[2])
 {
     McuLink *l = opaque;
@@ -3125,6 +3265,10 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
             driver_pin(&s->driver[i], level);
             return;
         }
+    }
+    if (d->sel.npos && (pin == d->sel.motor[0] || pin == d->sel.motor[1])) {
+        selector_pin(s, pin == d->sel.motor[1], level);
+        return;
     }
     if (pin == d->touch_control) {
         touch_control(s, level);
@@ -3499,6 +3643,7 @@ static void board_init(BoardState *s)
         }
         s->w->clamp_open = s->w->head_sees = 0;
         memset(s->w->led_bytes, 0, sizeof(s->w->led_bytes));
+        s->w->sel_angle = 0;                    /* a filament selector at its first place */
     }
     probe_update(s);
     for (i = 0; i < NAXIS; i++) {
@@ -3604,6 +3749,14 @@ static void board_init(BoardState *s)
         g->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, gauge_ready, g);
         pin_set(s, d->gauge[i].data_pin, 1);
         timer_mod(g->timer, now + NANOSECONDS_PER_SECOND / GAUGE_HZ + i * SCALE_MS);
+    }
+    if (d->sel.npos && pin_here(s, d->sel.motor[0])) {
+        /* the selector's motor stands until the chip drives it; its light barriers show where the disc is */
+        s->sel_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, selector_tick, s);
+        s->sel_pin[0] = s->sel_pin[1] = 0;
+        s->sel_at = now;
+        s->w->sel_dir = 0;
+        selector_show(s);
     }
 }
 
@@ -3846,7 +3999,21 @@ static char *boards_get_description(Object *obj, Error **errp)
                            d->cutter_at, d->cutter_below ? "true" : "false", d->cutter_end, d->wiper_x[0], d->wiper_x[1], d->wiper_y, d->wiper_reach, d->wiper_counts);
     desc_put_pin(o, "0", d->wire[0]);
     desc_put_pin(o, "1", d->wire[1]);
-    g_string_append(o, "\"\": 0}, \"accels\": [");
+    g_string_append(o, "\"\": 0}, ");
+    if (d->sel.npos) {
+        g_string_append(o, "\"selector\": {");
+        desc_put_pin(o, "motor1", d->sel.motor[0]);
+        desc_put_pin(o, "motor2", d->sel.motor[1]);
+        for (i = 0; i < 3; i++) {
+            desc_put_pin(o, (const char *[]){ "photo0", "photo1", "photo2" }[i], d->sel.photo[i]);
+        }
+        g_string_append_printf(o, "\"dark\": [%d, %d, %d], \"places\": [", d->sel.dark[0], d->sel.dark[1], d->sel.dark[2]);
+        for (i = 0; i < d->sel.npos; i++) {
+            g_string_append_printf(o, "%s[%d, %d, %d]", i ? ", " : "", d->sel.level[i][0], d->sel.level[i][1], d->sel.level[i][2]);
+        }
+        g_string_append(o, "]}, ");
+    }
+    g_string_append(o, "\"accels\": [");
     for (i = k = 0; i < NACCEL; i++) {
         const AccelDesc *a = &d->accel[i];
 
@@ -4210,6 +4377,27 @@ static const BoardDesc *desc_load(const char *path)
     d->box_filament = desc_num(sub, "filament", 0);
     d->box_cut_switch = desc_pin(sub, "cut_switch");
     d->box_paths = desc_num(sub, "paths", 0);
+    sub = qdict_get_qdict(o, "selector");      /* a filament selector on the tool head */
+    d->sel.motor[0] = desc_pin(sub, "motor1");
+    d->sel.motor[1] = desc_pin(sub, "motor2");
+    for (i = 0; i < 3; i++) {
+        d->sel.photo[i] = desc_pin(sub, (const char *[]){ "photo0", "photo1", "photo2" }[i]);
+        d->sel.dark[i] = sub ? desc_item(qdict_get_qlist(sub, "dark"), i, 0) != 0 : 0;
+    }
+    l = sub ? qdict_get_qlist(sub, "places") : NULL;
+    d->sel.npos = 0;
+    if (l && d->sel.motor[0] != NOPIN && d->sel.motor[1] != NOPIN && d->sel.photo[2] != NOPIN) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            QList *lv = qobject_to(QList, qlist_entry_obj(e));
+
+            if (lv && d->sel.npos < 8) {
+                for (i = 0; i < 3; i++) {
+                    d->sel.level[d->sel.npos][i] = desc_item(lv, i, 0) != 0;
+                }
+                d->sel.npos++;
+            }
+        }
+    }
     sub = qdict_get_qdict(o, "wiper");
     d->wiper_x[0] = desc_num(sub, "x0", 0);
     d->wiper_x[1] = desc_num(sub, "x1", 0);
@@ -4619,6 +4807,11 @@ static char *boards_get_status(Object *obj, Error **errp)
     }
     if (d->pad.pin != NOPIN) {
         g_string_append_printf(o, ", \"pad\": %s", w->pad_hit ? "true" : "false");
+    }
+    if (d->sel.npos) {
+        /* a filament selector: the disc's angle, the place it shows (from 1; 0: between places), its motor */
+        g_string_append_printf(o, ", \"selector\": {\"angle\": %.1f, \"place\": %d, \"motor\": %d}", w->sel_angle,
+                               selector_place(w->sel_angle, d->sel.npos) + 1, w->sel_dir);
     }
     if (d->lcd.clk != NOPIN && d->lcd.beeper != NOPIN && pin_here(s, d->lcd.clk)) {
         g_string_append_printf(o, ", \"beeper\": {\"on\": %s, \"beeps\": %u}", s->lcd.beep_on ? "true" : "false", s->lcd.beeps);

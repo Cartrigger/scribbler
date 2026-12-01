@@ -1254,6 +1254,23 @@ Open items that have a cause to find or a piece to build; the sections above hav
   whatever the guest's Python spends its time on (floating point: XBurst2's FPU and MSA paths
   in QEMU's MIPS target). The per-ASID TLB parking was tried and is slower: do not retry it.
   Every change checked on the KE, CR-10 SE and K1 (boot, Klipper ready, self-check items).
+- **Rework the printers' 3D models in the window's machine view** (added 2026-12-01, the
+  owner's wish: "many of them are really rough, just a few rectangles, and many don't look
+  anything like the printers they're supposed to be"). gui/view3d.h draws two generic shapes
+  (`setKind(corexy)`: a box frame or a bed slinger) plus two special cases (the SV08's flying
+  gantry, the K3's rack and head). Each printer should be recognisable: its frame and outline
+  (enclosed K1/K2/K3 with their doors and lids, the open i7/i8, the Hi and the V4 and KE bed
+  slingers with their gantry and screen, the CR-10 SE, the SV08's Voron-style frame), the tool
+  head's shape, the bed and its carriage, the screen where it sits, spool holders, the CFS on
+  top or beside where fitted, the i8's selector on its head - in proportion to the model's real
+  dimensions (bed size and volume are in models.json; outer dimensions and proportions from
+  Creality's and Sovol's public product pages and photos, used as reference only). Keep it
+  data-driven: a per-model shape description (a small table or JSON beside models.json: frame
+  type, outer size, colours, where the screen, spool and head are) rather than code per model,
+  so new printers need data, not drawing code; keep what moves (head, bed or gantry, the
+  K3's hot ends, filament laid) driven by the status as now, and keep it fast (it redraws
+  several times a second beside running emulators). Pictures of every model from the window's
+  self-test option (NOCRY_VM_VIEW=0|1|2) before and after, for the owner to judge.
 
 ## Creality's Allwinner printers (surveyed 2026-11-29)
 

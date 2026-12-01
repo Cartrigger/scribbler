@@ -53,7 +53,9 @@
 //!   printer talks to before Klipper does; "reconnect_ms" - the board takes up a chip's serial
 //!   line again by itself (a chip's emulator can then be started anew under a running board).
 //!   "line_rate" - bytes reach a chip no faster than the baud rate carries them (Klipper
-//!   reckons its clocks by that; without it a busy line bends them).
+//!   reckons its clocks by that; without it a busy line bends them). "writable" - the boot
+//!   loader takes a new program (Creality's mcu_util -u; SimpleAF's S13mcu_update flashes its
+//!   Kalico builds so), kept in the printer's directory (`runner::CHIP_FLASH`) and run from then on.
 //! - "options": machine options naming a file in the printer's directory.
 //! - "shell", "adb": what the development services need of the emulator (settings of a
 //!   printer, off unless chosen when it is made).
@@ -290,6 +292,10 @@ impl Board {
 
     pub fn chips_bootloader(&self) -> bool {
         self.v["chips"]["bootloader"] == true
+    }
+
+    pub fn chips_writable(&self) -> bool {
+        self.chips_bootloader() && self.v["chips"]["writable"] == true
     }
 
     pub fn chips_line_rate(&self) -> bool {

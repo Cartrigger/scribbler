@@ -1355,6 +1355,14 @@ static const Heater bed_default = { NOPIN, 0, 0, 300, 0.45, 550 };
  * a spread of 250 from 500 mm/s^2.)
  */
 #define GAUGE_BED_INERTIA   1.5
+/*
+ * Something put on the bed (control bed_weight=GRAMS: Kalico's LOAD_CELL_CALIBRATE wants a known
+ * weight): the gauges under it read this much more per gram, together.  Inferred, not measured:
+ * Kalico refuses a calibration whose readings differ by less than 1 % of the four HX711s' range
+ * (4 x 2^23), and SimpleAF's wiki says ~6 kg is needed on a K1, "at a pinch 4.5 kg" - about
+ * 80 counts a gram (4.5 kg: 1.07 %).  The nozzle pushed 1 mm into the bed is 1875 g so.
+ */
+#define GAUGE_PER_GRAM      80.0
 #define FAN_RPM         4800        /* a fan that is switched on */
 
 /*
@@ -1534,6 +1542,7 @@ typedef struct World {
     int32_t therm_open;             /* bit 0 the hotend's thermistor, bit 1 the bed's: unplugged */
     int32_t heater_dead;            /* likewise: the heater does not heat */
     float bed_tilt[2], bed_bow;     /* the bed is not flat: mm higher at the right, at the back, in the middle */
+    float bed_load;                 /* grams resting on the middle of the bed (control bed_weight=) */
     /* what the light strips were last told: three or four bytes a light, as sent */
     int32_t led_bytes[NLED];
     uint8_t led[NLED][LED_MAX * 4];
@@ -1594,6 +1603,8 @@ struct BoardState {
     char *desc_path;
     int chip;                       /* the chip this emulator runs */
     bool bootloader;                /* it starts in Creality's boot loader (gd32f303.c) */
+    char *boot_hw;                  /* ... which says this as its own half of the version ("mcu0_120_G32") */
+    char *boot_flash;               /* ... and takes a new program, kept in this file */
     bool line_rate;                 /* its serial line carries bytes at the baud rate, not at once */
     char *world_path;
     World *w, own_world;
@@ -2152,6 +2163,16 @@ static void gauge_ready(void *opaque)
     }
     if (height < 0) {
         v += -height * d->gauge_per_mm * share;
+    }
+    if (d->ngauge > 1 && s->w->bed_load) {
+        double gx[NGAUGE], gy[NGAUGE];
+        int i;
+
+        for (i = 0; i < d->ngauge; i++) {
+            gx[i] = d->gauge[i].x;
+            gy[i] = d->gauge[i].y;
+        }
+        v += s->w->bed_load * GAUGE_PER_GRAM * gauge_share(d->ngauge, gx, gy, g->index, d->bed_size[0] / 2, d->bed_size[1] / 2);
     }
     if (d->wiper_reach > 0 && d->ngauge == 1) {
         /* the nozzle dragged through the wiping strip (the K2's PRES_CHECK wants to see that) */
@@ -5485,6 +5506,7 @@ static void boards_init(MachineState *machine)
         g_autofree char *base = g_path_get_basename(machine->kernel_filename ?: "");
 
         gd32_boot_loader(mcu, base);
+        gd32_boot_loader_writable(mcu, s->boot_hw, s->boot_flash);
     }
     armv7m_load_kernel(mcu->armv7m.cpu, NULL, 0, 0);
 #ifndef _WIN32
@@ -5612,7 +5634,7 @@ static char *boards_get_state(Object *obj, Error **errp)
  * between.  filament0=out|in (the first filament switch, 1 the second ...), fan0=blocked|ok,
  * hotend_sensor=open|ok and bed_sensor (the thermistor unplugged), hotend_heater=dead|ok and
  * bed_heater, bed_tilt_x= bed_tilt_y= bed_bow= (mm: the bed higher at the right, at the back,
- * in the middle).  Given to any of the printer's emulators; all of them hear of it.
+ * in the middle), bed_weight= (grams put on the middle of the bed; 0 takes it away).  Given to any of the printer's emulators; all of them hear of it.
  */
 static void boards_set_control(Object *obj, const char *value, Error **errp)
 {
@@ -5651,6 +5673,8 @@ static void boards_set_control(Object *obj, const char *value, Error **errp)
             w->bed_tilt[1] = g_ascii_strtod(v, NULL);
         } else if (!strcmp(words[i], "bed_bow")) {
             w->bed_bow = g_ascii_strtod(v, NULL);
+        } else if (!strcmp(words[i], "bed_weight")) {
+            w->bed_load = MAX(g_ascii_strtod(v, NULL), 0);    /* grams on the bed's middle; 0 or "off": taken away */
         } else {
             error_setg(errp, "control: \"%s\" is not something that can be done to the printer", words[i]);
             return;
@@ -5815,6 +5839,28 @@ static void boards_set_bootloader(Object *obj, bool value, Error **errp)
     BOARDS_MACHINE(obj)->bootloader = value;
 }
 
+static char *boards_get_boot_hw(Object *obj, Error **errp)
+{
+    return g_strdup(BOARDS_MACHINE(obj)->boot_hw);
+}
+
+static void boards_set_boot_hw(Object *obj, const char *value, Error **errp)
+{
+    g_free(BOARDS_MACHINE(obj)->boot_hw);
+    BOARDS_MACHINE(obj)->boot_hw = g_strdup(value);
+}
+
+static char *boards_get_boot_flash(Object *obj, Error **errp)
+{
+    return g_strdup(BOARDS_MACHINE(obj)->boot_flash);
+}
+
+static void boards_set_boot_flash(Object *obj, const char *value, Error **errp)
+{
+    g_free(BOARDS_MACHINE(obj)->boot_flash);
+    BOARDS_MACHINE(obj)->boot_flash = g_strdup(value);
+}
+
 static bool boards_get_line_rate(Object *obj, Error **errp)
 {
     return BOARDS_MACHINE(obj)->line_rate;
@@ -5843,6 +5889,12 @@ static void boards_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "bootloader", boards_get_bootloader, boards_set_bootloader);
     object_class_property_set_description(oc, "bootloader", "The chip answers as Creality's boot loader until the "
                                           "printer's system starts its firmware (the Hi's mcu_update expects that)");
+    object_class_property_add_str(oc, "boot-hw", boards_get_boot_hw, boards_set_boot_hw);
+    object_class_property_set_description(oc, "boot-hw", "With bootloader=on: the loader's own half of the version it "
+                                          "says (\"mcu0_120_G32\"); the other half is the program's own, at 0x200 in it");
+    object_class_property_add_str(oc, "boot-flash", boards_get_boot_flash, boards_set_boot_flash);
+    object_class_property_set_description(oc, "boot-flash", "With bootloader=on: the loader takes a new program (01 fe), "
+                                          "keeps it in this file and starts it on 02 fd");
     object_class_property_add_bool(oc, "line-rate", boards_get_line_rate, boards_set_line_rate);
     object_class_property_set_description(oc, "line-rate", "Bytes from the printer's system reach the chip no faster than "
                                           "the line's baud rate carries them (Klipper reckons with that)");

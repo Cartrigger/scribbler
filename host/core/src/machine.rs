@@ -18,6 +18,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// page, Creality's LAN protocol, and Fluidd and Moonraker where installed.
 pub const GUEST_PORTS: [u16; 4] = [80, 9999, 4408, 7125];
 
+/// The stock configuration and its mods, which the machine is described from with setting
+/// hardware=stock (`Machine::hardware_config`).
+pub const HARDWARE_CFG: &str = "cfg-hw";
+
 pub fn models() -> Value {
     serde_json::from_str(include_str!("models.json")).expect("models.json")
 }
@@ -408,6 +412,33 @@ impl Machine {
         crate::units::program(u, &self.dir, Some(&root))
     }
 
+    /// Where the simulated machine is described from, with setting "hardware" = "stock": the
+    /// stock configuration the printer was made with (cfg/) and the mods fitted to it, in
+    /// HARDWARE_CFG - not the printer's own printer.cfg, which another firmware replaces with
+    /// one of its own (SimpleAF: Kalico's [load_cell_probe] for Creality's [prtouch_v2], its
+    /// own includes): the bed's gauges and everything else stay what was fitted. None: from
+    /// the printer's own configuration (cfg-now), as before ("config", the default).
+    fn hardware_config(&self, mods: &serde_json::Map<String, Value>) -> Result<Option<PathBuf>> {
+        if self.meta["settings"]["hardware"].as_str() != Some("stock") {
+            return Ok(None);
+        }
+        let stock = self.dir.join("cfg");
+        let mut text = std::fs::read_to_string(stock.join("printer.cfg")).context("hardware=stock: the printer's stock configuration (cfg/printer.cfg) is missing")?;
+        for (id, values) in mods {
+            if let Some(m) = mods::by_id(id).filter(|m| m.available()) {
+                text = m.apply(&text, values);
+            }
+        }
+        let dir = self.dir.join(HARDWARE_CFG);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        for f in cfg::matching(&stock, "*.cfg") {
+            std::fs::copy(&f, dir.join(f.file_name().unwrap()))?;
+        }
+        std::fs::write(dir.join("printer.cfg"), text)?;
+        Ok(Some(dir.join("printer.cfg")))
+    }
+
     /// Before a start: the configuration with its mods, into the printer if it changed; the
     /// description. Returns something the user should know, if anything.
     pub fn prepare(&self) -> Result<Option<String>> {
@@ -455,7 +486,8 @@ impl Machine {
         }
         // chips whose firmware is a file of the maker's beside the image (the SV08's): into the printer's directory
         crate::sovol::chip_firmware(&self.model(), &self.dir.join("fw"))?;
-        let (d, guesses) = cfg::describe_with(&now.join("printer.cfg"), Some(&self.dir.join("fw")), &cfg::Hints::of_model(&self.model()))?;
+        let hardware = self.hardware_config(&want)?.unwrap_or_else(|| now.join("printer.cfg"));
+        let (d, guesses) = cfg::describe_with(&hardware, Some(&self.dir.join("fw")), &cfg::Hints::of_model(&self.model()))?;
         let mut d = d;
         // boards that hang behind one of the chips (the board's "behind"): into that chip's entry
         for (chip, boards) in self.board().map(|b| b.behind()).unwrap_or_default() {
@@ -891,6 +923,12 @@ impl Machine {
                              switch it off, then change the setting.")
                 })?;
                 crate::sovol::set_screen(&image, v.as_str().unwrap_or(""))?;
+                self.meta["settings"][k] = v.clone();
+            } else if k == "hardware" {
+                // what the simulated machine is described from (`hardware_config`)
+                if !matches!(v.as_str(), Some("stock" | "config")) {
+                    bail!("hardware: stock (the stock configuration the printer was made with, and its mods: for another firmware that writes its own printer.cfg, such as SimpleAF) or config (the printer's own printer.cfg at each start, the default)");
+                }
                 self.meta["settings"][k] = v.clone();
             } else if k == "wifi" {
                 let chips = self.board().map(|b| b.wifi_chips()).unwrap_or_default();

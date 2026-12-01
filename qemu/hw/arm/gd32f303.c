@@ -27,6 +27,10 @@
 #include "hw/core/sysbus.h"
 #include "system/address-spaces.h"
 #include "exec/cputlb.h"
+#include "exec/tb-flush.h"
+#include "system/runstate.h"
+#include "hw/core/cpu.h"
+#include "system/cpu-timers.h"
 #include "gd32f303.h"
 #include "gd32h737.h"
 #include "t113_rs485.h"
@@ -567,12 +571,184 @@ static void boot_answer(GD32State *s, uint8_t v)
     boot_put(s, a, 2);
 }
 
+/*
+ * A new program through the loader (/usr/bin/mcu_util -u, SimpleAF's S13mcu_update and
+ * mcu_util.py, which say the same):
+ *   03 fc                 the chunks' size in KiB: one byte and its check sum (here 1)
+ *   01 fe                 "a program follows": 75 8a
+ *   4 bytes, 1 sum        its length, little-endian, and the sum of those 4: 75 8a, or 21 de
+ *                         when it cannot be taken
+ *   chunks                that many KiB (the last one what is left) and a sum each: 75 8a,
+ *                         after the last 20 df; 1f e0 when a sum is wrong (Creality's tool
+ *                         sends the chunk again)
+ *   02 fd                 start it: 75 8a, and the chip starts again with the new program
+ * A sum is the complement of the bytes' sum.  The program is kept in a file of the printer's
+ * (boot_flash_path) and starts from it the next time too.  The program's own version (its
+ * half of what 00 ff says) is the 12 characters at 0x200 in the program, where Creality's and
+ * Kalico's builds have it ("mcu0_021_000"), after the loader's own half ("mcu0_120_G32").
+ * Seen nowhere and so not done: the loader's CRC-16 test of the program (the check value at
+ * 0x20c is not a CRC-16 of any of the usual kinds over the obvious ranges).
+ */
+#define BOOT_SECTOR_KIB 1
+#define BOOT_IDLE_NS    (2 * NANOSECONDS_PER_SECOND)
+
+static uint8_t boot_sum(const uint8_t *p, size_t n)
+{
+    uint8_t sum = 0;
+
+    while (n--) {
+        sum += *p++;
+    }
+    return ~sum;
+}
+
+/* the 12 characters of the program's own version at 0x200, if they look like one ("mcu0_021_000") */
+static bool boot_prog_version(const uint8_t *prog, uint32_t len, char out[12])
+{
+    int i;
+
+    if (len < 0x20c) {
+        return false;
+    }
+    for (i = 0; i < 12; i++) {
+        uint8_t c = prog[0x200 + i];
+
+        if (i == 4 || i == 8 ? c != '_' : i < 4 ? !g_ascii_isalnum(c) : !g_ascii_isdigit(c)) {
+            return false;
+        }
+        out[i] = c;
+    }
+    return true;
+}
+
+/* what 00 ff says: the loader's half and the program's (the new one's, once it is in) */
+static void boot_version_now(GD32State *s, uint8_t out[25])
+{
+    const uint8_t *flash = memory_region_get_ram_ptr(&s->flash);
+    char own[12];
+    bool have = s->boot_new ? boot_prog_version(s->boot_prog, s->boot_prog_len, own)
+                            : boot_prog_version(flash + GD32_APP_OFFSET, memory_region_size(&s->flash) - GD32_APP_OFFSET, own);
+
+    memcpy(out, s->boot_version, 25);
+    if (s->boot_hw[0] && have) {
+        memset(out, '0', 25);
+        memcpy(out, s->boot_hw, 12);
+        out[12] = '-';
+        memcpy(out + 13, own, 12);
+    }
+}
+
+/*
+ * After 02 fd: the new program into the flash, with every processor stopped (code translated
+ * from the old one thrown away), and then the chip starts again - into it.
+ */
+static void boot_install(CPUState *cpu, run_on_cpu_data data)
+{
+    GD32State *s = data.host_ptr;
+    uint8_t *flash = memory_region_get_ram_ptr(&s->flash);
+
+    if (!s->boot_new) {
+        return;
+    }
+    memset(flash + GD32_APP_OFFSET, 0xff, memory_region_size(&s->flash) - GD32_APP_OFFSET);
+    memcpy(flash + GD32_APP_OFFSET, s->boot_prog, s->boot_prog_len);
+    memcpy(flash, s->boot_prog, 8);
+    tb_flush__exclusive_or_serial();
+    s->boot_new = false;
+    g_clear_pointer(&s->boot_prog, g_free);
+    info_report("boot loader: the new program (%u bytes) starts", s->boot_prog_len);
+    qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+}
+
+static void boot_reset_now(void *opaque)
+{
+    GD32State *s = opaque;
+
+    async_safe_run_on_cpu(CPU(s->armv7m.cpu), boot_install, RUN_ON_CPU_HOST_PTR(s));
+}
+
+/* a byte of a program coming in (01 fe): true while one is coming */
+static bool boot_receive(GD32State *s, uint8_t b)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+    static int64_t last;
+    uint32_t chunk;
+
+    if (!s->boot_receiving) {
+        return false;
+    }
+    if (last && now - last > BOOT_IDLE_NS) {
+        /* the tool gave up half-way: commands again */
+        warn_report("boot loader: a program stopped coming after %u of %u bytes", s->boot_prog_got, s->boot_prog_len);
+        s->boot_receiving = false;
+        s->boot_lenbytes = 0;
+        last = 0;
+        return false;
+    }
+    last = now;
+    if (s->boot_lenbytes < 5) {
+        s->boot_lenbuf[s->boot_lenbytes++] = b;
+        if (s->boot_lenbytes == 5) {
+            uint32_t len = ldl_le_p(s->boot_lenbuf);
+
+            if (boot_sum(s->boot_lenbuf, 4) != s->boot_lenbuf[4] || len < 0x210 ||
+                len > memory_region_size(&s->flash) - GD32_APP_OFFSET) {
+                boot_answer(s, 0x21);
+                s->boot_receiving = false;
+                s->boot_lenbytes = 0;
+                last = 0;
+                return true;
+            }
+            g_free(s->boot_prog);
+            s->boot_prog = g_malloc(len + BOOT_SECTOR_KIB * 1024 + 1);
+            s->boot_prog_len = len;
+            s->boot_prog_got = s->boot_chunk_got = 0;
+            s->boot_new = false;
+            boot_answer(s, 0x75);
+        }
+        return true;
+    }
+    chunk = MIN((uint32_t)BOOT_SECTOR_KIB * 1024, s->boot_prog_len - s->boot_prog_got);
+    s->boot_prog[s->boot_prog_got + s->boot_chunk_got++] = b;
+    if (s->boot_chunk_got < chunk + 1) {
+        return true;
+    }
+    s->boot_chunk_got = 0;
+    if (boot_sum(s->boot_prog + s->boot_prog_got, chunk) != s->boot_prog[s->boot_prog_got + chunk]) {
+        boot_answer(s, 0x1f);
+        return true;
+    }
+    s->boot_prog_got += chunk;
+    if (s->boot_prog_got < s->boot_prog_len) {
+        boot_answer(s, 0x75);
+        return true;
+    }
+    /* all of it: kept, and in the chip at its next start (02 fd) */
+    s->boot_receiving = false;
+    s->boot_lenbytes = 0;
+    last = 0;
+    if (s->boot_flash_path) {
+        g_autoptr(GError) err = NULL;
+
+        if (!g_file_set_contents(s->boot_flash_path, (const char *)s->boot_prog, s->boot_prog_len, &err)) {
+            warn_report("boot loader: the new program could not be kept in %s: %s", s->boot_flash_path, err->message);
+        }
+    }
+    s->boot_new = true;
+    info_report("boot loader: a new program of %u bytes written", s->boot_prog_len);
+    boot_answer(s, 0x20);
+    return true;
+}
+
 /* a byte for the boot loader; false: it is not for it, and the firmware has the line from now */
 static bool boot_byte(GD32State *s, uint8_t b)
 {
     uint8_t out[26], sum = 0;
     int i;
 
+    if (boot_receive(s, b)) {
+        return true;
+    }
     if (s->boot_cmd >= 0) {
         int cmd = s->boot_cmd;
 
@@ -582,17 +758,33 @@ static bool boot_byte(GD32State *s, uint8_t b)
         }
         switch (cmd) {
         case 0x00:
+            boot_version_now(s, out);
             for (i = 0; i < 25; i++) {
-                out[i] = s->boot_version[i];
                 sum += out[i];
             }
             out[25] = ~sum;
             boot_put(s, out, 26);
             break;
+        case 0x01:
+            if (!s->boot_flash_path) {
+                boot_answer(s, 0x21);   /* a loader that is not to be written to (no file to keep it in) */
+                break;
+            }
+            s->boot_receiving = true;
+            s->boot_lenbytes = 0;
+            boot_answer(s, 0x75);
+            break;
+        case 0x03:
+            boot_answer(s, s->boot_flash_path ? BOOT_SECTOR_KIB : 0x21);
+            break;
         case 0x02:
             boot_answer(s, 0x75);
             s->boot = false;
             s->boot_frame = false;
+            if (s->boot_new) {
+                /* once the answer is out: the chip starts again, into the new program (boot_install) */
+                timer_mod(s->boot_reset_timer, qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 50);
+            }
             break;
         case 0x04:
             boot_answer(s, 0x1f);       /* two bytes: the tool waits for as many before it looks */
@@ -628,6 +820,17 @@ void gd32_boot_loader(GD32State *s, const char *version)
     memcpy(s->boot_version, version, MIN(n, sizeof(s->boot_version)));
     s->boot_have = s->boot = true;
     s->boot_cmd = -1;
+}
+
+void gd32_boot_loader_writable(GD32State *s, const char *hw, const char *flash_path)
+{
+    if (hw && *hw) {
+        g_strlcpy(s->boot_hw, hw, sizeof(s->boot_hw));
+    }
+    if (flash_path && *flash_path) {
+        s->boot_flash_path = g_strdup(flash_path);
+        s->boot_reset_timer = timer_new_ms(QEMU_CLOCK_REALTIME, boot_reset_now, s);
+    }
 }
 
 /*
@@ -946,25 +1149,44 @@ static uint16_t t2_count(GD32State *s)
     return s->t2_ctl0 & 1 ? s->t2_cnt + (t2_ticks(s) - s->t2_since) : s->t2_cnt;
 }
 
+/*
+ * Kalico's builds for these chips (SimpleAF's, src/gd32/gd32e23x_timer.c of
+ * pellcorp/k1-kalico-firmware - for the F303 too) keep time with TIMER2 the data sheet's way:
+ * the count runs round 0xffff and channel 0's compare value (CH0CV, 0x34) is the next
+ * interrupt's moment (CH0IF, bit 1 of the flags; CH0IE, bit 1 of DMAINTEN).  Both kinds are
+ * done: the moment the count reaches the reload value raises the update flag (bit 0), the
+ * moment it reaches CH0CV the channel's (bit 1).  Creality's firmware does not use channel 0.
+ */
+#define TIMER2_PAGE 0x00400         /* an F303's TIMER2 (not a whole chip's: tim[1] there) */
+
 static void t2_update(GD32State *s)
 {
-    uint16_t left = (uint16_t)s->t2_car - t2_count(s);
-    uint64_t at;
+    uint16_t now = t2_count(s);
+    uint16_t left = (uint16_t)s->t2_car - now, left_cc = (uint16_t)s->t2_ch0cv - now;
+    uint64_t ticks = t2_ticks(s), at;
 
-    qemu_set_irq(s->t2_irq, s->t2_intf & s->t2_inten & 1);
+    qemu_set_irq(s->t2_irq, s->t2_intf & s->t2_inten & 3);
     if (!(s->t2_ctl0 & 1)) {
         timer_del(s->t2_timer);
         return;
     }
-    at = (t2_ticks(s) + (left ? left : 0x10000)) * (s->t2_psc + 1);
+    s->t2_up_at = ticks + (left ? left : 0x10000);
+    s->t2_cc_at = ticks + (left_cc ? left_cc : 0x10000);
+    at = (s->t2_inten & 2 ? MIN(s->t2_up_at, s->t2_cc_at) : s->t2_up_at) * (s->t2_psc + 1);
     timer_mod(s->t2_timer, muldiv64_round_up(at, NANOSECONDS_PER_SECOND, s->hz));
 }
 
 static void t2_expired(void *opaque)
 {
     GD32State *s = opaque;
+    uint64_t ticks = t2_ticks(s);
 
-    s->t2_intf |= 1;
+    if (ticks >= s->t2_up_at) {
+        s->t2_intf |= 1;
+    }
+    if ((s->t2_inten & 2) && ticks >= s->t2_cc_at) {
+        s->t2_intf |= 2;
+    }
     t2_update(s);
 }
 
@@ -983,6 +1205,7 @@ static uint32_t t2_read(GD32State *s, unsigned reg)
     case 0x24: return t2_count(s);
     case 0x28: return s->t2_psc;
     case 0x2c: return s->t2_car;
+    case 0x34: return s->t2_ch0cv;
     }
     return 0;
 }
@@ -997,6 +1220,7 @@ static void t2_write(GD32State *s, unsigned reg, uint32_t val)
     case 0x24: s->t2_cnt = val; break;
     case 0x28: s->t2_psc = val & 0xffff; t2_sync(s); break;
     case 0x2c: s->t2_car = val & 0xffff; break;
+    case 0x34: s->t2_ch0cv = val & 0xffff; break;
     }
     t2_update(s);
 }
@@ -1731,6 +1955,9 @@ static uint64_t periph_read(void *opaque, hwaddr addr, unsigned size)
     if (s->whole && whole_read(s, page, reg, &v)) {
         return v;
     }
+    if (page == TIMER2_PAGE && s->t2_timer) {
+        return t2_read(s, reg);             /* Kalico's clock (t2_update()) */
+    }
     qemu_log_mask(LOG_UNIMP, "gd32: read  %08x\n", (unsigned)(PERIPH_BASE + addr));
     return 0;
 }
@@ -1796,6 +2023,10 @@ static void periph_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
         return;
     }
     if (s->whole && whole_write(s, page, reg, val)) {
+        return;
+    }
+    if (page == TIMER2_PAGE && s->t2_timer) {
+        t2_write(s, reg, val);
         return;
     }
     qemu_log_mask(LOG_UNIMP, "gd32: write %08x = %08x\n", (unsigned)(PERIPH_BASE + addr), (unsigned)val);
@@ -1925,7 +2156,8 @@ void gd32_reset(GD32State *s)
     if (s->stm32) {
         stm32_reset(s);
     }
-    if (s->family == GD32_E230) {
+    if (s->t2_timer) {
+        s->t2_ch0cv = 0;
         s->t2_ctl0 = s->t2_inten = s->t2_intf = s->t2_psc = 0;
         s->t2_car = 0xffff;
         s->t2_cnt = 0;
@@ -2051,6 +2283,18 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     if (e230) {
         s->t2_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, t2_expired, s);
         s->t2_irq = qdev_get_gpio_in(armv7m, 16);
+    } else if (!h737 && !s->whole && !s->stm32) {
+        /* an F303's TIMER2, for Kalico's clock (its interrupt is 29); APB1's timer clock is the CPU's at 120 MHz */
+        s->t2_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, t2_expired, s);
+        s->t2_irq = qdev_get_gpio_in(armv7m, 29);
+    }
+    if (!h737 && !s->whole) {
+        /*
+         * Kalico sleeps between its timers (Creality's firmware never does): without this a
+         * sleeping chip's time falls behind the host's by ~8 % (each wake-up's cost), its lag
+         * shows, and the printer is slowed for it (lag_tick()).  See stm32f103().
+         */
+        icount_idle_catch_up = true;
     }
     qemu_chr_fe_init(&s->chr, usart1, &error_abort);
     s->us_tx_bh = qemu_bh_new(usart_tx_bh, s);

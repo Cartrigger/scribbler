@@ -120,11 +120,23 @@ struct GD32State {
     unsigned boot_left;             /* bytes still to come of Klipper's message */
     bool boot_first;                /* ... the next byte is its second, the sequence number */
     char boot_version[25];
+    char boot_hw[13];               /* the loader's own half of the version ("mcu0_120_G32"); "": boot_version as given */
+    char *boot_flash_path;          /* where a program written through the loader is kept (NULL: not kept) */
+    uint8_t *boot_prog;             /* a program coming in through the loader (01 fe) */
+    uint32_t boot_prog_len, boot_prog_got;
+    unsigned boot_lenbytes;         /* of the 4 length bytes and their check sum, how many have come */
+    uint8_t boot_lenbuf[5];
+    unsigned boot_chunk_got;        /* bytes of the chunk now coming in, its check sum included */
+    bool boot_receiving;            /* a program is coming in: its length (boot_lenbytes < 5), then its chunks */
+    bool boot_new;                  /* a program was written: 02 fd restarts the chip into it */
+    QEMUTimer *boot_reset_timer;
 
     /* E230: TIMER2, the 16-bit counter Klipper keeps time with */
     uint32_t t2_ctl0, t2_inten, t2_intf, t2_psc, t2_car;
     uint16_t t2_cnt;                /* the count at t2_since */
     uint64_t t2_since;              /* in CPU cycles */
+    uint32_t t2_ch0cv;              /* channel 0's compare value (Kalico's next interrupt) */
+    uint64_t t2_up_at, t2_cc_at;    /* in ticks: when the count reaches the reload value, CH0CV */
     QEMUTimer *t2_timer;
     qemu_irq t2_irq;
 
@@ -185,6 +197,11 @@ void gd32_load_app(GD32State *s, const char *file);
 void gd32_reset(GD32State *s);
 /* the chip has Creality's boot loader, which gives VERSION as the board's and the firmware's (25 characters) */
 void gd32_boot_loader(GD32State *s, const char *version);
+/*
+ * ... and it takes a new program (01 fe): kept in FLASH_PATH, started on 02 fd; it says HW
+ * ("mcu0_120_G32") as its own half of the version and the program's own (at 0x200) as the other
+ */
+void gd32_boot_loader_writable(GD32State *s, const char *hw, const char *flash_path);
 /* what hangs on the chip's USART2: the boards of this description (t113_rs485.h); false if it cannot be read */
 bool gd32_behind(GD32State *s, const char *description, char **bad);
 /* bytes come in no faster than the line's baud rate carries them (see usart_rx_timer()) */

@@ -17,7 +17,8 @@
   "data": {"partition": "userdata", "overlay": "rootfs_data"},
   "networks": {"wifi": {"nic": "user"}, "ethernet": {"nic": "user", "option": "ethernet=on"}},
   "shell": {"uart": 3, "option": ""},
-  "adb": {"network": true, "guest_port": 5555, "arch": "mips"}
+  "adb": {"network": true, "guest_port": 5555, "arch": "mips"},
+  "chips": {"bootloader": true, "writable": true}
  },
  "t113": {
   "name": "T113 mainboard", "soc": "Allwinner T113-i", "family": "allwinner-t113",

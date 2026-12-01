@@ -378,10 +378,44 @@ fn tidy(dir: &Path, run: &Path, mine: &str) {
     let _ = std::fs::remove_file(&file);
 }
 
+/// Where the programs written into the chips through their boot loader are kept, in the
+/// printer's directory: CHIP_FLASH/<chip>.bin (as SimpleAF's S13mcu_update writes its Kalico
+/// builds). A chip whose file is there runs it from then on, not its firmware package's.
+pub const CHIP_FLASH: &str = "chip-flash";
+
+/// A chip's boot loader that takes a new program: its own half of the version it says
+/// ("mcu0_120_G32", from the package's file the chip runs) and the file the program is kept in.
+pub struct ChipFlash {
+    pub hw: String,
+    pub file: std::path::PathBuf,
+}
+
+/// The chip's `ChipFlash` on a board whose loaders take programs; none for a chip that runs
+/// another's firmware (its version is made up so that no update matches it: `cfg::stand_in_name`).
+pub fn chip_flash(board: &Board, dir: &Path, c: &Chip) -> Option<ChipFlash> {
+    if !board.chips_writable() || c.stand_in_as.is_some() {
+        return None;
+    }
+    let hw = c.firmware.split_once('-')?.0;
+    if hw.len() != 12 || !hw.is_ascii() || hw.contains(['/', '\\', ',']) {
+        return None;
+    }
+    let flash = dir.join(CHIP_FLASH);
+    std::fs::create_dir_all(&flash).ok()?;
+    // (QEMU's option parser takes "," as a separator: a directory with one in its name cannot be given)
+    let file = flash.join(format!("{}.bin", c.name));
+    (!file.to_string_lossy().contains(',')).then(|| ChipFlash { hw: hw.to_string(), file })
+}
+
 /// The command line of a chip's emulator, after the program's name. One emulator for each
 /// chip, all on the same simulated printer (the file "world"); a chip's clock is its count of
 /// instructions, held to real time; the first chip's emulator also reports the motion.
 pub fn chip_args(board: &Board, settings: &Value, c: &Chip, kernel: &Path, ends: &mut Endpoints) -> Vec<OsString> {
+    chip_args_with(board, settings, c, kernel, ends, None)
+}
+
+/// As `chip_args`, with a boot loader that takes a new program (`ChipFlash`).
+pub fn chip_args_with(board: &Board, settings: &Value, c: &Chip, kernel: &Path, ends: &mut Endpoints, flash: Option<&ChipFlash>) -> Vec<OsString> {
     let mut a: Vec<OsString> = Vec::new();
     let mut add = |s: &str| a.push(s.into());
     for s in ["-display", "none", "-icount", "shift=3,sleep=on,align=on", "-M"] {
@@ -389,7 +423,8 @@ pub fn chip_args(board: &Board, settings: &Value, c: &Chip, kernel: &Path, ends:
     }
     // on a board whose printer speaks to Creality's boot loader first, the chip starts in it
     // ... and where it is asked for, its serial line carries bytes at the baud rate
-    add(&format!("printer-boards,desc=printer.json,chip={},world=world{}{}", c.n, if board.chips_bootloader() { ",bootloader=on" } else { "" },
+    let writable = flash.map(|f| format!(",boot-hw={},boot-flash={}", f.hw, f.file.display())).unwrap_or_default();
+    add(&format!("printer-boards,desc=printer.json,chip={},world=world{}{}{writable}", c.n, if board.chips_bootloader() { ",bootloader=on" } else { "" },
                  if board.chips_line_rate() { ",line-rate=on" } else { "" }));
     add("-kernel");
     a.push(kernel.into());
@@ -658,8 +693,10 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
             }
             None => fw.join(&c.firmware),
         };
+        let flash = chip_flash(&board, &m.dir, c);
+        let kernel = flash.as_ref().filter(|f| f.file.is_file()).map(|f| f.file.clone()).unwrap_or(kernel);
         let mut cmd = emulator("qemu-system-arm", run)?;
-        cmd.args(chip_args(&board, &m.meta["settings"], c, &kernel, ends))
+        cmd.args(chip_args_with(&board, &m.meta["settings"], c, &kernel, ends, flash.as_ref()))
             .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
             .env("NOCRY_CLOCK_FILE", run.join("clock"))
             .stdout(Stdio::null())
@@ -898,8 +935,12 @@ mod tests {
         // its console is ttyS2; a chip on the last UART too, to see the order
         let chips = [chip(0, "mcu", 1), chip(1, "nozzle", 3), chip(2, "bed", 4), chip(3, "spare", 9)];
         assert_eq!(line(&chip_args(&k1, &Value::Null, &chips[1], Path::new("/m/fw/nozzle.bin"), &mut ends)),
-                   "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=1,world=world -kernel /m/fw/nozzle.bin \
+                   "-display none -icount shift=3,sleep=on,align=on -M printer-boards,desc=printer.json,chip=1,world=world,bootloader=on -kernel /m/fw/nozzle.bin \
                     -serial unix:nozzle.sock,server=on,wait=off -monitor unix:nozzle-mon.sock,server=on,wait=off -qmp unix:nozzle-qmp.sock,server=on,wait=off");
+        // the K1's chips start in Creality's loader, which takes a new program (SimpleAF's Kalico)
+        let flash = ChipFlash { hw: "noz0_120_G30".into(), file: Path::new("/m/chip-flash/nozzle.bin").into() };
+        assert!(line(&chip_args_with(&k1, &Value::Null, &chips[1], Path::new("/m/chip-flash/nozzle.bin"), &mut ends, Some(&flash)))
+                .contains("chip=1,world=world,bootloader=on,boot-hw=noz0_120_G30,boot-flash=/m/chip-flash/nozzle.bin -kernel /m/chip-flash/nozzle.bin "));
         let settings = json!({"network": "none", "tb_size": 512});
         let (machine, args) = board_args(&k1, &BoardStart { name: "K1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
                                                             net_port: None, adb_port: None, chips: &chips, unwired: &[] }, &mut ends);

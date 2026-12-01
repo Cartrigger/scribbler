@@ -25,7 +25,8 @@ const USAGE: &str = "usage: nocry-vm <command>
   start ID | stop ID                 switch a printer on (it goes on running by itself) or off
   status ID                          what it is and what the simulated machine is doing
   control ID WORDS                   do something to the machine by hand: filament0=out, fan0=blocked,
-                                     hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=-0.2 ...
+                                     hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=-0.2,
+                                     bed_weight=6000 (grams put on the middle of a bed with load cells; 0 takes it off) ...
                                      and to its filament boxes: cfs1a=out (box 1, slot A: the spool taken out), =in,
                                      =empty (it runs out), =jam, =ok; cfs1=off (the box's cable pulled), =on
                                      and to a feed unit (CFS nano): nano_a=out (inlet A: the filament pulled out), =in, =empty,
@@ -37,6 +38,9 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      this many times, 20; 1: never), slow, busy_slow, probe_slow (floors for a slow computer: throughout,
                                      while an accelerometer measures, while probing on another chip; none unless set),
                                      wifi (the Wi-Fi chip, on boards with a choice: aic8800dc|rtl8189fs|none)
+                                     hardware (stock: the machine is described from the stock configuration the printer
+                                     was made with and its mods, for another firmware that writes its own printer.cfg
+                                     such as SimpleAF; config: from the printer's own printer.cfg, the default)
                                      cfs (filament boxes, on printers that know them: on|off|1..4), cfs_slots (what is
                                      in them: 1A=pla/FF0000/80,1B=unknown,1C=none ...)
                                      feed_unit (the K3's filament feed unit, CFS nano: on|off), feed_unit_spools (the

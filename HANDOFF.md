@@ -1224,6 +1224,18 @@ Open items that have a cause to find or a piece to build; the sections above hav
   first: if they do, booting needs no writer, only the things above. The board study sized a
   writer as large (index tree, compressed nodes, checksums, the journal); a reader alone is
   less.
+- **Profile the SV08's main chip during a print** (added 2026-12-01). In the two Benchy runs
+  that completed (host load about 4-6 on 20 cores) the main chip's emulator still fell behind
+  real time in bursts: 418 episodes over 5 ms, 75 over 10 ms, the largest 36.3 ms. The lag
+  control absorbed them (both prints completed, clock estimates within a few hundred ppm), but
+  every burst slows the whole printer, and on a busy host the slow factor reached its limit of
+  20 and the print died with "Move queue overflow" at 25 %. Measure what the chip spends its
+  time on during printing: `perf record -e cpu-clock:u` (no -g) on a chip emulator that perf
+  itself starts (HANDOFF "perf"); candidates are the step rate at Sovol's speeds, the knob
+  LCD's bit-banged SPI refresh, the USB endpoint polling, the TMC UART. Then make the hot paths
+  cheaper and compare the lag counts on a quiet host. Detail: ~/nocry-work/src/sv08-bringup.md
+  section 14. Also still open there: the one-minute board freeze at 67 % in run p3, under heavy
+  host I/O (suspect a synchronous disk.img write blocking on the host, not established).
 
 ## Creality's Allwinner printers (surveyed 2026-11-29)
 

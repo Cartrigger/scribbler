@@ -12,6 +12,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 indexmap = "2"
 regex = "1"
 flate2 = "1"
+# LZO as Linux compresses it, for the UBIFS volumes of NAND printers (already used by backhand)
+rust-lzo = "0.6"
 ureq = "2"
 # the firmware's Klipper files, read straight out of its squashfs
 backhand = { version = "0.25", default-features = false, features = ["gzip", "lzo"] }

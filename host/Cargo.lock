@@ -1023,6 +1023,7 @@ dependencies = [
  "libc",
  "nocry-core",
  "regex",
+ "rust-lzo",
  "serde_json",
  "ureq",
  "vt100",

@@ -26,3 +26,4 @@ pub mod rfb;
 pub mod runner;
 pub mod sovol;
 pub mod term;
+pub mod ubifs;

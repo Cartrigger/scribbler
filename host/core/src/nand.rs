@@ -70,7 +70,7 @@ impl Image {
         Image { chip, raw: vec![0u8; chip.blocks as usize * PAGES as usize * RAW] }
     }
 
-    fn at(&self, block: u32, page: u32) -> usize {
+    pub(crate) fn at(&self, block: u32, page: u32) -> usize {
         assert!(block < self.chip.blocks && page < PAGES);
         (block as usize * PAGES as usize + page as usize) * RAW
     }
@@ -230,10 +230,15 @@ fn ubi_crc(data: &[u8]) -> u32 {
 }
 
 pub fn ec_header(image_seq: u32) -> [u8; 64] {
+    ec_header_count(image_seq, 1) // erased once
+}
+
+/// An EC header that says the erase block has been erased `count` times.
+fn ec_header_count(image_seq: u32, count: u64) -> [u8; 64] {
     let mut h = [0u8; 64];
     h[..4].copy_from_slice(b"UBI#");
     h[4] = 1;
-    h[8..16].copy_from_slice(&1u64.to_be_bytes()); // erased once
+    h[8..16].copy_from_slice(&count.to_be_bytes());
     h[16..20].copy_from_slice(&(PAGE as u32).to_be_bytes()); // where the VID header is
     h[20..24].copy_from_slice(&(SUPER as u32).to_be_bytes()); // where the data begins
     h[24..28].copy_from_slice(&image_seq.to_be_bytes());
@@ -446,6 +451,122 @@ impl Ubi {
         }
         Some(out)
     }
+}
+
+/// Puts new contents into a volume of the image's UBI device, as UBI itself would: its erase
+/// blocks erased (their erase counters one up), and one taken for each logical erase block
+/// that has something in it (`lebs[n]`, a multiple of UBI's page; empty: left unmapped), with
+/// a VID header newer than any there is. Nothing is changed if anything is wrong.
+pub fn rewrite_volume(img: &mut Image, name: &str, lebs: &[Vec<u8>]) -> Result<()> {
+    let ubi = read_ubi(img)?;
+    let id = ubi.number(name).ok_or_else(|| anyhow!("the flash chip has no volume \"{name}\""))?;
+    let reserved = ubi.volumes[id as usize].as_ref().map(|v| v.1).unwrap_or(0);
+    if lebs.len() > reserved as usize {
+        bail!("{} erase blocks for the volume \"{name}\", which has {reserved}", lebs.len());
+    }
+    if lebs.iter().any(|l| l.len() > LEB || l.len() % SUPER != 0) {
+        bail!("contents for the volume \"{name}\" that are not whole pages of an erase block");
+    }
+    let be32 = |b: &[u8]| u32::from_be_bytes(b.try_into().unwrap());
+    let be64 = |b: &[u8]| u64::from_be_bytes(b.try_into().unwrap());
+    // the erase blocks this volume has now, those that are free, and the newest sequence number
+    let (mut mine, mut free, mut sqnum) = (Vec::new(), Vec::new(), 0u64);
+    for peb in 0..ubi_pebs(img.chip) {
+        let head = get_super(img, peb, 0);
+        let ec = be64(&head[8..16]);
+        if head[PAGE..].iter().all(|&b| b == 0xff) {
+            free.push((peb, ec));
+            continue;
+        }
+        let vid = &head[PAGE..PAGE + 64];
+        sqnum = sqnum.max(be64(&vid[40..48]));
+        if be32(&vid[8..12]) == id {
+            mine.push((peb, ec));
+        }
+    }
+    let needed = lebs.iter().filter(|l| !l.is_empty()).count();
+    if needed > mine.len() + free.len() {
+        bail!("the flash chip has no room left for the volume \"{name}\"");
+    }
+    let erase = |img: &mut Image, peb: u32, ec: u64| {
+        for block in [UBI_FIRST + 2 * peb, UBI_FIRST + 2 * peb + 1] {
+            let at = img.at(block, 0);
+            img.raw[at..at + PAGES as usize * RAW].fill(0);
+        }
+        put_super(img, peb, 0, &ec_header_count(ubi.image_seq, ec + 1));
+    };
+    for &(peb, ec) in &mine {
+        erase(img, peb, ec);
+    }
+    let free_was_erased = |img: &Image, peb: u32| -> bool {
+        (0..PAGES).all(|p| get_super(img, peb, p)[if p == 0 { 64 } else { 0 }..].iter().all(|&b| b == 0xff))
+    };
+    // the volume's own erase blocks first, then free ones (UBI would pick by wear: all alike here)
+    let mut pool = mine.into_iter().chain(free);
+    for (lnum, data) in lebs.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+        let (peb, ec) = pool.next().unwrap();
+        if !free_was_erased(img, peb) {
+            erase(img, peb, ec); // a free one that is not clean (a write cut short, say)
+        }
+        sqnum += 1;
+        let mut vid = [0xffu8; PAGE];
+        vid[..64].copy_from_slice(&vid_header(id, lnum as u32, sqnum));
+        img.program(UBI_FIRST + 2 * peb + 1, 0, &vid, &[]);
+        for (n, page) in data.chunks(SUPER).enumerate() {
+            if page.iter().any(|&b| b != 0xff) {
+                put_super(img, peb, 1 + n as u32, page);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The UBIFS in a volume of the image file.
+pub fn read_ubifs(image: &Path, volume: &str) -> Result<crate::ubifs::Fs> {
+    let img = Image::load(&GD5F2GM7, image)?;
+    let ubi = read_ubi(&img)?;
+    let data = ubi.volume(&img, volume).ok_or_else(|| anyhow!("the flash chip has no volume \"{volume}\""))?;
+    crate::ubifs::Fs::read(data, LEB).with_context(|| format!("the volume \"{volume}\""))
+}
+
+/// Changes files in a UBIFS volume of an image: the whole file system read (with what its
+/// journal holds), changed by `change`, and written anew into the volume - read back and
+/// compared before the image is replaced. A volume that holds no file system yet gets a new
+/// one. `say` hears what was done.
+pub fn change_ubifs(image: &Path, volume: &str, change: &mut dyn FnMut(&mut crate::ubifs::Tree) -> Result<()>) -> Result<()> {
+    use crate::ubifs::{self, Fs, Geometry, Tree};
+    let mut img = Image::load(&GD5F2GM7, image)?;
+    let ubi = read_ubi(&img)?;
+    let data = ubi.volume(&img, volume).ok_or_else(|| anyhow!("the flash chip has no volume \"{volume}\""))?;
+    let lebs = (data.len() / LEB) as u32;
+    let (mut tree, geometry) = if ubifs::is_empty(&data) {
+        (Tree::new(), Geometry::new(lebs, LEB as u32, SUPER as u32)?)
+    } else {
+        let fs = Fs::read(data, LEB).with_context(|| format!("the volume \"{volume}\""))?;
+        (fs.to_tree()?, Geometry::of(&fs))
+    };
+    change(&mut tree)?;
+    let new = ubifs::write(&tree, &geometry).with_context(|| format!("the volume \"{volume}\""))?;
+    // what was made, read back as the printer will read it
+    let mut whole = vec![0xffu8; new.len() * LEB];
+    for (i, l) in new.iter().enumerate() {
+        whole[i * LEB..i * LEB + l.len()].copy_from_slice(l);
+    }
+    let back = Fs::read(whole, LEB).and_then(|fs| fs.to_tree()).context("the new file system could not be read back")?;
+    if !ubifs::same(&tree, &back) {
+        bail!("the new file system did not read back as it was meant to be: nothing was changed");
+    }
+    rewrite_volume(&mut img, volume, &new)?;
+    // into a file beside the image first, which then takes its place: never half an image
+    let tmp = image.with_extension("img.new");
+    img.save(&tmp)?;
+    let back = read_ubi(&Image::load(&GD5F2GM7, &tmp)?);
+    if let Err(e) = back {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.context("the image could not be read back"));
+    }
+    std::fs::rename(&tmp, image).with_context(|| format!("replacing {}", image.display()))?;
+    Ok(())
 }
 
 // ---- Allwinner's partition table, in the volume "mbr"
@@ -892,6 +1013,85 @@ mod tests {
         }
         assert!(vars.contains(&format!("snum={}", id.serial).as_str()));
         assert!(vars.iter().any(|v| v.starts_with("setargs_nand_ubi=setenv bootargs ubi.mtd=${mtd_name} ubi.block=0,${root_partition} ")));
+    }
+
+    /// A development check on a real printer's image (not run by default): set
+    /// NOCRY_UBIFS_IMAGE to a NAND image and NOCRY_UBIFS_OUT to a directory; each UBIFS volume's
+    /// files are listed there (as `find` on the printer would list them) and the named ones copied.
+    #[test]
+    #[ignore]
+    fn a_real_printers_ubifs() {
+        let (Ok(image), Ok(out)) = (std::env::var("NOCRY_UBIFS_IMAGE"), std::env::var("NOCRY_UBIFS_OUT")) else { return };
+        let copy: Vec<String> = std::env::var("NOCRY_UBIFS_COPY").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
+        for volume in ["rootfs_data", "UDISK"] {
+            let fs = read_ubifs(Path::new(&image), volume).unwrap();
+            let mut lines = vec![format!("# {volume}: replayed {} nodes, in use when let go: {}, commit {}, {} main erase blocks", fs.replayed, fs.unclean,
+                                         fs.master.cmt_no, fs.sb.leb_cnt - (3 + fs.sb.log_lebs + fs.sb.lpt_lebs + fs.sb.orph_lebs))];
+            fn walk(fs: &crate::ubifs::Fs, path: &str, lines: &mut Vec<String>) {
+                let shown = if path.is_empty() { ".".to_string() } else { format!(".{path}") };
+                let i = fs.stat(path).unwrap();
+                match i.mode & crate::ubifs::S_IFMT {
+                    crate::ubifs::S_IFDIR => {
+                        lines.push(format!("D {shown}"));
+                        for e in fs.list(path).unwrap() {
+                            walk(fs, &format!("{path}/{}", String::from_utf8_lossy(&e.name)), lines);
+                        }
+                    }
+                    crate::ubifs::S_IFLNK => lines.push(format!("L {shown}")),
+                    crate::ubifs::S_IFREG => lines.push(format!("F {shown} {}", i.size)),
+                    _ => lines.push(format!("O {shown}")),
+                }
+            }
+            walk(&fs, "", &mut lines);
+            // every file's data read through (that it can be; nothing of it is shown)
+            fs.to_tree().unwrap();
+            std::fs::write(Path::new(&out).join(format!("{volume}-list.txt")), lines.join("\n") + "\n").unwrap();
+            for c in &copy {
+                if let Some(p) = c.strip_prefix(&format!("{volume}:")) {
+                    std::fs::write(Path::new(&out).join(p.replace('/', "_")), fs.read_file(p).unwrap()).unwrap();
+                }
+            }
+            let lp = fs.lprops().unwrap();
+            eprintln!("{volume}: {} files and directories; LEB properties of {} erase blocks, {} index", lines.len() - 1, lp.len(), lp.iter().filter(|l| l.2).count());
+        }
+    }
+
+    /// A development check that the printer's kernel takes what is written here (not run by
+    /// default; it changes the image NOCRY_UBIFS_IMAGE): a file added to rootfs_data and to
+    /// UDISK, and the "recovery" volume made a UBIFS of everything the writer can do (the
+    /// printer then boots without a recovery system), its files under NOCRY_UBIFS_OUT/sample
+    /// to compare with what the printer reads.
+    #[test]
+    #[ignore]
+    fn write_into_a_real_printers_image() {
+        let (Ok(image), Ok(out)) = (std::env::var("NOCRY_UBIFS_IMAGE"), std::env::var("NOCRY_UBIFS_OUT")) else { return };
+        let image = Path::new(&image);
+        change_ubifs(image, "rootfs_data", &mut |t| t.write_file("/upper/etc/nocry-written-here", b"written by nocry-vm into the overlay\n", 0o644)).unwrap();
+        change_ubifs(image, "UDISK", &mut |t| t.write_file("/printer_data/config/nocry_written_here.cfg", b"[gcode_macro NOCRY_WRITTEN]\ngcode:\n  M117 ok\n", 0o644)).unwrap();
+        let t = if std::env::var("NOCRY_UBIFS_SMALL").is_ok() { crate::ubifs::tests::small() } else { crate::ubifs::tests::sample() };
+        let mut img = Image::load(&GD5F2GM7, image).unwrap();
+        let ubi = read_ubi(&img).unwrap();
+        let lebs = ubi.volumes[ubi.number("recovery").unwrap() as usize].as_ref().unwrap().1;
+        let g = crate::ubifs::Geometry::new(lebs, LEB as u32, SUPER as u32).unwrap();
+        rewrite_volume(&mut img, "recovery", &crate::ubifs::write(&t, &g).unwrap()).unwrap();
+        img.save(image).unwrap();
+        let dir = Path::new(&out).join("sample");
+        let mut todo = vec![String::new()];
+        while let Some(p) = todo.pop() {
+            for name in t.names(if p.is_empty() { "/" } else { &p }) {
+                let q = format!("{p}/{name}");
+                match &t.get(&q).unwrap().content {
+                    crate::ubifs::Content::Dir(_) => todo.push(q),
+                    crate::ubifs::Content::File(_) => {
+                        let f = dir.join(&q[1..]);
+                        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+                        std::fs::write(f, t.read(&q).unwrap()).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        eprintln!("recovery: {} erase blocks", lebs);
     }
 
     #[test]

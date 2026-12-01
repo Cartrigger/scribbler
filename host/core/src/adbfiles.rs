@@ -5,16 +5,21 @@
 //! STAT path -> STAT mode size mtime (a path that is not there: all zero; links are not
 //! followed); LIST path -> DENT mode size mtime namelen name ... DONE; RECV path -> DATA len
 //! bytes ... DONE, or FAIL len text; SEND "path,mode", DATA len bytes (at most 64 KiB each)
-//! ..., DONE mtime -> OKAY, or FAIL len text; QUIT. That is the first version, all the
-//! printers' daemon (android-tools 4.2.2) has: sizes and times of 32 bits. A daemon that says
-//! "stat_v2" / "ls_v2" among its features is asked LST2 / LIS2 instead (64-bit sizes and
-//! times, an error number for each entry); `Sync::open` is where that is chosen.
+//! ..., DONE mtime -> OKAY, or FAIL len text; QUIT. That is the first version, all the old
+//! daemon (android-tools 4.2.2, printers made before 2026-12) has: sizes and times of 32 bits.
+//! A daemon that says "stat_v2" / "ls_v2" among its features (nocry-adbd) is asked LST2 / LIS2
+//! instead (64-bit sizes and times, an error number for each entry); `Sync::open` is where
+//! that is chosen. SEND and RECV are the same with both: their data carries no size, so a file
+//! of any size goes (SND2 / RCV2 of the second version differ only by compression, which
+//! neither side has).
 //!
-//! What the old daemon does that shapes this file: SEND removes the file that is there first
-//! and writes the new one in its place (no temporary name), creates missing folders above
-//! it, gives group and others the owner's permission bits, and removes what it wrote when the
-//! stream ends before DONE; RECV follows links, STAT and LIST do not; a shell command's exit
-//! status is not passed on (`sh` prints it behind a marker).
+//! What the daemons do that shapes this file: SEND writes the new file in the place of the one
+//! that is there (no temporary name), creates missing folders above it, and removes what it
+//! wrote when the stream ends before DONE (nocry-adbd: only a file it created - one it
+//! replaces is left cut short); the old daemon gives group and others the owner's permission
+//! bits; RECV follows links, STAT and LIST do not; the old daemon does not pass a shell
+//! command's exit status on (`sh` then prints it behind a marker), nocry-adbd does (the shell
+//! protocol).
 //!
 //! Rename, delete, new folder, chmod, free space and link targets are shell commands (`sh`),
 //! their paths always through `quote`. Only what the busybox of Creality's firmwares has is
@@ -417,38 +422,70 @@ impl Sync {
     /// A file from `from` to `path`, with these permission bits and this time. A file that is
     /// there is replaced. An error leaves the stream in the middle of things: open another (the
     /// daemon removes what it had written when the stream is closed).
+    ///
+    /// The request, the DATA pieces and DONE go out in as few messages as the connection
+    /// takes (each message waits for the daemon's OKAY to the one before): with large messages
+    /// (nocry-adbd: 1 MiB) a small file is one message, a large one 16 pieces a message.
     pub fn send(&mut self, path: &str, mode: u32, mtime: u32, from: &mut dyn Read, on: &mut dyn FnMut(u64) -> bool) -> Result<u64> {
-        self.ask(b"SEND", &format!("{path},{}", mode & 0o777))?;
+        let spec = format!("{path},{}", mode & 0o777);
+        if spec.len() > PATH_MAX {
+            bail!("the path is longer than the printer's adb service takes ({PATH_MAX} bytes)");
+        }
+        if spec.contains('\0') {
+            bail!("a path with a NUL byte in it");
+        }
+        // a message's worth (at least one whole piece: the old daemon's 4096 a message are then four of them)
+        let fill = self.s.max_payload().max(8 + DATA_MAX);
+        let mut out = Vec::with_capacity(fill + 8 + spec.len());
+        out.extend_from_slice(b"SEND");
+        out.extend_from_slice(&(spec.len() as u32).to_le_bytes());
+        out.extend_from_slice(spec.as_bytes());
         let mut total = 0u64;
-        let mut buf = vec![0u8; 8 + DATA_MAX];
-        buf[..4].copy_from_slice(b"DATA");
-        loop {
-            let mut n = 0;
-            while n < DATA_MAX {
-                match from.read(&mut buf[8 + n..]) {
-                    Ok(0) => break,
-                    Ok(k) => n += k,
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                    Err(e) => bail!("reading on this computer: {e}"),
+        let mut end = false;
+        while !end {
+            let mut bytes = 0u64;
+            // pieces until the message is full or the file ends
+            while !end && out.len() + 8 < fill {
+                let want = DATA_MAX.min(fill - out.len() - 8);
+                let at = out.len();
+                out.extend_from_slice(b"DATA\0\0\0\0");
+                out.resize(at + 8 + want, 0);
+                let mut n = 0;
+                while n < want {
+                    match from.read(&mut out[at + 8 + n..]) {
+                        Ok(0) => break,
+                        Ok(k) => n += k,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(e) => bail!("reading on this computer: {e}"),
+                    }
+                }
+                if n == 0 {
+                    out.truncate(at);
+                    end = true;
+                } else {
+                    out.truncate(at + 8 + n);
+                    out[at + 4..at + 8].copy_from_slice(&(n as u32).to_le_bytes());
+                    bytes += n as u64;
                 }
             }
-            if n == 0 {
-                break;
+            total += bytes;
+            if end {
+                out.extend_from_slice(b"DONE");
+                out.extend_from_slice(&mtime.to_le_bytes());
             }
-            buf[4..8].copy_from_slice(&(n as u32).to_le_bytes());
-            self.put(&buf[..8 + n])?;
-            total += n as u64;
-            // the daemon says FAIL as soon as it knows (a place it cannot write to): no need to send the rest
-            if self.s.pending() >= 8 {
-                return self.verdict().and(Err(anyhow!("the printer's adb service answered before the file's end")));
-            }
-            if !on(n as u64) {
-                bail!("stopped");
+            self.put(&out)?;
+            out.clear();
+            if bytes > 0 {
+                // the daemon says FAIL as soon as it knows (the old one: a place it cannot write to): no need to send the rest
+                if !end && self.s.pending() >= 8 {
+                    return self.verdict().and(Err(anyhow!("the printer's adb service answered before the file's end")));
+                }
+                // (a stop after the last piece, which went with DONE, is too late: the file is whole)
+                if !on(bytes) && !end {
+                    bail!("stopped");
+                }
             }
         }
-        let mut done = b"DONE".to_vec();
-        done.extend_from_slice(&mtime.to_le_bytes());
-        self.put(&done)?;
         self.verdict()?;
         Ok(total)
     }
@@ -462,9 +499,22 @@ impl Sync {
 // ---- shell commands
 
 /// Runs a command on the printer; its output when it ended with status 0, else an error with
-/// what it wrote. The old daemon does not pass a command's status on, so the shell prints
-/// it behind a marker that is new each time: `( COMMAND ) 2>&1; echo "MARKER:$?"`.
+/// what it wrote. Where the daemon has the shell protocol (nocry-adbd) its exit status says
+/// how it ended, and the output is what it wrote to its output (the error, what it wrote to
+/// its errors, else to its output). The old daemon does not pass a command's status on, so the
+/// shell prints it behind a marker that is new each time: `( COMMAND ) 2>&1; echo "MARKER:$?"`.
 pub fn sh(c: &Connection, command: &str) -> Result<String> {
+    if c.shell_v2() {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = c.exec(command, &mut |e, b| if e { err.extend_from_slice(b) } else { out.extend_from_slice(b) })?;
+        let Some(status) = status else { bail!("the command's end was not seen (the connection to the printer ended?)") };
+        let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+        if status != 0 {
+            let why = [text(&err), text(&out)].into_iter().find(|t| !t.is_empty());
+            bail!("{}", why.unwrap_or_else(|| format!("the command on the printer failed ({status})")));
+        }
+        return Ok(text(&out));
+    }
     static N: AtomicU64 = AtomicU64::new(1);
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
     let marker = format!("NOCRY-{:x}{:x}{:x}", std::process::id(), t, N.fetch_add(1, Ordering::SeqCst));

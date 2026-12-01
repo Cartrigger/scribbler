@@ -1,10 +1,13 @@
 //! The file protocol against a daemon inside the test: `adb::tests::fake_daemon_with` with a
 //! "sync:" service and a shell over a pretend file system that behaves as the old daemon does
 //! where it matters (SEND replaces and removes its half file when the stream goes; RECV
-//! follows links; LIST of what is no folder is just DONE; no exit status from the shell).
+//! follows links; LIST of what is no folder is just DONE; no exit status from the shell) -
+//! and, as the new one, with large messages, no sums, the second version of STAT and LIST
+//! and the shell protocol's exit status (`printer(true)`). Most tests run both ways.
 
 use super::*;
 use crate::adb::tests::{fake_daemon_with, Handler, Services};
+use crate::adb::{shell_packet, MAX_PAYLOAD, SHELL_EXIT, SHELL_STDERR, SHELL_STDOUT, VERSION, VERSION_SUMS};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -305,6 +308,18 @@ fn services(fs: &Fs, v2: bool) -> Services {
             let mut s = FakeSync { fs: fs.clone(), v2, buf: Vec::new(), taking: None };
             return Some(Box::new(move |bytes| s.feed(bytes)));
         }
+        if v2 {
+            // the shell protocol: the command as it is, what it wrote apart from its errors, its status
+            let command = service.strip_prefix("shell,v2,raw:")?;
+            let (out, status) = shell(&fs, command);
+            let mut text = out.into_bytes();
+            if !text.is_empty() {
+                text.push(b'\n');
+            }
+            let mut packets = shell_packet(if status == 0 { SHELL_STDOUT } else { SHELL_STDERR }, &text);
+            packets.extend(shell_packet(SHELL_EXIT, &[status as u8]));
+            return Some(Box::new(move |_| (std::mem::take(&mut packets), true)));
+        }
         let command = service.strip_prefix("shell:")?;
         // "( COMMAND ) 2>&1; echo "MARKER:$?"": the command's output as a terminal gives it, then the status
         let inner = command.strip_prefix("( ")?;
@@ -334,8 +349,12 @@ fn printer(v2: bool) -> (Fs, Connection) {
     fs.insert("/data/gcodes/to-nothing".into(), link("/gone"));
     fs.insert("/data/pipe".into(), Node { mode: 0o010644, ..Default::default() });
     let fs = Arc::new(Mutex::new(fs));
-    let banner = if v2 { "device::ro.product.name=x;features=shell_v2,stat_v2,ls_v2" } else { "device::" };
-    let (port, _) = fake_daemon_with(4096, false, banner, Some(services(&fs, v2)));
+    // the new daemon's way (version without sums, 1 MiB a message, its features), or the old one's
+    let (port, _) = if v2 {
+        fake_daemon_with(VERSION, MAX_PAYLOAD, false, "device::ro.product.name=x;features=shell_v2,stat_v2,ls_v2", Some(services(&fs, true)))
+    } else {
+        fake_daemon_with(VERSION_SUMS, 4096, false, "device::", Some(services(&fs, false)))
+    };
     (fs, Connection::connect(port).unwrap())
 }
 
@@ -469,7 +488,12 @@ fn the_second_version_where_the_daemon_has_it() {
 
 #[test]
 fn shell_commands() {
-    let (fs, c) = printer(false);
+    shell_commands_with(false);
+    shell_commands_with(true);
+}
+
+fn shell_commands_with(v2: bool) {
+    let (fs, c) = printer(v2);
     let has = |p: &str| fs.lock().unwrap().contains_key(p);
     mkdir(&c, "/data/new one").unwrap();
     assert!(has("/data/new one"));
@@ -520,8 +544,13 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
 
 #[test]
 fn folders_there_and_back() {
-    let (fs, c) = printer(false);
-    let here = scratch("there-and-back");
+    folders_there_and_back_with(false);
+    folders_there_and_back_with(true);
+}
+
+fn folders_there_and_back_with(v2: bool) {
+    let (fs, c) = printer(v2);
+    let here = scratch(&format!("there-and-back-{v2}"));
     let src = here.join("my tree");
     std::fs::create_dir_all(src.join("deep/er")).unwrap();
     std::fs::create_dir_all(src.join("empty")).unwrap();
@@ -586,8 +615,13 @@ fn folders_there_and_back() {
 
 #[test]
 fn files_that_are_there_already() {
-    let (fs, c) = printer(false);
-    let here = scratch("already");
+    files_that_are_there_already_with(false);
+    files_that_are_there_already_with(true);
+}
+
+fn files_that_are_there_already_with(v2: bool) {
+    let (fs, c) = printer(v2);
+    let here = scratch(&format!("already-{v2}"));
     std::fs::write(here.join("benchy.gcode"), b"mine").unwrap();
     std::fs::create_dir(here.join("sub")).unwrap();
     std::fs::write(here.join("sub/.hidden"), b"mine too").unwrap();
@@ -650,8 +684,13 @@ fn files_that_are_there_already() {
 
 #[test]
 fn a_failure_in_the_middle() {
-    let (fs, c) = printer(false);
-    let here = scratch("failure");
+    a_failure_in_the_middle_with(false);
+    a_failure_in_the_middle_with(true);
+}
+
+fn a_failure_in_the_middle_with(v2: bool) {
+    let (fs, c) = printer(v2);
+    let here = scratch(&format!("failure-{v2}"));
     let never = |_: &Conflict| -> Answer { panic!("nothing is there to ask about") };
     // from the printer: a file that breaks half way, between two that are fine
     {
@@ -671,7 +710,9 @@ fn a_failure_in_the_middle() {
     assert_eq!(p.bytes(), (400_000, 400_000));
     // to the printer: a place that cannot be written to (the daemon says so at once), a
     // device that fills up in the middle, and a file that is fine after them
-    std::fs::write(here.join("large"), vec![9u8; 3_000_000]).unwrap();
+    // (large enough to be in the middle of it when the connection goes below, with 1 MiB a message too)
+    let large = if v2 { 40_000_000 } else { 3_000_000 };
+    std::fs::write(here.join("large"), vec![9u8; large]).unwrap();
     std::fs::write(here.join("nospace"), vec![9u8; 500_000]).unwrap();
     std::fs::write(here.join("fine"), b"fine").unwrap();
     let ctl = Control::new();
@@ -679,7 +720,7 @@ fn a_failure_in_the_middle() {
     let p = ctl.progress();
     assert_eq!((p.items[0].state, p.items[0].errors.clone()), ("failed", vec!["/ro/large: Read-only file system".to_string()]));
     // (it was not all sent first)
-    assert!(p.items[0].bytes < 3_000_000, "{}", p.items[0].bytes);
+    assert!(p.items[0].bytes < large as u64, "{}", p.items[0].bytes);
     let ctl = Control::new();
     push(&c, &[here.join("nospace"), here.join("fine")], "/tmp", &never, &ctl).unwrap();
     let p = ctl.progress();
@@ -689,8 +730,9 @@ fn a_failure_in_the_middle() {
     // no such folder to copy into: said before anything is done
     assert!(push(&c, &[here.join("fine")], "/data/nothing", &never, &Control::new()).unwrap_err().to_string().contains("no such folder on the printer"));
     assert!(pull(&c, &["/tmp/fine".to_string()], &here.join("nothing"), &never, &Control::new()).is_err());
-    // a file of 4 GiB or more is not sent to a daemon that counts in 32 bits (a sparse file: no such space is used)
-    if let Ok(f) = std::fs::File::create(here.join("huge")) {
+    // a file of 4 GiB or more is not sent to a daemon that counts in 32 bits (a sparse file: no such space is used);
+    // to the new one it would be (not tried here: 4 GiB through the test)
+    if let Some(f) = (!v2).then(|| std::fs::File::create(here.join("huge")).ok()).flatten() {
         if f.set_len(u32::MAX as u64 + 1).is_ok() {
             let ctl = Control::new();
             push(&c, &[here.join("huge")], "/tmp", &never, &ctl).unwrap();
@@ -717,8 +759,13 @@ fn a_failure_in_the_middle() {
 
 #[test]
 fn a_cancel() {
-    let (fs, c) = printer(false);
-    let here = scratch("cancel");
+    a_cancel_with(false);
+    a_cancel_with(true);
+}
+
+fn a_cancel_with(v2: bool) {
+    let (fs, c) = printer(v2);
+    let here = scratch(&format!("cancel-{v2}"));
     std::fs::write(here.join("first"), b"first").unwrap();
     std::fs::write(here.join("large"), vec![9u8; 6_000_000]).unwrap();
     std::fs::write(here.join("last"), b"last").unwrap();

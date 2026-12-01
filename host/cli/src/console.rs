@@ -66,8 +66,9 @@ pub fn run(m: &Machine, which: &str) -> Result<()> {
     // "adb": not a port of the board's but a shell through the printer's adb service
     let through_adb = *which == "adb";
     let attached = if through_adb {
-        let s = nocry_vm_core::adb::Connection::to(m).and_then(|c| c.open("shell:"))?;
-        Attach::Open(Box::new(s), None)
+        // (in the shell protocol where the daemon has it: this terminal's size is told, the end is an exit status)
+        let s = nocry_vm_core::adb::Connection::to(m).and_then(|c| c.shell())?;
+        Attach::Open(s, None)
     } else {
         term::attach(m, which, &format!("nocry-vm console in a terminal (process {})", std::process::id()))
     };
@@ -77,6 +78,7 @@ pub fn run(m: &Machine, which: &str) -> Result<()> {
         Attach::Off => bail!("\"{name}\" is not running - or it was started by a nocry-vm from before its serial ports could be attached to: switch it off and on"),
     };
     let (cols, rows) = crossterm::terminal::size().context("this is not a terminal")?;
+    port.0.window(rows, cols);
     println!("{title} of \"{name}\". {LEAVE} leaves; the printer goes on.");
     crossterm::terminal::enable_raw_mode().context("this is not a terminal")?;
     let raw = Raw;
@@ -153,6 +155,7 @@ pub fn run(m: &Machine, which: &str) -> Result<()> {
             Event::Paste(text) => send(engine.lock().unwrap().paste(&text)),
             Event::Resize(cols, rows) => {
                 engine.lock().unwrap().resize(rows, cols);
+                to_port.lock().unwrap().window(rows, cols);
                 true
             }
             _ => true,
@@ -161,10 +164,11 @@ pub fn run(m: &Machine, which: &str) -> Result<()> {
             break;
         }
     }
+    let status = port.0.exit_status().map(|s| format!(" (exit status {s})")).unwrap_or_default();
     port.0.shutdown();
     drop(raw);
     drop(port);
-    println!("{}", if left { format!("Left the {which} of \"{name}\"; the printer goes on.") } else if through_adb { format!("The shell on \"{name}\" ended.") }
+    println!("{}", if left { format!("Left the {which} of \"{name}\"; the printer goes on.") } else if through_adb { format!("The shell on \"{name}\" ended{status}.") }
                    else { format!("The {which} of \"{name}\" closed: the printer was switched off.") });
     Ok(())
 }

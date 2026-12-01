@@ -188,8 +188,14 @@ fn go(args: &[String]) -> Result<()> {
         "console" => console::run(&id()?, args.get(2).map(String::as_str).unwrap_or("console"))?,
         "adb" if args.len() > 2 => {
             use std::io::Write;
-            let out = nocry_vm_core::adb::Connection::to(&id()?)?.run(&args[2..].join(" "))?;
-            std::io::stdout().write_all(&out)?;
+            // output and errors as they come, each to its own; the command's exit status is this
+            // program's where the daemon tells it (nocry-adbd; android-tools' adbd does not: 0)
+            let status = nocry_vm_core::adb::Connection::to(&id()?)?.exec(&args[2..].join(" "), &mut |err, b| {
+                let _ = if err { std::io::stderr().write_all(b) } else { std::io::stdout().write_all(b).and_then(|_| std::io::stdout().flush()) };
+            })?;
+            if let Some(s) = status.filter(|s| *s != 0) {
+                std::process::exit(s);
+            }
         }
         "adb" => console::run(&id()?, "adb")?,
         "ls" => files::ls(&id()?, args.get(2).map(String::as_str).unwrap_or("/"))?,

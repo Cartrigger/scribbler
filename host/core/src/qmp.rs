@@ -21,6 +21,13 @@ pub trait Stream: Read + Write + Send {
     fn try_clone_box(&self) -> std::io::Result<Box<dyn Stream>>;
     fn set_timeout(&self, t: Option<Duration>) -> std::io::Result<()>;
     fn shutdown(&self);
+    /// Tells the far end the size of the terminal its output is shown on, where it can be told
+    /// (adb's shell protocol); nothing elsewhere (a serial line).
+    fn window(&self, _rows: u16, _cols: u16) {}
+    /// How the program at the far end ended, where that is told (adb's shell protocol), once it did.
+    fn exit_status(&self) -> Option<i32> {
+        None
+    }
 }
 
 impl Stream for TcpStream {

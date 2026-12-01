@@ -557,6 +557,12 @@ pub fn overlap(log: &[u8], fresh: &[u8]) -> usize {
 
 // ---- a terminal kept on a port
 
+/// What goes to the far end, in order: bytes, or the terminal's size (where the far end can be told it).
+enum Out {
+    Bytes(Vec<u8>),
+    Window(u16, u16),
+}
+
 pub const STATE_OFF: i32 = 0;
 pub const STATE_CONNECTED: i32 = 1;
 pub const STATE_HELD: i32 = 2;
@@ -567,7 +573,7 @@ struct Inner {
     generation: AtomicU64,
     state: Mutex<(i32, String)>,
     closed: AtomicBool,
-    out: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    out: Mutex<Option<mpsc::Sender<Out>>>,
     stream: Mutex<Option<Box<dyn Stream>>>,
     /// adb's shell was left ("exit") while the connection lives: no new one until asked (`Session::again`)
     ended: Arc<AtomicBool>,
@@ -634,23 +640,35 @@ impl Inner {
         s.set_timeout(Some(Duration::from_millis(60)))?;
         let first = s.read(&mut buf);
         s.set_timeout(None)?;
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let (tx, rx) = mpsc::channel::<Out>();
         // writes on a thread of their own: a board that does not take its input (held, or busy)
         // must not hold up whoever types
         std::thread::spawn(move || {
-            while let Ok(bytes) = rx.recv() {
-                if w.write_all(&bytes).and_then(|_| w.flush()).is_err() {
-                    break;
+            while let Ok(out) = rx.recv() {
+                match out {
+                    Out::Bytes(bytes) => {
+                        if w.write_all(&bytes).and_then(|_| w.flush()).is_err() {
+                            break;
+                        }
+                    }
+                    Out::Window(rows, cols) => w.window(rows, cols),
                 }
             }
         });
-        *self.out.lock().unwrap() = Some(tx.clone());
+        // the far end learns the terminal's size, where it can (adb's shell protocol), first thing
+        // (with the sender in place under its lock: a resize meanwhile is told after this)
+        {
+            let mut out = self.out.lock().unwrap();
+            *out = Some(tx.clone());
+            let (rows, cols) = self.engine.lock().unwrap().size();
+            let _ = tx.send(Out::Window(rows, cols));
+        }
         self.set_state(STATE_CONNECTED, "");
         self.generation.fetch_add(1, Ordering::SeqCst);
         let take = |bytes: &[u8]| {
             let answers = self.engine.lock().unwrap().feed(bytes);
             if !answers.is_empty() {
-                let _ = tx.send(answers);
+                let _ = tx.send(Out::Bytes(answers));
             }
             self.generation.fetch_add(1, Ordering::SeqCst);
         };
@@ -751,10 +769,11 @@ impl Session {
             if over.load(Ordering::SeqCst) {
                 return Attach::Off;
             }
-            match c.open("shell:") {
+            // (in the shell protocol where the daemon has it: the window's size is told, the end is an exit status)
+            match c.shell() {
                 Ok(s) => {
                     had.store(true, Ordering::SeqCst);
-                    Attach::Open(Box::new(s), None)
+                    Attach::Open(s, None)
                 }
                 Err(_) => Attach::Off,
             }
@@ -796,12 +815,26 @@ impl Session {
         if bytes.is_empty() {
             return true;
         }
-        let sent = self.0.out.lock().unwrap().as_ref().is_some_and(|tx| tx.send(bytes.to_vec()).is_ok());
+        let sent = self.0.out.lock().unwrap().as_ref().is_some_and(|tx| tx.send(Out::Bytes(bytes.to_vec())).is_ok());
         if sent && self.with(|e| e.view().offset) != 0 {
             // typing brings the screen back
             self.change(|e| e.scroll_to(0));
         }
         sent
+    }
+
+    /// A new size of the terminal; the far end is told where it can be (adb's shell protocol).
+    pub fn resize(&self, rows: u16, cols: u16) {
+        let changed = self.change(|e| {
+            let was = e.size();
+            e.resize(rows, cols);
+            Some(e.size()).filter(|now| *now != was)
+        });
+        if let Some((rows, cols)) = changed {
+            if let Some(tx) = self.0.out.lock().unwrap().as_ref() {
+                let _ = tx.send(Out::Window(rows, cols));
+            }
+        }
     }
 
     pub fn key(&self, key: u32, ch: u32, mods: u32) -> bool {
@@ -1076,5 +1109,24 @@ mod tests {
             matches!(port_end.read(&mut [0u8; 8]), Ok(0))
         });
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A shell in adb's shell protocol (the new daemon) is told the terminal's size when it
+    /// starts and whenever it changes; its end is an exit status.
+    #[test]
+    fn an_adb_shell_is_told_the_size() {
+        let (port, _) = crate::adb::tests::fake_new_daemon(crate::adb::MAX_PAYLOAD);
+        let c = crate::adb::Connection::connect(port).unwrap();
+        let once = AtomicBool::new(false);
+        let s = Session::open(move || match c.shell() {
+            Ok(sh) if !once.swap(true, Ordering::SeqCst) => Attach::Open(sh, None),
+            _ => Attach::Off,
+        }, PathBuf::new());
+        let shown = |text: &str| s.with(|e| (0..e.size().0 as usize).any(|n| row(e, n).contains(text)));
+        until("the size was told at the start", || shown("WINDOW 24x80"));
+        s.resize(30, 100);
+        until("the new size was told", || shown("WINDOW 30x100"));
+        assert!(s.write(b"exit 3"));
+        until("the shell ended", || s.state().0 == STATE_OFF);
     }
 }

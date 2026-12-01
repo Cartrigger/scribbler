@@ -56,7 +56,7 @@ pub unsafe extern "C" fn nvm_term_state_json(t: *const nvm_term) -> *mut c_char 
 
 #[no_mangle]
 pub unsafe extern "C" fn nvm_term_resize(t: *const nvm_term, rows: c_int, cols: c_int) {
-    (*t).0.change(|e| e.resize(rows.clamp(1, 1000) as u16, cols.clamp(1, 2000) as u16));
+    (*t).0.resize(rows.clamp(1, 1000) as u16, cols.clamp(1, 2000) as u16);
 }
 
 /// Fills `view` and, if `cap` cells are enough for it, `cells`; 0 if they are not (cells may be null).

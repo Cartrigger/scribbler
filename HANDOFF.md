@@ -1235,6 +1235,25 @@ Open items that have a cause to find or a piece to build; the sections above hav
   cheaper and compare the lag counts on a quiet host. Detail: ~/nocry-work/src/sv08-bringup.md
   section 14. Also still open there: the one-minute board freeze at 67 % in run p3, under heavy
   host I/O (suspect a synchronous disk.img write blocking on the host, not established).
+- **Speed of the Ingenic (MIPS) boards, wherever it can be had** (added 2026-12-01, the
+  owner's wish). The Allwinner boards got most of this month's speed work (the AArch32 DACR /
+  CONTEXTIDR caching and the inline block lookup in the ARM translator); the X2000E board got
+  only the indexed guest-TLB lookup (r4k_map_address from 9.5 % of the board emulator's time to
+  0.7 %, see "the night of 2026-11-29" above). It still runs closest to the edge: on 2026-12-01
+  a K1's input-shaping sweep ended in "Move queue overflow" at full speed, alone on the host,
+  and passed only with a fixed busy_slow=3 (the dynamic slow-down is being taught to see the
+  board side, which will hide this - the board should not need it as often). The profile of
+  11-29 (K1 boot and the start of the sweep): 27 % translated code, 22 % finding the next block
+  after a jump (helper_lookup_tb_ptr, qht_lookup_custom), 14 % QEMU TLB refills (since fixed),
+  5 % finding a block after an exception. Candidates, to be measured one at a time on the K1
+  sweep (quiet host, `perf record -e cpu-clock:u` on an emulator perf itself starts, Klipper's
+  CPU per second of motion and the highest frequency reached at full speed as the yardsticks):
+  the inline block lookup and jump-cache fast path done for ARM, carried over to the MIPS
+  translator; the larger guest TLB that was to follow the index (the guest takes 20 to 60
+  thousand TLB misses a second); the cost of exceptions and of returning from them (eret);
+  whatever the guest's Python spends its time on (floating point: XBurst2's FPU and MSA paths
+  in QEMU's MIPS target). The per-ASID TLB parking was tried and is slower: do not retry it.
+  Every change checked on the KE, CR-10 SE and K1 (boot, Klipper ready, self-check items).
 
 ## Creality's Allwinner printers (surveyed 2026-11-29)
 

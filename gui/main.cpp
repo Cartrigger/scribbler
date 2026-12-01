@@ -1050,12 +1050,19 @@ private:
             ledLayout->addWidget(st);
             strips << st;
         }
+        const QJsonArray named = s["led_strips"].toArray();     // (the description's names and colour orders)
         for (qsizetype i = 0; i < leds.size(); i++) {
             const QJsonArray v = leds[i].toArray();
+            const QJsonObject n = named.at(i).toObject();
+            // as sent to the strip: in its colour order (GRB unless the configuration says otherwise)
+            const QString order = n["order"].toString("GRB").toUpper().left(3);
+            const int r = qMax(0, order.indexOf('R')), g = order.indexOf('G') < 0 ? 1 : order.indexOf('G'), b = order.indexOf('B') < 0 ? 2 : order.indexOf('B');
             QVector<QColor> c;
             for (qsizetype k = 0; k + 2 < v.size(); k += 3)
-                c << QColor(v[k + 1].toInt(), v[k].toInt(), v[k + 2].toInt());      // as sent to the strip: green, red, blue
+                c << QColor(v[k + r].toInt(), v[k + g].toInt(), v[k + b].toInt());
             strips[i]->set(c);
+            if (n.contains("name"))
+                strips[i]->setName(n["name"].toString());
             strips[i]->setVisible(!c.isEmpty());
         }
         // ... and the strip on the board's own LED controller (the SPARKX i7's twenty): "rrggbb" a light

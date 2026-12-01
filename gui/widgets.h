@@ -763,6 +763,16 @@ public:
         }
     }
 
+    // the strip's name in the printer's configuration ("Screen_Colour"), written after its lights
+    void setName(const QString &n)
+    {
+        if (n != name) {
+            name = n;
+            setToolTip(tr("Lights \"%1\" ([neopixel %1] in the printer's configuration), as the firmware drives them").arg(n));
+            update();
+        }
+    }
+
 protected:
     void paintEvent(QPaintEvent *) override
     {
@@ -770,13 +780,19 @@ protected:
         p.setRenderHint(QPainter::Antialiasing);
         p.setPen(QPen(palette().mid().color(), 1));
         // 17 pixels a light, closer together when the strip is longer than the widget is wide
-        const double step = colours.isEmpty() ? 17.0 : qMin(17.0, (width() - 2.0) / colours.size());
+        const double room = width() - 2.0 - (name.isEmpty() ? 0 : fontMetrics().horizontalAdvance(name) + 8);
+        const double step = colours.isEmpty() ? 17.0 : qMax(3.0, qMin(17.0, room / colours.size()));
         for (qsizetype i = 0; i < colours.size(); i++) {
             p.setBrush(colours[i]);
             p.drawEllipse(QRectF(1 + i * step, 2, qMin(13.0, step - 1), 13));
+        }
+        if (!name.isEmpty()) {
+            p.setPen(palette().color(QPalette::PlaceholderText));
+            p.drawText(QRectF(1 + colours.size() * step + 6, 0, width(), height()), Qt::AlignLeft | Qt::AlignVCenter, name);
         }
     }
 
 private:
     QVector<QColor> colours;
+    QString name;
 };

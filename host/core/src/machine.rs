@@ -570,6 +570,10 @@ impl Machine {
         if lcd["encoder_a"].is_string() || lcd["click"].is_string() {
             s["knob"] = json!(true);
         }
+        // the description's strips of lights (names, colour order), in the order of the simulator's "leds"
+        if let Some(l) = self.desc()["leds"].as_array().filter(|l| !l.is_empty()) {
+            s["led_strips"] = json!(l.iter().map(|x| json!({"name": x["name"], "order": x["order"]})).collect::<Vec<_>>());
+        }
         // the printer's own web page, by name, where it is a Klipper one (Mainsail on the SV08): at net_port
         if let Some(w) = model["web_ui"].as_str() {
             s["web_ui"] = json!(w);

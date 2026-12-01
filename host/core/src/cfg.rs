@@ -287,6 +287,11 @@ pub struct Hints {
     /// (models.json "chip_firmware": the SV08's two chips run the same build,
     /// "Sv08_klipper_*.bin").
     pub chip_firmware: Option<String>,
+    /// The switch at the filament cutter ([box] switch_pin) is simulated also without filament
+    /// boxes (models.json "cut_switch": true - the Ender-3 V4, whose cutter search wants it to
+    /// let go at the lever: key866 "Cut switch error" otherwise). Other printers have it only
+    /// with boxes fitted, as they have passed their self-checks.
+    pub cut_switch: bool,
 }
 
 impl Hints {
@@ -294,7 +299,8 @@ impl Hints {
     pub fn of_model(model: &Value) -> Hints {
         let stand_in = model["stand_in"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
         let fans = model["fan_signals"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
-        Hints { stand_in, fans, x_stop_direct: model["x_stop"] == "direct", chip_firmware: model["chip_firmware"].as_str().map(str::to_string) }
+        Hints { stand_in, fans, x_stop_direct: model["x_stop"] == "direct", chip_firmware: model["chip_firmware"].as_str().map(str::to_string),
+                cut_switch: model["cut_switch"] == true }
     }
 }
 
@@ -695,6 +701,31 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             let below = at < (num(x, "position_min", 0.0) + num(x, "position_max", 220.0)) / 2.0;
             d.insert("cutter".into(), json!({"stalled": pin, "at": at, "below": below}));
             guesses.push(format!("where the filament cutter's lever stands: X {at} mm (the X driver says \"stalled\" there)"));
+            // With the lever at the high end (the Ender-3 V4) the same search finds the place the
+            // printer purges at, at the low end (EXTRUDE_POS_DETECT, which CALIBRATE_CUT_POS runs
+            // after the cutter's): the carriage run against the frame from X 0, the place found
+            // plus extrude_pos_offset wanted between extrude_pos_min and extrude_pos_max (-9 and
+            // -6 by default) - again taken to be found in the middle. (With the lever at the low
+            // end, as on the i7, that search would meet the lever first: nothing to add.)
+            if !below {
+                let found = (num(Some(t), "extrude_pos_min", -9.0) + num(Some(t), "extrude_pos_max", -6.0)) / 2.0;
+                let end = round3(found - num(Some(t), "extrude_pos_offset", 0.0));
+                d.insert("cutter".into(), json!({"stalled": pin, "at": at, "below": below, "end": end}));
+                guesses.push(format!("where X meets the frame at its low end: {end} mm (the same line; the printer purges near there)"));
+            }
+        }
+    }
+    // the switch at the cutter, for a printer whose model says it is simulated without boxes (Hints::cut_switch)
+    if hints.cut_switch && d.get("cutter").is_some() {
+        let text = ["box", "cut"].iter().find_map(|sec| p.sec(sec).and_then(|b| b.get("switch_pin")));
+        if let Some(pin) = p.pin(text) {
+            // What the firmware wants is "detected" (its pin read as configured: 1) with the blade at
+            // rest and not with the lever pushed in: the V4's pin has no "!", so it rests high.
+            let high = !p.inverted(text);
+            guesses.push(format!("the switch at the filament cutter ({pin}) reads {} with the blade at rest and changes while the head pushes the lever in",
+                                 if high { "high" } else { "low" }));
+            d.insert("cut_switch".into(), json!(pin));
+            d.insert("cut_switch_high".into(), json!(high));
         }
     }
     // [box] clean_pos_*: the silicone strip the nozzle is wiped on, behind the bed. A printer
@@ -815,12 +846,15 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     // the model fan), the next signal is the model fan's: [output_pin fan0], else [fan].
     let model = cfg.get("output_pin fan0").or(cfg.get("fan")).and_then(|s| s.get("pin"));
     let hotend = cfg.get("heater_fan hotend_fan").and_then(|s| pins_of(s.get("pin")).into_iter().next()).or(drives.first().cloned());
+    // the hot-end fan's own pin as written, for its "!" (the Ender-3 V4's: !nozzle_mcu:PA9, on
+    // with the pin low; the K2's and K3's multi_pin is not inverted)
+    let hotend_text = cfg.get("heater_fan hotend_fan").or(cfg.iter().find(|(n, _)| n.starts_with("heater_fan")).map(|(_, s)| s)).and_then(|s| s.get("pin"));
     for (i, (key, tach)) in tachs.iter().take(3).enumerate() {
         let (mut drive, mut low) = (drives.get(i).cloned(), false);
         if let Some(whose) = hints.fans.get(key) {
             // the model says whose signal this is
             (drive, low) = match whose.as_str() {
-                "hotend" => (hotend.clone(), false),
+                "hotend" => (hotend.clone(), p.inverted(hotend_text)),
                 "model" => (model.and_then(|m| pins_of(Some(m)).into_iter().next()), p.inverted(model)),
                 "none" => (None, false),
                 pin => (pins_of(Some(&pin.to_string())).into_iter().next(), p.inverted(Some(&pin.to_string()))),
@@ -1075,9 +1109,15 @@ fn sovol_gantry(p: &Printer, d: &mut Map<String, Value>, guesses: &mut Vec<Strin
             d.insert("fans".into(), Value::Array(fans));
         }
     }
+    // ... and the Ender-3 V4's: its one switch on the tool head that pauses a print when the
+    // filament runs out reads high with filament (switch_pin: nozzle_mcu:PA1, no "!"; the i7's
+    // and the Hi's on the same kind of tool head are inverted). Taken so where a printer has no
+    // inverted filament switch at all.
+    let no_low = d.get("held_low").and_then(Value::as_object).is_some_and(|l| l.is_empty());
+    let pauses = |s: &Section| s.get("pause_on_runout").map(|v| v.trim().to_ascii_lowercase()) == Some("true".into());
     let mut high = Map::new();
     for (name, s) in p.cfg.iter() {
-        if name.starts_with("filament_switch_sensor") && !p.inverted(s.get("switch_pin")) && p.sec("probe_pressure").is_some() {
+        if name.starts_with("filament_switch_sensor") && !p.inverted(s.get("switch_pin")) && (p.sec("probe_pressure").is_some() || (no_low && pauses(s))) {
             if let Some(pin) = p.pin(s.get("switch_pin")) {
                 high.insert(high.len().to_string(), json!(pin));
             }
@@ -1197,8 +1237,42 @@ cut_pos_max:-10
         // without limits in the configuration: the module's own, at the high end (the Ender-3 V4)
         std::fs::write(&path, I7_LIKE.replace("cut_pos_min:-16\ncut_pos_max:-10\n", "").replace("position_endstop: 275", "position_endstop: -3")).unwrap();
         let (d, _) = describe(&path, None).unwrap();
-        assert_eq!(d["cutter"], json!({"stalled": "0:PA8", "at": 227.6, "below": false}));
+        // ... and the frame at the low end, where the printer's purge place is searched on the same line: the module's defaults
+        assert_eq!(d["cutter"], json!({"stalled": "0:PA8", "at": 227.6, "below": false, "end": -7.5}));
         assert_eq!(d["axes"][0].get("stop_above"), None);
+        // the V4's own limits for that place, -8 .. -5 with a correction of 1.1
+        std::fs::write(&path, I7_LIKE.replace("cut_pos_min:-16\ncut_pos_max:-10\n", "extrude_pos_offset: 1.1\nextrude_pos_min:-8\nextrude_pos_max:-5\n")
+                                     .replace("position_endstop: 275", "position_endstop: -3")).unwrap();
+        let (d, _) = describe(&path, None).unwrap();
+        assert_eq!(d["cutter"], json!({"stalled": "0:PA8", "at": 227.6, "below": false, "end": -7.6}));
+        // its filament switch reads high with filament (no "!"); the i7's inverted one stays a "held_low"
+        let switch = "[filament_switch_sensor filament_sensor]\npause_on_runout: true\nswitch_pin: nozzle_mcu:PA1\n";
+        std::fs::write(&path, format!("{I7_LIKE}{switch}")).unwrap();
+        let (d, _) = describe(&path, None).unwrap();
+        assert_eq!((&d["held_low"], &d["held_high"]), (&json!({}), &json!({"0": "1:PA1"})));
+        std::fs::write(&path, format!("{I7_LIKE}{}", switch.replace("nozzle_mcu:PA1", "!nozzle_mcu:PA1"))).unwrap();
+        let (d, _) = describe(&path, None).unwrap();
+        assert_eq!((&d["held_low"], d.get("held_high")), (&json!({"0": "1:PA1"}), None));
+        // the hot-end fan on an inverted pin (the V4's, the i7's): by order it is taken as on with
+        // the pin high (as before); the model's "hotend" says it runs with the pin low
+        let fans = "[heater_fan hotend_fan]\npin: !nozzle_mcu:PA9\nenable_pin: nozzle_mcu:PB7\n[output_pin fan0]\npin: !nozzle_mcu:PA11\n\
+                    [fan_feedback]\nfan0_pin: ^nozzle_mcu:PA8\nfan1_pin: ^nozzle_mcu:PB9\n";
+        std::fs::write(&path, format!("{I7_LIKE}{fans}")).unwrap();
+        let (d, _) = describe(&path, None).unwrap();
+        assert_eq!(d["fans"][0], json!({"drive0": "1:PA9", "drive1": null, "tach": "1:PA8", "drive_low": false}));
+        let hints = Hints { fans: [("fan0_pin", "hotend"), ("fan1_pin", "model")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Default::default() };
+        let (d, _) = describe_with(&path, None, &hints).unwrap();
+        assert_eq!(d["fans"], json!([{"drive0": "1:PA9", "drive1": null, "tach": "1:PA8", "drive_low": true},
+                                     {"drive0": "1:PA11", "drive1": null, "tach": "1:PB9", "drive_low": true}]));
+        // a hot-end fan on a multi_pin (the K2's, the K3's) is not inverted
+        std::fs::write(&path, format!("{I7_LIKE}{}", fans.replace("pin: !nozzle_mcu:PA9", "pin: multi_pin:heater_fans\n[multi_pin heater_fans]\npins: nozzle_mcu:PA9"))).unwrap();
+        let (d, _) = describe_with(&path, None, &hints).unwrap();
+        assert_eq!(d["fans"][0]["drive_low"], false);
+        // the switch at the cutter: only where the model asks for it without boxes (the V4)
+        std::fs::write(&path, format!("{I7_LIKE}[box]\nswitch_pin:nozzle_mcu:PB1\n")).unwrap();
+        assert_eq!(describe(&path, None).unwrap().0.get("cut_switch"), None);
+        let (d, _) = describe_with(&path, None, &Hints { cut_switch: true, ..Default::default() }).unwrap();
+        assert_eq!((&d["cut_switch"], &d["cut_switch_high"]), (&json!("1:PB1"), &json!(true)));
         // a closed-loop drive's stall line as the "switch" (the K2's X) is not a switch at the high end
         std::fs::write(&path, I7_LIKE.replace("endstop_pin: PC7 #nozzle_mcu: PB3", "endstop_pin: PB11").replace("[limit_pos_detect]", "[motor_control]\nmotor_x_stall: PB11\n[limit_pos_detect]")).unwrap();
         let (d, _) = describe(&path, None).unwrap();

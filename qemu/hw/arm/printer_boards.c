@@ -182,6 +182,17 @@ static int tach_ticks(double ppr)
     return ppr > 0 && ppr < 2 ? (int)(2 / ppr + 0.5) : 1;
 }
 
+/*
+ * The X motor's "stalled" line with the carriage at x (cutter_update): held up against the
+ * filament cutter's lever at "at" - coming down to it when the lever is at the low end
+ * ("below"), coming up to it otherwise - and against the frame at "end" on the other side
+ * (1e9: no such place on this line).
+ */
+static bool cutter_held(double at, bool below, double end, double x)
+{
+    return below ? x <= at || x >= end : x >= at || (end < 1e8 && x <= end);
+}
+
 #ifdef PRINTER_BOARDS_TEST
 
 static int checks, failed;
@@ -417,6 +428,33 @@ int main(void)
             CHECK(fabs(rising / 10.0 * 60 / ppr[i] - 4800) < 10, "fan with %g pulse(s) a turn: Klipper reckons %.0f rpm", ppr[i], rising / 10.0 * 60 / ppr[i]);
         }
     }
+    /*
+     * The stall line as Creality's limit_pos_detect searches it (its mainboard chip steps X a
+     * step at a time until the line leaves its rest level; the module adds the steps' length to
+     * where it began and a correction). The Ender-3 V4's description: lever at 227.6, the frame
+     * at -7.6, 80.18 steps a mm; CUT_POS_DETECT from 215, EXTRUDE_POS_DETECT from 0.
+     */
+    {
+        const double spm = 80.18040591330494;
+        double found[2];
+        int dir, n;
+
+        for (dir = 0; dir < 2; dir++) {
+            double from = dir ? 215 : 0;
+
+            for (n = 1; n < 100000 && !cutter_held(227.6, false, -7.6, from + (dir ? n : -n) / spm); n++) {
+            }
+            found[dir] = from + (dir ? n : -n) / spm;
+        }
+        CHECK(found[1] - 0.1 >= 226 && found[1] - 0.1 <= 229, "the V4's cutter: CUT_POS_DETECT finds %.3f (226..229 wanted)", found[1] - 0.1);
+        CHECK(found[0] + 1.1 >= -8 && found[0] + 1.1 <= -5, "the V4's purge place: EXTRUDE_POS_DETECT finds %.3f (-8..-5 wanted)", found[0] + 1.1);
+        CHECK(!cutter_held(227.6, false, -7.6, -3) && !cutter_held(227.6, false, -7.6, 110) && !cutter_held(227.6, false, -7.6, -6.5),
+              "the V4's line rests where it homes (-3), prints, and purges (-6.5)");
+        CHECK(!cutter_held(227.6, false, 1e9, -10) && cutter_held(227.6, false, 1e9, 228),
+              "a lever at the high end without a place at the low end (as before)");
+        CHECK(cutter_held(-12.9, true, 1e9, -13) && !cutter_held(-12.9, true, 1e9, 230) && cutter_held(-12.9, true, 255, 256),
+              "a lever at the low end, with and without the frame at the high end (the i7, the K2)");
+    }
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }
@@ -556,7 +594,8 @@ typedef struct BoardDesc {
     int cutter_pin;                 /* the X motor's "stalled" line, or NOPIN */
     double cutter_at;               /* the filament cutter's lever: X meets it here */
     bool cutter_below;              /* ... coming down (the lever is at the low end of X), not up */
-    double cutter_end;              /* with the lever at the low end: where X meets the frame at the high end */
+    double cutter_end;              /* where X meets the frame on the same line: at the high end with the lever at the low end,
+                                       at the low end (with the lever at the high end), 1e9: nowhere */
     /* the silicone strip the nozzle is wiped on, fixed to the frame at the nozzle's height: the
        nozzle sensor feels it, most on the strip's middle line (wiper_y), nothing wiper_reach away */
     double wiper_x[2], wiper_y, wiper_reach, wiper_counts;
@@ -655,6 +694,7 @@ typedef struct BoardDesc {
     bool box;
     int box_filament;               /* which of held_low is the switch the boxes' filament arrives in */
     int box_cut_switch;             /* the switch that says the cutter's blade is at rest, or NOPIN */
+    bool cut_rest_high;             /* ... by a high level (without boxes only: the description's "cut_switch_high") */
     int box_paths;                  /* 0: boxes with one filament path to the tool head; 4: a feed unit with a filament for
                                        each hot end of a nozzle changer (the K3's CFS nano, creality_nano.c) */
     /* a filament selector on the tool head (selector_place()): its motor's two pins, its three light
@@ -995,6 +1035,7 @@ struct BoardState {
     QEMUTimer *box_timer;
     bool box_cut;                   /* the cutter's lever is pushed home */
     int8_t stop_told[NAXIS];        /* an end switch on another chip: what that chip was last told of it (0 nothing, 1 open, 2 pressed) */
+    int8_t cut_told;                /* ... and the switch at the filament cutter, on a printer without boxes */
     /* a filament selector (selector_tick()): its motor's pins as the chip drives them, when the disc was last moved */
     int sel_pin[2];
     int64_t sel_at;
@@ -1009,6 +1050,8 @@ struct BoardState {
 /* ---- pins of the printer's chips ---- */
 
 static void board_notify(BoardState *s, int pin);
+static bool box_lever(BoardState *s, double mm);
+#define BOX_LEVER_MM    3.0         /* the switch at the cutter lets go this far before the lever stops the head */
 static void axis_stop_update(BoardState *s, int axis);
 static void probe_update(BoardState *s);
 static void pad_update(BoardState *s);
@@ -2340,6 +2383,9 @@ static void board_look(void *opaque)
             }
         }
     }
+    if (!d->box && pin_here(s, d->box_cut_switch)) {
+        pin_set(s, d->box_cut_switch, box_lever(s, BOX_LEVER_MM) != d->cut_rest_high);    /* see cutter_update() */
+    }
 }
 
 /* tell the emulator that has this pin, if it is not this one */
@@ -2397,7 +2443,6 @@ static void board_notify(BoardState *s, int pin)
  * The description has "box" only for a printer with boxes: nothing of this runs otherwise.
  */
 #define BOX_TICK_NS     (5 * SCALE_MS)
-#define BOX_LEVER_MM    3.0
 #define BOX_CUT_MM      1.0
 #define BOX_RACK_MM     8.0         /* the head is "in the rack" within this of the places' Y */
 
@@ -2671,11 +2716,31 @@ static void cutter_update(BoardState *s)
         double x = coordinate(s, AXIS_X);
         /*
          * The K2's lever stands at the low end of X, and the axis is homed by the same line
-         * at the other end, where the carriage meets the frame: held up at either.
+         * at the other end, where the carriage meets the frame: held up at either.  The
+         * Ender-3 V4's lever is at the high end, and its firmware finds the place it purges
+         * at by running the carriage against the frame at the low end, on the same line
+         * (EXTRUDE_POS_DETECT): there "end" is below the lever.
          */
-        bool held = d->cutter_below ? x <= d->cutter_at || x >= d->cutter_end : x >= d->cutter_at;
+        pin_set(s, d->cutter_pin, cutter_held(d->cutter_at, d->cutter_below, d->cutter_end, x));
+    }
+    /*
+     * The switch at the cutter (the description's "cut_switch": the Ender-3 V4's [box] switch_pin)
+     * on a printer without filament boxes - with boxes box_tick() works it: low with the blade at
+     * rest, let go while the lever is pushed in; or the other way round (cut_rest_high: the V4's
+     * configuration reads the pin as it is, and its firmware wants it high - "cut sensor
+     * detected" - before the search and low after).  It is on the tool head's chip, X is stepped by
+     * the mainboard's: that emulator tells the other one when it changes, which reads it off the
+     * carriage's place itself (board_look()).
+     */
+    if (!d->box && d->box_cut_switch != NOPIN) {
+        bool pressed = box_lever(s, BOX_LEVER_MM);
 
-        pin_set(s, d->cutter_pin, held);
+        if (pin_here(s, d->box_cut_switch)) {
+            pin_set(s, d->box_cut_switch, pressed != d->cut_rest_high);
+        } else if (s->cut_told != pressed + 1) {
+            s->cut_told = pressed + 1;
+            board_notify(s, d->box_cut_switch);
+        }
     }
 }
 
@@ -4376,6 +4441,10 @@ static const BoardDesc *desc_load(const char *path)
     d->box = sub != NULL;
     d->box_filament = desc_num(sub, "filament", 0);
     d->box_cut_switch = desc_pin(sub, "cut_switch");
+    if (d->box_cut_switch == NOPIN) {
+        d->box_cut_switch = desc_pin(o, "cut_switch");      /* ... a printer without boxes that has it simulated */
+        d->cut_rest_high = qdict_get_try_bool(o, "cut_switch_high", false);
+    }
     d->box_paths = desc_num(sub, "paths", 0);
     sub = qdict_get_qdict(o, "selector");      /* a filament selector on the tool head */
     d->sel.motor[0] = desc_pin(sub, "motor1");
@@ -4781,7 +4850,7 @@ static char *boards_get_status(Object *obj, Error **errp)
     }
     g_string_append(o, "], \"filament\": [");
     for (i = n = 0; i < 4; i++) {
-        if (d->held_low[i] != NOPIN) {
+        if (d->held_low[i] != NOPIN || d->held_high[i] != NOPIN) {
             g_string_append_printf(o, "%s%s", n++ ? ", " : "", w->filament_out >> i & 1 ? "false" : "true");
         }
     }

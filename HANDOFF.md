@@ -4055,3 +4055,77 @@ durations from a klippy.log, scripts/waitk.sh waits for a line in a printer's kl
   four emulators, by main, has them).
 - Open: tag contents (above); the CFS Pro; the K2 itself not run with the firmware box (same
   program family, its package ships 150); the screen's box-2 edit.
+
+## The CFS box on its own program reads Creality's spool tags (2026-12-01)
+
+The emulated spools now carry Creality's RFID tags, written as the real tags are written. The
+box running its own program (cfs0 152, `cfs_emulation=firmware`) reads each spool's material and
+colour from its card, so the Hi shows them instead of "?". Notes:
+~/nocry-work/src/cfs-tags.md. Scratch (own QEMU and launcher builds, scripts, pictures):
+~/nocry-work/src/cfs-tags-work/.
+
+- **Format** (MIFARE Classic 1K, sector 1):
+  - key A = the first 6 bytes of AES-128-ECB(uid four times) under Creality's uid key;
+  - blocks 4..6 = AES-128-ECB under Creality's data key of the 40-character record (date 5,
+    supplier 4, batch 2, material "1"+base.id 6, colour "0RRGGBB" 7, length in metres 4,
+    serial 6, reserve 6) and "00000000";
+  - trailer: key A, the blank card's access bits (ff 07 80 69), key B = key A.
+  - Both keys are in the repository (owner's decision). They are published with the open CFS tag
+    tools: DnG-Crafts/K2-RFID (https://github.com/DnG-Crafts/K2-RFID, `Utils.java`
+    `createKey()` / `cipherData()`) and MakaiView/cfs-programmer
+    (https://github.com/MakaiView/cfs-programmer, `docs/TAG_FORMAT.md`).
+  - Checked against the box program itself: it authenticated our cards c0f50010..13 with exactly
+    the derived keys.
+- **Code**:
+  - `unit_bus.c` "Creality's spool tags": AES-128, `creality_tag_key/encode/decode`,
+    `unit_card_creality`. A card made so takes only its trailer's keys; a blank card still takes any.
+  - `cfs_board.c`: `slot X spool RECORD [PERCENT]`.
+  - `units.rs`: the firmware box gets the model's records; `unknown` is a spool without a card.
+    `cfs_slots=1C=tag:RECORD/PERCENT` (665b823) gives any record.
+  - The launcher needs no key: it hands over text, and the emulator encrypts.
+  - `cc -DUNIT_BUS_TEST`: 40 checks (FIPS-197; the four uid -> key pairs; a record against another
+    AES's ciphertext; the keyed card in the reader).
+- **SEEN stand-alone** (the box alone, it starts by itself):
+  - each card authenticated with key A on block 4, then blocks 4, 5, 6 read; nothing written;
+  - on its console: "supplier is 0276, batch is A2, mat id is 101001, color is 0E53935, len is
+    0330, number is 000001, reserve is 000000"; slot B "mat id is 106002";
+  - GET_RFID: `A:AB1240276A21010010E539350330000001000000;B:AB1240276A21060020FDD8350330000002000000;...`
+  - GET_REMAIN_LEN: 95 %, 61 %.
+- **SEEN on a Hi** ("tags Hi", 1.1.0.79, `cfs=on cfs_emulation=firmware`, this job's own QEMU;
+  `cfs_slots=1B=petg/00C853/60,1C=tag:AB1240276A21030010FFFFFF0165000003000042/30,1D=unknown`):
+  - **Screen and Klipper**:
+    - first start (wizard, the whole self-check, the camera failing as always);
+    - the CFS tab shows 1A PLA red, 1B PETG green, 1C ABS white, each with the RFID mark, and
+      1D "?";
+    - Klipper's box data: material_type 101001 / 106002 / 103001, colours 0E53935 / 000C853 /
+      0FFFFFF, remain_len 94 / 61 / 36 / 255.
+  - **Spoolman case**: slot 1C's tag has `000042` in its reserve. The screen shows it as Creality /
+    ABS / Hyper ABS / white, "RFID filament information cannot be modified". So a Spoolman number
+    there does not disturb Creality's side. AFC would link that tag to Spoolman spool 42;
+    milestone B tests that side.
+  - **Load 1A from the screen, no spool set by hand**:
+    - BOX_CUT_MATERIAL 82.3 s, BOX_EXTRUDE_MATERIAL T1A 86.3 s, BOX_MATERIAL_CHANGE_FLUSH
+      36.8 s, BOX_LOAD_MATERIAL_WITH_MATERIAL_END;
+    - all seven steps ticked; no key8xx (only the start-up key3).
+  - The printer was deleted afterwards.
+- **Remaining length**: the box's percent is its own margin estimate from the spool's radius (the
+  card's arc per spool turn), 94 / 61 / 36 for spools 100 / 60 / 30 % full. It does not come
+  from the tag's length field: the 165 m tag on 1C made no visible difference. The model, by its
+  code, gives the percent it was told (100 / 60 / 30). This Hi was not run with the model to
+  compare its screen.
+- **Used length**: not written back. The box program's "rfid write used" (0x08015a42) goes to
+  the FM15L013 secure chip; our board has none (straps), and no card write was seen through
+  the load and flush. There is no card state to keep. A print was not run.
+- **Other units**:
+  - the K3's tag board and the nano model serve the 40 characters as text: no cards needed;
+  - the CFS nano has no reader of its own;
+  - the CFS lite (four FM176xx) and mini (two) have readers that `lite_board.c` / `mini_board.c`
+    do not model. They need their reader pins' roles confirmed (units-firmware-can.md), then a
+    UnitReader each and `unit_card_creality()`.
+- **Regression**:
+  - cargo test 82;
+  - stand-alone tests all pass (RS-485, printer_boards 50, unit_bus 40, bxcan);
+  - chip-check basics PASS on the Hi's GD32F303 (1.0001) and the SV08's STM32F103 (1.0000);
+  - describe-all byte-identical (all 12);
+  - the arm emulator built in this job's own directory. Not yet installed into
+    ~/nocry-work/vm/build.

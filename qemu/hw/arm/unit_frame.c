@@ -115,7 +115,7 @@ static void frame_pin_out(void *opaque, int pin, int level)
     was = u->level[pin];
     u->level[pin] = level;
     if (u->pin_log && was != level) {
-        /* NOCRY_UNIT_PINS=1: every change of what the chip drives, to find a board's pins at run time */
+        /* SCRIBBLER_UNIT_PINS=1: every change of what the chip drives, to find a board's pins at run time */
         fprintf(stderr, "pin P%c%d %d at %.6f\n", 'A' + pin / 16, pin % 16, level, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9);
     }
     if (u->board->pin_out && was != level) {
@@ -364,7 +364,7 @@ static void frame_tick(void *opaque)
  * How far behind the host's time the chip runs, measured each millisecond; and the factor it
  * asks the printer's time to be slowed by, as the printer's chips (printer_boards.c lag_tick())
  * and the i8's controller core (t113_c906.c) do: more than 1.5 ms behind, 3 % slower every
- * millisecond, at most NOCRY_LAG_SLOW times; within half a millisecond, 2 % faster.  Said in
+ * millisecond, at most SCRIBBLER_LAG_SLOW times; within half a millisecond, 2 % faster.  Said in
  * the shared clock file (NocryClock.unit_pct[index]) and, each 10 s while it ran behind, on
  * standard error.  A unit's program keeps time with the printer (its answers' deadlines, the
  * motors' steps under the printer's moves), so it must not fall behind unseen.
@@ -534,14 +534,14 @@ static void frame_init(MachineState *machine)
      * read SysTick's count; the units bit-bang their I2C buses): QEMU's way with a device read in
      * the middle of a block - the block run again up to it - cost the CFS lite's emulator a
      * whole host core (perf: cpu_restore_state_from_tb, the MMIO path).  As the H737 and E230
-     * chips do: done in place (NOCRY_IO_IN_PLACE=0: QEMU's way).
+     * chips do: done in place (SCRIBBLER_IO_IN_PLACE=0: QEMU's way).
      */
-    tcg_io_in_place = g_strcmp0(getenv("NOCRY_IO_IN_PLACE"), "0") != 0;
-    /* ... and a read of SysTick's count is a step of a busy wait: 1 us (NOCRY_UNIT_VAL_WAIT=ns; 0: none) */
-    u->chip.st_val_wait_ns = getenv("NOCRY_UNIT_VAL_WAIT") ? atoi(getenv("NOCRY_UNIT_VAL_WAIT")) : 1000;
+    tcg_io_in_place = g_strcmp0(scribbler_getenv("IO_IN_PLACE"), "0") != 0;
+    /* ... and a read of SysTick's count is a step of a busy wait: 1 us (SCRIBBLER_UNIT_VAL_WAIT=ns; 0: none) */
+    u->chip.st_val_wait_ns = scribbler_getenv("UNIT_VAL_WAIT") ? atoi(scribbler_getenv("UNIT_VAL_WAIT")) : 1000;
     u->board = b;
     u->b = g_malloc0(MAX(b->state_size, 1));
-    u->pin_log = g_strcmp0(getenv("NOCRY_UNIT_PINS"), "1") == 0;
+    u->pin_log = g_strcmp0(scribbler_getenv("UNIT_PINS"), "1") == 0;
     for (i = 0; i < UNIT_PINS; i++) {
         u->level[i] = -1;
     }
@@ -620,7 +620,7 @@ static void frame_init(MachineState *machine)
     u->lag_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, frame_lag_tick, u);
     u->lag_report_at = LAG_REPORT_NS;
     {
-        const char *lim = getenv("NOCRY_LAG_SLOW");
+        const char *lim = scribbler_getenv("LAG_SLOW");
 
         u->lag_max_pct = lim && atof(lim) >= 1 ? atof(lim) * 100 + 0.5 : 2000;
     }

@@ -1,7 +1,7 @@
 #!/bin/bash
 HERE=$(cd "$(dirname "$0")" && pwd)
 # isrun.sh [max seconds]: K1 from cold, run the input-shaping self-check, wait for its end or an error
-unset SLOW NOCRY_STATS; $HERE/k1go.sh
+unset SLOW SCRIBBLER_STATS; $HERE/k1go.sh
 t=$HERE/tapk.sh; $t 400 20 x 3; $t 40 335 x 4; $t 430 381 x 4; $t 145 125 x 2; $t 675 423 x 3
 T=$SECONDS
 until [ $((SECONDS-T)) -ge ${1:-840} ]; do

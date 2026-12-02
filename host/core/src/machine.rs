@@ -680,9 +680,9 @@ impl Machine {
         cmd.arg("run").arg(&self.id).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).current_dir(&self.dir);
         if tied {
             // the tie: `scribbler run`'s standard input is a pipe whose other end this program holds (runner::tied)
-            cmd.stdin(Stdio::piped()).env("NOCRY_VM_TIED", "1");
+            cmd.stdin(Stdio::piped()).env("SCRIBBLER_TIED", "1").env_remove("NOCRY_VM_TIED");
         } else {
-            cmd.env_remove("NOCRY_VM_TIED");
+            cmd.env_remove("SCRIBBLER_TIED").env_remove("NOCRY_VM_TIED");
         }
         #[cfg(unix)]
         {

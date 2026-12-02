@@ -421,7 +421,7 @@ void t113_can_trace(T113Can *c, int level)
 T113Can *t113_can_new(MemoryRegion *sysmem, hwaddr base, qemu_irq irq)
 {
     T113Can *c = g_new0(T113Can, 1);
-    const char *debug = getenv("NOCRY_CAN_DEBUG");
+    const char *debug = scribbler_getenv("CAN_DEBUG");
 
     c->irq = irq;
     c->debug = debug ? MAX(atoi(debug), 1) : 0;

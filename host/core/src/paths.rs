@@ -6,23 +6,69 @@ fn home() -> PathBuf {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// $NOCRY_VM_WORK; else ~/nocry-work/vm where that exists (a build from source); else the
-/// platform's place for an application's data.
+/// An environment setting: `name` (SCRIBBLER_...), else the same setting under its name from
+/// before the project was renamed (`old`: NOCRY_VM_... or NOCRY_...), which is read too for a
+/// release or two. (A compatibility shim of the rename: HANDOFF, "The rename".)
+pub fn env_os(name: &str, old: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name).or_else(|| std::env::var_os(old))
+}
+
+/// `env_os` as text (None for a value that is not UTF-8).
+pub fn env(name: &str, old: &str) -> Option<String> {
+    env_os(name, old).and_then(|v| v.into_string().ok())
+}
+
+/// The folders of a build from source: ~/scribbler-work, else ~/nocry-work from before the rename.
+fn dev_roots() -> [PathBuf; 2] {
+    [home().join("scribbler-work"), home().join("nocry-work")]
+}
+
+/// The platform's place for an application's data: (scribbler's, nocry-vm's from before the rename).
+fn app_data() -> (PathBuf, PathBuf) {
+    let base = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(home)
+    } else if cfg!(target_os = "macos") {
+        home().join("Library").join("Application Support")
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local").join("share"))
+    };
+    (base.join("scribbler"), base.join("nocry-vm"))
+}
+
+/// $SCRIBBLER_WORK (or $NOCRY_VM_WORK); else ~/scribbler-work/vm where that exists (a build
+/// from source; ~/nocry-work/vm from before the rename); else the platform's place for an
+/// application's data - scribbler's, or nocry-vm's from before the rename while there is no
+/// scribbler one: printers, snapshots and settings are found either way.
 pub fn work() -> PathBuf {
-    if let Some(w) = std::env::var_os("NOCRY_VM_WORK") {
+    if let Some(w) = env_os("SCRIBBLER_WORK", "NOCRY_VM_WORK") {
         return PathBuf::from(w);
     }
-    let dev = home().join("nocry-work").join("vm");
-    if dev.is_dir() {
-        return dev;
+    for root in dev_roots() {
+        let dev = root.join("vm");
+        if dev.is_dir() {
+            return dev;
+        }
     }
-    if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(home).join("nocry-vm")
-    } else if cfg!(target_os = "macos") {
-        home().join("Library/Application Support/nocry-vm")
-    } else {
-        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share")).join("nocry-vm")
+    let (now, old) = app_data();
+    if !now.exists() && old.is_dir() {
+        return old;
     }
+    now
+}
+
+/// Where the work directory goes now, when the one in use is still the one of before the rename
+/// (nocry-vm): for `scribbler where` to say it can be moved there.
+pub fn work_renamed() -> Option<PathBuf> {
+    if env_os("SCRIBBLER_WORK", "NOCRY_VM_WORK").is_some() {
+        return None;
+    }
+    let w = work();
+    let [now, old] = dev_roots();
+    if w == old.join("vm") {
+        return Some(now.join("vm"));
+    }
+    let (now, old) = app_data();
+    (w == old).then_some(now)
 }
 
 pub fn machines() -> PathBuf {
@@ -42,7 +88,8 @@ pub fn images() -> PathBuf {
 pub fn firmware_dirs() -> Vec<PathBuf> {
     vec![
         work().join("firmware"),
-        home().join("nocry-work").join("firmware"),
+        dev_roots()[0].join("firmware"),
+        dev_roots()[1].join("firmware"),
         nocry_core::catalog::default_data_dir().join("firmware"),
     ]
 }
@@ -51,12 +98,12 @@ fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe().ok()?.parent().map(Path::to_path_buf)
 }
 
-/// One of the emulators ("qemu-system-mipsel", "qemu-system-arm", "-aarch64", "-riscv64"): $NOCRY_VM_QEMU, beside this
+/// One of the emulators ("qemu-system-mipsel", "qemu-system-arm", "-aarch64", "-riscv64"): $SCRIBBLER_QEMU, beside this
 /// program (a package), or the build in the work directory.
 pub fn emulator(name: &str) -> anyhow::Result<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let mut places = Vec::new();
-    if let Some(d) = std::env::var_os("NOCRY_VM_QEMU") {
+    if let Some(d) = env_os("SCRIBBLER_QEMU", "NOCRY_VM_QEMU") {
         places.push(PathBuf::from(d));
     }
     if let Some(d) = exe_dir() {
@@ -66,7 +113,9 @@ pub fn emulator(name: &str) -> anyhow::Result<PathBuf> {
         places.push(d.clone());
     }
     places.push(work().join("build"));
-    places.push(home().join("nocry-work/vm/build"));
+    for root in dev_roots() {
+        places.push(root.join("vm").join("build"));
+    }
     for p in &places {
         if p.join(&file).is_file() {
             return Ok(p.join(&file));
@@ -127,4 +176,21 @@ pub fn cli() -> PathBuf {
         }
     }
     PathBuf::from(file)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn env_new_name_first_then_old() {
+        let (now, old) = ("SCRIBBLER_PATHS_TEST_ONLY", "NOCRY_VM_PATHS_TEST_ONLY");
+        std::env::remove_var(now);
+        std::env::remove_var(old);
+        assert_eq!(super::env(now, old), None);
+        std::env::set_var(old, "old");
+        assert_eq!(super::env(now, old).as_deref(), Some("old"));
+        std::env::set_var(now, "new");
+        assert_eq!(super::env(now, old).as_deref(), Some("new"));
+        std::env::remove_var(now);
+        std::env::remove_var(old);
+    }
 }

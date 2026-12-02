@@ -10,7 +10,7 @@ rm -f hi-world hi-world.* *.sock
 # real time - and Klipper saw 120 MHz chips at 197 MHz: "Timer too close", "Stepper too far in
 # past").  So the same file, set back to full speed in place.
 printf '\144\0\0\0' | dd of=clock conv=notrunc status=none
-export NOCRY_SLOW=${SLOW:-1} NOCRY_BUSY_SLOW=1 NOCRY_PROBE_SLOW=1 NOCRY_LAG_SLOW=20 NOCRY_CLOCK_FILE=$PWD/clock
+export SCRIBBLER_SLOW=${SLOW:-1} SCRIBBLER_BUSY_SLOW=1 SCRIBBLER_PROBE_SLOW=1 SCRIBBLER_LAG_SLOW=20 SCRIBBLER_CLOCK_FILE=$PWD/clock
 n=0
 for c in "mcu mcu0_110_G32-mcu0_020_000.bin" "nozzle noz0_110_G30-noz0_019_000.bin" "bed bed0_110_G30-bed0_000_000-standin.bin"; do
   set -- $c

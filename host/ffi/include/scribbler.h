@@ -16,7 +16,7 @@ char *nvm_about_json(void);
 
 /* Which web interface is "the printer's web page" (status's services "web", "web_port") when a
  * printer has more than one, for this program: first = "mainsail" (the default) or "fluidd";
- * "" goes back to $NOCRY_VM_WEB_UI or the default. The others stay in "pages". */
+ * "" goes back to $SCRIBBLER_WEB_UI or the default. The others stay in "pages". */
 char *nvm_set_web_ui_json(const char *first);
 
 /* The printers that can be made: {"ok":true,"models":[{"id","name","about","state","proven",

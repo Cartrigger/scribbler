@@ -426,7 +426,7 @@ static void h7_dma_write(GD32H7 *h, int u, unsigned reg, uint32_t val)
  * serves two motors in one go, as the firmware's handler is written to [0x17d0].  A motor's
  * control step then runs up to 37.5 us after its currents were taken instead of at once; the
  * firmware has no way of telling (it reads no timer against the samples), but the angle it
- * interpolates between two steps is that much further on.  NOCRY_H737_SAMPLES=exact in the
+ * interpolates between two steps is that much further on.  SCRIBBLER_H737_SAMPLES=exact in the
  * environment gives each sample its own moment, for a host that can afford it.
  *
  * The currents: the board's (GD32State.motor_sense: the simulated motor's two coils), asked
@@ -979,15 +979,15 @@ void gd32h737_map(GD32State *s, Object *owner, const char *name)
     h->fmc[FMC_OBSTAT1_EFT] = 0x00000088;
     h->sample_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, h7_sample_timer, h);
     h->capture_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, h7_capture_done, h);
-    h->sample_exact = !g_strcmp0(getenv("NOCRY_H737_SAMPLES"), "exact");
+    h->sample_exact = !g_strcmp0(scribbler_getenv("H737_SAMPLES"), "exact");
     /*
      * The motor control touches 41 registers every 50 us.  QEMU's way of giving an instruction
      * that reaches a device the exact time - end the block of translated code there and run
      * the instruction again alone - cost most of the emulator's time with that (measured:
      * three motors holding, the chip's clock at 0.92 of real time on 1.13 host processors;
-     * with the accesses done in place 1.00 on 0.6).  NOCRY_IO_IN_PLACE=0 for QEMU's way.
+     * with the accesses done in place 1.00 on 0.6).  SCRIBBLER_IO_IN_PLACE=0 for QEMU's way.
      */
-    tcg_io_in_place = g_strcmp0(getenv("NOCRY_IO_IN_PLACE"), "0") != 0;
+    tcg_io_in_place = g_strcmp0(scribbler_getenv("IO_IN_PLACE"), "0") != 0;
 }
 
 void gd32h737_connect(GD32State *s)

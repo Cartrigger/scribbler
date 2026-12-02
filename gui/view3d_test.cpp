@@ -1,7 +1,7 @@
 // Takes a picture of the 3D view of a machine, to look at:
 //   view3d-test ID OUT.png [ke|k1] [VIEW] [bare] [height]
 // VIEW is a number from Machine3D::viewNames(); bare hides the machine, height colours by height.
-// The machine's record is read from $NOCRY_VM_WORK/machines/ID/run/motion.log.
+// The machine's record is read from $SCRIBBLER_WORK/machines/ID/run/motion.log.
 #include <QApplication>
 #include <QTimer>
 #include "view3d.h"

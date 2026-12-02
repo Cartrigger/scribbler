@@ -34,11 +34,11 @@
  * (held: the core stands still).  Start such an emulator with -S: the core is held until the
  * board releases it.
  *
- * Time: under -icount, with the shared slow-clock file as the GD32 chips (NOCRY_CLOCK_FILE).
+ * Time: under -icount, with the shared slow-clock file as the GD32 chips (SCRIBBLER_CLOCK_FILE).
  * How far behind the host's time this core falls is measured each millisecond and said on
  * standard error (each 10 s, while it ran behind) and in the property "lag".  And it slows
  * time for all of the printer's emulators as the GD32 chips' lag does (printer_boards.c
- * lag_tick(): more than 1.5 ms behind, 3 % slower every millisecond, at most NOCRY_LAG_SLOW
+ * lag_tick(): more than 1.5 ms behind, 3 % slower every millisecond, at most SCRIBBLER_LAG_SLOW
  * times; within half a millisecond, 2 % faster), through NocryClock.core_pct.  The program
  * never waits for an interrupt and toggles mstatus all the time, so it needs most of a host
  * core: on a host busy with other emulators (2026-12-01, load 9-11 on 10 cores with two
@@ -115,7 +115,7 @@ struct C906State {
     QEMUTimer *lag_timer;
     int64_t lag_us, lag_max_us, lag_report_at, lag_since;
     int64_t lag_sum_us, lag_ticks, lag_behind_ticks;
-    int lag_pct, lag_max_pct, lag_peak_pct;   /* the factor asked for; its ceiling (NOCRY_LAG_SLOW); this episode's highest */
+    int lag_pct, lag_max_pct, lag_peak_pct;   /* the factor asked for; its ceiling (SCRIBBLER_LAG_SLOW); this episode's highest */
     int64_t lag_slow_since, lag_peak_us;
 };
 
@@ -436,7 +436,7 @@ static void c906_init(MachineState *machine)
     s->lag_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, c906_lag_tick, s);
     s->lag_report_at = LAG_REPORT_NS;
     {
-        const char *lim = getenv("NOCRY_LAG_SLOW");
+        const char *lim = scribbler_getenv("LAG_SLOW");
 
         s->lag_max_pct = lim && atof(lim) >= 1 ? atof(lim) * 100 + 0.5 : 2000;
     }

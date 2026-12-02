@@ -59,7 +59,7 @@
  * to them - t113_rs485_far(); the description then has no line for those units.
  *
  * The machine gives this to its RS-485 UART when no -serial is given for it; a -serial there takes its
- * place (tools/hi/bus485.py on a socket, for experiments).  NOCRY_RS485_DEBUG=1 prints every
+ * place (tools/hi/bus485.py on a socket, for experiments).  SCRIBBLER_RS485_DEBUG=1 prints every
  * frame with its direction and the machine's time.  Not in saved states.
  *
  * The same on a CAN bus (the SPARKX i7 has its filament units there and no RS-485 line): the
@@ -1579,7 +1579,7 @@ static char *rs485_get_tags_status(Object *obj, Error **errp)
     return out;
 }
 
-/* the frames printed (as NOCRY_RS485_DEBUG does from the start): "on" or "off", while the printer runs */
+/* the frames printed (as SCRIBBLER_RS485_DEBUG does from the start): "on" or "off", while the printer runs */
 static void rs485_set_trace(Object *obj, const char *value, Error **errp)
 {
     CHARDEV_T113_RS485(obj)->debug = !strcmp(value, "on");
@@ -1646,7 +1646,7 @@ Chardev *t113_rs485_new(const char *boards_file, bool hi_boards, const char *sto
         rs485_boards_hi(&s->boards);
     }
 
-    s->debug = getenv("NOCRY_RS485_DEBUG") != NULL;
+    s->debug = scribbler_getenv("RS485_DEBUG") != NULL;
     s->store = store && *store ? g_strdup(store) : NULL;
     s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rs485_timer, s);
     rs485_store_read(s);

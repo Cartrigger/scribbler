@@ -809,7 +809,7 @@ void t113_wifi_init(BusState *sdbus, qemu_irq sdio_irq)
 
     the_wifi = w;
     w->irq = sdio_irq;
-    w->debug = getenv("NOCRY_WIFI_DEBUG") != NULL;
+    w->debug = scribbler_getenv("WIFI_DEBUG") != NULL;
     w->ram = g_hash_table_new_full(NULL, NULL, NULL, g_free);
     g_queue_init(&w->rxq[0]);
     g_queue_init(&w->rxq[1]);

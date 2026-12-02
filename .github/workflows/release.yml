@@ -14,7 +14,7 @@ env:
   QT_VERSION: "6.8.3"
   # what the packages' emulators are built without: every window of QEMU's own (the manager
   # shows the screen itself), and what no printer here uses
-  NOCRY_VM_CONFIGURE: >-
+  SCRIBBLER_CONFIGURE: >-
     --disable-gtk --disable-sdl --disable-cocoa --disable-opengl --disable-curses --disable-spice
     --disable-vte --disable-virglrenderer --disable-brlapi --disable-libusb --disable-usb-redir
     --disable-smartcard --disable-capstone --disable-gnutls --disable-nettle --disable-gcrypt
@@ -44,7 +44,7 @@ jobs:
           key: qemu-linux-${{ hashFiles('build.sh', 'patches/**', 'qemu/**', '.github/workflows/release.yml') }}
       - name: Emulators
         if: steps.qemu.outputs.cache-hit != 'true'
-        run: NOCRY_VM_WORK=$PWD/work ./build.sh
+        run: SCRIBBLER_WORK=$PWD/work ./build.sh
       - name: Build
         run: |
           (cd host && cargo build --release)
@@ -73,7 +73,7 @@ jobs:
           ls -l scribbler-*.AppImage
       - name: Smoke test
         run: |
-          export APPIMAGE_EXTRACT_AND_RUN=1 QT_QPA_PLATFORM=offscreen NOCRY_VM_WORK=$PWD/smoke
+          export APPIMAGE_EXTRACT_AND_RUN=1 QT_QPA_PLATFORM=offscreen SCRIBBLER_WORK=$PWD/smoke
           timeout 60 ./scribbler-*.AppImage --selftest "$PWD/shot.png"
           ls -l shot.png
           ./scribbler-*.AppImage --appimage-extract >/dev/null
@@ -109,7 +109,7 @@ jobs:
         if: steps.qemu.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: |
-          export NOCRY_VM_WORK=/c/nvw MSYS=winsymlinks:native
+          export SCRIBBLER_WORK=/c/nvw MSYS=winsymlinks:native
           ./build.sh
           mkdir -p qemu-stage/qemu
           cp /c/nvw/build/qemu-system-mipsel.exe /c/nvw/build/qemu-system-arm.exe /c/nvw/build/qemu-system-aarch64.exe /c/nvw/build/qemu-system-riscv64.exe qemu-stage/qemu/
@@ -151,7 +151,7 @@ jobs:
       - name: Smoke test
         shell: pwsh
         run: |
-          $env:QT_QPA_PLATFORM = 'offscreen'; $env:NOCRY_VM_WORK = "$PWD\smoke"
+          $env:QT_QPA_PLATFORM = 'offscreen'; $env:SCRIBBLER_WORK = "$PWD\smoke"
           $d = (Get-ChildItem -Directory scribbler-*-windows-x64).FullName
           $p = Start-Process "$d\scribbler-gui.exe" -ArgumentList '--selftest', "$PWD\shot.png" -PassThru -Wait
           if (-not (Test-Path shot.png)) { Write-Error "no picture (exit $($p.ExitCode))"; exit 1 }
@@ -171,7 +171,7 @@ jobs:
           key: qemu-macos-${{ hashFiles('build.sh', 'patches/**', 'qemu/**', '.github/workflows/release.yml') }}
       - name: Emulators
         if: steps.qemu.outputs.cache-hit != 'true'
-        run: NOCRY_VM_WORK=$PWD/work ./build.sh
+        run: SCRIBBLER_WORK=$PWD/work ./build.sh
       - uses: jurplel/install-qt-action@v4
         with: { version: "${{ env.QT_VERSION }}", cache: true }
       - name: Icon
@@ -214,8 +214,8 @@ jobs:
           $APP/Contents/Resources/qemu/qemu-system-mipsel -M help | grep -E "nebula|k1"
           $APP/Contents/Resources/qemu/qemu-system-aarch64 -M help | grep sovol-sv08
           $APP/Contents/Resources/qemu/qemu-system-riscv64 -M help | grep t113-c906
-          NOCRY_VM_WORK=$PWD/smoke $APP/Contents/MacOS/scribbler-cli models
-          NOCRY_VM_WORK=$PWD/smoke QT_QPA_PLATFORM=offscreen $APP/Contents/MacOS/scribbler --selftest "$PWD/shot.png" &
+          SCRIBBLER_WORK=$PWD/smoke $APP/Contents/MacOS/scribbler-cli models
+          SCRIBBLER_WORK=$PWD/smoke QT_QPA_PLATFORM=offscreen $APP/Contents/MacOS/scribbler --selftest "$PWD/shot.png" &
           pid=$!; (sleep 60; kill $pid 2>/dev/null) & wait $pid || true
           ls -l shot.png
       - name: Disk image

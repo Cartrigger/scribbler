@@ -18,7 +18,7 @@ trap ended EXIT
 # running (its socket rs485.sock is there) does it answer in their place, for experiments.
 trap 'kill $HI 2>/dev/null' TERM INT HUP
 # the same slowed time as the chips' emulators (SLOW=2: everything at half speed, for a host that cannot keep up)
-export NOCRY_SLOW=${SLOW:-1} NOCRY_CLOCK_FILE=/tmp/nocry-hi/chips/clock
+export SCRIBBLER_SLOW=${SLOW:-1} SCRIBBLER_CLOCK_FILE=/tmp/nocry-hi/chips/clock
 IN=()
 if [ "${1:-}" = --resume ]; then
   cp --reflink=auto --sparse=always "$2.img" ${IMG:-hi.img} || exit 1

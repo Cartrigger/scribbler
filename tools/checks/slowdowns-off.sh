@@ -8,7 +8,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 # Needs the images and unpacked firmware the scripts beside it name (k1-work.img, cr10se.img).
 O=${1:-/tmp/nocry-slowdowns}; mkdir -p $O; : > $O/results.txt
 quit(){ for f in $1/*-qmp.sock; do [ -S "$f" ] && printf '{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n' | socat -t2 - unix-connect:$f >/dev/null 2>&1; done; sleep 6; }
-unset QEMU NOCRY_TLB_INDEX NOCRY_TLB_CHECK SLOW LAG_SLOW
+unset QEMU SCRIBBLER_TLB_INDEX SCRIBBLER_TLB_CHECK SLOW LAG_SLOW
 for i in 1 2 3; do
   export BUSY_SLOW=1; unset PROBE_SLOW
   $HERE/isrun.sh 480 > $O/k1-$i.out 2>&1

@@ -1827,7 +1827,7 @@ static void t113_init(MachineState *machine)
         memory_region_init_io(&s->dsi, OBJECT(machine), &t113_dsi_ops, s, "t113.dsi", sizeof(s->dsi_regs));
         memory_region_add_subregion(sysmem, T113_DSI, &s->dsi);
         s->dsi_irq = qdev_get_gpio_in(s->gic, T113_IRQ_DSI);
-        s->dsi_debug = getenv("NOCRY_DSI_DEBUG") != NULL;
+        s->dsi_debug = scribbler_getenv("DSI_DEBUG") != NULL;
     }
     s->con = qemu_graphic_console_create(NULL, 0, &t113_screen_ops, s);
     qemu_console_resize(s->con, s->rotate / 90 % 2 ? s->screen_h : s->screen_w,

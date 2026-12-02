@@ -531,7 +531,7 @@ static void nand_realize(DeviceState *dev, Error **errp)
     c->id[1] = 0x92;
     c->feature[0xa0] = 0x38;
     c->feature[0xb0] = 0x10;
-    c->debug = getenv("NOCRY_NAND_DEBUG") != NULL;
+    c->debug = scribbler_getenv("NAND_DEBUG") != NULL;
 }
 
 static const Property nand_properties[] = {

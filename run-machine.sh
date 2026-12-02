@@ -31,7 +31,7 @@ IMG=$(realpath "${1:?usage: run-machine.sh <eMMC image> <printer.cfg | descripti
 WHAT=$(realpath "${2:?the printer: its printer.cfg, or a description made by tools/printer-desc.py}")
 FW=$(realpath "${3:?the directory with the firmware of the microcontrollers}"); shift 3
 HERE=$(cd "$(dirname "$0")" && pwd)
-WORK=${NOCRY_VM_WORK:-$HOME/nocry-work/vm}
+WORK=${SCRIBBLER_WORK:-${NOCRY_VM_WORK:-$(w=$HOME/scribbler-work/vm; [ -d "$w" ] || [ ! -d "$HOME/nocry-work/vm" ] || w=$HOME/nocry-work/vm; echo "$w")}}
 RUN=${RUN:-$(mktemp -d /tmp/nocry-vm.XXXXXX)}
 mkdir -p "$RUN"; cd "$RUN"
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
@@ -64,7 +64,7 @@ CHIPS=$(grep -v '^kind\|^size' <<<"$PLAN")
 PAD=${PAD:-$([ "$KIND" = corexy ] && echo k1 || echo nebula)}
 
 rm -f world clock motion.sock tap-*.log
-export NOCRY_SLOW="${SLOW:-1}" NOCRY_BUSY_SLOW="${BUSY_SLOW:-1}" NOCRY_PROBE_SLOW="${PROBE_SLOW:-1}" NOCRY_LAG_SLOW="${LAG_SLOW:-20}" NOCRY_CLOCK_FILE="$PWD/clock"
+export SCRIBBLER_SLOW="${SLOW:-1}" SCRIBBLER_BUSY_SLOW="${BUSY_SLOW:-1}" SCRIBBLER_PROBE_SLOW="${PROBE_SLOW:-1}" SCRIBBLER_LAG_SLOW="${LAG_SLOW:-20}" SCRIBBLER_CLOCK_FILE="$PWD/clock"
 # One emulator for each chip, all on the same simulated printer (the file "world").  A chip's
 # clock is its count of instructions, held to real time.  The first chip's emulator also
 # reports the motion.

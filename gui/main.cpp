@@ -190,8 +190,8 @@ public:
         vrow->addWidget(byHeight);
         auto *seeThrough = new QCheckBox(tr("See through"));
         seeThrough->setToolTip(tr("The frame, panels, screen, spools and other parts that could hide the print as faint shadows"));
-        // (NOCRY_VM_SEE_THROUGH=0|1: for the self-test's pictures, without touching the setting)
-        seeThrough->setChecked(qEnvironmentVariableIsSet("NOCRY_VM_SEE_THROUGH") ? qEnvironmentVariableIntValue("NOCRY_VM_SEE_THROUGH") != 0
+        // (SCRIBBLER_SEE_THROUGH=0|1: for the self-test's pictures, without touching the setting)
+        seeThrough->setChecked(envSet("SEE_THROUGH") ? envInt("SEE_THROUGH") != 0
                                                                                 : QSettings().value("printer-window/see-through", false).toBool());
         solid->setSeeThrough(seeThrough->isChecked());
         vrow->addWidget(seeThrough);
@@ -214,7 +214,7 @@ public:
         connect(byHeight, &QCheckBox::toggled, this, [this](bool on) { solid->setColourByHeight(on); });
         connect(seeThrough, &QCheckBox::toggled, this, [this](bool on) {
             solid->setSeeThrough(on);
-            if (!qEnvironmentVariableIsSet("NOCRY_VM_SEE_THROUGH"))
+            if (!envSet("SEE_THROUGH"))
                 QSettings().setValue("printer-window/see-through", on);
         });
         graph = new TempGraph;
@@ -277,7 +277,7 @@ public:
         addDockWidget(Qt::RightDockWidgetArea, machineDock);
         tabifyDockWidget(machineDock, handsDock);
         machineDock->raise();
-        if (qEnvironmentVariableIsSet("NOCRY_VM_SELFTEST_HANDS"))       // the other panel in front, for its picture
+        if (envSet("SELFTEST_HANDS"))       // the other panel in front, for its picture
             QTimer::singleShot(1200, handsDock, [handsDock] { handsDock->raise(); });
         view->addAction(machineDock->toggleViewAction());
 
@@ -2570,7 +2570,7 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     QApplication::setApplicationName("nocry-vm");
     QApplication::setOrganizationName("nocry");
-    QApplication::setApplicationVersion(QStringLiteral(NOCRY_VM_VERSION));
+    QApplication::setApplicationVersion(QStringLiteral(SCRIBBLER_VERSION));
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/scribbler.png")));
     QApplication::setDesktopFileName(QStringLiteral("scribbler"));
     QApplication::setQuitOnLastWindowClosed(false);
@@ -2590,7 +2590,7 @@ int main(int argc, char **argv)
     const bool viewer = args0.value(1) == "--view" && args0.size() >= 3;
     // Which build this is, for a second launcher to tell the open one apart from itself: the
     // open one writes it beside the lock ("launcher.info": its process and this).
-    const QString build = QStringLiteral(NOCRY_VM_VERSION " (built " __DATE__ " " __TIME__ ")");
+    const QString build = QStringLiteral(SCRIBBLER_VERSION " (built " __DATE__ " " __TIME__ ")");
     const QString infoFile = work + "/launcher.info";
     while (!work.isEmpty() && !viewer && !args0.value(1).startsWith("--selftest") && !only.tryLock(0)) {
         qint64 pid = 0;
@@ -2639,9 +2639,9 @@ int main(int argc, char **argv)
             again = box.addButton(QObject::tr("Try again"), QMessageBox::ActionRole);
         }
         box.addButton(QMessageBox::Close);
-        if (qEnvironmentVariableIsSet("NOCRY_VM_DIALOG_GRAB"))      // (for a picture of it: taken after a second, then closed)
+        if (envSet("DIALOG_GRAB"))      // (for a picture of it: taken after a second, then closed)
             QTimer::singleShot(1000, &box, [&box] {
-                box.grab().save(qEnvironmentVariable("NOCRY_VM_DIALOG_GRAB"));
+                box.grab().save(envValue("DIALOG_GRAB"));
                 box.reject();
             });
         box.exec();
@@ -2729,9 +2729,9 @@ int main(int argc, char **argv)
         askedToo.start(1000);
     }
 
-    // For tests of the launcher itself: NOCRY_VM_MANAGER_PLAY="SECONDS WHAT ARG|...": select ID, start,
+    // For tests of the launcher itself: SCRIBBLER_MANAGER_PLAY="SECONDS WHAT ARG|...": select ID, start,
     // off (the marked printer's Power off), show ID, grab FILE.png, press BUTTON (of the question in front)
-    for (const QString &step : qEnvironmentVariable("NOCRY_VM_MANAGER_PLAY").split('|', Qt::SkipEmptyParts))
+    for (const QString &step : envValue("MANAGER_PLAY").split('|', Qt::SkipEmptyParts))
         QTimer::singleShot(int(step.section(' ', 0, 0).toDouble() * 1000), &m, [&m, step] {
             const QString what = step.section(' ', 1, 1), arg = step.section(' ', 2);
             if (what == "select")
@@ -2753,10 +2753,10 @@ int main(int argc, char **argv)
                         }
             }
         });
-    // NOCRY_VM_CLOSE_AFTER="SECONDS BUTTON" closes the launcher's window after
+    // SCRIBBLER_CLOSE_AFTER="SECONDS BUTTON" closes the launcher's window after
     // that time and presses the button of that name in the question that follows.
-    if (qEnvironmentVariableIsSet("NOCRY_VM_CLOSE_AFTER")) {
-        const QString plan = qEnvironmentVariable("NOCRY_VM_CLOSE_AFTER");
+    if (envSet("CLOSE_AFTER")) {
+        const QString plan = envValue("CLOSE_AFTER");
         const int ms = int(plan.section(' ', 0, 0).toDouble() * 1000);
         QTimer::singleShot(ms + 1200, [plan] {
             if (QWidget *d = QApplication::activeModalWidget())
@@ -2785,10 +2785,10 @@ int main(int argc, char **argv)
     } else if (args.value(1) == "--selftest-new" && args.size() >= 3) {      // the dialog for a new printer
         auto *d = new NewPrinterDialog(&m);
         d->show();
-        // NOCRY_VM_NEW_PLAY="SECONDS WHAT ARG|...": model ID, name TEXT, dial print|hardware NAME, advanced on|off,
+        // SCRIBBLER_NEW_PLAY="SECONDS WHAT ARG|...": model ID, name TEXT, dial print|hardware NAME, advanced on|off,
         // set KEY VALUE, make; grab FILE.png (the dialog), prefs FILE.png (the Preferences dialog's picture);
         // with it, the program ends after SECONDS (the 4th argument, else 1.5)
-        for (const QString &step : qEnvironmentVariable("NOCRY_VM_NEW_PLAY").split('|', Qt::SkipEmptyParts))
+        for (const QString &step : envValue("NEW_PLAY").split('|', Qt::SkipEmptyParts))
             QTimer::singleShot(int(step.section(' ', 0, 0).toDouble() * 1000), d, [d, step] {
                 const QString what = step.section(' ', 1, 1), arg = step.section(' ', 2);
                 if (what == "grab")
@@ -2807,29 +2807,29 @@ int main(int argc, char **argv)
         m.quiet = true;
         PrinterWindow *w = m.openWindow(args[2]);
         w->quiet = true;
-        if (qEnvironmentVariableIsSet("NOCRY_VM_VIEW"))    // the machine's picture from that view (0 corner, 1 front, 2 top)
-            QTimer::singleShot(1500, [w] { w->lookFrom(qEnvironmentVariableIntValue("NOCRY_VM_VIEW")); });
-        // NOCRY_VM_CAMERA="X Y Z DISTANCE AZIMUTH ELEVATION": the 3D view from there (a point on the bed, mm; radians)
-        if (qEnvironmentVariableIsSet("NOCRY_VM_CAMERA"))
+        if (envSet("VIEW"))    // the machine's picture from that view (0 corner, 1 front, 2 top)
+            QTimer::singleShot(1500, [w] { w->lookFrom(envInt("VIEW")); });
+        // SCRIBBLER_CAMERA="X Y Z DISTANCE AZIMUTH ELEVATION": the 3D view from there (a point on the bed, mm; radians)
+        if (envSet("CAMERA"))
             QTimer::singleShot(1700, [w] {
-                const QStringList c = qEnvironmentVariable("NOCRY_VM_CAMERA").split(' ', Qt::SkipEmptyParts);
+                const QStringList c = envValue("CAMERA").split(' ', Qt::SkipEmptyParts);
                 if (c.size() == 6)
                     w->lookAt(QVector3D(c[0].toFloat(), c[1].toFloat(), c[2].toFloat()), c[3].toFloat(), c[4].toFloat(), c[5].toFloat());
             });
-        // NOCRY_VM_PAGE=console|shell: with that page in front. NOCRY_VM_TERM_PLAY="SECONDS WHAT ARG|...":
+        // SCRIBBLER_PAGE=console|shell: with that page in front. SCRIBBLER_TERM_PLAY="SECONDS WHAT ARG|...":
         // things done to its terminal at those moments (`PrinterWindow::play`: type, size, scroll, page, grab)
-        if (qEnvironmentVariableIsSet("NOCRY_VM_PAGE"))
-            QTimer::singleShot(200, [w] { w->showPage(qEnvironmentVariable("NOCRY_VM_PAGE")); });
-        for (const QString &step : qEnvironmentVariable("NOCRY_VM_TERM_PLAY").split('|', Qt::SkipEmptyParts))
+        if (envSet("PAGE"))
+            QTimer::singleShot(200, [w] { w->showPage(envValue("PAGE")); });
+        for (const QString &step : envValue("TERM_PLAY").split('|', Qt::SkipEmptyParts))
             QTimer::singleShot(int(step.section(' ', 0, 0).toDouble() * 1000), [w, step] { w->play(step.section(' ', 1, 1), step.section(' ', 2)); });
         if (args.size() >= 7)       // ... X Y: with a touch there, a second and a half after the start
             QTimer::singleShot(1500, [&, w] { w->tap(args[5].toDouble(), args[6].toDouble()); });
-        // NOCRY_VM_WINDOW=WxH: the window that size; NOCRY_VM_GRAB=view: the picture of the 3D view alone
-        const QStringList size = qEnvironmentVariable("NOCRY_VM_WINDOW").split('x');
+        // SCRIBBLER_WINDOW=WxH: the window that size; SCRIBBLER_GRAB=view: the picture of the 3D view alone
+        const QStringList size = envValue("WINDOW").split('x');
         if (size.size() == 2)
             w->resize(size[0].toInt(), size[1].toInt());
         QTimer::singleShot(int(args.value(4, "4").toDouble() * 1000), [&, w] {
-            const bool view = qEnvironmentVariable("NOCRY_VM_GRAB") == "view";
+            const bool view = envValue("GRAB") == "view";
             QApplication::exit((view ? w->viewPicture().save(args[3]) : w->grab().save(args[3])) ? 0 : 1);
         });
     }

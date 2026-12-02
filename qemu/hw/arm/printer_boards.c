@@ -257,7 +257,7 @@ static const char *kit_wrong(const KitRegion *r, int was, int now, double z, boo
  * formats from the dictionary the chip's firmware sends when asked ("identify") - and keeps
  * the deadlines it has been given against its own clock.  The closer the nearest one, the
  * slower time passes for the whole printer (kw_want_pct()): by the span the board was given
- * over what is left of it, at most NOCRY_LAG_SLOW times - which leaves the board about four
+ * over what is left of it, at most SCRIBBLER_LAG_SLOW times - which leaves the board about four
  * spans of the host's time (100 ms for Klipper's 25) where it had one.  Klipper's own clock
  * slows with the chips', so for it nothing has changed; it only gets more of the host's time
  * before the deadline comes.  The highest factor asked for is held for two seconds of the
@@ -2760,7 +2760,7 @@ static unsigned board_adc_read(void *opaque, int channel)
 
 /* ---- stepper drivers' serial lines ---- */
 
-static bool tmc_trace;      /* NOCRY_TMC_TRACE=1: the line's edges and the datagrams taken from them, on stderr */
+static bool tmc_trace;      /* SCRIBBLER_TMC_TRACE=1: the line's edges and the datagrams taken from them, on stderr */
 
 static uint8_t tmc_crc(const uint8_t *d, int n)
 {
@@ -3396,7 +3396,7 @@ static void accel_sample(void *opaque)
             a->due[0] -= 1;
             accel_counts(a, acc, v);
             lsm_queue(a, 2, v);
-            if (getenv("NOCRY_ACCEL_DEBUG")) {
+            if (scribbler_getenv("ACCEL_DEBUG")) {
                 fprintf(stderr, "accel %.6f head %.4f %.4f counts %d %d %d\n", qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9,
                         coordinate(s, AXIS_X), coordinate(s, AXIS_Y), v[0], v[1], v[2]);
             }
@@ -3427,18 +3427,18 @@ static void accel_sample(void *opaque)
  *   SoC now and then takes 14 ("Communication timeout during homing z").
  *   Half speed was not enough for that: the reports are then further apart as well, and
  *   what is left for the SoC to be late by grows from 13 to 20 ms only; it was late by 19.
- * NOCRY_BUSY_SLOW is the factor for the first, NOCRY_PROBE_SLOW for the second; 1, and
+ * SCRIBBLER_BUSY_SLOW is the factor for the first, SCRIBBLER_PROBE_SLOW for the second; 1, and
  * neither given, leaves time alone.  Both were needed (2 and 3) until the SoC's emulator got
  * its indexed TLB lookup; since 2026-12-01 neither is set by default anywhere: time slows
  * by itself as far as the board needs (cpu-timers.c: its processors busy; kw_*: Klipper's
  * deadlines).  They stay as floors for a computer slower than that can make up for, and so
- * does NOCRY_IMU_SLOW (the K3's LSM6DSO; 3 until 2026-12-01, now 1 unless given: the deadline
+ * does SCRIBBLER_IMU_SLOW (the K3's LSM6DSO; 3 until 2026-12-01, now 1 unless given: the deadline
  * of its homing by the knock is watched, lsm_arm_pct()).  With both at once the larger counts.  Every
  * change is reported on the emulator's stderr.
  */
 static int slow_factor_pct(const char *name, int otherwise)
 {
-    const char *env = getenv(name);
+    const char *env = scribbler_getenv(name);
 
     return env && atof(env) >= 1 ? atof(env) * 100 + 0.5 : otherwise;
 }
@@ -3447,8 +3447,8 @@ static int slow_factor_pct(const char *name, int otherwise)
 static int board_slow_apply(BoardState *s)
 {
     int32_t now = qatomic_read(&s->w->slow);
-    int pct = MAX(now & SLOW_ACCEL_ANY ? (s->d->accel[0].lsm6dso ? slow_factor_pct("NOCRY_IMU_SLOW", 100) : slow_factor_pct("NOCRY_BUSY_SLOW", 100)) : 0,
-                  now & SLOW_PROBE ? slow_factor_pct("NOCRY_PROBE_SLOW", 100) : 0);
+    int pct = MAX(now & SLOW_ACCEL_ANY ? (s->d->accel[0].lsm6dso ? slow_factor_pct("IMU_SLOW", 100) : slow_factor_pct("BUSY_SLOW", 100)) : 0,
+                  now & SLOW_PROBE ? slow_factor_pct("PROBE_SLOW", 100) : 0);
 
     pct = MAX(pct, qatomic_read(&s->w->lag_pct));
     cpu_clock_set_slow(pct > 100 ? pct : 0);
@@ -3476,7 +3476,7 @@ static void board_slow(BoardState *s, int reason, bool on, const char *why)
  * (a step before the last one).  So every chip's emulator says each millisecond how far
  * behind it is, and the first chip's slows time for all of the printer's emulators, the
  * SoC's too, by as much as the one furthest behind needs: while one is more than 1.5 ms
- * behind, 3 % slower every millisecond, at most NOCRY_LAG_SLOW times (20; 1: never); once
+ * behind, 3 % slower every millisecond, at most SCRIBBLER_LAG_SLOW times (20; 1: never); once
  * all are within half a millisecond, 2 % faster every millisecond.  Klipper sees none of
  * it: all its clocks slow as one.
  *   The factor must be free to go as high as it takes.  With at most 4 and a host busier
@@ -3500,7 +3500,7 @@ static void lag_tick(void *opaque)
     w->lag_seq[s->chip]++;
     probe_descent_rest(s, now);
     if (s->chip == 0) {
-        int max_pct = slow_factor_pct("NOCRY_LAG_SLOW", 2000), worst = 0, worst_chip = 0, want, cur = MAX(w->lag_pct, 100);
+        int max_pct = slow_factor_pct("LAG_SLOW", 2000), worst = 0, worst_chip = 0, want, cur = MAX(w->lag_pct, 100);
 
         for (i = 0; i < s->d->nmcu; i++) {
             uint32_t seq = w->lag_seq[i];
@@ -3625,7 +3625,7 @@ static bool kw_late(void)
  * is the deadline, as kw_want_pct() reckons a trsync's: the way it was given over the way
  * left - 1 at the start, 2 at half of it, as slow as allowed at the end - until it is
  * measuring, or the way is gone (told in time or not, slowing can no longer help).  Until
- * 2026-12-01 time ran at a third throughout (NOCRY_IMU_SLOW, now a floor that is 1 unless set).
+ * 2026-12-01 time ran at a third throughout (SCRIBBLER_IMU_SLOW, now a floor that is 1 unless set).
  */
 #define LSM_ARM_MM      2.0
 
@@ -3669,7 +3669,7 @@ static int lsm_arm_pct(BoardState *s, int64_t now, int max_pct)
  * its own lag report, made after it ran again, within LAG_FREE_US (at most STALL_CATCH_NS) -
  * and then lets go as lag does (kw_tick(): 2 % a millisecond, no hold).  Only while Klipper
  * runs; a chip silent for 2 s is taken to be gone (switched off), not stalled.
- * NOCRY_STALL_WATCH=0 switches it off.
+ * SCRIBBLER_STALL_WATCH=0 switches it off.
  *   The request is not held for 2 s as a deadline's is.  It was until 2026-12-01: on a host
  * loaded by other work (load 20-30) a beat thread now and then waits more than 8 ms for a
  * processor, and every such wait restarted the 2 s hold at the most - the printer sat at 20
@@ -3700,7 +3700,7 @@ static int stall_pct(BoardState *s, int64_t rt, int max_pct)
     int i, silent = -1;
 
     if (on < 0) {
-        on = !getenv("NOCRY_STALL_WATCH") || atoi(getenv("NOCRY_STALL_WATCH")) != 0;
+        on = !scribbler_getenv("STALL_WATCH") || atoi(scribbler_getenv("STALL_WATCH")) != 0;
     }
     if (!on || !s->d || !s->w || !qatomic_read(&cpu_clock_shared()->klipper)) {
         return 100;
@@ -3741,7 +3741,7 @@ static void kw_tick(void *opaque)
     BoardState *s = opaque;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), rt = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
     int64_t span = 0, left = s->kw.known ? kw_trsync_left(&s->kw, now, &span) : INT64_MAX, next = SCALE_MS;
-    int max_pct = slow_factor_pct("NOCRY_LAG_SLOW", 2000), want = kw_want_pct(left, span, max_pct), cur = MAX(s->kw_pct, 100);
+    int max_pct = slow_factor_pct("LAG_SLOW", 2000), want = kw_want_pct(left, span, max_pct), cur = MAX(s->kw_pct, 100);
     int arm = s->d ? lsm_arm_pct(s, now, max_pct) : 100;
     bool open = left != INT64_MAX || arm > 100;
 
@@ -3953,7 +3953,7 @@ static void lsm_run(Accel *a)
 
 /*
  * The chip counts as in use (accel_slow(): the reason "accelerometer" in the state; time slowed
- * only by a floor, NOCRY_IMU_SLOW, if one is given) from the first word spoken to it until it has
+ * only by a floor, SCRIBBLER_IMU_SLOW, if one is given) from the first word spoken to it until it has
  * stopped measuring and been left alone for a second; the first word also starts the watch of
  * the deadline below (lsm_arm_pct()).  Why from the first word: Creality's homing by
  * the knock (imu_home_collision) sets the chip up - some fifty register transfers - while the
@@ -4158,7 +4158,7 @@ static bool accel_pin(Accel *a, int pin, int level)
 
 /*
  * How the emulators of one printer tell each other: a named pipe of each beside the shared
- * file, or - where there are no such pipes (Windows), or with NOCRY_NOTIFY=port to try that
+ * file, or - where there are no such pipes (Windows), or with SCRIBBLER_NOTIFY=port to try that
  * way elsewhere - a UDP port of each on this computer, its number in the shared file.
  */
 static bool notify_by_port(void)
@@ -4169,7 +4169,7 @@ static bool notify_by_port(void)
     static int by_port = -1;
 
     if (by_port < 0) {
-        by_port = g_strcmp0(getenv("NOCRY_NOTIFY"), "port") == 0;
+        by_port = g_strcmp0(scribbler_getenv("NOTIFY"), "port") == 0;
     }
     return by_port;
 #endif
@@ -4901,7 +4901,7 @@ static void axis_step_give(BoardState *s, int axis, bool up)
             if (a[axis].motor_microsteps && ++s->refused[axis] >= 2 * a[axis].motor_microsteps) {
                 s->refused[axis] = 0;
                 s->asked[axis] -= (up ? 1 : -1) * 4 * a[axis].motor_microsteps;
-                if (getenv("NOCRY_WIRE_DEBUG")) {
+                if (scribbler_getenv("WIRE_DEBUG")) {
                     fprintf(stderr, "motor at %.6f s: %s's falls back four full steps at x %.3f y %.3f\n",
                             qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, axis == AXIS_X ? "stepper_x" : "stepper_y", held[0], held[1]);
                 }
@@ -4979,7 +4979,7 @@ static void axis_step(BoardState *s, int axis, int level)
  * Z comes down on it Klipper has its 25 ms to pass each chip's "still homing" on to the
  * other, as with a CR-Touch (touch_update()) - and nothing here says that it is probing but
  * the descent itself.  So: from Z's first step down until it goes up again or has stood for
- * 50 ms, time passes slower by NOCRY_PROBE_SLOW.  (A print's hop back down is slowed too:
+ * 50 ms, time passes slower by SCRIBBLER_PROBE_SLOW.  (A print's hop back down is slowed too:
  * a few tens of milliseconds each.)  Seen without it on the SV08: "Communication timeout
  * during homing z", Klipper on the emulated board silent for 26 ms in the middle of the
  * exchange; and with the slowing only after the first half millimetre: the same in a
@@ -5320,7 +5320,7 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
     }
     for (i = 0; i < 2; i++) {
         if (pin == d->wire[i]) {                /* what one chip puts on the trace the other reads */
-            if (getenv("NOCRY_WIRE_DEBUG")) {
+            if (scribbler_getenv("WIRE_DEBUG")) {
                 fprintf(stderr, "wire at %.6f s: %s %s (its pull: %d)\n", qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, d->mcu_name[l->index],
                         level < 0 ? "lets go" : level ? "high" : "low", gd32_pin_pull(pin_mcu(s, pin), pin & 0xff));
             }
@@ -5662,7 +5662,7 @@ static void board_init(BoardState *s)
             continue;
         }
         dr->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, driver_timer, dr);
-        tmc_trace = g_strcmp0(getenv("NOCRY_TMC_TRACE"), "1") == 0;
+        tmc_trace = g_strcmp0(scribbler_getenv("TMC_TRACE"), "1") == 0;
         dr->stall_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, driver_stall_end, dr);
         if (dr->rx_pin == dr->tx_pin) {
             gd32_set_idle(pin_mcu(s, dr->rx_pin), dr->rx_pin & 0xff, 1);

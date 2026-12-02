@@ -571,7 +571,7 @@ index 6f5b2ad..d291760 100644
 +    select UNIMP
 +    select SD
 diff --git a/hw/arm/meson.build b/hw/arm/meson.build
-index 4233a80..1f44bf7 100644
+index 4233a80..4701942 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
 @@ -15,6 +15,11 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
@@ -768,7 +768,7 @@ index b59cb2f..886c97b 100644
 +    select DESIGNWARE_I2C
 +    select USB_DWC2
 diff --git a/hw/mips/meson.build b/hw/mips/meson.build
-index 390f0fd..c864241 100644
+index 390f0fd..0d2f1c7 100644
 --- a/hw/mips/meson.build
 +++ b/hw/mips/meson.build
 @@ -4,6 +4,7 @@ common_ss.add(when: 'CONFIG_FW_CFG_MIPS', if_true: files('fw_cfg.c'))
@@ -1579,6 +1579,35 @@ index d154d81..f6c489a 100644
  };
  
  #endif /* HW_SD_ALLWINNER_SDHOST_H */
+diff --git a/include/qemu/osdep.h b/include/qemu/osdep.h
+index 1ec5b42..c4c5d51 100644
+--- a/include/qemu/osdep.h
++++ b/include/qemu/osdep.h
+@@ -871,6 +871,24 @@ static inline int platform_does_not_support_system(const char *command)
+ }
+ #endif /* !HAVE_SYSTEM_FUNCTION */
+ 
++/*
++ * scribbler: a setting from the environment, SCRIBBLER_<name> - or, for a release or two after
++ * the project's rename, the same setting under its old name NOCRY_<name>.
++ */
++static inline const char *scribbler_getenv(const char *name)
++{
++    char now[96], old[96];
++    const char *v;
++
++    snprintf(now, sizeof(now), "SCRIBBLER_%s", name);
++    v = getenv(now);
++    if (!v) {
++        snprintf(old, sizeof(old), "NOCRY_%s", name);
++        v = getenv(old);
++    }
++    return v;
++}
++
+ #ifdef __cplusplus
+ }
+ #endif
 diff --git a/include/qemu/qht.h b/include/qemu/qht.h
 index 758c7ac..c04f627 100644
 --- a/include/qemu/qht.h
@@ -1594,7 +1623,7 @@ index 758c7ac..c04f627 100644
   * qht_resize - resize a QHT
   * @ht: QHT to be resized
 diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
-index a1abed0..1875255 100644
+index a1abed0..3041034 100644
 --- a/include/system/cpu-timers.h
 +++ b/include/system/cpu-timers.h
 @@ -35,6 +35,38 @@ int64_t cpu_get_ticks(void);
@@ -1608,7 +1637,7 @@ index a1abed0..1875255 100644
 +extern bool icount_idle_catch_up;
 +void cpu_clock_set_slow(int pct);   /* change that, for all emulators sharing the factor; 0: back to the start's */
 +void *cpu_clock_share_file(const char *path, size_t size);
-+/* nocry: the shared clock file (NOCRY_CLOCK_FILE), each word read and written atomically */
++/* nocry: the shared clock file (SCRIBBLER_CLOCK_FILE), each word read and written atomically */
 +#define NOCRY_CLOCK_CHIPS   8
 +#define NOCRY_CLOCK_UNITS   8
 +typedef struct NocryClock {
@@ -1673,7 +1702,7 @@ index 53b9c83..aae8e56 100644
 +    return &none;
 +}
 diff --git a/system/cpu-timers.c b/system/cpu-timers.c
-index 9919b46..0a185c1 100644
+index 9919b46..f7ea3aa 100644
 --- a/system/cpu-timers.c
 +++ b/system/cpu-timers.c
 @@ -23,6 +23,9 @@
@@ -1710,8 +1739,8 @@ index 9919b46..0a185c1 100644
 + * speed) - for guests whose emulated processor is slower than the real one and that have
 + * deadlines to keep against other emulators.  The factor may change while the guest runs,
 + * and several emulators may share it:
-+ *   NOCRY_SLOW=<factor>      the factor to start with (1)
-+ *   NOCRY_CLOCK_FILE=<path>  a file holding the factor, in per cent, shared by all emulators
++ *   SCRIBBLER_SLOW=<factor>      the factor to start with (1)
++ *   SCRIBBLER_CLOCK_FILE=<path>  a file holding the factor, in per cent, shared by all emulators
 + *                            given the same file; cpu_clock_set_slow() of any of them
 + *                            changes it for all
 + */
@@ -1853,7 +1882,7 @@ index 9919b46..0a185c1 100644
  
 +/*
 + * nocry-vm: a lifeline, so that an emulator never outlives the program that started it.
-+ *   NOCRY_LIFELINE=1   the standard input is a pipe whose other end the starter holds and
++ *   SCRIBBLER_LIFELINE=1   the standard input is a pipe whose other end the starter holds and
 + *                      never writes to; when it closes - the starter ended, however: exit,
 + *                      crash, kill - the emulator shuts down as if asked to (caches of disk
 + *                      images written out), and ends anyway three seconds later.
@@ -1877,7 +1906,7 @@ index 9919b46..0a185c1 100644
 +static void lifeline_init(void)
 +{
 +    static QemuThread thread;
-+    const char *on = getenv("NOCRY_LIFELINE");
++    const char *on = scribbler_getenv("LIFELINE");
 +
 +    if (on && !strcmp(on, "1")) {
 +        qemu_thread_create(&thread, "lifeline", lifeline_thread, NULL, QEMU_THREAD_DETACHED);
@@ -1903,7 +1932,7 @@ index 9919b46..0a185c1 100644
 + * every 10 ms (3 to 1 in a second, 20 to 1 in three); in between it stays - the band in which
 + * the board keeps up.  Slow to let go: a factor that swung from 20 to 1 in a second (the first
 + * version) left the chips' emulators running to catch up, and Klipper sees that as a clock
-+ * that bends.  At most NOCRY_LAG_SLOW (20).  Only once Klipper on the board talks to a chip
++ * that bends.  At most SCRIBBLER_LAG_SLOW (20).  Only once Klipper on the board talks to a chip
 + * (NocryClock.klipper, set by the chips' emulators): a board busy starting up has no
 + * deadlines yet, and slowing it would only make the start take longer.
 + *   While a deadline of Klipper's is open on some chip (NocryClock.armed: a homing or a probe
@@ -1936,7 +1965,7 @@ index 9919b46..0a185c1 100644
 +{
 +    int64_t start, now;
 +    int samples = 0, run[WATCH_NCPU] = { 0 }, smooth = 0, pct = 0;
-+    const char *lim = getenv("NOCRY_LAG_SLOW");
++    const char *lim = scribbler_getenv("LAG_SLOW");
 +    int max_pct = lim && atof(lim) >= 1 ? atof(lim) * 100 + 0.5 : 2000;
 +    CPUState *cpu;
 +
@@ -1998,7 +2027,7 @@ index 9919b46..0a185c1 100644
 +{
 +    static QemuThread thread;
 +
-+    if (getenv("NOCRY_CLOCK_FILE")) {
++    if (scribbler_getenv("CLOCK_FILE")) {
 +        qemu_thread_create(&thread, "board-watch", board_watch_thread, NULL, QEMU_THREAD_DETACHED);
 +    }
 +}
@@ -2006,7 +2035,7 @@ index 9919b46..0a185c1 100644
  /* initialize timers state and the cpu throttle for convenience */
  void cpu_timers_init(void)
  {
-+    const char *slow = getenv("NOCRY_SLOW"), *file = getenv("NOCRY_CLOCK_FILE");
++    const char *slow = scribbler_getenv("SLOW"), *file = scribbler_getenv("CLOCK_FILE");
 +
 +    lifeline_init();
 +
@@ -2017,7 +2046,7 @@ index 9919b46..0a185c1 100644
 +        void *p = cpu_clock_share_file(file, sizeof(NocryClock));
 +
 +        if (!p) {
-+            error_report("NOCRY_CLOCK_FILE: cannot share %s", file);
++            error_report("SCRIBBLER_CLOCK_FILE: cannot share %s", file);
 +            exit(1);
 +        }
 +        slow_share = p;
@@ -2071,7 +2100,7 @@ index c0492c8..9f782a0 100644
          /* GICv5 CPU interface data */
          uint64_t icc_icsr_el1;
 diff --git a/target/arm/helper.c b/target/arm/helper.c
-index 4ed91ac..ffd7cf2 100644
+index 4ed91ac..c88a4d3 100644
 --- a/target/arm/helper.c
 +++ b/target/arm/helper.c
 @@ -365,12 +365,121 @@ static CPAccessResult access_tacr(CPUARMState *env, const ARMCPRegInfo *ri,
@@ -2083,7 +2112,7 @@ index 4ed91ac..ffd7cf2 100644
 +    return true;
 +}
 +
-+static int dacr_stats = -1;             /* NOCRY_DACR_STATS: count what the writes cost */
++static int dacr_stats = -1;             /* SCRIBBLER_DACR_STATS: count what the writes cost */
 +static unsigned long dacr_n[7];
 +
  static void dacr_write(CPUARMState *env, const ARMCPRegInfo *ri, uint64_t value)
@@ -2095,7 +2124,7 @@ index 4ed91ac..ffd7cf2 100644
      raw_write(env, ri, value);
 -    tlb_flush(CPU(cpu)); /* Flush TLB as domain not tracked in TLB */
 +    if (dacr_stats < 0) {
-+        dacr_stats = getenv("NOCRY_DACR_STATS") != NULL;
++        dacr_stats = scribbler_getenv("DACR_STATS") != NULL;
 +    }
 +    if (dacr_stats && !(++dacr_n[0] & 0x3ffff)) {
 +        fprintf(stderr, "DACR: %lu writes, %lu unchanged, %lu emptied the kernel-mode cache, %lu took single pages out, %lu emptied the user-mode cache; process changes: %lu emptied everything, %lu kept the kernel's\n",
@@ -2363,7 +2392,7 @@ index 0077aeb..5b6690f 100644
  
  DEF_HELPER_FLAGS_5(probe_access, TCG_CALL_NO_WG, void, env, vaddr, i32, i32, i32)
 diff --git a/target/arm/tcg/hflags.c b/target/arm/tcg/hflags.c
-index 0716ca9..9366437 100644
+index 0716ca9..6b06358 100644
 --- a/target/arm/tcg/hflags.c
 +++ b/target/arm/tcg/hflags.c
 @@ -615,6 +615,27 @@ void HELPER(rebuild_hflags_a32_newel)(CPUARMState *env)
@@ -2371,7 +2400,7 @@ index 0716ca9..9366437 100644
  }
  
 +/*
-+ * NOCRY_TB_VERIFY: the translator predicted the state at the end of a block that jumps
++ * SCRIBBLER_TB_VERIFY: the translator predicted the state at the end of a block that jumps
 + * through a register (see gen_goto_ptr_predicted in translate.c); is it what it really is?
 + */
 +void HELPER(tb_predict_check)(CPUARMState *env, uint32_t flags, uint32_t flags2)
@@ -2493,7 +2522,7 @@ index 56d7983..2a435e4 100644
  
  #ifndef CONFIG_USER_ONLY
 diff --git a/target/arm/tcg/translate.c b/target/arm/tcg/translate.c
-index 86c3c30..418a18a 100644
+index 86c3c30..da5a74d 100644
 --- a/target/arm/tcg/translate.c
 +++ b/target/arm/tcg/translate.c
 @@ -20,6 +20,8 @@
@@ -2557,8 +2586,8 @@ index 86c3c30..418a18a 100644
 + * translated for is this block's own, but for two things: Thumb or not (from env->thumb,
 + * just written) and the IT bits (known here).  Nothing else that is part of a block's
 + * flags can change inside a block that ends this way: what changes them ends the block
-+ * by another road (DISAS_UPDATE_*, DISAS_EXIT).  NOCRY_TB_VERIFY=1 checks every such
-+ * prediction against the real thing; NOCRY_TB_INLINE=0 switches this and the links to
++ * by another road (DISAS_UPDATE_*, DISAS_EXIT).  SCRIBBLER_TB_VERIFY=1 checks every such
++ * prediction against the real thing; SCRIBBLER_TB_INLINE=0 switches this and the links to
 + * other pages off.  Any doubt - nothing in the cache, another block, breakpoints set,
 + * logging of executed blocks - goes to the helper as before.
 + */
@@ -2567,8 +2596,8 @@ index 86c3c30..418a18a 100644
 +static bool tb_inline_on(DisasContext *s)
 +{
 +    if (nocry_tb_inline < 0) {
-+        const char *v = getenv("NOCRY_TB_INLINE");
-+        nocry_tb_verify = getenv("NOCRY_TB_VERIFY") != NULL;
++        const char *v = scribbler_getenv("TB_INLINE");
++        nocry_tb_verify = scribbler_getenv("TB_VERIFY") != NULL;
 +        nocry_tb_inline = !(v && v[0] == '0');
 +    }
 +#if !defined(CONFIG_USER_ONLY) && TCG_TARGET_REG_BITS == 64
@@ -2684,14 +2713,14 @@ index 86c3c30..418a18a 100644
 + * on it (nvic_irq_update()), so: setting it needs nothing more; clearing it must let a waiting
 + * interrupt in - DISAS_IRQ_WINDOW.  Not for a processor with the security extension (PRIMASK is
 + * banked there), not in unprivileged code (the write is ignored), not for a conditional
-+ * instruction.  NOCRY_PRIMASK_INLINE=0 switches it off.
++ * instruction.  SCRIBBLER_PRIMASK_INLINE=0 switches it off.
 + */
 +static bool v7m_primask_inline(DisasContext *s)
 +{
 +    static int on = -1;
 +
 +    if (on < 0) {
-+        const char *v = getenv("NOCRY_PRIMASK_INLINE");
++        const char *v = scribbler_getenv("PRIMASK_INLINE");
 +
 +        on = !(v && v[0] == '0');
 +    }
@@ -3023,7 +3052,7 @@ index 82b1499..3a463e0 100644
          return false;
      }
 diff --git a/target/mips/tcg/system/tlb_helper.c b/target/mips/tcg/system/tlb_helper.c
-index 4398c6f..510b604 100644
+index 4398c6f..2198734 100644
 --- a/target/mips/tcg/system/tlb_helper.c
 +++ b/target/mips/tcg/system/tlb_helper.c
 @@ -31,11 +31,62 @@
@@ -3152,7 +3181,7 @@ index 4398c6f..510b604 100644
 +    /*
 +     * The entry for the address: the first that matches, as the guest numbers them (so
 +     * its own before the shadows kept behind them).  Found through the index; looking at
-+     * all, 288 of them, was a tenth of a busy guest's time.  NOCRY_TLB_CHECK in the
++     * all, 288 of them, was a tenth of a busy guest's time.  SCRIBBLER_TLB_CHECK in the
 +     * environment has every answer compared with the search of all.
 +     */
 +    if (!env->tlb->index_valid) {
@@ -3168,8 +3197,8 @@ index 4398c6f..510b604 100644
 +        }
 +    }
 +    if (r4k_check < 0) {
-+        /* 1: compare with the search of all; 2 (NOCRY_TLB_INDEX=0): only search all, for timing */
-+        r4k_check = g_strcmp0(getenv("NOCRY_TLB_INDEX"), "0") == 0 ? 2 : getenv("NOCRY_TLB_CHECK") != NULL;
++        /* 1: compare with the search of all; 2 (SCRIBBLER_TLB_INDEX=0): only search all, for timing */
++        r4k_check = g_strcmp0(scribbler_getenv("TLB_INDEX"), "0") == 0 ? 2 : scribbler_getenv("TLB_CHECK") != NULL;
 +    }
 +    if (r4k_check) {
 +        int all = -1;

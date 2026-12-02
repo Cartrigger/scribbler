@@ -115,7 +115,7 @@ static void x2000_reset(void *opaque)
  * THRI stays on.  Nothing else of the write changes.  A driver with a lock never gives such
  * a pair.  For this one, an IER with THRI on while its copy says off costs one interrupt
  * that finds nothing to send (QEMU's THR interrupt is not raised again until THRE rises).
- * It is tied to this driver's pattern; NOCRY_X2000_UART_AS_WRITTEN=1 in the emulator's
+ * It is tied to this driver's pattern; SCRIBBLER_X2000_UART_AS_WRITTEN=1 in the emulator's
  * environment takes every write as it comes.  The repairs are counted on stderr (the
  * board's .err file), at most once in 10 s.
  */
@@ -200,7 +200,7 @@ static void x2000_uart_ordered(MemoryRegion *sysmem, SerialMM *uart, hwaddr base
     u->serial = &uart->serial;
     u->base = base;
     u->thri_by = -1;
-    u->on = !getenv("NOCRY_X2000_UART_AS_WRITTEN");
+    u->on = !scribbler_getenv("X2000_UART_AS_WRITTEN");
     u->said = INT64_MIN / 2;
     memory_region_del_subregion(sysmem, u->regs);
     memory_region_init_io(&u->io, OBJECT(uart), &x2000_uart_ops, u, "x2000.uart", memory_region_size(u->regs));

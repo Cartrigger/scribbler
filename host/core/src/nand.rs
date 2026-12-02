@@ -1203,13 +1203,13 @@ mod tests {
     }
 
     /// A development check on a real printer's image (not run by default): set
-    /// NOCRY_UBIFS_IMAGE to a NAND image and NOCRY_UBIFS_OUT to a directory; each UBIFS volume's
+    /// SCRIBBLER_UBIFS_IMAGE to a NAND image and SCRIBBLER_UBIFS_OUT to a directory; each UBIFS volume's
     /// files are listed there (as `find` on the printer would list them) and the named ones copied.
     #[test]
     #[ignore]
     fn a_real_printers_ubifs() {
-        let (Ok(image), Ok(out)) = (std::env::var("NOCRY_UBIFS_IMAGE"), std::env::var("NOCRY_UBIFS_OUT")) else { return };
-        let copy: Vec<String> = std::env::var("NOCRY_UBIFS_COPY").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
+        let (Ok(image), Ok(out)) = (crate::paths::env("SCRIBBLER_UBIFS_IMAGE", "NOCRY_UBIFS_IMAGE").ok_or(()), crate::paths::env("SCRIBBLER_UBIFS_OUT", "NOCRY_UBIFS_OUT").ok_or(())) else { return };
+        let copy: Vec<String> = crate::paths::env("SCRIBBLER_UBIFS_COPY", "NOCRY_UBIFS_COPY").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(str::to_string).collect();
         for volume in ["rootfs_data", "UDISK"] {
             let fs = read_ubifs(Path::new(&image), volume).unwrap();
             let mut lines = vec![format!("# {volume}: replayed {} nodes, in use when let go: {}, commit {}, {} main erase blocks", fs.replayed, fs.unclean,
@@ -1244,18 +1244,18 @@ mod tests {
     }
 
     /// A development check that the printer's kernel takes what is written here (not run by
-    /// default; it changes the image NOCRY_UBIFS_IMAGE): a file added to rootfs_data and to
+    /// default; it changes the image SCRIBBLER_UBIFS_IMAGE): a file added to rootfs_data and to
     /// UDISK, and the "recovery" volume made a UBIFS of everything the writer can do (the
-    /// printer then boots without a recovery system), its files under NOCRY_UBIFS_OUT/sample
+    /// printer then boots without a recovery system), its files under SCRIBBLER_UBIFS_OUT/sample
     /// to compare with what the printer reads.
     #[test]
     #[ignore]
     fn write_into_a_real_printers_image() {
-        let (Ok(image), Ok(out)) = (std::env::var("NOCRY_UBIFS_IMAGE"), std::env::var("NOCRY_UBIFS_OUT")) else { return };
+        let (Ok(image), Ok(out)) = (crate::paths::env("SCRIBBLER_UBIFS_IMAGE", "NOCRY_UBIFS_IMAGE").ok_or(()), crate::paths::env("SCRIBBLER_UBIFS_OUT", "NOCRY_UBIFS_OUT").ok_or(())) else { return };
         let image = Path::new(&image);
         change_ubifs(image, "rootfs_data", &mut |t| t.write_file("/upper/etc/nocry-written-here", b"written by scribbler into the overlay\n", 0o644)).unwrap();
         change_ubifs(image, "UDISK", &mut |t| t.write_file("/printer_data/config/nocry_written_here.cfg", b"[gcode_macro NOCRY_WRITTEN]\ngcode:\n  M117 ok\n", 0o644)).unwrap();
-        let t = if std::env::var("NOCRY_UBIFS_SMALL").is_ok() { crate::ubifs::tests::small() } else { crate::ubifs::tests::sample() };
+        let t = if crate::paths::env_os("SCRIBBLER_UBIFS_SMALL", "NOCRY_UBIFS_SMALL").is_some() { crate::ubifs::tests::small() } else { crate::ubifs::tests::sample() };
         let mut img = Image::load(&GD5F2GM7, image).unwrap();
         let ubi = read_ubi(&img).unwrap();
         let lebs = ubi.volumes[ubi.number("recovery").unwrap() as usize].as_ref().unwrap().1;

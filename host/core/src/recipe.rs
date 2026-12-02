@@ -276,13 +276,13 @@ pub fn show_in_launcher(id: &str) {
     }
 }
 
-/// The adb daemon to put on a new printer of `model`: `given`, else $NOCRY_VM_ADBD, else
+/// The adb daemon to put on a new printer of `model`: `given`, else $SCRIBBLER_ADBD, else
 /// nocry-adbd-<arch> beside this program (tools/) or in `<work>/tools/`.
 pub fn find_adbd(model: &str, given: Option<&Path>) -> Result<PathBuf> {
     if let Some(g) = given {
         return Ok(g.to_path_buf());
     }
-    if let Some(e) = std::env::var_os("NOCRY_VM_ADBD") {
+    if let Some(e) = paths::env_os("SCRIBBLER_ADBD", "NOCRY_VM_ADBD") {
         return Ok(PathBuf::from(e));
     }
     let m = machine::model(model).ok_or_else(|| anyhow!("unknown model {model}"))?;

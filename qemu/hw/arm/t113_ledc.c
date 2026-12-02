@@ -8,7 +8,7 @@
  * Registers, from the public Linux driver for the same block (drivers/leds/
  * leds-sun50i-a100.c) and from what Allwinner's own driver in the printers' kernel
  * ("leds_sunxi", its messages "cpu xfer", "led xfer timeout") was seen to do with them in a
- * run (NOCRY_LEDC_DEBUG=2 prints every access):
+ * run (SCRIBBLER_LEDC_DEBUG=2 prints every access):
  *   0x00  control: bit 0 send (reads 1 while a frame goes out, 0 again when it is out),
  *         bit 1 reset the block (FIFO and flags emptied; reads 0 again at once), bits 6-8
  *         the order in which a word's three bytes go to the LEDs (0 GRB, 1 GBR, 2 RGB,
@@ -248,7 +248,7 @@ void t113_ledc_trace(T113Ledc *d, int level)
 T113Ledc *t113_ledc_new(MemoryRegion *sysmem, hwaddr base, qemu_irq irq)
 {
     T113Ledc *d = g_new0(T113Ledc, 1);
-    const char *debug = getenv("NOCRY_LEDC_DEBUG");
+    const char *debug = scribbler_getenv("LEDC_DEBUG");
 
     d->irq = irq;
     d->debug = debug ? MAX(atoi(debug), 1) : 0;

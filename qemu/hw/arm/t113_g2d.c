@@ -183,7 +183,7 @@ void t113_g2d_trace(T113G2d *g, int level)
 T113G2d *t113_g2d_new(MemoryRegion *sysmem, hwaddr base, qemu_irq irq, T113G2dTranslate *translate, void *opaque)
 {
     T113G2d *g = g_new0(T113G2d, 1);
-    const char *debug = getenv("NOCRY_G2D_DEBUG");
+    const char *debug = scribbler_getenv("G2D_DEBUG");
 
     g->irq = irq;
     g->translate = translate;

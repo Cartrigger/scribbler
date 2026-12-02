@@ -327,7 +327,7 @@ T113Dma *t113_dma_new(MemoryRegion *sysmem, hwaddr base, qemu_irq irq)
     T113Dma *d = g_new0(T113Dma, 1);
 
     d->irq = irq;
-    d->debug = getenv("NOCRY_DMA_DEBUG") != NULL;
+    d->debug = scribbler_getenv("DMA_DEBUG") != NULL;
     memory_region_init_io(&d->mmio, NULL, &dma_ops, d, "t113.dma", 0x1000);
     memory_region_add_subregion(sysmem, base, &d->mmio);
     return d;

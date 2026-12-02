@@ -76,7 +76,7 @@ typedef struct Rtl8189fs {
     NICState *nic;
     NICConf conf;
     qemu_irq irq;                   /* the card's interrupt line, to the SD controller */
-    int debug;                      /* NOCRY_WIFI_DEBUG: 1 frames and events, 2 every register access as well */
+    int debug;                      /* SCRIBBLER_WIFI_DEBUG: 1 frames and events, 2 every register access as well */
 
     /* SDIO */
     uint8_t f0[0x3000];             /* card registers and CIS */
@@ -1010,7 +1010,7 @@ void rtl8189fs_init(BusState *sdbus, qemu_irq sdio_irq, const char *nic_alias)
 {
     Rtl8189fs *w = g_new0(Rtl8189fs, 1);
     NICInfo *nd = qemu_find_nic_info(TYPE_RTL8189FS, true, nic_alias);
-    const char *debug = getenv("NOCRY_WIFI_DEBUG");
+    const char *debug = scribbler_getenv("WIFI_DEBUG");
     DeviceState *card;
 
     the_chip = w;

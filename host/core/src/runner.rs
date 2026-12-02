@@ -119,10 +119,10 @@ pub fn core_args(c: &Chip, kernel: &Path, ends: &mut Endpoints) -> Vec<OsString>
 
 /// The lifeline: an emulator's standard input is a pipe whose other end this program holds
 /// (in the `Child`, for as long as that lives - nothing is ever written to it), and
-/// NOCRY_LIFELINE=1 tells the emulator to end when that pipe closes. However `scribbler run`
+/// SCRIBBLER_LIFELINE=1 tells the emulator to end when that pipe closes. However `scribbler run`
 /// goes - an exit, a crash, a kill - its emulators go with it.
 fn lifeline(c: &mut Command) {
-    c.stdin(Stdio::piped()).env("NOCRY_LIFELINE", "1");
+    c.stdin(Stdio::piped()).env("SCRIBBLER_LIFELINE", "1");
 }
 
 fn emulator(name: &str, run: &Path) -> Result<Command> {
@@ -305,7 +305,7 @@ fn wait_for(what: &str, secs: u64, child: &mut Child, mut ready: impl FnMut() ->
 /// becomes of me. The pipe's end without that letter means the program crashed or was
 /// killed: the printer is switched off, so that no emulators are left behind unasked.
 fn tied() {
-    if std::env::var_os("NOCRY_VM_TIED").is_none() {
+    if crate::paths::env_os("SCRIBBLER_TIED", "NOCRY_VM_TIED").is_none() {
         return;
     }
     std::thread::spawn(|| {
@@ -723,8 +723,8 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     // system/cpu-timers.c). No model has fixed factors any more; a printer's own "slow" (throughout),
     // "busy_slow" (while an accelerometer measures) and "probe_slow" (while probing on another
     // chip) stay as floors for a computer too slow even for that.
-    let slow = [("NOCRY_SLOW", setting("slow", "1")), ("NOCRY_BUSY_SLOW", setting("busy_slow", "1")),
-                ("NOCRY_PROBE_SLOW", setting("probe_slow", "1")), ("NOCRY_LAG_SLOW", setting("lag_slow", "20"))];
+    let slow = [("SCRIBBLER_SLOW", setting("slow", "1")), ("SCRIBBLER_BUSY_SLOW", setting("busy_slow", "1")),
+                ("SCRIBBLER_PROBE_SLOW", setting("probe_slow", "1")), ("SCRIBBLER_LAG_SLOW", setting("lag_slow", "20"))];
     // Nothing of this printer runs (see `run`): only then may the files its emulators share be
     // made anew. An emulator keeps the clock file it opened; a new one under it and the two
     // would no longer slow down together.
@@ -746,7 +746,7 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         let mut cmd = emulator("qemu-system-arm", run)?;
         cmd.args(chip_args_with(&board, &m.meta["settings"], c, &kernel, ends, flash.as_ref()))
             .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
-            .env("NOCRY_CLOCK_FILE", run.join("clock"))
+            .env("SCRIBBLER_CLOCK_FILE", run.join("clock"))
             .stdout(Stdio::null())
             .stderr(File::create(run.join(format!("{}.err", c.name)))?);
         ends.save()?;
@@ -768,7 +768,7 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         let mut cmd = emulator("qemu-system-riscv64", run)?;
         cmd.args(core_args(c, &fw.join(&c.firmware), ends))
             .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
-            .env("NOCRY_CLOCK_FILE", run.join("clock"))
+            .env("SCRIBBLER_CLOCK_FILE", run.join("clock"))
             .stdout(Stdio::null())
             .stderr(File::create(run.join(format!("{}.err", c.name)))?);
         ends.save()?;
@@ -845,7 +845,7 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         let mut cmd = emulator("qemu-system-arm", run)?;
         cmd.args(crate::nano::unit_args(&m.model(), &m.dir, run, (!crate::nano::blank(settings)).then_some(program.as_path()), ends))
             .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
-            .env("NOCRY_CLOCK_FILE", run.join("clock"))
+            .env("SCRIBBLER_CLOCK_FILE", run.join("clock"))
             .stdout(Stdio::null())
             .stderr(File::create(run.join("unit.err"))?);
         ends.save()?;
@@ -881,7 +881,7 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
             let mut cmd = emulator("qemu-system-arm", run)?;
             cmd.args(crate::units::args(u, &m.dir, run, Some(program.as_path()), ends))
                 .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
-                .env("NOCRY_CLOCK_FILE", run.join("clock"))
+                .env("SCRIBBLER_CLOCK_FILE", run.join("clock"))
                 .stdout(Stdio::null())
                 .stderr(File::create(run.join(format!("{}.err", u.id)))?);
             ends.save()?;
@@ -904,7 +904,7 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     let mut cmd = emulator(m.board()?.emulator(), run)?;
     cmd.args(args);
     cmd.envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
-        .env("NOCRY_CLOCK_FILE", run.join("clock"))
+        .env("SCRIBBLER_CLOCK_FILE", run.join("clock"))
         .stdout(Stdio::null())
         .stderr(File::create(run.join("pad.err"))?);
     ends.save()?;
@@ -956,7 +956,7 @@ mod tests {
         // (that the standard input is a pipe cannot be read back from a Command: seen by running)
         let mut c = Command::new("qemu-system-arm");
         lifeline(&mut c);
-        assert!(c.get_envs().any(|(k, v)| k == "NOCRY_LIFELINE" && v == Some(std::ffi::OsStr::new("1"))));
+        assert!(c.get_envs().any(|(k, v)| k == "SCRIBBLER_LIFELINE" && v == Some(std::ffi::OsStr::new("1"))));
     }
 
     fn chip(n: usize, name: &str, uart: u32) -> Chip {

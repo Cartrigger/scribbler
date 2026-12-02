@@ -26,7 +26,7 @@ add_custom_target(nvm_ffi_build
   BYPRODUCTS ${NVM_FFI_LIB}
   COMMENT "cargo build scribbler-ffi" VERBATIM)
 
-set(SOURCES main.cpp widgets.h view3d.h terminal.h files.h klipperlog.h tweaks.h resources.qrc)
+set(SOURCES main.cpp env.h widgets.h view3d.h terminal.h files.h klipperlog.h tweaks.h resources.qrc)
 if(WIN32)
   list(APPEND SOURCES packaging/scribbler.rc)
 endif()
@@ -41,7 +41,7 @@ endif()
 
 qt_add_executable(scribbler-gui WIN32 MACOSX_BUNDLE ${SOURCES})
 add_dependencies(scribbler-gui nvm_ffi_build)
-target_compile_definitions(scribbler-gui PRIVATE NOCRY_VM_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(scribbler-gui PRIVATE SCRIBBLER_VERSION="${PROJECT_VERSION}")
 target_include_directories(scribbler-gui PRIVATE ${NVM_HOST}/ffi/include)
 target_link_libraries(scribbler-gui PRIVATE Qt6::Widgets Qt6::Concurrent Qt6::OpenGLWidgets ${NVM_FFI_LIB})
 if(APPLE)

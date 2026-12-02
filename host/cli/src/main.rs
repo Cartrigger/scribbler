@@ -160,7 +160,7 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
                                      printer the recipe starts from; --with-base makes that first), the recipe run on it,
                                      a snapshot taken, the printer deleted (--keep: kept). A failed run keeps the printer,
                                      switched off. --adbd: the adb daemon for a new printer (nocry-adbd; else
-                                     $NOCRY_VM_ADBD or <work>/tools/nocry-adbd-ARCH). Each run's log in <work>/recipe-logs
+                                     $SCRIBBLER_ADBD or <work>/tools/nocry-adbd-ARCH). Each run's log in <work>/recipe-logs
   golden list                        each recipe's golden printer and whether it has been made
   lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N
                                      ask the running printer over its network: through Moonraker where it has it
@@ -171,7 +171,7 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
                                      a chip without firmware of its own runs another's (as the Hi's does)
   delete ID
   run ID                             be the printer: start its emulators and stay until it is switched off
-Printers are kept in $NOCRY_VM_WORK (see `scribbler where`).";
+Printers are kept in $SCRIBBLER_WORK (see `scribbler where`).";
 
 fn pairs(args: &[String]) -> serde_json::Value {
     let mut v = serde_json::json!({});
@@ -229,7 +229,12 @@ fn go(args: &[String]) -> Result<()> {
                     if m["firmware_at_hand"] == true { "at hand" } else if m["can_fetch"] == true { "can be fetched" } else { "missing" });
             }
         }
-        "where" => println!("{}", scribbler_core::paths::work().display()),
+        "where" => {
+            println!("{}", scribbler_core::paths::work().display());
+            if let Some(to) = scribbler_core::paths::work_renamed() {
+                eprintln!("(the folder of before the rename, which is used while there is no {}; it can be moved there while no printer runs)", to.display());
+            }
+        }
         "create" if args.iter().skip(2).any(|a| a.starts_with("from=")) => jobs::create_from(args, pairs)?,
         "create" => {
             let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE] [shell=on] [adb=ADBD] [without=LINK,LINK...]") };

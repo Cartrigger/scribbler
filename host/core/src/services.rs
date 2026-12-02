@@ -44,7 +44,7 @@ pub const WEB_FIRST: [&str; 2] = ["mainsail", "fluidd"];
 static FIRST: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
 
 /// Puts `first` ("mainsail" | "fluidd") first in `web_order` for this program; "" goes back
-/// to $NOCRY_VM_WEB_UI or the default.
+/// to $SCRIBBLER_WEB_UI or the default.
 pub fn set_web_first(first: &str) -> anyhow::Result<()> {
     let f = match first.trim().to_lowercase().as_str() {
         "" => None,
@@ -65,12 +65,12 @@ pub fn order_with_first(first: &str) -> Vec<&'static str> {
 }
 
 /// The order preferred now: the one this program was given (`set_web_first`), else
-/// $NOCRY_VM_WEB_UI ("mainsail" | "fluidd": which first), else Mainsail first.
+/// $SCRIBBLER_WEB_UI ("mainsail" | "fluidd": which first), else Mainsail first.
 pub fn web_order() -> Vec<&'static str> {
     let given = *FIRST.lock().unwrap_or_else(|e| e.into_inner());
     match given {
         Some(f) => order_with_first(f),
-        None => order_with_first(&std::env::var("NOCRY_VM_WEB_UI").unwrap_or_default()),
+        None => order_with_first(&crate::paths::env("SCRIBBLER_WEB_UI", "NOCRY_VM_WEB_UI").unwrap_or_default()),
     }
 }
 

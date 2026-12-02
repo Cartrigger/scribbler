@@ -2294,11 +2294,11 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
          * SysTick waits of 1 and 2 us, a register read every few instructions.  QEMU's way
          * with such reads (gd32h737.c, tcg_io_in_place) cost the emulator four to eight times
          * the chip's time there, and the printer's time was slowed 10 to 20 times while it
-         * probed.  NOCRY_IO_IN_PLACE=0 for QEMU's way.
+         * probed.  SCRIBBLER_IO_IN_PLACE=0 for QEMU's way.
          */
-        tcg_io_in_place = g_strcmp0(getenv("NOCRY_IO_IN_PLACE"), "0") != 0;
-        /* and its waits on SysTick between them skipped (systick_read()); NOCRY_SYSTICK_SKIP=0: waited out */
-        s->st_skip = g_strcmp0(getenv("NOCRY_SYSTICK_SKIP"), "0") != 0;
+        tcg_io_in_place = g_strcmp0(scribbler_getenv("IO_IN_PLACE"), "0") != 0;
+        /* and its waits on SysTick between them skipped (systick_read()); SCRIBBLER_SYSTICK_SKIP=0: waited out */
+        s->st_skip = g_strcmp0(scribbler_getenv("SYSTICK_SKIP"), "0") != 0;
     }
 
     object_initialize_child(owner, name, &s->armv7m, TYPE_ARMV7M);
@@ -2359,7 +2359,7 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
          * sleeping chip's time falls behind the host's by ~8 % (each wake-up's cost), its lag
          * shows, and the printer is slowed for it (lag_tick()).  See stm32f103().
          */
-        icount_idle_catch_up = !getenv("NOCRY_IDLE_CATCHUP") || atoi(getenv("NOCRY_IDLE_CATCHUP")) != 0;
+        icount_idle_catch_up = !scribbler_getenv("IDLE_CATCHUP") || atoi(scribbler_getenv("IDLE_CATCHUP")) != 0;
     }
     qemu_chr_fe_init(&s->chr, usart1, &error_abort);
     s->us_tx_bh = qemu_bh_new(usart_tx_bh, s);

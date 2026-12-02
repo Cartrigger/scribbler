@@ -7,10 +7,10 @@
 #   TB_SIZE=N    megabytes for QEMU's cache of translated code (default 1024, at most 2048).
 #   DISK_CACHE=unsafe   never wait for the host to sync the image (faster; a host crash can lose writes).
 #   The serial console goes to the terminal unless SERIAL is set (e.g. SERIAL=file:/tmp/console.log).
-#   QEMU=path chooses the emulator binary (default: the build in $NOCRY_VM_WORK or ~/nocry-work/vm).
+#   QEMU=path chooses the emulator binary (default: the build in $SCRIBBLER_WORK or ~/scribbler-work/vm).
 set -euo pipefail
 BOARD=${1:?usage: run.sh <nebula|k1> <eMMC image> [qemu options]}; IMG=${2:?eMMC image}; shift 2
-WORK=${NOCRY_VM_WORK:-$HOME/nocry-work/vm}
+WORK=${SCRIBBLER_WORK:-${NOCRY_VM_WORK:-$(w=$HOME/scribbler-work/vm; [ -d "$w" ] || [ ! -d "$HOME/nocry-work/vm" ] || w=$HOME/nocry-work/vm; echo "$w")}}
 QEMU=${QEMU:-$WORK/build/qemu-system-mipsel}
 exec "$QEMU" -M "$BOARD" -accel "tcg,tb-size=${TB_SIZE:-1024}" -name "nocry-vm: ${BOARD%%,*} ($(basename "$IMG"))" \
     -drive "file=$IMG,format=raw,if=sd,cache=${DISK_CACHE:-writeback}" \

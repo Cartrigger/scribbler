@@ -14,6 +14,7 @@
 #include <functional>
 #include <vector>
 #include "scribbler.h"
+#include "env.h"
 
 class Machine3D : public QOpenGLWidget, protected QOpenGLExtraFunctions
 {
@@ -178,7 +179,7 @@ public:
         update();
     }
     // Looks at `point` from `distance` mm, turned `azimuth` about Z and `elevation` up (radians):
-    // for pictures (the self-test's NOCRY_VM_CAMERA).
+    // for pictures (the self-test's SCRIBBLER_CAMERA).
     void setCamera(const QVector3D &point, float distance, float azimuth, float elevation)
     {
         at = point + bedShift();
@@ -446,10 +447,10 @@ protected:
     } look;
     QHash<QString, float> vars;     // W, D, H, BX, BY, BZ ... while a look is read
 
-    // looks.json: the one built in, or $NOCRY_VM_LOOKS (to try a look without building)
+    // looks.json: the one built in, or $SCRIBBLER_LOOKS (to try a look without building)
     static QJsonObject lookFile()
     {
-        const QString name = qEnvironmentVariableIsSet("NOCRY_VM_LOOKS") ? qEnvironmentVariable("NOCRY_VM_LOOKS") : QStringLiteral(":/looks.json");
+        const QString name = envSet("LOOKS") ? envValue("LOOKS") : QStringLiteral(":/looks.json");
         QFile f(name);
         QJsonParseError e{};
         const QJsonDocument d = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll(), &e) : QJsonDocument();
@@ -1655,11 +1656,11 @@ void main() {
             stats.frame(this);
     }
 
-    // NOCRY_VM_FRAME_STATS=1: the picture is drawn 25 times a second whether or not anything
+    // SCRIBBLER_FRAME_STATS=1: the picture is drawn 25 times a second whether or not anything
     // moved, each frame waited for to its end on the card, and the time a frame took is written
     // to stderr every 250 frames (mean and worst, ms) - to measure the view beside running printers
     struct FrameStats {
-        bool on = qEnvironmentVariableIsSet("NOCRY_VM_FRAME_STATS");
+        bool on = envSet("FRAME_STATS");
         QElapsedTimer t;
         double sum = 0, worst = 0;
         int n = 0;

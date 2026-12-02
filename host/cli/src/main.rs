@@ -9,12 +9,13 @@ mod console;
 mod files;
 mod jobs;
 mod recipes;
+mod tweaks;
 
 const USAGE: &str = "usage: nocry-vm <command>
   list                               the printers
   models [--all]                     the printers that can be made and have been seen to work; --all: also the
                                      untested ones, and those the emulator cannot run yet, with the reason
-  create NAME MODEL [IMAGE] [shell=on] [adb=ADBD] [without=LINK,LINK...]
+  create NAME MODEL [IMAGE] [shell=on] [adb=ADBD] [without=LINK,LINK...] [print=P] [hardware=H]
                                      make a printer (from MODEL's firmware, or a copy of the eMMC image IMAGE).
                                      For development, on boards that have it (the Hi, K2, i7, K3; the Ingenic printers):
                                      a shell on the spare UART (the socket \"shell\" of the running printer), the adb
@@ -75,6 +76,27 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      printer; stock - the same, the image untouched; touch - Sovol's 5-inch HDMI touch
                                      screen alone, with KlipperScreen (a framebuffer stands in for the HDMI display
                                      engine; touch over USB); both - the knob LCD and the touch screen)
+                                     heat_soak (on|off: SimpleAF's heat soak in START_PRINT; live), skip_bed_mesh (on|off:
+                                     a saved flat mesh at the print start; needs the printer agent, step 2): see tweak.
+                                     print=accurate|balanced|fast, hardware=emulated|mixed|simulated: the presets (below)
+  tweaks ID [--json]                 the printer's tweaks: each with its state (read from Klipper or the settings), whether
+                                     it can be changed now and why not, what it needs afterwards; a staged Klipper restart
+  tweak ID NAME=VALUE ...            change a tweak's saved setting (VALUE default: back to its default) and apply it where
+                                     it can be now: fast_heat=on|off|2..100 and heat_scale=1..10 (the emulator, from the
+                                     next start), heat_soak=on|off (SimpleAF: SET_PIN PIN=Bed_Warp_Stabilisation, now and
+                                     each time Klipper becomes ready), skip_bed_mesh=on|off (saved; using a flat profile at
+                                     every print start needs the printer agent - step 2 - so it is not applied yet).
+                                     print=..., hardware=...: a preset dial, as at create
+  tweak ID --prepare skip_bed_mesh   store the flat bed mesh profile (G28 if needed, BED_MESH_CALIBRATE, BED_MESH_PROFILE
+                                     SAVE=flat): staged for a Klipper restart, as SAVE_CONFIG writes it into printer.cfg
+  tweak ID --restart                 the staged Klipper restart (SAVE_CONFIG), not while printing; waits until Klipper is
+                                     back and says whether it came back ready (exit 2 if not)
+                                     Presets (create ... print=P hardware=H, or set ID print=P): print=accurate (real
+                                     heating, soak, meshing), balanced (fast_heat on only), fast (fast_heat on, heat_soak
+                                     off, skip_bed_mesh on); hardware=emulated (filament units on their own firmware
+                                     where the printer has one that can: cfs_emulation / feed_unit_emulation=firmware),
+                                     mixed (the model's default), simulated (=model). Simulated controller chips do not
+                                     exist yet. A dial reads \"custom\" once its settings are changed one by one
   log ID [WHICH [LINES]]             klippy, console, launch, pad, a chip's name, wire-<chip>; unit-console (the feed
                                      unit's own program's log) and unit, where it runs its own program
   console ID [shell]                 a terminal on the running printer's serial console - or, with \"shell\", on our root shell
@@ -213,11 +235,20 @@ fn go(args: &[String]) -> Result<()> {
             let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE] [shell=on] [adb=ADBD] [without=LINK,LINK...]") };
             let (options, image): (Vec<String>, Vec<String>) = args[3..].iter().cloned().partition(|a| a.contains('=') && !Path::new(a).exists());
             let mut chosen = serde_json::json!({});
+            // the two dials (print=accurate|balanced|fast, hardware=emulated|mixed|simulated): set once it is made
+            let mut dials = serde_json::json!({});
             for o in &options {
                 let (k, v) = o.split_once('=').unwrap();
-                chosen[k] = serde_json::json!(v);
+                if nocry_vm_core::tweaks::dial_of(k, &serde_json::json!(v)).is_some() {
+                    dials[k] = serde_json::json!(v);
+                } else {
+                    chosen[k] = serde_json::json!(v);
+                }
             }
             let id = machine::create_with(name, model, image.first().map(Path::new), &chosen, &|l| println!("{l}"))?;
+            if dials.as_object().is_some_and(|d| !d.is_empty()) {
+                Machine::open(&id)?.set_settings(&dials)?;
+            }
             println!("made: {id}");
         }
         "start" => {
@@ -241,6 +272,8 @@ fn go(args: &[String]) -> Result<()> {
             id()?.set_mod(m, false, serde_json::Value::Null)?;
         }
         "set" => id()?.set_settings(&pairs(&args[2..]))?,
+        "tweaks" => tweaks::list(args)?,
+        "tweak" => tweaks::set(args, pairs)?,
         "log" => println!("{}", id()?.log(args.get(2).map(String::as_str).unwrap_or("klippy"), args.get(3).and_then(|n| n.parse().ok()).unwrap_or(60))),
         "files" => show(&id()?.files()),
         "upload" => {

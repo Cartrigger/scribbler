@@ -359,6 +359,8 @@ pub fn run(m: &Machine) -> Result<()> {
     let fw = m.dir.join("fw");
     let mut ends = Endpoints::new(&run);
     let mut children: Vec<Child> = Vec::new();
+    // the saved live tweaks (SimpleAF's heat soak off), applied each time Klipper becomes ready
+    crate::tweaks::keep_applied(m.id.clone());
     let result = start(m, &desc, &chips, &fw, &run, &mut ends, &mut children);
     for c in children.iter_mut() {
         let _ = c.kill();

@@ -34,4 +34,5 @@ pub mod services;
 pub mod sovol;
 pub mod term;
 pub mod tools;
+pub mod tweaks;
 pub mod ubifs;

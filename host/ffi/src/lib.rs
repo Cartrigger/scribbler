@@ -8,6 +8,7 @@ use std::path::Path;
 
 mod files;
 mod term;
+mod tweaks;
 
 fn out(v: Value) -> *mut c_char {
     CString::new(v.to_string().replace('\0', "")).unwrap_or_default().into_raw()

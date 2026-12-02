@@ -980,6 +980,11 @@ impl Machine {
             } else if matches!(k.as_str(), "shell" | "adb" | "without" | "adb_via") {
                 // they are services in the printer's storage, not switches of the emulator
                 bail!("\"{k}\" is chosen when a printer is made (create NAME MODEL {k}=...): its storage is not changed afterwards");
+            } else if let Some((dial, preset)) = crate::tweaks::dial_of(k, v) {
+                // a dial of the create dialog (print=accurate|balanced|fast, hardware=emulated|mixed|simulated): its settings
+                for note in crate::tweaks::set_dial(self, dial, &preset)? {
+                    eprintln!("{note}");
+                }
             } else if v.is_null() {
                 self.meta["settings"].as_object_mut().unwrap().remove(k);
             } else if crate::hardware_mods::is_setting(k) {
@@ -1062,6 +1067,9 @@ impl Machine {
             } else if k == "fast_heat" || k == "heat_scale" {
                 // the simulated heaters (heat_description): from the next start
                 self.meta["settings"][k] = check_heat_setting(k, v)?;
+            } else if crate::tweaks::is_setting(k) {
+                // a live tweak (heat_soak, skip_bed_mesh): saved here, applied by `tweaks`
+                self.meta["settings"][k] = crate::tweaks::check_setting(k, v).map_err(|e| anyhow!(e))?;
             } else if k == "wifi" {
                 let chips = self.board().map(|b| b.wifi_chips()).unwrap_or_default();
                 if !chips.iter().any(|c| Some(c.as_str()) == v.as_str()) {

@@ -101,6 +101,28 @@ char *nvm_gcode_messages_json(const char *id, double since);
    or two; the link to the printer ends a minute after the last call. */
 char *nvm_klipper_messages_json(const char *id, double since);
 
+/* The tweaks engine (host/core tweaks.rs, tweaks.json): the printer window's Tweaks tab.
+ * nvm_tweaks_json: {"ok", "running", "klippy", "printing", "firmware": "stock"|"simpleaf",
+ * "tweaks": [{"id", "label", "description", "warning", "layer", "advanced", "value": {kind, min,
+ * max, ui_max, default}, "saved", "saved_text", "state", "enabled", "why_not", "pending",
+ * "read", "action": {label, enabled, why_not}}], "restart": {"needed", "items", "allowed", "why",
+ * "last": {"ready", "state", "seconds"}}, "dials": {"print", "hardware"}}. Tweaks for another
+ * firmware are left out. nvm_tweak_set_json: value as JSON ("off", 30, null: the default);
+ * applied at once where it is live and Klipper is ready: {"notes", "applied"}.
+ * nvm_tweak_prepare_json: a tweak's preparation (the flat bed mesh), staged for a restart; slow.
+ * nvm_tweaks_restart_json: the staged Klipper restart, waiting until Klipper is back: {"ready",
+ * "state", "message", "seconds"}. */
+char *nvm_tweaks_json(const char *id);
+char *nvm_tweak_set_json(const char *id, const char *tweak, const char *value_json);
+char *nvm_tweak_prepare_json(const char *id, const char *tweak);
+char *nvm_tweaks_restart_json(const char *id);
+/* The create dialog's dials for a model: {"settings": [{key, label, dial, value, current, ...}],
+ * "presets": {"print": {name: {label, about, settings}}, "print_order", "hardware": ...,
+ * "hardware_order"}, "dials": {"print", "hardware"} for `settings_json`, "chips_note"}. And what
+ * was chosen, onto a new printer: {"print": P, "hardware": H, "settings": {...}} -> {"notes"}. */
+char *nvm_tweaks_model_json(const char *model, const char *settings_json);
+char *nvm_tweaks_choose_json(const char *id, const char *choice_json);
+
 /* The printer's screen, live. A screen keeps trying to reach its printer until closed. */
 typedef struct nvm_screen nvm_screen;
 nvm_screen *nvm_screen_open(const char *id);

@@ -224,6 +224,56 @@ the window is closed.
   macOS disk image. Beyond that workflow's smoke test nothing has been run there; on Windows
   there is no `debugfs`, so no mods and no reading of a printer's storage.
 
+## Tweaks and presets
+
+Settings that speed a printer up or change how it is emulated, saved with the printer (its
+settings in machine.json: kept across restarts and in snapshots). The printer window's
+**Tweaks** tab shows those for the printer's firmware - stock, or SimpleAF (Kalico), found by
+asking Klipper for SimpleAF's macros, or by its files while it is off - each with its state as
+read from the printer or its settings, and its control. One that cannot be changed now (the
+printer off, Klipper not ready yet, something only a later program can do) is shown greyed with
+the reason. **Advanced** shows the settings for special cases too.
+
+| Tweak | Firmware | How | Afterwards |
+| --- | --- | --- | --- |
+| Fast heating (`fast_heat`: off, on = 20x, or a number) | any | the emulator: a heater at full power heats that many times faster, real again near its target | the next start ("takes effect at the next start" while it runs) |
+| Heat scale (`heat_scale` 1..10, advanced) | any | the emulator: every heater heats and cools that many times faster; Klipper's PID was not tuned for that - leave it at 1 when calibrating | the next start |
+| Heat soak before a print (`heat_soak` on/off) | SimpleAF | `SET_PIN PIN=Bed_Warp_Stabilisation VALUE=0/1` over Moonraker, now and again each time Klipper becomes ready (SimpleAF's configuration sets it back at every Klipper start) | nothing |
+| Skip the bed mesh (`skip_bed_mesh`) | SimpleAF | "Store the flat profile" runs BED_MESH_CALIBRATE and BED_MESH_PROFILE SAVE=flat; using it at every print start needs the printer agent (not built yet) - until then `nocry-vm run-test ... --start "START_PRINT ... BED_MESH_PROFILE=flat"` | a Klipper restart (SAVE_CONFIG) |
+
+The window caps fast heating at 30x: above it a bed overshoots its target by 4-10 C and a hot
+PID_CALIBRATE can pass max_temp, for about 3 s saved over 20x (the command line takes up to 100).
+
+A tweak that changes Klipper's configuration restarts nothing by itself: it is staged, and the
+tab says **needs restart (Klipper)** with **Restart now**. Several staged changes share one
+restart; the button waits while a print runs ("pending until idle"); after it the tab says
+whether Klipper came back ready.
+
+**Presets.** The new-printer dialog has two dials, each a named set of these settings:
+
+- **Print experience:** *Accurate* (real heating, heat soak, meshing), *Balanced* (fast heating
+  only: the heaters' approach and PID stay real), *Fast* (fast heating, no heat soak, a saved flat
+  mesh where the firmware can use one).
+- **Hardware:** *Emulated* (the filament units - the Hi's and the K2's CFS, the K3's and the
+  i7's CFS nano, the i7's CFS lite - run their own firmware in an emulated chip, where the
+  printer has such a unit), *Mixed* (the model's default), *Simulated* (the units as a model of
+  their program). Simulated controller chips do not exist yet: the printer's own chips always
+  run their real firmware.
+
+**Advanced** in the dialog shows every setting the dials set, each editable; a dial then reads
+**Custom** once its settings match none of its presets. The dials used last are the next new
+printer's (File > Preferences... > New printers). From a terminal:
+
+    nocry-vm create "My K1C" from=saf-k1c print=fast hardware=emulated
+    nocry-vm tweaks ID                         # the tweaks, their state, a staged restart
+    nocry-vm tweak ID heat_soak=off fast_heat=30
+    nocry-vm tweak ID --prepare skip_bed_mesh  # store the flat mesh profile (staged)
+    nocry-vm tweak ID --restart                # the staged Klipper restart; waits until it is back
+    nocry-vm set ID print=balanced             # a dial on an existing printer
+
+The catalogue is data: host/core/src/tweaks.json (id, label, description, firmware, layer,
+value, how to read, apply and undo it, what it needs afterwards).
+
 ## Golden printers and recipes
 
 A **golden printer** is a switched-off printer kept as a snapshot in a useful state: first-start

@@ -1,0 +1,87 @@
+{
+  "about": "The tweaks engine's catalogue (tweaks.rs): settings a user changes in the printer window's Tweaks tab, with `nocry-vm tweak ID NAME=VALUE` or `nocry-vm set`, saved per printer (machine.json's settings, kept across restarts and snapshots). Layers: emulator (our own code, from the printer's next start), live (Klipper's own commands over Moonraker while the printer runs), agent (a small program on the printer that edits its files the firmware's own way: step 2, not built). Each tweak says which firmware it applies to (stock, simpleaf - SimpleAF with Kalico, found by asking Klipper for SimpleAF's macros, else by its files in printer_data/config), its value, how its state is read, how it is applied and undone, and what it needs afterwards (nothing, next-start, klipper-restart).",
+  "tweaks": [
+    {
+      "id": "fast_heat",
+      "label": "Fast heating",
+      "description": "While Klipper holds a heater (nozzle, bed) at full power, heating from cold, it heats 20 times faster, or as many times as set. Once Klipper backs the power off near its target the heater is real again: the approach, the holding and the PID are as on the printer; cooling is real.",
+      "warning": "Leave it off to test heaters, PID or Klipper's heater checks. The window goes up to 30x: at 50x a bed overshoots its target by 4-10 C and a hot PID_CALIBRATE can pass max_temp, for about 3 s saved over 20x (the command line takes up to 100).",
+      "layer": "emulator",
+      "applies": {"firmware": ["any"]},
+      "value": {"kind": "factor", "default": "off", "on": 20, "min": 2, "max": 100, "ui_max": 30},
+      "read": {"setting": "fast_heat"},
+      "apply": {"setting": "fast_heat"},
+      "undo": {"setting": "fast_heat", "value": "off"},
+      "after": "next-start",
+      "speedup": true
+    },
+    {
+      "id": "heat_scale",
+      "label": "Heat scale",
+      "description": "Every heater heats and cools this many times faster, at every power (1: real).",
+      "warning": "Klipper's PID was tuned for the real heater: from about 5 it overshoots and swings (at 10 a K1's nozzle swings 211..227 C around 220), and PID_CALIBRATE gives values for the faster heater. Leave it at 1 when calibrating.",
+      "layer": "emulator",
+      "advanced": true,
+      "applies": {"firmware": ["any"]},
+      "value": {"kind": "number", "default": 1, "min": 1, "max": 10, "step": 1},
+      "read": {"setting": "heat_scale"},
+      "apply": {"setting": "heat_scale"},
+      "undo": {"setting": "heat_scale", "value": 1},
+      "after": "next-start",
+      "speedup": true
+    },
+    {
+      "id": "heat_soak",
+      "label": "Heat soak before a print",
+      "description": "SimpleAF's bed warp stabilisation: after the bed reached its temperature, START_PRINT waits for it to settle (8 s per degree of the target: 8 minutes at 60 C). Off: START_PRINT skips it.",
+      "layer": "live",
+      "applies": {"firmware": ["simpleaf"], "klipper_object": "output_pin Bed_Warp_Stabilisation"},
+      "value": {"kind": "switch", "default": "on"},
+      "read": {"object": "output_pin Bed_Warp_Stabilisation", "field": "value", "values": {"on": 1, "off": 0}},
+      "apply": {"gcode": {"on": "SET_PIN PIN=Bed_Warp_Stabilisation VALUE=1", "off": "SET_PIN PIN=Bed_Warp_Stabilisation VALUE=0"}},
+      "undo": {"gcode": "SET_PIN PIN=Bed_Warp_Stabilisation VALUE=1"},
+      "after": "nothing",
+      "reapply": "klipper-ready",
+      "reapply_why": "SimpleAF's configuration sets the pin to 1 at every Klipper start: the saved setting is applied again each time Klipper becomes ready (by the printer's own run, `nocry-vm run`).",
+      "speedup": true
+    },
+    {
+      "id": "skip_bed_mesh",
+      "label": "Skip the bed mesh",
+      "description": "Load a saved flat bed mesh profile (\"flat\") at the print start instead of probing a new mesh. The profile is stored once: BED_MESH_CALIBRATE, BED_MESH_PROFILE SAVE=flat, and SAVE_CONFIG at the next Klipper restart.",
+      "layer": "live",
+      "applies": {"firmware": ["simpleaf"], "klipper_object": "bed_mesh"},
+      "value": {"kind": "switch", "default": "off"},
+      "read": {"object": "bed_mesh", "field": "profiles", "profile": "flat"},
+      "prepare": {"label": "Store the flat profile", "home_first": true, "gcode": ["BED_MESH_CALIBRATE", "BED_MESH_PROFILE SAVE=flat"],
+                  "after": "klipper-restart", "restart_gcode": "SAVE_CONFIG", "staged": "the flat bed mesh profile, saved into printer.cfg by SAVE_CONFIG"},
+      "apply": null,
+      "needs_agent": "Using the profile at every print start needs the printer agent (step 2): SimpleAF's START_PRINT loads a profile only when the slicer's start line says BED_MESH_PROFILE=flat, and no Klipper command changes that while it runs. Until then: nocry-vm run-test ID FILE --start \"START_PRINT ... BED_MESH_PROFILE=flat\".",
+      "undo": {"gcode": "BED_MESH_PROFILE REMOVE=flat", "after": "klipper-restart"},
+      "after": "klipper-restart",
+      "speedup": true
+    }
+  ],
+  "presets": {
+    "print": {
+      "accurate": {"label": "Accurate", "about": "Real heating, heat soak and meshing: the printer as it is.",
+                   "settings": {"fast_heat": null, "heat_scale": null, "heat_soak": null, "skip_bed_mesh": null}},
+      "balanced": {"label": "Balanced", "about": "Fast heating only: the heaters' approach, holding and PID stay real; heat soak and meshing are as on the printer.",
+                   "settings": {"fast_heat": "on", "heat_scale": null, "heat_soak": null, "skip_bed_mesh": null}},
+      "fast": {"label": "Fast", "about": "Fast heating, no heat soak, and a saved flat mesh where the printer can use one (SimpleAF; using it at every print start needs the printer agent, step 2).",
+               "settings": {"fast_heat": "on", "heat_scale": null, "heat_soak": "off", "skip_bed_mesh": "on"}}
+    },
+    "print_order": ["accurate", "balanced", "fast"],
+    "hardware": {
+      "emulated": {"label": "Emulated", "about": "Filament units run their own firmware in an emulated chip where the printer has a unit that can (the CFS of the Hi and the K2 family, the K3's and the SPARKX i7's CFS nano, the i7's CFS lite).", "units": "firmware"},
+      "mixed": {"label": "Mixed", "about": "The model's default: filament units as a model of their program.", "units": null},
+      "simulated": {"label": "Simulated", "about": "Filament units as a model of their program: the fewest emulators.", "units": "model"}
+    },
+    "hardware_order": ["mixed", "emulated", "simulated"],
+    "unit_settings": {
+      "feed_unit_emulation": {"label": "Feed unit (CFS nano)", "choices": ["model", "firmware"], "default": "model"},
+      "cfs_emulation": {"label": "CFS boxes", "choices": ["model", "firmware"], "default": "model"}
+    },
+    "chips_note": "Simulated controller chips do not exist yet: every printer's controller chips run their real firmware in emulation, whichever is chosen. Today the choice is about the filament units only."
+  }
+}

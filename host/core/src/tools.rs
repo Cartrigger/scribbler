@@ -806,6 +806,8 @@ pub fn speedups(m: &Machine) -> Vec<String> {
     if s["heat_scale"].as_f64().is_some_and(|x| x > 1.0) {
         out.push(format!("heat_scale={}", s["heat_scale"]));
     }
+    // the live tweaks (heat_soak=off, skip_bed_mesh=on)
+    out.extend(crate::tweaks::speedups(s).into_iter().filter(|w| !w.starts_with("fast_heat=") && !w.starts_with("heat_scale=")));
     out
 }
 

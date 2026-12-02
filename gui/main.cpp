@@ -11,6 +11,7 @@
 #include "terminal.h"
 #include "files.h"
 #include "klipperlog.h"
+#include "tweaks.h"
 
 static QString human(double bytes)
 {
@@ -448,6 +449,10 @@ public:
         klipperLog = new KlipperLog(id);
         pages->addTab(klipperLog, tr("Klipper"));
         pages->setTabToolTip(pages->count() - 1, tr("Klipper's messages and the commands it was given, as a web interface's console shows them (through Moonraker, while the printer runs on a network)"));
+        // the tweaks engine: saved per-printer settings we apply (fast heating, SimpleAF's heat soak, ...)
+        tweaksPage = new TweaksPage(id);
+        pages->addTab(tweaksPage, tr("Tweaks"));
+        pages->setTabToolTip(pages->count() - 1, tr("Settings that speed the printer up or change how it is emulated, saved with the printer: each with its state, read from the printer"));
         pages->setTabToolTip(0, tr("The printer's touch screen"));
         for (int i = 0; i < terminals.size(); i++)
             pages->setTabToolTip(i + 1, terminals[i]->port() == "adb" ? tr("A shell through the printer's adb service (the printer was made with it): connected when asked")
@@ -457,7 +462,8 @@ public:
         connect(pages, &QTabWidget::currentChanged, this, [this](int i) {
             QSettings().setValue("printer-window/page/" + id, i >= 1 && i <= terminals.size() ? terminals[i - 1]->port()
                                  : filesPage && pages->widget(i) == filesPage ? QStringLiteral("files")
-                                 : pages->widget(i) == klipperLog ? QStringLiteral("klipper") : QStringLiteral("screen"));
+                                 : pages->widget(i) == klipperLog ? QStringLiteral("klipper")
+                                 : pages->widget(i) == tweaksPage ? QStringLiteral("tweaks") : QStringLiteral("screen"));
             if (i >= 1 && i <= terminals.size())
                 terminals[i - 1]->setFocus();
         });
@@ -497,6 +503,10 @@ public:
             pages->setCurrentWidget(filesPage);
         if (page == "klipper" && klipperLog)
             pages->setCurrentWidget(klipperLog);
+        if (page == "tweaks" && tweaksPage) {
+            pages->setCurrentWidget(tweaksPage);
+            tweaksPage->fetchSoon();
+        }
     }
     // For the selftest, on the terminal in front: "type" TEXT (with \r for Enter, \e Escape, \cX Ctrl+X),
     // "size" (tell the far end the window's size), "scroll" LINES, "page" NAME, "grab" FILE.png.
@@ -507,6 +517,8 @@ public:
             t = shell->terminal;
         if (what == "page") {
             showPage(arg);
+        } else if (tweaksPage && tweaksPage->play(what, arg)) {
+            // (the Tweaks page's own words: tweak ID VALUE, prepare ID, restart, advanced on|off)
         } else if (filesPage && filesPage->play(what, arg)) {
             // (the Files page's own words: remote, local, select, upload, download, drop, fill, press, ...)
         } else if (adbPage && what == "connect") {
@@ -1225,6 +1237,7 @@ private:
     QWidget *screenPage = nullptr;      // the middle of the window: the screen's page, and the terminals'
     QTabWidget *pages = nullptr;
     KlipperLog *klipperLog = nullptr;
+    TweaksPage *tweaksPage = nullptr;
     QList<TerminalView *> terminals;
     AdbPage *adbPage = nullptr;
     FilesPage *filesPage = nullptr;
@@ -1295,6 +1308,12 @@ private:
 // ---------------------------------------------------------------------------------------------
 // Making a printer
 
+// The preset dials a new printer starts with: the last used, kept in the launcher's Preferences
+static QString newPrinterPreset(const QString &dial)
+{
+    return QSettings().value("preferences/new-printer-" + dial, dial == "print" ? "accurate" : "mixed").toString();
+}
+
 class NewPrinterDialog : public QDialog
 {
 public:
@@ -1302,6 +1321,7 @@ public:
     {
         setWindowTitle(tr("New printer"));
         auto *l = new QVBoxLayout(this);
+        l->setSizeConstraint(QLayout::SetMinimumSize);      // (the presets' Advanced rows make it taller)
         auto *top = new QHBoxLayout;
         models = new QListWidget;
         models->setMinimumWidth(190);
@@ -1330,6 +1350,9 @@ public:
         source->addItem(tr("New, from the firmware (as it leaves the factory)"), QString());
         form->addRow(tr("Storage"), source);
         l->addLayout(form);
+        // the two dials (print experience, hardware) and, with Advanced, each setting they set
+        dials = new PresetDials;
+        l->addWidget(dials);
         log = new QPlainTextEdit;
         log->setReadOnly(true);
         log->setMaximumBlockCount(500);
@@ -1361,6 +1384,22 @@ public:
     }
 
     QString made;       // the new printer's id
+    // For the selftest: "model ID", "name TEXT", "make", and the dials' words (PresetDials::play)
+    void play(const QString &what, const QString &arg)
+    {
+        if (what == "model") {
+            for (int i = 0; i < list.size(); i++)
+                if (list.at(i).toObject()["id"].toString() == arg)
+                    models->setCurrentRow(i);
+        } else if (what == "name") {
+            name->setText(arg);
+            named = true;
+        } else if (what == "make") {
+            go();
+        } else {
+            dials->play(what, arg);
+        }
+    }
 
 private:
     // the models to choose from: those seen to work, or all of them
@@ -1421,6 +1460,11 @@ private:
         make->setEnabled(can && (m["firmware_at_hand"].toBool() || m["can_fetch"].toBool()));
         name->setEnabled(can);
         source->setEnabled(can);
+        if (m["id"].toString() != dialsModel) {
+            dialsModel = m["id"].toString();
+            dials->setModel(dialsModel, newPrinterPreset("print"), newPrinterPreset("hardware"));
+        }
+        dials->setEnabled(can);
     }
 
     static void line(const char *text, void *user)
@@ -1442,17 +1486,37 @@ private:
         models->setEnabled(false);
         name->setEnabled(false);
         source->setEnabled(false);
+        dials->setEnabled(false);
+        const QByteArray choice = QJsonDocument(dials->choice()).toJson(QJsonDocument::Compact);
+        // the dials used: the next new printer's (Preferences)
+        if (dials->printPreset() != "custom")
+            QSettings().setValue("preferences/new-printer-print", dials->printPreset());
+        if (dials->hardwarePreset() != "custom")
+            QSettings().setValue("preferences/new-printer-hardware", dials->hardwarePreset());
         buttons->button(QDialogButtonBox::Cancel)->setEnabled(false);
         log->show();
         bar->show();
         working = true;
-        async(this, [this, n, m, s] { return take(nvm_create_json(n.constData(), m.constData(), s.constData(), &NewPrinterDialog::line, this)); },
+        async(this, [this, n, m, s, choice] {
+                  QJsonObject r = take(nvm_create_json(n.constData(), m.constData(), s.constData(), &NewPrinterDialog::line, this));
+                  if (r["ok"].toBool()) {
+                      // the dials' settings onto it (a unit whose program is not at hand: a note)
+                      const QJsonObject c = take(nvm_tweaks_choose_json(r["id"].toString().toUtf8().constData(), choice.constData()));
+                      r["notes"] = c["ok"].toBool() ? c["notes"] : QJsonArray{c["error"]};
+                  }
+                  return r;
+              },
               [this](const QJsonObject &r) {
                   working = false;
                   bar->hide();
                   buttons->button(QDialogButtonBox::Cancel)->setEnabled(true);
                   if (r["ok"].toBool()) {
                       made = r["id"].toString();
+                      QStringList notes;
+                      for (const auto &v : r["notes"].toArray())
+                          notes << v.toString();
+                      if (!notes.isEmpty())
+                          QMessageBox::information(this, windowTitle(), tr("The printer was made; some of the presets' settings could not be set:\n%1").arg(notes.join("\n")));
                       accept();
                   } else {
                       log->appendPlainText(tr("Failed: %1").arg(r["error"].toString()));
@@ -1461,6 +1525,7 @@ private:
                       models->setEnabled(true);
                       name->setEnabled(true);
                       source->setEnabled(true);
+                      dials->setEnabled(true);
                   }
               });
     }
@@ -1480,6 +1545,8 @@ private:
     QDialogButtonBox *buttons;
     QPushButton *make;
     QCheckBox *untested;
+    PresetDials *dials;
+    QString dialsModel;
     QJsonArray all, list;       // every model; those shown
     QString firmwareDir;
     bool named = false, working = false;
@@ -1586,6 +1653,25 @@ public:
             QSettings().setValue("preferences/web-ui-first", first->currentData().toString());
             applyWebUiFirst();
         });
+
+        // the presets a new printer starts with (the create dialog's dials; the last used)
+        auto *fresh = section(l, tr("New printers"));
+        const QJsonObject k1c = take(nvm_tweaks_model_json("k1c", "{}"));
+        for (const QString dial : {QStringLiteral("print"), QStringLiteral("hardware")}) {
+            auto *c = new QComboBox;
+            const QJsonObject ps = k1c["presets"].toObject()[dial].toObject();
+            for (const auto &k : k1c["presets"].toObject()[dial + "_order"].toArray())
+                c->addItem(ps[k.toString()].toObject()["label"].toString(), k.toString());
+            c->setCurrentIndex(qMax(0, c->findData(newPrinterPreset(dial))));
+            c->setObjectName("preset-" + dial);
+            fresh->addRow(dial == "print" ? tr("Print experience:") : tr("Hardware:"), c);
+            connect(c, &QComboBox::currentIndexChanged, this, [c, dial] { QSettings().setValue("preferences/new-printer-" + dial, c->currentData().toString()); });
+        }
+        auto *fnote = new QLabel(tr("The dials the create dialog starts with; it keeps the last ones used. Each printer's own settings stay editable in its window's Tweaks tab. %1")
+                                     .arg(k1c["chips_note"].toString()));
+        fnote->setWordWrap(true);
+        fnote->setEnabled(false);
+        fresh->addRow(fnote);
 
         l->addStretch(1);
         auto *bb = new QDialogButtonBox(QDialogButtonBox::Close);
@@ -2699,7 +2785,24 @@ int main(int argc, char **argv)
     } else if (args.value(1) == "--selftest-new" && args.size() >= 3) {      // the dialog for a new printer
         auto *d = new NewPrinterDialog(&m);
         d->show();
-        QTimer::singleShot(1500, [&, d] { QApplication::exit(d->grab().save(args[2]) ? 0 : 1); });
+        // NOCRY_VM_NEW_PLAY="SECONDS WHAT ARG|...": model ID, name TEXT, dial print|hardware NAME, advanced on|off,
+        // set KEY VALUE, make; grab FILE.png (the dialog), prefs FILE.png (the Preferences dialog's picture);
+        // with it, the program ends after SECONDS (the 4th argument, else 1.5)
+        for (const QString &step : qEnvironmentVariable("NOCRY_VM_NEW_PLAY").split('|', Qt::SkipEmptyParts))
+            QTimer::singleShot(int(step.section(' ', 0, 0).toDouble() * 1000), d, [d, step] {
+                const QString what = step.section(' ', 1, 1), arg = step.section(' ', 2);
+                if (what == "grab")
+                    d->grab().save(arg);
+                else if (what == "prefs") {
+                    PreferencesDialog p(d);
+                    p.show();
+                    p.adjustSize();
+                    QApplication::processEvents();
+                    p.grab().save(arg);
+                } else
+                    d->play(what, arg);
+            });
+        QTimer::singleShot(int(args.value(3, "1.5").toDouble() * 1000), [&, d] { QApplication::exit(d->grab().save(args[2]) ? 0 : 1); });
     } else if (args.value(1) == "--selftest-window" && args.size() >= 4) {
         m.quiet = true;
         PrinterWindow *w = m.openWindow(args[2]);

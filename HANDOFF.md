@@ -1362,7 +1362,16 @@ Open items that have a cause to find or a piece to build; the sections above hav
   - A per-printer option, off by default, shown in the window ("fast-forward 6x") and in the
     tweaks panel below.
 - **A tweaks engine** (added 2026-12-01, the owner's proposal): a panel in the printer window,
-  enabled like the console, with settings the user changes there and that we apply. Three
+  enabled like the console, with settings the user changes there and that we apply.
+  **Step 1 DONE (2026-12-02)**, see "The tweaks engine, step 1" at the end: the catalogue as data
+  (host/core/src/tweaks.json), the emulator and live layers, the Tweaks tab with the restart
+  flow, the create dialog's two dials with Advanced and "Custom", `nocry-vm tweaks` / `tweak`,
+  `create ... print= hardware=`. **Step 2, to do: the on-printer agent** (the third layer below):
+  with it, skip_bed_mesh at every print start (shown now, disabled, "needs the printer agent"),
+  `_SAF_NOZZLE_WIPE` off, the first-start pages skipped, quiet boot; reverting when Klipper does
+  not come back ready. Also still to do: fast-forward while idle, short CFS flushes, the
+  `speed` preset name for `set` (today: `print=fast`), the dials in the printer's settings page
+  of the launcher, and the dials shown in the window's title area. Three
   layers:
   - emulator tweaks in our own code, e.g. an "instant heater" or "fast heater (10x)" that
     reaches the requested temperature at once or quickly - per printer, off by default, since
@@ -4760,6 +4769,97 @@ needed by SimpleAF's installer through our adb, which is root).
 - Create dialog: "Start from" lists golden printers (snapshots) of the model and, greyed with
   "Make it (about N min)", those a recipe could make but that are not there yet.
 - A golden printer's details: the recipe and the run's log (`<work>/recipe-logs/`).
+
+## The tweaks engine, step 1: catalogue, Tweaks tab, restart flow, preset dials (2026-12-02)
+
+The to-do item "A tweaks engine" above, step 1 (the agent on the printer is step 2). Code:
+host/core/src/tweaks.rs + tweaks.json (new), host/cli/src/tweaks.rs, host/ffi/src/tweaks.rs,
+gui/tweaks.h (new); small hooks in core lib.rs, machine.rs `set_settings` (two branches),
+runner.rs `run` (one line), tools.rs `speedups`, cli main.rs (arms, usage, create's dials), ffi
+lib.rs (`mod tweaks`) and nocry_vm.h (a block after nvm_klipper_messages_json), gui/main.cpp
+(the tab, the create dialog's dials, Preferences > New printers, `--selftest-new` play words),
+gui/CMakeLists.txt.
+
+- **Catalogue** (tweaks.json, shaped like mods.json): id, label, description, warning, layer
+  (`emulator` | `live`), applies.firmware (`any` | `simpleaf`) and applies.klipper_object, value
+  (kind factor | number | switch, default, min/max, ui_max), read (a setting, or a Klipper object's
+  field with the values it means), apply (a setting, or G-code per value), undo, after
+  (nothing | next-start | klipper-restart), reapply (klipper-ready), prepare (a preparation staged
+  for a restart), needs_agent (why it cannot be applied yet), speedup. Presets in the same file.
+- **The tweaks:** `fast_heat` (emulator; the window caps it at 30x, the CLI takes 100),
+  `heat_scale` (emulator, advanced), `heat_soak` (live, SimpleAF: `SET_PIN
+  PIN=Bed_Warp_Stabilisation VALUE=0|1`, read from `output_pin Bed_Warp_Stabilisation`),
+  `skip_bed_mesh` (SimpleAF: "Store the flat profile" = G28 if not homed, BED_MESH_CALIBRATE,
+  BED_MESH_PROFILE SAVE=flat, staged for SAVE_CONFIG; using it at every print start has **no
+  clean live way** - START_PRINT's `_START_PRINT_BED_MESH` loads a profile only from the slicer's
+  `BED_MESH_PROFILE=` parameter, `_SAF_START_PRINT_BEFORE_BED_MESH` cannot skip it and is only
+  definable in a config file, no `_START_END_PARAMS` variable exists - so the switch is shown
+  disabled, "needs the printer agent (step 2)"; the setting is still saved, the Fast preset sets
+  it, run-test's `--start "START_PRINT ... BED_MESH_PROFILE=flat"` is the way meanwhile).
+- **Firmware**: "simpleaf" when Klipper has `gcode_macro _START_END_PARAMS` (asked over
+  Moonraker), else, when Klipper does not answer, when printer_data/config has start_end.cfg or a
+  file names Bed_Warp_Stabilisation (`read_config`, kept a minute); else "stock". Tweaks for
+  another firmware are left out of the tab.
+- **Live layer**: Moonraker at net_port+3 (no detection round). Changing a live tweak applies it
+  at once when Klipper is ready; `tweaks::keep_applied` (a thread of the printer's own `nocry-vm
+  run`) applies saved live settings again each time Klipper becomes ready, and when the saved
+  value changes - not otherwise, so a hand-made SET_PIN is not fought. It asks only while such a
+  setting is saved, only Moonraker (nothing in klippy.log), and logs "tweaks: heat_soak=off
+  applied (...)" to launch.log. A printer started by an older launcher's runner has no such
+  thread (the tab still applies changes at once).
+- **Restart flow**: staged items in run/tweaks-staged.json (this run's), plus Klipper's own
+  `configfile.save_config_pending`; "needs restart (Klipper)" with Restart now, refused while
+  print_stats is printing/paused or idle_timeout is "Printing" ("pending until idle"). Restart =
+  SAVE_CONFIG when something waits to be saved, else RESTART; waits for Klipper to leave and come
+  back ready (300 s; an error state held 30 s ends it) and keeps the result in
+  run/tweaks-restart.json, shown as "Last restart: Klipper came back ready after N s".
+- **Dials** (`print=accurate|balanced|fast`, `hardware=emulated|mixed|simulated`): Accurate =
+  every tweak at its default; Balanced = fast_heat on only (my proposal: the heaters' approach and
+  PID stay real, soak and meshing as the user sees them); Fast = fast_heat on, heat_soak off,
+  skip_bed_mesh on (saved even where it does not apply yet: it applies when SimpleAF is put on, or
+  with the agent). Hardware: for each unit setting the model can run on firmware
+  (`feed_unit_emulation`: nano::supported; `cfs_emulation`: units::check_setting firmware) -
+  Emulated = firmware, Simulated = model, Mixed = unset (the model's default). A unit whose
+  program is not at hand is left as it is, with a note. The chosen preset is kept as
+  `preset_print` / `preset_hardware`; a dial shows it while the settings still match it, else
+  the first preset that matches, else "custom". `set ID print=fast` and `create ... print=
+  hardware=` (fresh and from=) go through `set_settings`; `hardware=stock|config` is still the
+  old setting.
+- **CLI**: `tweaks ID [--json]`, `tweak ID NAME=VALUE ...` (default: back to the default),
+  `tweak ID --prepare skip_bed_mesh`, `tweak ID --restart` (exit 2 if Klipper did not come back).
+  run-test's speed-ups list now names heat_soak/skip_bed_mesh too (it lists the saved settings,
+  not what the running printer started with: fast_heat set during a run shows there).
+- **GUI**: Tweaks tab after Klipper (polls nvm_tweaks_json every 3 s while visible; rows rebuilt
+  only when the set shown changes); create dialog: a "Presets" box with the two dials, the chips
+  note, Advanced = every setting two to a line, "Custom" when edited; the dials used are kept
+  as the next defaults (Preferences > New printers, QSettings `preferences/new-printer-print|
+  hardware`, default accurate / mixed).
+- **SEEN** (screenshots on a private Xvfb, ~/nocry-work/src/tweaks-work/shots/; builds in
+  ~/nocry-work/vm/target-tweaks and ~/nocry-work/vm/gui-build-tweaks, nothing installed):
+  - a SimpleAF K1C from saf-k1c ("tw-saf", my CLI build's runner): the tab listed fast_heat,
+    heat soak (on, read from Klipper) and skip mesh (no profile yet; disabled with the agent
+    reason); heat soak off -> SET_PIN, read back off; fast_heat on -> "takes effect at the next
+    start (this run: real)"; Store the flat profile: 25-point load-cell mesh, 11 min 17 s
+    (emulated load cells are slow), staged -> "Needs restart (Klipper)", Restart now enabled;
+    a print (run-test square10.gcode, START_PRINT ... BED_MESH_PROFILE=flat, heat soak off, no
+    fast heating this run): during it Restart now disabled "pending until idle" and `tweak
+    --restart` refused; Klipper said "Skipping bed warp stabilisation - it is disabled"; print
+    complete in 393 s. After it, Restart now in the tab: SAVE_CONFIG, Klipper came back ready
+    in 22.5 s, nothing staged, profile "flat" kept; the runner's thread set the pin back to 0
+    after the restart (SimpleAF's config sets 1) and again after a stop/start; after that start
+    fast_heat "in effect (20x)", M109 S220 in 26 s, M190 S60 in 31 s (from 38 C).
+  - a stock K1C from k1c-stock-selfchecked ("tw-stock"): off and running, only fast heating
+    (and heat scale with Advanced); no restart box (no Moonraker on the stock K1).
+  - create dialog: Hi, Fast + Emulated -> a printer made through the dialog with fast_heat on,
+    heat_soak off, skip_bed_mesh on, cfs_emulation firmware, preset_print fast, preset_hardware
+    emulated; Advanced, heat soak set on -> Print experience "Custom"; the next dialog started at
+    Fast / Emulated and Preferences showed them. CLI `create ... from=saf-k1c print=fast
+    hardware=emulated`, `tweak fast_heat=30` -> custom, `set print=balanced` -> balanced.
+  - `cargo test` (target-tweaks): all pass (core 107 + 3 ignored, 4 new tweaks tests).
+- **Not done / open**: the agent (step 2); the dials in the launcher's printer settings page and
+  shown in the window's title; the `speed` preset name; fast-forward while idle; a "reset" per
+  tweak in the tab (CLI: NAME=default); the regression list's emulator builds, stand-alone
+  tests and describe-all were not run (no QEMU or description code touched). Hosts: Linux only.
 
 ## 3D view: purges as coils that fall into the printer's chute and pile up in their colours (2026-12-02)
 

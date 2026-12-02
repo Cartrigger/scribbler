@@ -33,11 +33,14 @@ fi
 if ! grep -q CONFIG_KE_MAINBOARD hw/arm/meson.build; then
     for p in "$HERE"/patches/*.patch; do git apply "$p"; done
 fi
+# our changes from before the project's rename (nocry-vm): the names in QEMU's own files differ
+if grep -q CONFIG_KE_MAINBOARD hw/arm/meson.build && ! grep -q scribbler_getenv include/qemu/osdep.h; then
+    echo "The QEMU tree in $WORK/qemu has this repository's patch from before the rename to scribbler." >&2
+    echo "Run build.sh --clean (it fetches QEMU again), or undo the old patch there by hand and run this again." >&2
+    exit 1
+fi
 # our own files: linked, so that edits in this repository are what gets built
-for f in "$HERE"/qemu/hw/mips/*; do ln -sf "$f" hw/mips/; done
-for f in "$HERE"/qemu/hw/arm/*; do ln -sf "$f" hw/arm/; done
-for f in "$HERE"/qemu/hw/misc/*; do ln -sf "$f" hw/misc/; done
-for f in "$HERE"/qemu/hw/riscv/*; do ln -sf "$f" hw/riscv/; done
+"$HERE/tools/link-qemu-tree.sh" "$WORK/qemu" "$HERE"
 
 mkdir -p "$WORK/build"; cd "$WORK/build"
 if [ ! -f build.ninja ] || ! grep -q riscv64-softmmu config.status; then

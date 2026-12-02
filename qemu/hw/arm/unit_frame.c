@@ -4,7 +4,7 @@
  * the frame every kind of unit shares; a UnitBoard (unit_frame.h) is one kind's board -
  * nano_board.c the CFS nano's.
  *
- * nocry-vm has a second way of putting such a unit on a printer's bus: a model that answers the
+ * scribbler has a second way of putting such a unit on a printer's bus: a model that answers the
  * bus as the program would (creality_nano.c, creality_cfs.c).  Here nothing knows the bus: what
  * the unit says is what its program says.  What is NOT real is the world the program runs in
  * (each board file says what it chose) and the boot loader (firmware/unit-boot: ours; Creality's
@@ -31,7 +31,7 @@
  * store: where the board writes how it was left, when nothing moves.
  * box: which of the printer's filament boxes it is (from 0): its filament in the head's switch is said as 1 + 4 * box + slot.
  * index: which of the printer's units this is (0..7): how far behind its chip runs is said in the
- *   shared clock file (NocryClock.unit_pct[index]), and slows the printer's time as the chips' lag does.
+ *   shared clock file (ScribblerClock.unit_pct[index]), and slows the printer's time as the chips' lag does.
  * The bus: -serial 0.  For a unit on RS-485 the bytes of the chip's USART1; for one on CAN, CAN
  *   frames as 16-byte records (bxcan.h).  -serial 1: the program's log and shell (SEGGER RTT).
  *
@@ -365,7 +365,7 @@ static void frame_tick(void *opaque)
  * asks the printer's time to be slowed by, as the printer's chips (printer_boards.c lag_tick())
  * and the i8's controller core (t113_c906.c) do: more than 1.5 ms behind, 3 % slower every
  * millisecond, at most SCRIBBLER_LAG_SLOW times; within half a millisecond, 2 % faster.  Said in
- * the shared clock file (NocryClock.unit_pct[index]) and, each 10 s while it ran behind, on
+ * the shared clock file (ScribblerClock.unit_pct[index]) and, each 10 s while it ran behind, on
  * standard error.  A unit's program keeps time with the printer (its answers' deadlines, the
  * motors' steps under the printer's moves), so it must not fall behind unseen.
  */
@@ -396,7 +396,7 @@ static void frame_lag_tick(void *opaque)
         u->lag_peak_pct = MAX(u->lag_peak_pct, want);
         u->lag_peak_us = MAX(u->lag_peak_us, lag);
         u->lag_pct = want > 100 ? want : 0;
-        if (u->index < NOCRY_CLOCK_UNITS) {
+        if (u->index < SCRIBBLER_CLOCK_UNITS) {
             qatomic_set(&cpu_clock_shared()->unit_pct[u->index], u->lag_pct);
         }
         if (want <= 100) {
@@ -755,8 +755,8 @@ static void frame_set_index(Object *obj, Visitor *v, const char *name, void *opa
     uint32_t n;
 
     if (visit_type_uint32(v, name, &n, errp)) {
-        if (n >= NOCRY_CLOCK_UNITS) {
-            error_setg(errp, "index: 0 to %d", NOCRY_CLOCK_UNITS - 1);
+        if (n >= SCRIBBLER_CLOCK_UNITS) {
+            error_setg(errp, "index: 0 to %d", SCRIBBLER_CLOCK_UNITS - 1);
             return;
         }
         UNIT_MACHINE(obj)->index = n;

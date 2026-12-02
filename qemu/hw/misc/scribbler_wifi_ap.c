@@ -20,9 +20,9 @@
 #include "qemu/guest-random.h"
 #include "qemu/timer.h"
 #include "crypto/aes.h"
-#include "nocry_wifi_ap.h"
+#include "scribbler_wifi_ap.h"
 
-static NocryAP aps[NOCRY_AP_COUNT] = {
+static ScribblerAP aps[SCRIBBLER_AP_COUNT] = {
     { .ssid = "nocry-vm", .bssid = { 0x02, 0x6e, 0x6f, 0x63, 0x72, 0x79 }, .channel = 6, .rssi = -40 },
     { .ssid = "nocry-vm-pass", .password = "nocry111",
       .bssid = { 0x02, 0x6e, 0x6f, 0x63, 0x72, 0x7a }, .channel = 11, .rssi = -48 },
@@ -77,7 +77,7 @@ static void aps_init(void)
     int i;
 
     if (!aps_ready) {
-        for (i = 0; i < NOCRY_AP_COUNT; i++) {
+        for (i = 0; i < SCRIBBLER_AP_COUNT; i++) {
             if (aps[i].password) {
                 pmk_from_password(aps[i].password, aps[i].ssid, aps[i].pmk);
             }
@@ -86,42 +86,42 @@ static void aps_init(void)
     }
 }
 
-const NocryAP *nocry_ap(int n)
+const ScribblerAP *scribbler_ap(int n)
 {
     aps_init();
-    return n >= 0 && n < NOCRY_AP_COUNT ? &aps[n] : NULL;
+    return n >= 0 && n < SCRIBBLER_AP_COUNT ? &aps[n] : NULL;
 }
 
-const NocryAP *nocry_ap_by_bssid(const uint8_t *bssid)
+const ScribblerAP *scribbler_ap_by_bssid(const uint8_t *bssid)
 {
     int i;
 
-    for (i = 0; i < NOCRY_AP_COUNT; i++) {
+    for (i = 0; i < SCRIBBLER_AP_COUNT; i++) {
         if (!memcmp(aps[i].bssid, bssid, 6)) {
-            return nocry_ap(i);
+            return scribbler_ap(i);
         }
     }
     return NULL;
 }
 
-const NocryAP *nocry_ap_by_ssid(const uint8_t *ssid, size_t len)
+const ScribblerAP *scribbler_ap_by_ssid(const uint8_t *ssid, size_t len)
 {
     int i;
 
-    for (i = 0; i < NOCRY_AP_COUNT; i++) {
+    for (i = 0; i < SCRIBBLER_AP_COUNT; i++) {
         if (strlen(aps[i].ssid) == len && !memcmp(aps[i].ssid, ssid, len)) {
-            return nocry_ap(i);
+            return scribbler_ap(i);
         }
     }
     return NULL;
 }
 
-uint16_t nocry_ap_capability(const NocryAP *ap)
+uint16_t scribbler_ap_capability(const ScribblerAP *ap)
 {
     return 0x0401 | (ap->password ? 0x0010 : 0);        /* an access point, short slots; "privacy" */
 }
 
-size_t nocry_ap_ies(const NocryAP *ap, uint8_t *out)
+size_t scribbler_ap_ies(const ScribblerAP *ap, uint8_t *out)
 {
     static const uint8_t rates[8] = { 0x82, 0x84, 0x8b, 0x96, 0x24, 0x30, 0x48, 0x6c };
     uint8_t *p = out;
@@ -136,7 +136,7 @@ size_t nocry_ap_ies(const NocryAP *ap, uint8_t *out)
     return p - out;
 }
 
-size_t nocry_ap_beacon(const NocryAP *ap, uint8_t *out)
+size_t scribbler_ap_beacon(const ScribblerAP *ap, uint8_t *out)
 {
     uint8_t *p = out;
 
@@ -149,9 +149,9 @@ size_t nocry_ap_beacon(const NocryAP *ap, uint8_t *out)
     p += 24;
     stq_le_p(p, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL)); /* the access point's clock */
     stw_le_p(p + 8, 100);                               /* a beacon every 102.4 ms */
-    stw_le_p(p + 10, nocry_ap_capability(ap));
+    stw_le_p(p + 10, scribbler_ap_capability(ap));
     p += 12;
-    return p - out + nocry_ap_ies(ap, p);
+    return p - out + scribbler_ap_ies(ap, p);
 }
 
 /* ---- the key agreement ---- */
@@ -168,7 +168,7 @@ size_t nocry_ap_beacon(const NocryAP *ap, uint8_t *out)
 enum { E_TYPE = 4, E_INFO = 5, E_KEYLEN = 7, E_REPLAY = 9, E_NONCE = 17, E_MIC = 81, E_DATALEN = 97, E_DATA = 99 };
 
 /* PRF-384: the pairwise keys from the master key, both addresses and both nonces */
-static void ptk_derive(NocryAPLink *l, const uint8_t *snonce)
+static void ptk_derive(ScribblerAPLink *l, const uint8_t *snonce)
 {
     static const char label[] = "Pairwise key expansion";
     uint8_t data[sizeof(label) + 76 + 1], *d = data + sizeof(label), digest[20];
@@ -193,7 +193,7 @@ static void ptk_derive(NocryAPLink *l, const uint8_t *snonce)
     }
 }
 
-static void eapol_mic(const NocryAPLink *l, const uint8_t *eapol, size_t len, uint8_t mic[16])
+static void eapol_mic(const ScribblerAPLink *l, const uint8_t *eapol, size_t len, uint8_t mic[16])
 {
     g_autofree uint8_t *copy = g_memdup2(eapol, len);
     uint8_t digest[20];
@@ -227,7 +227,7 @@ static void aes_wrap(const uint8_t *kek, const uint8_t *in, size_t len, uint8_t 
     memcpy(out, a, 8);
 }
 
-static void eapol_send(NocryAPLink *l, uint16_t info, const uint8_t *keydata, size_t datalen)
+static void eapol_send(ScribblerAPLink *l, uint16_t info, const uint8_t *keydata, size_t datalen)
 {
     uint8_t p[E_DATA + 128] = { 0 };
     size_t len = E_DATA + datalen;
@@ -250,7 +250,7 @@ static void eapol_send(NocryAPLink *l, uint16_t info, const uint8_t *keydata, si
     l->send(l->opaque, p, len);
 }
 
-void nocry_ap_link_start(NocryAPLink *l, const NocryAP *ap, const uint8_t *sta,
+void scribbler_ap_link_start(ScribblerAPLink *l, const ScribblerAP *ap, const uint8_t *sta,
                          void (*send)(void *opaque, const uint8_t *eapol, size_t len), void *opaque)
 {
     memset(l, 0, sizeof(*l));
@@ -268,7 +268,7 @@ void nocry_ap_link_start(NocryAPLink *l, const NocryAP *ap, const uint8_t *sta,
     eapol_send(l, KEY_INFO_V2 | KEY_INFO_PAIRWISE | KEY_INFO_ACK, NULL, 0);
 }
 
-int nocry_ap_eapol(NocryAPLink *l, const uint8_t *eapol, size_t len)
+int scribbler_ap_eapol(ScribblerAPLink *l, const uint8_t *eapol, size_t len)
 {
     uint8_t mic[16];
     uint16_t info;
@@ -325,7 +325,7 @@ int nocry_ap_eapol(NocryAPLink *l, const uint8_t *eapol, size_t len)
 
 static const uint8_t llc_snap[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00 };
 
-static uint8_t *mgmt_header(uint8_t *p, uint16_t fc, const NocryAP *ap, const uint8_t *sta)
+static uint8_t *mgmt_header(uint8_t *p, uint16_t fc, const ScribblerAP *ap, const uint8_t *sta)
 {
     stw_le_p(p, fc);
     stw_le_p(p + 2, 0);
@@ -336,16 +336,16 @@ static uint8_t *mgmt_header(uint8_t *p, uint16_t fc, const NocryAP *ap, const ui
     return p + 24;
 }
 
-size_t nocry_ap_probe_response(const NocryAP *ap, const uint8_t *sta, uint8_t *out)
+size_t scribbler_ap_probe_response(const ScribblerAP *ap, const uint8_t *sta, uint8_t *out)
 {
-    size_t n = nocry_ap_beacon(ap, out);        /* what a beacon says, said to one station */
+    size_t n = scribbler_ap_beacon(ap, out);        /* what a beacon says, said to one station */
 
     stw_le_p(out, 0x0050);
     memcpy(out + 4, sta, 6);
     return n;
 }
 
-size_t nocry_ap_auth_response(const NocryAP *ap, const uint8_t *sta, uint16_t algorithm, uint16_t status, uint8_t *out)
+size_t scribbler_ap_auth_response(const ScribblerAP *ap, const uint8_t *sta, uint16_t algorithm, uint16_t status, uint8_t *out)
 {
     uint8_t *p = mgmt_header(out, 0x00b0, ap, sta);
 
@@ -355,14 +355,14 @@ size_t nocry_ap_auth_response(const NocryAP *ap, const uint8_t *sta, uint16_t al
     return p + 6 - out;
 }
 
-size_t nocry_ap_assoc_response(const NocryAP *ap, const uint8_t *sta, bool reassoc, uint16_t status, uint8_t *out)
+size_t scribbler_ap_assoc_response(const ScribblerAP *ap, const uint8_t *sta, bool reassoc, uint16_t status, uint8_t *out)
 {
     uint8_t *p = mgmt_header(out, reassoc ? 0x0030 : 0x0010, ap, sta), ies[64];
     const uint8_t *rates;
 
-    nocry_ap_ies(ap, ies);
+    scribbler_ap_ies(ap, ies);
     rates = ies + 2 + ies[1];                   /* the element after the network's name */
-    stw_le_p(p, nocry_ap_capability(ap));
+    stw_le_p(p, scribbler_ap_capability(ap));
     stw_le_p(p + 2, status);
     stw_le_p(p + 4, 0xc001);                    /* the client's number here: 1 */
     p += 6;
@@ -370,7 +370,7 @@ size_t nocry_ap_assoc_response(const NocryAP *ap, const uint8_t *sta, bool reass
     return p + 2 + rates[1] - out;
 }
 
-size_t nocry_ap_deauth(const NocryAP *ap, const uint8_t *sta, uint16_t reason, uint8_t *out)
+size_t scribbler_ap_deauth(const ScribblerAP *ap, const uint8_t *sta, uint16_t reason, uint8_t *out)
 {
     uint8_t *p = mgmt_header(out, 0x00c0, ap, sta);
 
@@ -439,7 +439,7 @@ static void ccmp(const uint8_t *tk, const uint8_t *hdr, size_t hdrlen, const uin
     }
 }
 
-size_t nocry_ap_data_frame(NocryAPLink *l, const uint8_t *eth, size_t size, bool protect, bool clear, uint8_t *out)
+size_t scribbler_ap_data_frame(ScribblerAPLink *l, const uint8_t *eth, size_t size, bool protect, bool clear, uint8_t *out)
 {
     uint8_t *p = out, *ch = NULL, *body;
     bool group = eth[0] & 1;
@@ -481,7 +481,7 @@ size_t nocry_ap_data_frame(NocryAPLink *l, const uint8_t *eth, size_t size, bool
     return p - out;
 }
 
-size_t nocry_ap_data_to_eth(const NocryAPLink *l, const uint8_t *frame, size_t len, bool encrypted, uint8_t *eth)
+size_t scribbler_ap_data_to_eth(const ScribblerAPLink *l, const uint8_t *frame, size_t len, bool encrypted, uint8_t *eth)
 {
     size_t hdr = 24 + (frame[0] & 0x80 ? 2 : 0), n;
     g_autofree uint8_t *body = NULL;

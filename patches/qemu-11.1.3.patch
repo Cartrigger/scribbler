@@ -1,5 +1,5 @@
 diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
-index b2f4c80..aae3ff7 100644
+index b2f4c80..0a2bbed 100644
 --- a/accel/tcg/cpu-exec.c
 +++ b/accel/tcg/cpu-exec.c
 @@ -37,6 +37,7 @@
@@ -15,7 +15,7 @@ index b2f4c80..aae3ff7 100644
  int64_t max_delay;
  int64_t max_advance;
 +/*
-+ * nocry: how far the guest may run ahead of the host's clock before it is made to wait.  A
++ * scribbler: how far the guest may run ahead of the host's clock before it is made to wait.  A
 + * machine that is one of several emulators sharing a simulated printer wants this small: the
 + * others see what this one does up to that much early (cpu-timers.h).
 + */
@@ -117,7 +117,7 @@ index b2f4c80..aae3ff7 100644
  
  /* Return the current PC from CPU, which may be cached in TB. */
 diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
-index dc83f3b..83ceca9 100644
+index dc83f3b..5c9dd98 100644
 --- a/accel/tcg/cputlb.c
 +++ b/accel/tcg/cputlb.c
 @@ -30,6 +30,7 @@
@@ -207,7 +207,7 @@ index dc83f3b..83ceca9 100644
  }
  
 +/*
-+ * nocry: device I/O in the middle of a translated block, done in place.
++ * scribbler: device I/O in the middle of a translated block, done in place.
 + * Counting instructions (-icount), an instruction that reaches a device must know the time to
 + * the instruction; QEMU's way is to give up the block there and run that one instruction
 + * again as a block of its own (cpu_io_recompile()) - every time: about a microsecond of the
@@ -257,7 +257,7 @@ index dc83f3b..83ceca9 100644
 +}
 +
 +/*
-+ * nocry: a device sees the guest wait in a loop for a moment `ns` ahead (gd32f303.c's SysTick,
++ * scribbler: a device sees the guest wait in a loop for a moment `ns` ahead (gd32f303.c's SysTick,
 + * polled for its count to run out): the instructions of the wait are counted as run now -
 + * taken from what the processor may run before the next timer, no more - and the loop goes
 + * round once more instead of thousands of times.  What the guest sees of the time is the same
@@ -354,14 +354,14 @@ index dc83f3b..83ceca9 100644
  
  /*
 diff --git a/accel/tcg/icount-common.c b/accel/tcg/icount-common.c
-index b1b6c00..dd6c9f2 100644
+index b1b6c00..9bff9a9 100644
 --- a/accel/tcg/icount-common.c
 +++ b/accel/tcg/icount-common.c
 @@ -45,6 +45,8 @@
   * is TCG-specific, and does not need to be built for other accels.
   */
  static bool icount_sleep = true;
-+/* nocry: see icount_start_warp_timer() */
++/* scribbler: see icount_start_warp_timer() */
 +bool icount_idle_catch_up;
  /* Arbitrarily pick 1MIPS as the minimum allowable speed.  */
  #define MAX_ICOUNT_SHIFT 10
@@ -379,7 +379,7 @@ index b1b6c00..dd6c9f2 100644
      }
  
 +    /*
-+     * nocry (icount_idle_catch_up): the guest's time does not pass the next timer while
++     * scribbler (icount_idle_catch_up): the guest's time does not pass the next timer while
 +     * its processor sleeps.  The host wakes us later than asked, by tens of microseconds
 +     * and now and then by milliseconds, and as it stands all of that is added to the
 +     * guest's time: a timer the guest set is then late by as much in the guest's own time -
@@ -412,7 +412,7 @@ index b1b6c00..dd6c9f2 100644
           */
 -        if (!icount_sleep) {
 +        /*
-+         * nocry (icount_idle_catch_up): a guest that is behind the host's clock makes it up
++         * scribbler (icount_idle_catch_up): a guest that is behind the host's clock makes it up
 +         * while its processor has nothing to do - this wait is as much shorter, or none.
 +         * As it stands, QEMU only ever lets idle time pass at the host's rate, minus what
 +         * each round here costs: an idle guest never makes up for anything, and loses about
@@ -455,7 +455,7 @@ index 4313864..31bb20d 100644
  
      tcg_region_reset_all();
 diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
-index 328d96a..6b7a328 100644
+index 328d96a..fdd9319 100644
 --- a/accel/tcg/translate-all.c
 +++ b/accel/tcg/translate-all.c
 @@ -566,6 +566,45 @@ void tb_check_watchpoint(CPUState *cpu, uintptr_t retaddr)
@@ -463,7 +463,7 @@ index 328d96a..6b7a328 100644
  
  #ifndef CONFIG_USER_ONLY
 +/*
-+ * nocry (see tcg_io_in_place in cputlb.c): how many instructions of the block being run come
++ * scribbler (see tcg_io_in_place in cputlb.c): how many instructions of the block being run come
 + * after the one at @retaddr; -1 if that cannot be told.
 + */
 +int cpu_io_insns_after(CPUState *cpu, uintptr_t retaddr)
@@ -505,7 +505,7 @@ index 328d96a..6b7a328 100644
   * In deterministic execution mode, instructions doing device I/Os
   * must be at the end of the TB.
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
-index 6f5b2ad..d291760 100644
+index 6f5b2ad..169f500 100644
 --- a/hw/arm/Kconfig
 +++ b/hw/arm/Kconfig
 @@ -321,7 +321,6 @@ config ALLWINNER_H3
@@ -558,7 +558,7 @@ index 6f5b2ad..d291760 100644
 +    default y
 +    depends on TCG && ARM
 +    select CREALITY_RS485
-+    select NOCRY_WIFI_AP
++    select SCRIBBLER_WIFI_AP
 +    select ALLWINNER_A10_PIT
 +    select AT24C
 +    select USB_EHCI_SYSBUS
@@ -571,14 +571,14 @@ index 6f5b2ad..d291760 100644
 +    select UNIMP
 +    select SD
 diff --git a/hw/arm/meson.build b/hw/arm/meson.build
-index 4233a80..4701942 100644
+index 4233a80..8cee601 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
 @@ -15,6 +15,11 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
  arm_common_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa-ref.c'))
  arm_common_ss.add(when: 'CONFIG_STELLARIS', if_true: files('stellaris.c'))
  arm_common_ss.add(when: 'CONFIG_STM32VLDISCOVERY', if_true: files('stm32vldiscovery.c'))
-+arm_common_ss.add(when: 'CONFIG_CREALITY_T113', if_true: files('t113.c', 't113_wifi.c', 't113_rtl8189fs.c', 't113_dma.c', 't113_spi.c', 't113_ledc.c', 't113_can.c', 't113_g2d.c', '../misc/nocry_jpeg.c'))
++arm_common_ss.add(when: 'CONFIG_CREALITY_T113', if_true: files('t113.c', 't113_wifi.c', 't113_rtl8189fs.c', 't113_dma.c', 't113_spi.c', 't113_ledc.c', 't113_can.c', 't113_g2d.c', '../misc/scribbler_jpeg.c'))
 +arm_common_ss.add(when: 'CONFIG_SOVOL_SV08', if_true: files('h616.c', 'usb_chip_link.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('t113_rs485.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('creality_cfs.c', 'creality_nano.c'))
@@ -587,7 +587,7 @@ index 4233a80..4701942 100644
  arm_common_ss.add(when: 'CONFIG_SABRELITE', if_true: files('sabrelite.c'))
  
 diff --git a/hw/char/serial-mm.c b/hw/char/serial-mm.c
-index 0e0be26..a7ff860 100644
+index 0e0be26..20fb111 100644
 --- a/hw/char/serial-mm.c
 +++ b/hw/char/serial-mm.c
 @@ -94,6 +94,24 @@ static const VMStateDescription vmstate_serial_mm = {
@@ -595,7 +595,7 @@ index 0e0be26..a7ff860 100644
  };
  
 +/*
-+ * nocry-vm: a UART that carries a chip's or a unit's line loses nothing it is given to send.
++ * scribbler: a UART that carries a chip's or a unit's line loses nothing it is given to send.
 + * At EAGAIN its byte waits (serial_xmit), and its transmit FIFO is 64 bytes, as the Ingenic
 + * and Allwinner UARTs' are: their drivers write up to that many at a time, and with the
 + * other end not taking bytes (the transmitter busy) QEMU's 16 overwrote the oldest - seen as
@@ -616,7 +616,7 @@ index 0e0be26..a7ff860 100644
                           hwaddr base, int regshift,
                           qemu_irq irq, int baudbase,
 diff --git a/hw/char/serial.c b/hw/char/serial.c
-index 4339562..6be8f13 100644
+index 4339562..a011424 100644
 --- a/hw/char/serial.c
 +++ b/hw/char/serial.c
 @@ -230,10 +230,34 @@ static gboolean serial_watch_cb(void *do_not_use, GIOCondition cond,
@@ -629,7 +629,7 @@ index 4339562..6be8f13 100644
  }
  
 +/*
-+ * nocry-vm: a terminal's UART (not lossless) whose far end has taken nothing for a second
++ * scribbler: a terminal's UART (not lossless) whose far end has taken nothing for a second
 + * stops waiting for it: the byte and those after it are dropped while the far end takes
 + * nothing, as on a wire without flow control, where nobody listening never holds up the
 + * sender.  A client that connected to the console's or the shell's socket and stopped
@@ -659,11 +659,11 @@ index 4339562..6be8f13 100644
              int rc = qemu_chr_fe_write(&s->chr, &s->tsr, 1);
  
 +            if (rc > 0) {
-+                s->stalled = false;     /* nocry-vm: the far end takes bytes (again) */
++                s->stalled = false;     /* scribbler: the far end takes bytes (again) */
 +            }
 +
 +            /*
-+             * nocry-vm: on a lossless UART (a chip's or a unit's line) a byte the other end
++             * scribbler: on a lossless UART (a chip's or a unit's line) a byte the other end
 +             * cannot take yet waits for it however long, as on a real line: QEMU drops it after
 +             * MAX_XMIT_RETRY tries, and a pad's 16550 (a byte per send, ~280 of them fill a
 +             * Unix socket) lost bytes of a chip's firmware transfer whenever the peer was a few
@@ -739,7 +739,7 @@ index c879e50..9d32e06 100644
      case TWI_EFR_REG:
          s->efr = value & TWI_EFR_MASK;
 diff --git a/hw/mips/Kconfig b/hw/mips/Kconfig
-index b59cb2f..886c97b 100644
+index b59cb2f..e886752 100644
 --- a/hw/mips/Kconfig
 +++ b/hw/mips/Kconfig
 @@ -66,6 +66,7 @@ config LOONGSON3V
@@ -759,7 +759,7 @@ index b59cb2f..886c97b 100644
 +    bool
 +    default y
 +    depends on MIPS && !MIPS64
-+    select NOCRY_WIFI_AP
++    select SCRIBBLER_WIFI_AP
 +    select SERIAL_MM
 +    select SDHCI
 +    select SD
@@ -780,7 +780,7 @@ index 390f0fd..0d2f1c7 100644
  
  if 'CONFIG_TCG' in config_all_accel
 diff --git a/hw/misc/Kconfig b/hw/misc/Kconfig
-index 1543ee6..3d283d5 100644
+index 1543ee6..07896c8 100644
 --- a/hw/misc/Kconfig
 +++ b/hw/misc/Kconfig
 @@ -258,3 +258,6 @@ config XLNX_ZYNQ_DDRC
@@ -788,10 +788,10 @@ index 1543ee6..3d283d5 100644
  
  source macio/Kconfig
 +
-+config NOCRY_WIFI_AP
++config SCRIBBLER_WIFI_AP
 +    bool
 diff --git a/hw/misc/meson.build b/hw/misc/meson.build
-index 23265f6..60cc914 100644
+index 23265f6..81ecb69 100644
 --- a/hw/misc/meson.build
 +++ b/hw/misc/meson.build
 @@ -168,3 +168,5 @@ system_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa_ec.c'))
@@ -799,7 +799,7 @@ index 23265f6..60cc914 100644
  # HPPA devices
  system_ss.add(when: 'CONFIG_LASI', if_true: files('lasi.c'))
 +
-+system_ss.add(when: 'CONFIG_NOCRY_WIFI_AP', if_true: files('nocry_wifi_ap.c'))
++system_ss.add(when: 'CONFIG_SCRIBBLER_WIFI_AP', if_true: files('scribbler_wifi_ap.c'))
 diff --git a/hw/net/Kconfig b/hw/net/Kconfig
 index b56a173..5edcbb1 100644
 --- a/hw/net/Kconfig
@@ -1347,19 +1347,19 @@ index bb99531..e4560e1 100644
              if (s->control[index] & AW_A10_PIT_TIMER_EN) {
                  int oneshot = 0;
 diff --git a/hw/usb/hcd-ohci-sysbus.c b/hw/usb/hcd-ohci-sysbus.c
-index 1a2cf29..2f5a9ce 100644
+index 1a2cf29..63bdf2f 100644
 --- a/hw/usb/hcd-ohci-sysbus.c
 +++ b/hw/usb/hcd-ohci-sysbus.c
 @@ -62,6 +62,7 @@ static const Property ohci_sysbus_properties[] = {
      DEFINE_PROP_UINT32("num-ports", OHCISysBusState, num_ports, 3),
      DEFINE_PROP_UINT32("firstport", OHCISysBusState, firstport, 0),
      DEFINE_PROP_DMAADDR("dma-offset", OHCISysBusState, dma_offset, 0),
-+    DEFINE_PROP_BOOL("prompt", OHCISysBusState, ohci.prompt, false),   /* nocry: hcd-ohci.c, ohci_prompt() */
++    DEFINE_PROP_BOOL("prompt", OHCISysBusState, ohci.prompt, false),   /* scribbler: hcd-ohci.c, ohci_prompt() */
  };
  
  static void ohci_sysbus_class_init(ObjectClass *klass, const void *data)
 diff --git a/hw/usb/hcd-ohci.c b/hw/usb/hcd-ohci.c
-index 03e923d..a16b5d2 100644
+index 03e923d..1f13002 100644
 --- a/hw/usb/hcd-ohci.c
 +++ b/hw/usb/hcd-ohci.c
 @@ -1190,10 +1190,14 @@ static int ohci_service_ed_list(OHCIState *ohci, uint32_t head)
@@ -1386,7 +1386,7 @@ index 03e923d..a16b5d2 100644
  }
  
 +/*
-+ * nocry ("prompt", a property of the controller, off unless set): the control and bulk lists
++ * scribbler ("prompt", a property of the controller, off unless set): the control and bulk lists
 + * are also looked at when the guest says it has put something on them, and when a device says
 + * an endpoint has something to say (usb_wakeup()) - not only once a frame.  A real controller
 + * works on these lists all through a frame and asks a device that said NAK again within the
@@ -1446,14 +1446,14 @@ index 03e923d..a16b5d2 100644
              usb_register_port(&ohci->bus, &ohci->rhport[i].port,
                                ohci, i, &ohci_port_ops,
 diff --git a/hw/usb/hcd-ohci.h b/hw/usb/hcd-ohci.h
-index 243cd1f..d04133a 100644
+index 243cd1f..079c8ac 100644
 --- a/hw/usb/hcd-ohci.h
 +++ b/hw/usb/hcd-ohci.h
 @@ -92,6 +92,10 @@ struct OHCIState {
      uint32_t async_td;
      bool async_complete;
  
-+    /* nocry: see ohci_prompt() in hcd-ohci.c */
++    /* scribbler: see ohci_prompt() in hcd-ohci.c */
 +    bool prompt;
 +    QEMUBH *prompt_bh;
 +
@@ -1461,17 +1461,17 @@ index 243cd1f..d04133a 100644
  };
  
 diff --git a/include/exec/cputlb.h b/include/exec/cputlb.h
-index f7f7020..51e706b 100644
+index f7f7020..740e422 100644
 --- a/include/exec/cputlb.h
 +++ b/include/exec/cputlb.h
 @@ -174,6 +174,16 @@ void tlb_flush_page_by_mmuidx_all_cpus_synced(CPUState *cpu, vaddr addr,
   * MMU indexes.
   */
  void tlb_flush_by_mmuidx(CPUState *cpu, MMUIdxMap idxmap);
-+/* nocry: device I/O in the middle of a translated block is done in place (cputlb.c) */
++/* scribbler: device I/O in the middle of a translated block is done in place (cputlb.c) */
 +extern bool tcg_io_in_place;
 +/*
-+ * nocry: from a device during an access: the guest waits in a loop for a moment `ns` ahead
++ * scribbler: from a device during an access: the guest waits in a loop for a moment `ns` ahead
 + * (a counter polled); it is taken as having run that wait's instructions now - as many as
 + * there are before the next timer.  Counting instructions (-icount) only.  Returns the ns taken.
 + */
@@ -1482,28 +1482,28 @@ index f7f7020..51e706b 100644
  /**
   * tlb_flush_by_mmuidx_all_cpus_synced:
 diff --git a/include/hw/char/serial-mm.h b/include/hw/char/serial-mm.h
-index 0076bdc..ff2c258 100644
+index 0076bdc..530a4c4 100644
 --- a/include/hw/char/serial-mm.h
 +++ b/include/hw/char/serial-mm.h
 @@ -44,6 +44,9 @@ struct SerialMM {
      uint8_t endianness;
  };
  
-+/* nocry-vm: on a UART that carries a chip's or a unit's line, nothing sent is ever dropped */
++/* scribbler: on a UART that carries a chip's or a unit's line, nothing sent is ever dropped */
 +void serial_mm_set_lossless(SerialMM *smm, bool on);
 +
  SerialMM *serial_mm_init(MemoryRegion *address_space,
                           hwaddr base, int regshift,
                           qemu_irq irq, int baudbase,
 diff --git a/include/hw/char/serial.h b/include/hw/char/serial.h
-index ea82ffa..d3ba88f 100644
+index ea82ffa..acaebee 100644
 --- a/include/hw/char/serial.h
 +++ b/include/hw/char/serial.h
 @@ -33,6 +33,7 @@
  #include "qom/object.h"
  
  #define UART_FIFO_LENGTH    16      /* 16550A Fifo Length */
-+#define UART_FIFO_LENGTH_LOSSLESS 64   /* nocry-vm: a lossless UART's transmit FIFO (serial_mm_set_lossless) */
++#define UART_FIFO_LENGTH_LOSSLESS 64   /* scribbler: a lossless UART's transmit FIFO (serial_mm_set_lossless) */
  
  struct SerialState {
      DeviceState parent;
@@ -1511,8 +1511,8 @@ index ea82ffa..d3ba88f 100644
      uint32_t tsr_retry;
      guint watch_tag;
      bool wakeup;
-+    bool lossless;      /* nocry-vm: a byte the other end cannot take yet waits, never dropped (serial_mm_set_lossless) */
-+    bool stalled;       /* nocry-vm: not lossless, and the far end took nothing for a second: drop until it does */
++    bool lossless;      /* scribbler: a byte the other end cannot take yet waits, never dropped (serial_mm_set_lossless) */
++    bool stalled;       /* scribbler: not lossless, and the far end took nothing for a second: drop until it does */
 +    QEMUTimer *stall_timer;
  
      /* Time when the last byte was successfully sent out of the tsr */
@@ -1623,7 +1623,7 @@ index 758c7ac..c04f627 100644
   * qht_resize - resize a QHT
   * @ht: QHT to be resized
 diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
-index a1abed0..3041034 100644
+index a1abed0..054a5f8 100644
 --- a/include/system/cpu-timers.h
 +++ b/include/system/cpu-timers.h
 @@ -35,6 +35,38 @@ int64_t cpu_get_ticks(void);
@@ -1631,16 +1631,16 @@ index a1abed0..3041034 100644
   */
  int64_t cpu_get_clock(void);
 +extern int cpu_clock_slow_pct;     /* guest time runs this many per cent slower than the host's: 100 and up */
-+/* nocry: with -icount align=on, how far the guest may run ahead of the host's clock before it waits (3 ms unless set) */
++/* scribbler: with -icount align=on, how far the guest may run ahead of the host's clock before it waits (3 ms unless set) */
 +extern int64_t icount_align_advance_ns;
-+/* nocry: with -icount sleep=on, a guest that is behind the host's clock catches up while its processor is idle */
++/* scribbler: with -icount sleep=on, a guest that is behind the host's clock catches up while its processor is idle */
 +extern bool icount_idle_catch_up;
 +void cpu_clock_set_slow(int pct);   /* change that, for all emulators sharing the factor; 0: back to the start's */
 +void *cpu_clock_share_file(const char *path, size_t size);
-+/* nocry: the shared clock file (SCRIBBLER_CLOCK_FILE), each word read and written atomically */
-+#define NOCRY_CLOCK_CHIPS   8
-+#define NOCRY_CLOCK_UNITS   8
-+typedef struct NocryClock {
++/* scribbler: the shared clock file (SCRIBBLER_CLOCK_FILE), each word read and written atomically */
++#define SCRIBBLER_CLOCK_CHIPS   8
++#define SCRIBBLER_CLOCK_UNITS   8
++typedef struct ScribblerClock {
 +    int32_t wanted;         /* the factor the chips' emulators ask for, per cent (cpu_clock_set_slow) */
 +    int32_t board_pct;      /* the factor the board's emulator asks for, its processors being busy: 0 or 100 and up */
 +    int32_t board_busy;     /* how busy the board's busiest processor was over the last 10 ms, per mille */
@@ -1649,7 +1649,7 @@ index a1abed0..3041034 100644
 +    int32_t klipper;        /* a bit for each chip whose line has carried Klipper's dictionary: Klipper on the board runs */
 +    int32_t core_pct;       /* what the emulator of the SoC's own controller core (the i8's RISC-V) asks for, running behind: 0 or 100 and up */
 +    int32_t armed;          /* a bit for each chip with a deadline of Klipper's open (a trsync: homing, probing) */
-+    int32_t chip_pct[NOCRY_CLOCK_CHIPS];    /* what each chip's emulator asks for by itself: 0 or 100 and up */
++    int32_t chip_pct[SCRIBBLER_CLOCK_CHIPS];    /* what each chip's emulator asks for by itself: 0 or 100 and up */
 +    /* the slowed time itself, one for all the printer's emulators (cpu-timers.c host_clock_slowed()):
 +     * from the host's time map_host on, guest time map_guest + passed * 100 / map_pct.  map_seq is odd
 +     * while one of them writes a new start, at a change of the factor */
@@ -1657,11 +1657,11 @@ index a1abed0..3041034 100644
 +    int32_t map_pct;
 +    int64_t map_host, map_guest;
 +    /* what the emulators of the printer's filament units (hw/arm/unit_frame.c) ask for, running behind: 0 or 100 and up */
-+    int32_t unit_pct[NOCRY_CLOCK_UNITS];
-+} NocryClock;
++    int32_t unit_pct[SCRIBBLER_CLOCK_UNITS];
++} ScribblerClock;
 +/* the factor in force is the largest of what is asked for */
 +void cpu_clock_ask_slow(int chip, int pct);  /* a chip's own request (Klipper's deadlines on its line); 0: none */
-+NocryClock *cpu_clock_shared(void);   /* to read, and for the chips to mark NocryClock.klipper */
++ScribblerClock *cpu_clock_shared(void);   /* to read, and for the chips to mark ScribblerClock.klipper */
  
  void qemu_timer_notify_cb(void *opaque, QEMUClockType type);
  
@@ -1678,7 +1678,7 @@ index c7d1529..d1ed0e2 100644
  void tcg_gen_plugin_cb(unsigned from);
  void tcg_gen_plugin_mem_cb(TCGv_i64 addr, unsigned meminfo);
 diff --git a/stubs/cpu-get-clock.c b/stubs/cpu-get-clock.c
-index 53b9c83..aae8e56 100644
+index 53b9c83..3365525 100644
 --- a/stubs/cpu-get-clock.c
 +++ b/stubs/cpu-get-clock.c
 @@ -6,3 +6,19 @@ int64_t cpu_get_clock(void)
@@ -1695,14 +1695,14 @@ index 53b9c83..aae8e56 100644
 +{
 +}
 +
-+NocryClock *cpu_clock_shared(void)
++ScribblerClock *cpu_clock_shared(void)
 +{
-+    static NocryClock none;
++    static ScribblerClock none;
 +
 +    return &none;
 +}
 diff --git a/system/cpu-timers.c b/system/cpu-timers.c
-index 9919b46..f7ea3aa 100644
+index 9919b46..6e8171c 100644
 --- a/system/cpu-timers.c
 +++ b/system/cpu-timers.c
 @@ -23,6 +23,9 @@
@@ -1746,8 +1746,8 @@ index 9919b46..f7ea3aa 100644
 + */
 +int cpu_clock_slow_pct = 100;
 +static int32_t slow_base = 100;
-+static NocryClock slow_local = { .wanted = 100 };
-+static NocryClock *slow_share = &slow_local;
++static ScribblerClock slow_local = { .wanted = 100 };
++static ScribblerClock *slow_share = &slow_local;
 +static int32_t *slow_wanted = &slow_local.wanted;
 +static QemuSpin slow_lock;
 +
@@ -1781,12 +1781,12 @@ index 9919b46..f7ea3aa 100644
 +
 +void cpu_clock_ask_slow(int chip, int pct)
 +{
-+    if (chip >= 0 && chip < NOCRY_CLOCK_CHIPS) {
++    if (chip >= 0 && chip < SCRIBBLER_CLOCK_CHIPS) {
 +        qatomic_set(&slow_share->chip_pct[chip], pct > 100 ? pct : 0);
 +    }
 +}
 +
-+NocryClock *cpu_clock_shared(void)
++ScribblerClock *cpu_clock_shared(void)
 +{
 +    return slow_share;
 +}
@@ -1801,7 +1801,7 @@ index 9919b46..f7ea3aa 100644
 + * (printer_boards.c kw_*) swings between 1 and 20 at every homing.  Seen with it (2026-12-01,
 + * the CR-10 SE's probing): Klipper's reckoning of its two chips' clocks some 20 ms apart, a
 + * trsync given a deadline already past; with the shared start the same self-check passed (one
-+ * run).  Now the start is in the shared file (NocryClock.map_*): the
++ * run).  Now the start is in the shared file (ScribblerClock.map_*): the
 + * first emulator to see the largest request change writes a new start at its own reading of
 + * the host's clock, and every emulator reckons from it, so a change counts from when it was
 + * made, whoever reads it later.
@@ -1809,15 +1809,15 @@ index 9919b46..f7ea3aa 100644
 +static int64_t host_clock_slowed(void)
 +{
 +    static int64_t last;
-+    NocryClock *c = slow_share;
++    ScribblerClock *c = slow_share;
 +    int64_t now = get_clock(), time, h, g;
 +    int pct = MAX(MAX(qatomic_read(slow_wanted), qatomic_read(&c->board_pct)), qatomic_read(&c->core_pct)), i, mp;
 +    uint32_t seq;
 +
-+    for (i = 0; i < NOCRY_CLOCK_CHIPS; i++) {
++    for (i = 0; i < SCRIBBLER_CLOCK_CHIPS; i++) {
 +        pct = MAX(pct, qatomic_read(&c->chip_pct[i]));
 +    }
-+    for (i = 0; i < NOCRY_CLOCK_UNITS; i++) {
++    for (i = 0; i < SCRIBBLER_CLOCK_UNITS; i++) {
 +        pct = MAX(pct, qatomic_read(&c->unit_pct[i]));
 +    }
 +    pct = MAX(pct, 100);
@@ -1881,7 +1881,7 @@ index 9919b46..f7ea3aa 100644
  TimersState timers_state;
  
 +/*
-+ * nocry-vm: a lifeline, so that an emulator never outlives the program that started it.
++ * scribbler: a lifeline, so that an emulator never outlives the program that started it.
 + *   SCRIBBLER_LIFELINE=1   the standard input is a pipe whose other end the starter holds and
 + *                      never writes to; when it closes - the starter ended, however: exit,
 + *                      crash, kill - the emulator shuts down as if asked to (caches of disk
@@ -1914,13 +1914,13 @@ index 9919b46..f7ea3aa 100644
 +}
 +
 +/*
-+ * nocry-vm: the board's own processors, watched.  The chips' emulators see when one of them
++ * scribbler: the board's own processors, watched.  The chips' emulators see when one of them
 + * falls behind the host's time (printer_boards.c, lag_tick()); what they cannot see is the
 + * board's Linux running late - Klipper's program there, which feeds the chips, falls behind
 + * when the emulated processors have more to do than the host can run in real time.  So the
 + * board's emulator (the one without -icount among a printer's) samples every millisecond
 + * whether each of its processors is running or halted (waiting for an interrupt: WFI, MIPS
-+ * "wait"), and publishes in the shared clock file how busy they were (NocryClock.board_*).
++ * "wait"), and publishes in the shared clock file how busy they were (ScribblerClock.board_*).
 + * A thread of its own, not a timer of the main loop: a main loop that stalls is one of the
 + * things to see.  A processor that is not halted counts as busy whether it runs or waits for
 + * the host (descheduled, or for the main loop's lock): either way the guest has work it has
@@ -1933,9 +1933,9 @@ index 9919b46..f7ea3aa 100644
 + * the board keeps up.  Slow to let go: a factor that swung from 20 to 1 in a second (the first
 + * version) left the chips' emulators running to catch up, and Klipper sees that as a clock
 + * that bends.  At most SCRIBBLER_LAG_SLOW (20).  Only once Klipper on the board talks to a chip
-+ * (NocryClock.klipper, set by the chips' emulators): a board busy starting up has no
++ * (ScribblerClock.klipper, set by the chips' emulators): a board busy starting up has no
 + * deadlines yet, and slowing it would only make the start take longer.
-+ *   While a deadline of Klipper's is open on some chip (NocryClock.armed: a homing or a probe
++ *   While a deadline of Klipper's is open on some chip (ScribblerClock.armed: a homing or a probe
 + * waiting on a trsync, kw_* in printer_boards.c), the board is watched closer: each 10 ms on
 + * its own, not smoothed, and 10 % more every 10 ms above the band.  Seen on the SPARKX i8
 + * (2026-12-01): during a homing the board's busiest processor read 100 % in some windows and
@@ -2043,7 +2043,7 @@ index 9919b46..f7ea3aa 100644
 +        slow_base = slow_local.wanted = atof(slow) * 100 + 0.5;
 +    }
 +    if (file) {
-+        void *p = cpu_clock_share_file(file, sizeof(NocryClock));
++        void *p = cpu_clock_share_file(file, sizeof(ScribblerClock));
 +
 +        if (!p) {
 +            error_report("SCRIBBLER_CLOCK_FILE: cannot share %s", file);
@@ -2424,7 +2424,7 @@ index 0716ca9..6b06358 100644
  {
      int fp_el = fp_exception_el(env, el);
 diff --git a/target/arm/tcg/m_helper.c b/target/arm/tcg/m_helper.c
-index 33c9e7c..1555bbb 100644
+index 33c9e7c..0612a21 100644
 --- a/target/arm/tcg/m_helper.c
 +++ b/target/arm/tcg/m_helper.c
 @@ -18,6 +18,7 @@
@@ -2442,7 +2442,7 @@ index 33c9e7c..1555bbb 100644
 +    void *host;
 +
 +    /*
-+     * nocry: where the translated code's own address cache already has this page as plain
++     * scribbler: where the translated code's own address cache already has this page as plain
 +     * RAM that may be written, write there.  The way below asks the memory protection unit
 +     * and walks the memory map for every word: 8 to 26 words into and out of every interrupt,
 +     * a tenth of the emulator's time with 70000 interrupts a second (the K3's mainboard).
@@ -2463,7 +2463,7 @@ index 33c9e7c..1555bbb 100644
      uint32_t value;
 +    void *host;
 +
-+    /* nocry: as in v7m_stack_write() */
++    /* scribbler: as in v7m_stack_write() */
 +    host = tlb_vaddr_to_host(env, addr, MMU_DATA_LOAD, arm_to_core_mmu_idx(mmu_idx));
 +    if (host && !(addr & 3)) {
 +        *dest = ldl_le_p(host);
@@ -2522,7 +2522,7 @@ index 56d7983..2a435e4 100644
  
  #ifndef CONFIG_USER_ONLY
 diff --git a/target/arm/tcg/translate.c b/target/arm/tcg/translate.c
-index 86c3c30..da5a74d 100644
+index 86c3c30..6863b99 100644
 --- a/target/arm/tcg/translate.c
 +++ b/target/arm/tcg/translate.c
 @@ -20,6 +20,8 @@
@@ -2540,7 +2540,7 @@ index 86c3c30..da5a74d 100644
      } else {
 -        tcg_gen_exit_tb(NULL, 0);
 +        /*
-+         * nocry: as DISAS_JUMP is ended today - look the next block up from here.  This went
++         * scribbler: as DISAS_JUMP is ended today - look the next block up from here.  This went
 +         * by the main loop: every return from a function inside an interrupt handler (a
 +         * handler that calls twenty functions 60000 times a second: the K3's motor control).
 +         */
@@ -2591,17 +2591,17 @@ index 86c3c30..da5a74d 100644
 + * other pages off.  Any doubt - nothing in the cache, another block, breakpoints set,
 + * logging of executed blocks - goes to the helper as before.
 + */
-+static int nocry_tb_inline = -1, nocry_tb_verify;
++static int scribbler_tb_inline = -1, scribbler_tb_verify;
 +
 +static bool tb_inline_on(DisasContext *s)
 +{
-+    if (nocry_tb_inline < 0) {
++    if (scribbler_tb_inline < 0) {
 +        const char *v = scribbler_getenv("TB_INLINE");
-+        nocry_tb_verify = scribbler_getenv("TB_VERIFY") != NULL;
-+        nocry_tb_inline = !(v && v[0] == '0');
++        scribbler_tb_verify = scribbler_getenv("TB_VERIFY") != NULL;
++        scribbler_tb_inline = !(v && v[0] == '0');
 +    }
 +#if !defined(CONFIG_USER_ONLY) && TCG_TARGET_REG_BITS == 64
-+    return nocry_tb_inline &&
++    return scribbler_tb_inline &&
 +           (tb_cflags(s->base.tb) & (CF_PCREL | CF_NO_GOTO_PTR | CF_NO_GOTO_TB | CF_COUNT_MASK |
 +                                     CF_SINGLE_STEP | CF_NOIRQ)) == CF_PCREL &&
 +           !qemu_loglevel_mask(CPU_LOG_EXEC | CPU_LOG_TB_CPU);
@@ -2627,7 +2627,7 @@ index 86c3c30..da5a74d 100644
 +        flags2 |= it << R_TBFLAG_AM32_CONDEXEC_SHIFT;
 +        tcg_gen_shli_i32(thumb, thumb, R_TBFLAG_AM32_THUMB_SHIFT);
 +        tcg_gen_ori_i32(thumb, thumb, flags2);
-+        if (nocry_tb_verify) {
++        if (scribbler_tb_verify) {
 +            gen_helper_tb_predict_check(tcg_env, tcg_constant_i32(flags), thumb);
 +        }
 +        e = gen_jmp_cache_entry();
@@ -2704,7 +2704,7 @@ index 86c3c30..da5a74d 100644
  }
  
 +/*
-+ * nocry: writing PRIMASK (cpsid i, cpsie i, msr primask) is done here, without the helper, the
++ * scribbler: writing PRIMASK (cpsid i, cpsie i, msr primask) is done here, without the helper, the
 + * rebuilding of the block flags and the way out to the main loop.  Klipper's firmware masks
 + * and unmasks interrupts around every look at a shared variable: its main loop did so every
 + * dozen instructions, and each time cost a pass through the main loop (a third of the
@@ -2736,7 +2736,7 @@ index 86c3c30..da5a74d 100644
          return false;
      }
 +    if (v7m_primask_inline(s) && a->sysm == 16) {
-+        /* nocry: PRIMASK alone - see trans_CPS_v7m */
++        /* scribbler: PRIMASK alone - see trans_CPS_v7m */
 +        reg = load_reg(s, a->rn);
 +        tcg_gen_andi_i32(reg, reg, 1);
 +        tcg_gen_st_i32(reg, tcg_env, offsetof(CPUARMState, v7m.primask[M_REG_NS]));
@@ -2790,7 +2790,7 @@ index 86c3c30..da5a74d 100644
              gen_update_pc(dc, curr_insn_len(dc));
              /* fall through */
 diff --git a/target/arm/tcg/translate.h b/target/arm/tcg/translate.h
-index a3d0315..9948d41 100644
+index a3d0315..7f7efe0 100644
 --- a/target/arm/tcg/translate.h
 +++ b/target/arm/tcg/translate.h
 @@ -367,6 +367,12 @@ static inline int curr_insn_len(DisasContext *s)
@@ -2798,7 +2798,7 @@ index a3d0315..9948d41 100644
  /* CPU state was modified dynamically; no need to exit, but do not chain. */
  #define DISAS_UPDATE_NOCHAIN  DISAS_TARGET_10
 +/*
-+ * nocry: an M-profile instruction has cleared PRIMASK.  An interrupt that was waiting behind
++ * scribbler: an M-profile instruction has cleared PRIMASK.  An interrupt that was waiting behind
 + * it must be taken now: if one is asked for, to the main loop; if none, on to the next block
 + * like any other end of a block.
 + */
@@ -2807,7 +2807,7 @@ index a3d0315..9948d41 100644
  void a64_translate_init(void);
  void gen_a64_update_pc(DisasContext *s, int64_t diff);
 diff --git a/target/mips/cpu-defs.c.inc b/target/mips/cpu-defs.c.inc
-index cc19162..26e40ca 100644
+index cc19162..e58e5cf 100644
 --- a/target/mips/cpu-defs.c.inc
 +++ b/target/mips/cpu-defs.c.inc
 @@ -465,6 +465,59 @@ const mips_def_t mips_defs[] =
@@ -2818,7 +2818,7 @@ index cc19162..26e40ca 100644
 +        /*
 +         * Ingenic XBurst2 (X2000 family): MIPS32 release 5 with a 64-bit FPU (2008 NaN)
 +         * and MSA.  Identification and cache figures are as read from a Nebula Pad
-+         * (docs/board-cpu.txt in nocry-vm).  The chip's TLB has 288 entries, 32 and a
++         * (docs/board-cpu.txt in scribbler).  The chip's TLB has 288 entries, 32 and a
 +         * 256-entry FTLB; here they are 288 plain ones (Config4's size extension).  With
 +         * 32, Klipper's Python spent nearly half its time in the kernel's TLB refill and
 +         * sent steps late.  Not as on the chip: six KScratch registers, one watchpoint and
@@ -3722,7 +3722,7 @@ index ab2e217..ca1caff 100644
      bool abs2008;
      bool mi;
 diff --git a/tcg/region.c b/tcg/region.c
-index 1145f35..6868062 100644
+index 1145f35..dd3c324 100644
 --- a/tcg/region.c
 +++ b/tcg/region.c
 @@ -311,10 +311,45 @@ size_t tcg_nb_tbs(void)
@@ -3730,7 +3730,7 @@ index 1145f35..6868062 100644
  }
  
 +#ifndef CONFIG_TSAN
-+/* nocry-vm: the trees of a flushed translation cache, freed without the CPUs waiting */
++/* scribbler: the trees of a flushed translation cache, freed without the CPUs waiting */
 +static void *tcg_region_tree_free_thread(void *arg)
 +{
 +    QTree **old = arg;
@@ -3749,7 +3749,7 @@ index 1145f35..6868062 100644
      size_t i;
 +#ifndef CONFIG_TSAN
 +    /*
-+     * nocry-vm: this runs with every CPU stopped, and freeing the nodes of a full cache's
++     * scribbler: this runs with every CPU stopped, and freeing the nodes of a full cache's
 +     * trees (millions) was three quarters of the stop.  Give each region a new tree and free
 +     * the old ones in a thread of their own.  The blocks the old nodes point to are being
 +     * overwritten by then: nothing looks at them, because tb_destroy() does nothing unless
@@ -3814,7 +3814,7 @@ index d93a020..ff73cad 100644
      return delta;
  }
 diff --git a/util/qht.c b/util/qht.c
-index 208c2f4..6533db0 100644
+index 208c2f4..68d582d 100644
 --- a/util/qht.c
 +++ b/util/qht.c
 @@ -551,6 +551,24 @@ bool qht_reset_size(struct qht *ht, size_t n_elems)
@@ -3822,7 +3822,7 @@ index 208c2f4..6533db0 100644
  }
  
 +/*
-+ * nocry-vm: qht_reset_size() for a caller that has stopped every other user of the table (the
++ * scribbler: qht_reset_size() for a caller that has stopped every other user of the table (the
 + * flush of the translation cache, with all CPUs halted).  The old map is neither emptied
 + * bucket by bucket nor locked bucket by bucket - a million buckets after a full cache, a
 + * quarter of the time the CPUs stood still - but replaced by a new, empty one of the wanted

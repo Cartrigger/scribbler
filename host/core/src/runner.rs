@@ -669,7 +669,7 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
             add("-chardev");
             add(&ends.get(&format!("pad-{}", c.name)).qemu_chardev(&format!("usb-{}", c.name), board.chips_reconnect_ms().unwrap_or(500)));
             add("-device");
-            add(&format!("nocry-usb-chip,chardev=usb-{},bus={bus},port={}", c.name, port + 1));
+            add(&format!("scribbler-usb-chip,chardev=usb-{},bus={bus},port={}", c.name, port + 1));
         }
     }
     add("-monitor");
@@ -1225,8 +1225,8 @@ mod tests {
         let settings = json!({"network": "none"});
         let (_, args) = board_args(&sv08, &BoardStart { name: "SV08", dir: &dir, image: &image, settings: &settings, net_port: None, net_more: &[], adb_port: None, chips: &c, unwired: &[] }, &mut ends);
         assert!(line(&args).contains("-chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial null -serial null \
-                   -chardev socket,id=usb-extra_mcu,path=pad-extra_mcu.sock,reconnect-ms=500 -device nocry-usb-chip,chardev=usb-extra_mcu,bus=usb-bus.5,port=1 \
-                   -chardev socket,id=usb-mcu,path=pad-mcu.sock,reconnect-ms=500 -device nocry-usb-chip,chardev=usb-mcu,bus=usb-bus.5,port=2 -monitor"), "{}", line(&args));
+                   -chardev socket,id=usb-extra_mcu,path=pad-extra_mcu.sock,reconnect-ms=500 -device scribbler-usb-chip,chardev=usb-extra_mcu,bus=usb-bus.5,port=1 \
+                   -chardev socket,id=usb-mcu,path=pad-mcu.sock,reconnect-ms=500 -device scribbler-usb-chip,chardev=usb-mcu,bus=usb-bus.5,port=2 -monitor"), "{}", line(&args));
         // the main chip draws the printer's screen: its emulator shows it where the launcher looks for the screen
         assert!(line(&chip_args(&sv08, &settings, &c[0], Path::new("/m/fw/x.bin"), &mut ends)).ends_with("-qmp unix:mcu-qmp.sock,server=on,wait=off -vnc unix:vnc.sock"));
         // the HDMI touch screen: the board's display, alone the printer's screen (the LCD is not

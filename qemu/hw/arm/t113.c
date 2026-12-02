@@ -51,7 +51,7 @@
 #include "target/arm/cpu-qom.h"
 #include "target/arm/gtimer.h"
 #include "target/arm/arm-powerctl.h"
-#include "hw/misc/nocry_jpeg.h"
+#include "hw/misc/scribbler_jpeg.h"
 #include "t113_dma.h"
 #include "t113_spi.h"
 #include "t113_ledc.h"
@@ -987,7 +987,7 @@ static void t113_ve_store(T113State *s, uint32_t addr, const uint8_t *from, int 
     }
 }
 
-static void t113_ve_huffman(T113State *s, int slot, NocryJpegHuff *h)
+static void t113_ve_huffman(T113State *s, int slot, ScribblerJpegHuff *h)
 {
     const uint8_t *ram = (const uint8_t *)s->ve_ram;    /* little-endian words, as the guest wrote them */
     const uint8_t *t = ram + slot * 0x40;
@@ -1000,7 +1000,7 @@ static void t113_ve_huffman(T113State *s, int slot, NocryJpegHuff *h)
 
         counts[len] = code == 0xffff ? 0 : MIN(MAX(next - at, 0), 255);
     }
-    nocry_jpeg_huffman(h, counts, ram + 0x400 + slot * 0x100);
+    scribbler_jpeg_huffman(h, counts, ram + 0x400 + slot * 0x100);
 }
 
 static void t113_ve_decode(T113State *s)
@@ -1010,7 +1010,7 @@ static void t113_ve_decode(T113State *s)
     int format = r[VE_TRIGGER / 4] >> 27 & 7, i, y;
     uint32_t from = (r[0x128 / 4] & 0x0ffffff0) | (r[0x128 / 4] & 0xf) << 28;
     uint32_t bytes = (r[0x130 / 4] + 7) / 8, stride = r[0xc8 / 4] & 0xffff, cstride = r[0xc8 / 4] >> 16;
-    NocryJpeg j = { .restart = r[0x1c0 / 4] & 0xffff };
+    ScribblerJpeg j = { .restart = r[0x1c0 / 4] & 0xffff };
     g_autofree uint8_t *data = NULL;
 
     if (format > 5 || format == 1 || bytes > 16 * MiB) {
@@ -1033,8 +1033,8 @@ static void t113_ve_decode(T113State *s)
     t113_ve_huffman(s, 2, &j.dc[1]);
     t113_ve_huffman(s, 3, &j.ac[1]);
     data = g_malloc0(bytes + 1);
-    if (!t113_line(s, from + r[0x12c / 4] / 8, data, bytes) || nocry_jpeg_scan(&j, data, bytes) < 0) {
-        nocry_jpeg_free(&j);
+    if (!t113_line(s, from + r[0x12c / 4] / 8, data, bytes) || scribbler_jpeg_scan(&j, data, bytes) < 0) {
+        scribbler_jpeg_free(&j);
         return;
     }
     for (y = 0; y < j.comp[0].rows; y++) {
@@ -1043,14 +1043,14 @@ static void t113_ve_decode(T113State *s)
     }
     for (i = 1; i < j.ncomp; i++) {
         /* the plane at the address is the red-difference one (Cr, "V"), then the blue: what the library asks for as YV12 */
-        const NocryJpegComp *c = &j.comp[3 - i];
+        const ScribblerJpegComp *c = &j.comp[3 - i];
 
         for (y = 0; y < c->rows; y++) {
             t113_ve_store(s, r[0x1d0 / 4] + (i - 1) * r[0xc4 / 4] + y * (cstride ? cstride : c->stride),
                           c->plane + y * c->stride, c->stride);
         }
     }
-    nocry_jpeg_free(&j);
+    scribbler_jpeg_free(&j);
     s->ve_regs[VE_STATUS / 4] |= 1;
 }
 

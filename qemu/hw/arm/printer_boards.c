@@ -2501,7 +2501,7 @@ struct BoardState {
     int64_t stall_back_rt;              /* ... when it ran again (its first beat after); 0: still silent */
     uint32_t stall_seq;                 /* ... its lag_seq then: a later report tells whether it has caught up */
     int64_t kw_rt, kw_since, kw_least;  /* when it was last reckoned (host's time); the episode's start; least time left, ns */
-    bool kw_armed;                      /* a deadline is open: said in NocryClock.armed, for the board's emulator */
+    bool kw_armed;                      /* a deadline is open: said in ScribblerClock.armed, for the board's emulator */
 
     Accel accel[NACCEL];
 
@@ -3539,7 +3539,7 @@ static void lag_tick(void *opaque)
 /*
  * Klipper's deadlines (kw_*, above): the dictionary unpacked when the chip has sent all of it,
  * and every millisecond of the chip's time - more often as a deadline comes near - the factor
- * this chip asks for (NocryClock.chip_pct, through cpu_clock_ask_slow()).  Each episode is a
+ * this chip asks for (ScribblerClock.chip_pct, through cpu_clock_ask_slow()).  Each episode is a
  * line on the emulator's stderr, as lag's are.
  */
 static void kw_dictionary(BoardState *s)
@@ -3602,10 +3602,10 @@ static void board_line_bytes(void *board, bool to_chip, const uint8_t *buf, int 
 /* some chip of the printer asks for time to pass slower, for a deadline of Klipper's */
 static bool kw_late(void)
 {
-    const NocryClock *c = cpu_clock_shared();
+    const ScribblerClock *c = cpu_clock_shared();
     int i;
 
-    for (i = 0; i < NOCRY_CLOCK_CHIPS; i++) {
+    for (i = 0; i < SCRIBBLER_CLOCK_CHIPS; i++) {
         if (qatomic_read(&c->chip_pct[i]) > 100) {
             return true;
         }
@@ -6709,11 +6709,11 @@ static char *boards_get_state(Object *obj, Error **errp)
     }
     {
         /* the factor in force and who asks for what: the board, being busy; each chip, for Klipper's deadlines */
-        const NocryClock *c = cpu_clock_shared();
+        const ScribblerClock *c = cpu_clock_shared();
 
         g_string_append_printf(out, " factor=%.2f board=%d%%busy/%.2f", MAX(cpu_clock_slow_pct, 100) / 100.0,
                                qatomic_read(&c->board_busy) / 10, MAX(qatomic_read(&c->board_pct), 100) / 100.0);
-        for (i = 0; i < d->nmcu && i < NOCRY_CLOCK_CHIPS; i++) {
+        for (i = 0; i < d->nmcu && i < SCRIBBLER_CLOCK_CHIPS; i++) {
             g_string_append_printf(out, "%s%.2f", i ? "/" : " deadlines=", MAX(qatomic_read(&c->chip_pct[i]), 100) / 100.0);
         }
         g_string_append_printf(out, " armed=%x core=%.2f", qatomic_read(&c->armed), MAX(qatomic_read(&c->core_pct), 100) / 100.0);

@@ -23,7 +23,7 @@
  *
  * The chip is a "soft MAC" one: the driver itself asks who is there, authenticates,
  * associates and wraps network packets into 802.11 data frames.  So this file is also the
- * air: on the channel the radio is tuned to, the access points of ../misc/nocry_wifi_ap.c
+ * air: on the channel the radio is tuned to, the access points of ../misc/scribbler_wifi_ap.c
  * ("nocry-vm", open, and "nocry-vm-pass" with a password) send their beacons and answer;
  * after joining, packets go to and from the emulator's network backend.
  *
@@ -47,7 +47,7 @@
 #include "hw/core/irq.h"
 #include "hw/sd/sd.h"
 #include "hw/sd/sdmmc-internal.h"
-#include "../misc/nocry_wifi_ap.h"
+#include "../misc/scribbler_wifi_ap.h"
 
 #define TYPE_RTL8189FS  "rtl8189fs-sdio"
 
@@ -103,10 +103,10 @@ typedef struct Rtl8189fs {
     uint8_t channel;
     QEMUTimer *beacon_timer, *eapol_timer;
     uint16_t seq;                   /* of the frames the access points send */
-    const NocryAP *ap;              /* the network joined */
+    const ScribblerAP *ap;              /* the network joined */
     bool joined;
     uint8_t sta[6];
-    NocryAPLink link;
+    ScribblerAPLink link;
 } Rtl8189fs;
 
 static Rtl8189fs *the_chip;         /* one chip per board; the card object carries no state of its own */
@@ -222,14 +222,14 @@ static void air_leave(Rtl8189fs *w)
 static void air_eapol_out(void *opaque, const uint8_t *eapol, size_t len)
 {
     Rtl8189fs *w = opaque;
-    g_autofree uint8_t *eth = g_malloc(14 + len), *f = g_malloc(14 + len + NOCRY_AP_DATA_ROOM);
+    g_autofree uint8_t *eth = g_malloc(14 + len), *f = g_malloc(14 + len + SCRIBBLER_AP_DATA_ROOM);
     size_t n;
 
     memcpy(eth, w->sta, 6);
     memcpy(eth + 6, w->ap->bssid, 6);
     eth[12] = 0x88; eth[13] = 0x8e;
     memcpy(eth + 14, eapol, len);
-    n = nocry_ap_data_frame(&w->link, eth, 14 + len, false, false, f);
+    n = scribbler_ap_data_frame(&w->link, eth, 14 + len, false, false, f);
     rx_frame(w, f, n, 11, 0, w->ap->rssi);
 }
 
@@ -238,7 +238,7 @@ static void air_eapol_start(void *opaque)
     Rtl8189fs *w = opaque;
 
     if (w->joined) {
-        nocry_ap_link_start(&w->link, w->ap, w->sta, air_eapol_out, w);
+        scribbler_ap_link_start(&w->link, w->ap, w->sta, air_eapol_out, w);
     }
 }
 
@@ -250,9 +250,9 @@ static void air_beacons(void *opaque)
     if (!chip_receives(w)) {
         return;                                 /* started again when the MAC is switched on */
     }
-    for (i = 0; i < NOCRY_AP_COUNT; i++) {
-        const NocryAP *ap = nocry_ap(i);
-        uint8_t f[NOCRY_AP_MGMT_MAX];
+    for (i = 0; i < SCRIBBLER_AP_COUNT; i++) {
+        const ScribblerAP *ap = scribbler_ap(i);
+        uint8_t f[SCRIBBLER_AP_MGMT_MAX];
 
         /*
          * Everything on the channel is handed on, also another network's beacons while one
@@ -260,7 +260,7 @@ static void air_beacons(void *opaque)
          * from an older driver's source only, and the driver sorts them out itself.
          */
         if (ap->channel == w->channel && g_queue_get_length(&w->rxq) < RX_QUEUE_MAX / 4) {
-            rx_frame(w, f, nocry_ap_beacon(ap, f), 0, 0, ap->rssi);
+            rx_frame(w, f, scribbler_ap_beacon(ap, f), 0, 0, ap->rssi);
         }
     }
     timer_mod(w->beacon_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 102400);
@@ -279,8 +279,8 @@ static void air_tuned(Rtl8189fs *w, uint8_t channel)
 /* an 802.11 frame the chip was given to send; ENCRYPT: and to encrypt before */
 static void air_sent(Rtl8189fs *w, const uint8_t *f, size_t len, bool encrypt)
 {
-    uint8_t out[NOCRY_AP_MGMT_MAX];
-    const NocryAP *ap;
+    uint8_t out[SCRIBBLER_AP_MGMT_MAX];
+    const ScribblerAP *ap;
     int i;
 
     if (len < 24) {
@@ -289,10 +289,10 @@ static void air_sent(Rtl8189fs *w, const uint8_t *f, size_t len, bool encrypt)
     DPRINT(w, "-> frame %02x%02x, %zu bytes%s\n", f[1], f[0], len, encrypt ? ", for the chip to encrypt" : "");
     switch (f[0] & 0xfc) {
     case 0x40:                                  /* "who is there?": to all, or to one network by name */
-        for (i = 0; i < NOCRY_AP_COUNT; i++) {
+        for (i = 0; i < SCRIBBLER_AP_COUNT; i++) {
             const uint8_t *e = f + 24;
 
-            ap = nocry_ap(i);
+            ap = scribbler_ap(i);
             while (e + 2 <= f + len && e[0] != 0) {
                 e += 2 + e[1];
             }
@@ -301,22 +301,22 @@ static void air_sent(Rtl8189fs *w, const uint8_t *f, size_t len, bool encrypt)
                 continue;
             }
             if ((f[4] & 1) || !memcmp(f + 4, ap->bssid, 6)) {
-                rx_frame(w, out, nocry_ap_probe_response(ap, f + 10, out), 0, 0, ap->rssi);
+                rx_frame(w, out, scribbler_ap_probe_response(ap, f + 10, out), 0, 0, ap->rssi);
             }
         }
         return;
     case 0xb0:                                  /* authentication: the first frame of an open one is answered "yes" */
-        ap = nocry_ap_by_bssid(f + 4);
+        ap = scribbler_ap_by_bssid(f + 4);
         if (ap && ap->channel == w->channel && len >= 30 && lduw_le_p(f + 26) == 1) {
             uint16_t alg = lduw_le_p(f + 24);
 
             /* 13: "that way of authenticating is not done here" */
-            rx_frame(w, out, nocry_ap_auth_response(ap, f + 10, alg, alg ? 13 : 0, out), 0, 0, ap->rssi);
+            rx_frame(w, out, scribbler_ap_auth_response(ap, f + 10, alg, alg ? 13 : 0, out), 0, 0, ap->rssi);
         }
         return;
     case 0x00:                                  /* association, and association anew */
     case 0x20:
-        ap = nocry_ap_by_bssid(f + 4);
+        ap = scribbler_ap_by_bssid(f + 4);
         if (!ap || ap->channel != w->channel) {
             return;
         }
@@ -325,12 +325,12 @@ static void air_sent(Rtl8189fs *w, const uint8_t *f, size_t len, bool encrypt)
         w->joined = true;
         memcpy(w->sta, f + 10, 6);
         DPRINT(w, "joined %s\n", ap->ssid);
-        rx_frame(w, out, nocry_ap_assoc_response(ap, f + 10, (f[0] & 0xfc) == 0x20, 0, out), 0, 0, ap->rssi);
+        rx_frame(w, out, scribbler_ap_assoc_response(ap, f + 10, (f[0] & 0xfc) == 0x20, 0, out), 0, 0, ap->rssi);
         if (ap->password) {
             /* the access point opens the key agreement, a moment after it has said yes */
             timer_mod(w->eapol_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 30);
         } else {
-            nocry_ap_link_start(&w->link, ap, w->sta, air_eapol_out, w);
+            scribbler_ap_link_start(&w->link, ap, w->sta, air_eapol_out, w);
             qemu_flush_queued_packets(qemu_get_queue(w->nic));
         }
         return;
@@ -348,7 +348,7 @@ static void air_sent(Rtl8189fs *w, const uint8_t *f, size_t len, bool encrypt)
          * encrypt has its payload in clear and no check sum yet: taken as it is.
          */
         g_autofree uint8_t *eth = g_malloc(len);
-        size_t n = nocry_ap_data_to_eth(&w->link, f, len, !encrypt, eth);
+        size_t n = scribbler_ap_data_to_eth(&w->link, f, len, !encrypt, eth);
 
         if (!n) {
             if ((f[0] & 0x4c) == 0x08) {
@@ -360,12 +360,12 @@ static void air_sent(Rtl8189fs *w, const uint8_t *f, size_t len, bool encrypt)
             DPRINT(w, "encrypted by the driver: decrypted, its check sum is right\n");
         }
         if (eth[12] == 0x88 && eth[13] == 0x8e) {
-            int r = nocry_ap_eapol(&w->link, eth + 14, n - 14);
+            int r = scribbler_ap_eapol(&w->link, eth + 14, n - 14);
 
             DPRINT(w, "key agreement: %d\n", r);
             if (r < 0) {
                 /* as an access point does: "the 4-way handshake timed out", and the client is out */
-                rx_frame(w, out, nocry_ap_deauth(w->ap, w->sta, 15, out), 0, 0, w->ap->rssi);
+                rx_frame(w, out, scribbler_ap_deauth(w->ap, w->sta, 15, out), 0, 0, w->ap->rssi);
                 air_leave(w);
             } else if (r > 0) {
                 qemu_flush_queued_packets(qemu_get_queue(w->nic));
@@ -447,8 +447,8 @@ static ssize_t nic_receive(NetClientState *nc, const uint8_t *buf, size_t size)
      * and "decrypted" in the description.
      */
     protect = w->ap->password != NULL;
-    f = g_malloc(size + NOCRY_AP_DATA_ROOM);
-    n = nocry_ap_data_frame(&w->link, buf, size, protect, true, f);
+    f = g_malloc(size + SCRIBBLER_AP_DATA_ROOM);
+    n = scribbler_ap_data_frame(&w->link, buf, size, protect, true, f);
     /* cipher 4: AES, as the driver numbers them (it takes the cipher from its own state; inferred) */
     rx_frame(w, f, n, 11, protect ? 4 : 0, w->ap->rssi);
     return size;

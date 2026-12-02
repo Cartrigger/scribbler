@@ -1,11 +1,12 @@
 /*
- * "nocry-usb-chip": the USB port of a controller chip that another program emulates, as a
+ * "scribbler-usb-chip": the USB port of a controller chip that another program emulates, as a
  * device in a port of this machine's USB host controller.  It is the board's end of the
  * cable that usb_chip_link.h describes; it has no descriptors and no behaviour of its own:
  * the guest sees what the chip's firmware answers (on the Sovol SV08: Klipper's CDC-ACM
  * device, 1d50:614e, with the chip's number as its serial number).
  *
- *   -chardev socket,id=c,path=...,reconnect-ms=500 -device nocry-usb-chip,chardev=c,bus=usb-bus.N,port=P
+ *   -chardev socket,id=c,path=...,reconnect-ms=500 -device scribbler-usb-chip,chardev=c,bus=usb-bus.N,port=P
+ *   ("nocry-usb-chip", its name before the rename, is the same device, for a release or two)
  *
  * - The device is plugged in while the chip says its port is alive ('A'), and pulled out when
  *   it says it is not ('D': the chip was reset) or the socket closes (its emulator is gone).
@@ -37,7 +38,7 @@
 #include "chardev/char-fe.h"
 #include "usb_chip_link.h"
 
-#define TYPE_USB_CHIP_LINK "nocry-usb-chip"
+#define TYPE_USB_CHIP_LINK "scribbler-usb-chip"
 OBJECT_DECLARE_SIMPLE_TYPE(UsbChipLink, USB_CHIP_LINK)
 
 #define CTL_TIMEOUT_NS  NANOSECONDS_PER_SECOND
@@ -368,7 +369,7 @@ static void link_realize(USBDevice *dev, Error **errp)
     UsbChipLink *s = USB_CHIP_LINK(dev);
 
     if (!qemu_chr_fe_backend_connected(&s->chr)) {
-        error_setg(errp, "nocry-usb-chip: give the cable to the chip's emulator, chardev=ID");
+        error_setg(errp, "scribbler-usb-chip: give the cable to the chip's emulator, chardev=ID");
         return;
     }
     dev->auto_attach = 0;                       /* plugged in when the chip says it is there */
@@ -413,9 +414,16 @@ static const TypeInfo link_info = {
     .class_init = link_class_init,
 };
 
+/* the device's name from before the project's rename, for a release or two: the same device */
+static const TypeInfo link_old_name_info = {
+    .name = "nocry-usb-chip",
+    .parent = TYPE_USB_CHIP_LINK,
+};
+
 static void link_register(void)
 {
     type_register_static(&link_info);
+    type_register_static(&link_old_name_info);
 }
 
 type_init(link_register)

@@ -22,7 +22,7 @@
  * of the chip's variants the printer has, its firmware says: the driver looks for its files
  * in /lib/firmware/aic8800dc only.)  The chip
  * is a "full MAC" one: it scans and associates by itself and hands the system network packets.
- * A scan finds the networks of ../misc/nocry_wifi_ap.c: "nocry-vm", open, and "nocry-vm-pass"
+ * A scan finds the networks of ../misc/scribbler_wifi_ap.c: "nocry-vm", open, and "nocry-vm-pass"
  * with a password, whose key agreement the printer's wpa_supplicant does with that file's
  * access point, in packets through here.  After joining, packets go to and from the
  * emulator's network backend.
@@ -43,7 +43,7 @@
 #include "hw/core/irq.h"
 #include "hw/sd/sd.h"
 #include "hw/sd/sdmmc-internal.h"
-#include "../misc/nocry_wifi_ap.h"
+#include "../misc/scribbler_wifi_ap.h"
 
 #define TYPE_T113_WIFI  "t113-wifi"
 
@@ -104,9 +104,9 @@ typedef struct T113Wifi {
 
     /* the firmware's part */
     uint8_t vif;
-    const NocryAP *ap;              /* the network joined (or being joined) */
+    const ScribblerAP *ap;              /* the network joined (or being joined) */
     bool joined;
-    NocryAPLink link;
+    ScribblerAPLink link;
     QEMUTimer *eapol_timer;
 } T113Wifi;
 
@@ -193,7 +193,7 @@ static void wifi_eapol_start(void *opaque)
     T113Wifi *w = opaque;
 
     if (w->joined && w->ap) {
-        nocry_ap_link_start(&w->link, w->ap, w->mac, wifi_eapol_out, w);
+        scribbler_ap_link_start(&w->link, w->ap, w->mac, wifi_eapol_out, w);
     }
 }
 
@@ -216,10 +216,10 @@ static void wifi_scan(T113Wifi *w)
 {
     int i;
 
-    for (i = 0; i < NOCRY_AP_COUNT; i++) {
-        const NocryAP *ap = nocry_ap(i);
+    for (i = 0; i < SCRIBBLER_AP_COUNT; i++) {
+        const ScribblerAP *ap = scribbler_ap(i);
         uint8_t r[12 + 256] = { 0 };
-        size_t n = nocry_ap_beacon(ap, r + 12);
+        size_t n = scribbler_ap_beacon(ap, r + 12);
 
         stw_le_p(r, n);
         stw_le_p(r + 2, 0x0080);
@@ -235,14 +235,14 @@ static void wifi_connect(T113Wifi *w, const uint8_t *req, size_t len)
 {
     g_autofree uint8_t *ind = g_malloc0(852);
     uint8_t status = 0, ies[64];
-    const NocryAP *ap = NULL;
+    const ScribblerAP *ap = NULL;
     uint16_t ie_len;
     size_t n;
 
     if (len < 64) {
         return;
     }
-    ap = nocry_ap_by_ssid(req + 1, MIN(req[0], 32));
+    ap = scribbler_ap_by_ssid(req + 1, MIN(req[0], 32));
     ie_len = MIN(lduw_le_p(req + 54), MIN(256, len - 64));
     w->vif = req[61];
     wifi_msg(w, SM_CONNECT_REQ + 1, &status, 1);
@@ -261,7 +261,7 @@ static void wifi_connect(T113Wifi *w, const uint8_t *req, size_t len)
     /* station 0, channel context 0 (the driver sends nothing on any other) */
     stw_le_p(ind + 14, ie_len);
     memcpy(ind + 20, req + 64, ie_len);
-    n = nocry_ap_ies(ap, ies);
+    n = scribbler_ap_ies(ap, ies);
     /* the answer to the association: without the network's name */
     stw_le_p(ind + 16, n - (2 + ies[1]));
     memcpy(ind + 20 + ie_len, ies + 2 + ies[1], n - (2 + ies[1]));
@@ -273,7 +273,7 @@ static void wifi_connect(T113Wifi *w, const uint8_t *req, size_t len)
         /* the access point opens the key agreement, a moment after it has said yes */
         timer_mod(w->eapol_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 30);
     } else {
-        nocry_ap_link_start(&w->link, ap, w->mac, wifi_eapol_out, w);
+        scribbler_ap_link_start(&w->link, ap, w->mac, wifi_eapol_out, w);
     }
     qemu_flush_queued_packets(qemu_get_queue(w->nic));
 }
@@ -355,7 +355,7 @@ static void wifi_message(T113Wifi *w, uint16_t id, const uint8_t *p, size_t len)
         wifi_msg(w, id + 1, a, 2);      /* no 5 GHz band */
         break;
     case MM_GET_FW_VERSION_REQ:
-        a[0] = snprintf((char *)a + 1, 62, "nocry-vm AIC8800DC");
+        a[0] = snprintf((char *)a + 1, 62, "scribbler AIC8800DC");
         wifi_msg(w, id + 1, a, 64);
         break;
     case MM_SET_RF_CALIB_REQ:
@@ -449,7 +449,7 @@ static void wifi_tx(T113Wifi *w, const uint8_t *d, size_t len)
         return;                         /* a management frame of its own making; or nobody to send to */
     }
     if (d[20] == 0x88 && d[21] == 0x8e) {
-        int r = nocry_ap_eapol(&w->link, payload, plen);
+        int r = scribbler_ap_eapol(&w->link, payload, plen);
 
         DPRINT(w, "key agreement: %d\n", r);
         if (r < 0) {

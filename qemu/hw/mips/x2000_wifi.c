@@ -11,7 +11,7 @@
  *                  commands and their answers, events, and network packets
  *
  * The firmware the driver downloads is stored and never run; this file plays its part.  A scan
- * finds the networks of ../misc/nocry_wifi_ap.c: "nocry-vm", open, and "nocry-vm-pass" with the
+ * finds the networks of ../misc/scribbler_wifi_ap.c: "nocry-vm", open, and "nocry-vm-pass" with the
  * password "nocry111" (WPA2, AES).  The key agreement for that one is between the system's
  * wpa_supplicant and that file's access point, in packets through here (the driver is told
  * that the chip does not do it by itself: "sup_wpa" reads 0); a wrong password ends as on a
@@ -32,7 +32,7 @@
 #include "hw/sd/sdmmc-internal.h"
 #include "x2000.h"
 #include "qemu/timer.h"
-#include "../misc/nocry_wifi_ap.h"
+#include "../misc/scribbler_wifi_ap.h"
 
 #define WIFI_RAM_SIZE   0x80000
 #define CORE_CC         0x18000000      /* chip common, with the power management registers */
@@ -75,9 +75,9 @@ typedef struct X2000Wifi {
     GHashTable *regs;
     uint32_t erom[64];
     bool running;                   /* the driver has loaded and started the firmware */
-    const NocryAP *ap;              /* the network joined; before any, the open one */
-    const NocryAP *want;            /* the network the driver asked for last, NULL: none of ours */
-    NocryAPLink link;               /* the key agreement with it */
+    const ScribblerAP *ap;              /* the network joined; before any, the open one */
+    const ScribblerAP *want;            /* the network the driver asked for last, NULL: none of ours */
+    ScribblerAPLink link;               /* the key agreement with it */
     QEMUTimer *eapol_timer;
     QEMUTimer *scan_timer;          /* a scan's results come when this runs out (wifi_scan_done) */
     uint16_t scan_sync;             /* the scan's number, for its results */
@@ -179,12 +179,12 @@ struct bss_info {                   /* struct brcmf_bss_info_le, version 109 */
     int16_t snr;
 };
 
-static size_t wifi_bss_info(const NocryAP *ap, uint8_t *out)
+static size_t wifi_bss_info(const ScribblerAP *ap, uint8_t *out)
 {
     static const uint8_t rates[8] = { 0x82, 0x84, 0x8b, 0x96, 0x24, 0x30, 0x48, 0x6c };
     struct bss_info b = {
         .version = cpu_to_le32(109),
-        .beacon_period = cpu_to_le16(100), .capability = cpu_to_le16(nocry_ap_capability(ap)),
+        .beacon_period = cpu_to_le16(100), .capability = cpu_to_le16(scribbler_ap_capability(ap)),
         .ssid_len = strlen(ap->ssid),
         .rateset.count = cpu_to_le32(8),
         .chanspec = cpu_to_le16(0x1000 | ap->channel), .dtim_period = 1,
@@ -192,7 +192,7 @@ static size_t wifi_bss_info(const NocryAP *ap, uint8_t *out)
         .ie_offset = cpu_to_le16(sizeof(b)), .snr = cpu_to_le16(95 + ap->rssi),
     };
     uint8_t ie[96];
-    size_t n = nocry_ap_ies(ap, ie);
+    size_t n = scribbler_ap_ies(ap, ie);
 
     memcpy(b.bssid, ap->bssid, 6);
     memcpy(b.ssid, ap->ssid, b.ssid_len);
@@ -228,8 +228,8 @@ static void wifi_scan_done(void *opaque)
     if (!w->running) {
         return;                             /* the chip was reset meanwhile */
     }
-    for (i = 0; w->on_air && i < NOCRY_AP_COUNT; i++) {
-        size_t n = wifi_bss_info(nocry_ap(i), r + 12);
+    for (i = 0; w->on_air && i < SCRIBBLER_AP_COUNT; i++) {
+        size_t n = wifi_bss_info(scribbler_ap(i), r + 12);
 
         stl_le_p(r, 12 + n);
         stl_le_p(r + 4, 109);
@@ -264,7 +264,7 @@ static void wifi_eapol_start(void *opaque)
     X2000Wifi *w = opaque;
 
     if (w->joined) {
-        nocry_ap_link_start(&w->link, w->ap, w->mac, wifi_eapol_out, w);
+        scribbler_ap_link_start(&w->link, w->ap, w->mac, wifi_eapol_out, w);
     }
 }
 
@@ -286,7 +286,7 @@ static void wifi_join(X2000Wifi *w, bool up)
             /* the access point opens the key agreement, a moment after it has said yes */
             timer_mod(w->eapol_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 30);
         } else {
-            nocry_ap_link_start(&w->link, w->ap, w->mac, wifi_eapol_out, w);
+            scribbler_ap_link_start(&w->link, w->ap, w->mac, wifi_eapol_out, w);
         }
         wifi_event(w, 3, 0, 0, NULL, 0);    /* authenticated */
         wifi_event(w, 7, 0, 0, NULL, 0);    /* associated */
@@ -317,9 +317,9 @@ static int wifi_getvar(X2000Wifi *w, const char *name, uint8_t *out, size_t max)
     if (!strcmp(name, "cur_etheraddr") || !strcmp(name, "perm_etheraddr")) {
         memcpy(out, w->mac, 6);
     } else if (!strcmp(name, "ver")) {
-        snprintf((char *)out, max, "wl0: Nov 28 2026 12:00:00 version 7.45.98.118 (nocry-vm) FWID 01-0\n");
+        snprintf((char *)out, max, "wl0: Nov 28 2026 12:00:00 version 7.45.98.118 (scribbler) FWID 01-0\n");
     } else if (!strcmp(name, "clmver")) {
-        snprintf((char *)out, max, "API: 12.2 Data: nocry-vm\n");
+        snprintf((char *)out, max, "API: 12.2 Data: scribbler\n");
     } else if (!strcmp(name, "cap")) {
         snprintf((char *)out, max, "sta wme 802.11d 802.11h rm ampdu ampdu_tx ampdu_rx amsdurx");
     } else if (!strcmp(name, "event_msgs")) {
@@ -388,7 +388,7 @@ static void wifi_command(X2000Wifi *w, const uint8_t *req, size_t reqlen)
         }
         break;
     case 26:                                                    /* join a network: length, name */
-        w->want = inlen >= 4 && w->on_air ? nocry_ap_by_ssid((const uint8_t *)in + 4, MIN(ldl_le_p(in), 32)) : NULL;
+        w->want = inlen >= 4 && w->on_air ? scribbler_ap_by_ssid((const uint8_t *)in + 4, MIN(ldl_le_p(in), 32)) : NULL;
         do_join = true;
         break;
     case 29: stl_le_p(out, WIFI_CHANNEL); stl_le_p(out + 4, WIFI_CHANNEL); break;
@@ -440,7 +440,7 @@ static void wifi_command(X2000Wifi *w, const uint8_t *req, size_t reqlen)
                 do_scan = true;
             }
         } else if (!strcmp(name, "join")) {
-            w->want = w->on_air ? nocry_ap_by_ssid((const uint8_t *)val + 4, MIN(ldl_le_p(val), 32)) : NULL;
+            w->want = w->on_air ? scribbler_ap_by_ssid((const uint8_t *)val + 4, MIN(ldl_le_p(val), 32)) : NULL;
             do_join = true;
         } else if (!strcmp(name, "bus:txglom") || !strcmp(name, "bus:rxglom")) {
             status = BCME_UNSUPPORTED;                          /* frames are sent one by one */
@@ -489,7 +489,7 @@ static void wifi_frame(X2000Wifi *w, const uint8_t *f, size_t len)
         doff += 4 + f[doff + 3] * 4;        /* packet header, and what it says follows it */
         if (w->joined && doff + 14 <= flen) {
             if (f[doff + 12] == 0x88 && f[doff + 13] == 0x8e) {
-                int r = nocry_ap_eapol(&w->link, f + doff + 14, flen - doff - 14);
+                int r = scribbler_ap_eapol(&w->link, f + doff + 14, flen - doff - 14);
 
                 if (r < 0) {
                     /* a wrong password: the access point lets the client go ("4-way handshake timeout") */
@@ -944,7 +944,7 @@ void x2000_wifi_init(X2000State *m, BusState *sdbus)
     w->regs = g_hash_table_new(NULL, NULL);
     g_queue_init(&w->rxq);
     wifi_build_erom(w);
-    w->ap = nocry_ap(0);
+    w->ap = scribbler_ap(0);
     w->eapol_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, wifi_eapol_start, w);
     w->scan_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, wifi_scan_done, w);
     w->on_air = nd != NULL;     /* (-nic none: no network in range, as for a printer far from any) */

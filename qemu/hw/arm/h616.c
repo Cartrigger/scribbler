@@ -657,8 +657,8 @@ static const uint8_t touch_report_desc[] = {
 enum { TOUCH_STR_MAKER = 1, TOUCH_STR_PRODUCT, TOUCH_STR_SERIAL, TOUCH_STR_CONFIG };
 
 static const USBDescStrings touch_strings = {
-    [TOUCH_STR_MAKER]   = "nocry-vm",
-    [TOUCH_STR_PRODUCT] = "nocry-vm touch screen 800x480",
+    [TOUCH_STR_MAKER]   = "scribbler",
+    [TOUCH_STR_PRODUCT] = "scribbler touch screen 800x480",
     [TOUCH_STR_SERIAL]  = "1",
     [TOUCH_STR_CONFIG]  = "HID touch screen",
 };

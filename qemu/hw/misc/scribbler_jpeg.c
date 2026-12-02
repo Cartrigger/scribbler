@@ -4,8 +4,8 @@
  *
  * Such hardware is not handed a file: the program reads the file's headers and gives the
  * hardware the tables, the picture's size and the compressed data.  So the decoder here is in
- * two parts: the state (NocryJpeg: tables, components, size), and the decoding of one scan's
- * data with it.  nocry_jpeg_headers() fills the state from a whole file, for where that is
+ * two parts: the state (ScribblerJpeg: tables, components, size), and the decoding of one scan's
+ * data with it.  scribbler_jpeg_headers() fills the state from a whole file, for where that is
  * what there is.
  *
  * What it decodes: sequential, Huffman coded, 8 bits a sample, one to three components, each
@@ -13,13 +13,13 @@
  * The result is each component as its own plane, at its own resolution, in whole blocks
  * (so wider and taller than the picture where its size is not a multiple of the unit's).
  *
- * Standalone test: cc -DNOCRY_JPEG_TEST -o jpegtest nocry_jpeg.c -lm; ./jpegtest in.jpg out.ppm
+ * Standalone test: cc -DSCRIBBLER_JPEG_TEST -o jpegtest scribbler_jpeg.c -lm; ./jpegtest in.jpg out.ppm
  */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include "nocry_jpeg.h"
+#include "scribbler_jpeg.h"
 
 /* the order the 64 coefficients of a block come in */
 static const uint8_t zigzag[64] = {
@@ -30,7 +30,7 @@ static const uint8_t zigzag[64] = {
 };
 
 /* A Huffman table as the file has it (how many codes of each length, then their values) made ready for decoding. */
-void nocry_jpeg_huffman(NocryJpegHuff *h, const uint8_t counts[16], const uint8_t *values)
+void scribbler_jpeg_huffman(ScribblerJpegHuff *h, const uint8_t counts[16], const uint8_t *values)
 {
     int code = 0, k = 0, len;
 
@@ -88,7 +88,7 @@ static int bits(Bits *b, int n)
     return v;
 }
 
-static int symbol(Bits *b, const NocryJpegHuff *h)
+static int symbol(Bits *b, const ScribblerJpegHuff *h)
 {
     int code = 0, len;
 
@@ -148,7 +148,7 @@ static void idct(const int in[64], uint8_t *out, int stride)
     }
 }
 
-void nocry_jpeg_free(NocryJpeg *j)
+void scribbler_jpeg_free(ScribblerJpeg *j)
 {
     int i;
 
@@ -163,7 +163,7 @@ void nocry_jpeg_free(NocryJpeg *j)
  * beyond.  The components' planes are made here.  Returns 0, or -1 where the state cannot
  * be a picture.
  */
-int nocry_jpeg_scan(NocryJpeg *j, const uint8_t *data, size_t len)
+int scribbler_jpeg_scan(ScribblerJpeg *j, const uint8_t *data, size_t len)
 {
     Bits b = { .p = data, .end = data + len };
     int hmax = 1, vmax = 1, i, mx, my, units_x, units_y, left = j->restart, pred[3] = { 0, 0, 0 };
@@ -172,7 +172,7 @@ int nocry_jpeg_scan(NocryJpeg *j, const uint8_t *data, size_t len)
         return -1;
     }
     for (i = 0; i < j->ncomp; i++) {
-        NocryJpegComp *c = &j->comp[i];
+        ScribblerJpegComp *c = &j->comp[i];
 
         if (c->h < 1 || c->h > 2 || c->v < 1 || c->v > 2 || c->qt > 3 || c->dc > 1 || c->ac > 1) {
             return -1;
@@ -187,7 +187,7 @@ int nocry_jpeg_scan(NocryJpeg *j, const uint8_t *data, size_t len)
     units_x = (j->width + 8 * hmax - 1) / (8 * hmax);
     units_y = (j->height + 8 * vmax - 1) / (8 * vmax);
     for (i = 0; i < j->ncomp; i++) {
-        NocryJpegComp *c = &j->comp[i];
+        ScribblerJpegComp *c = &j->comp[i];
 
         c->stride = units_x * c->h * 8;
         c->rows = units_y * c->v * 8;
@@ -216,7 +216,7 @@ int nocry_jpeg_scan(NocryJpeg *j, const uint8_t *data, size_t len)
             }
             left--;
             for (i = 0; i < j->ncomp; i++) {
-                NocryJpegComp *c = &j->comp[i];
+                ScribblerJpegComp *c = &j->comp[i];
                 const uint16_t *q = j->qt[c->qt];
                 int bx, by;
 
@@ -255,7 +255,7 @@ int nocry_jpeg_scan(NocryJpeg *j, const uint8_t *data, size_t len)
  * Read a whole file's headers into the state.  Returns where the scan's data starts (an
  * offset into the file), or -1: not a baseline JPEG.
  */
-long nocry_jpeg_headers(NocryJpeg *j, const uint8_t *f, size_t len)
+long scribbler_jpeg_headers(ScribblerJpeg *j, const uint8_t *f, size_t len)
 {
     size_t at = 2;
 
@@ -304,7 +304,7 @@ long nocry_jpeg_headers(NocryJpeg *j, const uint8_t *f, size_t len)
                 if (id > 1 || ac > 1 || total > 256 || n < 17 + total) {
                     return -1;
                 }
-                nocry_jpeg_huffman(ac ? &j->ac[id] : &j->dc[id], p + 1, p + 17);
+                scribbler_jpeg_huffman(ac ? &j->ac[id] : &j->dc[id], p + 1, p + 17);
                 p += 17 + total;
                 n -= 17 + total;
             }
@@ -347,19 +347,19 @@ long nocry_jpeg_headers(NocryJpeg *j, const uint8_t *f, size_t len)
     return -1;
 }
 
-#ifdef NOCRY_JPEG_TEST
+#ifdef SCRIBBLER_JPEG_TEST
 #include <stdio.h>
 
 int main(int argc, char **argv)
 {
     static uint8_t file[1 << 22];
-    NocryJpeg j = { 0 };
+    ScribblerJpeg j = { 0 };
     FILE *f = fopen(argv[1], "rb");
     size_t len = f ? fread(file, 1, sizeof(file), f) : 0;
-    long at = nocry_jpeg_headers(&j, file, len);
+    long at = scribbler_jpeg_headers(&j, file, len);
     int x, y;
 
-    if (at < 0 || nocry_jpeg_scan(&j, file + at, len - at) < 0) {
+    if (at < 0 || scribbler_jpeg_scan(&j, file + at, len - at) < 0) {
         fprintf(stderr, "not decoded\n");
         return 1;
     }
@@ -372,7 +372,7 @@ int main(int argc, char **argv)
             int rgb[3], i;
 
             if (j.ncomp == 3) {
-                const NocryJpegComp *u = &j.comp[1], *v = &j.comp[2];
+                const ScribblerJpegComp *u = &j.comp[1], *v = &j.comp[2];
 
                 cb = u->plane[(y * u->v / j.vmax) * u->stride + x * u->h / j.hmax] - 128.0;
                 cr = v->plane[(y * v->v / j.vmax) * v->stride + x * v->h / j.hmax] - 128.0;

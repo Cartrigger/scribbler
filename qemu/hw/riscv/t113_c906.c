@@ -39,7 +39,7 @@
  * standard error (each 10 s, while it ran behind) and in the property "lag".  And it slows
  * time for all of the printer's emulators as the GD32 chips' lag does (printer_boards.c
  * lag_tick(): more than 1.5 ms behind, 3 % slower every millisecond, at most SCRIBBLER_LAG_SLOW
- * times; within half a millisecond, 2 % faster), through NocryClock.core_pct.  The program
+ * times; within half a millisecond, 2 % faster), through ScribblerClock.core_pct.  The program
  * never waits for an interrupt and toggles mstatus all the time, so it needs most of a host
  * core: on a host busy with other emulators (2026-12-01, load 9-11 on 10 cores with two
  * threads each) it fell 10 s behind within a minute and Klipper stopped with "Rescheduled

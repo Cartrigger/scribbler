@@ -2,7 +2,7 @@
  * The USB cable between a printer's board and one of its controller chips, when the two are
  * emulated by two programs: what crosses a socket instead of the wires.
  *
- * On the board's side a USB device (usb_chip_link.c, "nocry-usb-chip") sits in a port of the
+ * On the board's side a USB device (usb_chip_link.c, "scribbler-usb-chip") sits in a port of the
  * host controller; it has no descriptors or behaviour of its own.  On the chip's side is the
  * chip's USB device controller (stm32_usbfs.c).  The board's emulator must answer each token
  * of its guest at once - it cannot wait for another program - so the chip tells it beforehand

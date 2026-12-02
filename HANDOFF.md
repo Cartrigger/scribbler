@@ -4534,3 +4534,127 @@ Notes: ~/nocry-work/src/fast-heating.md (design, numbers, limits); scratch and l
   CLI in ~/nocry-work/vm/target-fastheat. Not installed: ~/nocry-work/vm/build and host/target
   are as they were; the shared emulators get fast heating at the next install, the CLI at the
   next host build. Printers deleted.
+
+## Job tooling and golden printers: `wait`, `run-test`, `logs`, `messages --follow`, snapshots (2026-12-01)
+
+The two cheapest speed-ups of "More speed-ups" (items 2 and 7 of the tweaks engine): scripts stop
+polling and guessing, and nobody redoes install, root and self-check. Code: host/core/src/tools.rs,
+host/core/src/snapshot.rs, host/cli/src/jobs.rs; small hooks in lib.rs, machine.rs (`slug`
+pub(crate)), cli/src/main.rs (the arms, the usage text), host/ffi and gui/klipperlog.h (Klipper's
+messages), adb.rs (connections end when dropped). `cargo test`: snapshot (2), tools (4), jobs (1),
+adb (dropped_connections_end).
+
+**Job tooling** (command line; the core functions are there for the launcher too)
+- `nocry-vm wait ID running|ready|idle|printing|print-done|off [--timeout S] [--grace S] [--quiet]`:
+  exit 0 reached, 1 timed out, 2 an error state (Klipper shutdown/error, the printer off while
+  waiting for a Klipper state) with the reason printed; 3 it could not wait (no such printer, bad
+  words). An error state counts once it has lasted --grace (30 s): Klipper restarts itself while a
+  printer starts and when SimpleAF flashes its chips. Each change of state goes to stderr with its
+  time. `tools::wait` / `wait_for` (own judgement) / `wait_with` (own way of looking, for tests).
+- How it looks (`tools::look`, the way chosen by `Machine::services`): Moonraker's
+  /printer/objects/query webhooks, print_stats, idle_timeout about once a second; on a printer
+  without Moonraker - the stock K1 family has none - or before its network answers (a Hi before
+  it joins Wi-Fi), the **Klipper link**: one stream of our adb running a few lines of the
+  printer's own Python (`LINK_PY`) that connects to Klipper's API socket (its path from klippy's
+  `-a` argument, else /tmp/klippy_uds), does `objects/subscribe` (webhooks, print_stats,
+  idle_timeout) and `gcode/subscribe_output`, and prints one JSON line per change; again after
+  each Klipper restart; a heartbeat line every 10 s so it dies with its reader. One link per
+  printer and process (`links()`), ended a minute after the last question. Where Python cannot
+  run it follows klippy.log (`tail -f`). Else Creality's LAN service, which only says "ready"
+  once Klipper's temperatures come through it. `print-done` also counts a print that ended
+  before the wait (use run-test, or wait printing first, to wait for a new one).
+- klippy.log: Creality's Klipper logs every API client's disconnect as an ERROR ("webhooks ...
+  process_received 4 not data Socket Closed"), Moonraker's too; the link leaves one such line
+  when it ends (the first version, a new query every 5 s, left one each time).
+- `nocry-vm run-test ID FILE.gcode [--timeout S] [--logs DIR] [--start "START_PRINT ..."] [--gcode CMD]...`:
+  waits for idle, runs the --gcode commands, uploads (Moonraker, else Creality's upload) and starts
+  the file - with --start in place of its first START_PRINT/PRINT_START line, or first - then waits
+  until its own print has ended (it tells a new print from the last one's leftover state by file
+  name, state and total_duration), collects the logs and prints a JSON result: state (complete,
+  cancelled, error, klipper-error, off, timeout, not-ready, refused), ok, seconds (wall),
+  print_seconds (Klipper's), errors (Klipper's "!!"/Error messages from gcode_store during the run,
+  its shutdown reason, print_stats' message), the speed-up settings that were on (fast_heat,
+  heat_scale). Exit 0 complete, 1 timeout/not-ready, 2 anything else, 3 could not start.
+- `nocry-vm logs ID DIR`: klippy.log and moonraker.log whole (Moonraker's file manager, else our adb,
+  else klippy.log out of the image), console.log, every run/*.err, motion.log, unit-console.log,
+  shell.log, launch.log, machine.json, printer.json, status.json, messages.json (gcode_store), and
+  manifest.json saying where each came from and what is missing. Running or off (then what the last
+  run left in run/).
+- **Klipper's messages, one function for the window and the command line**:
+  `tools::klipper_messages(m, since)` -> {"via": "moonraker"|"adb"|"log", "messages": [{time,
+  type, message, error}]}: Moonraker's gcode_store (`Machine::gcode_messages`) where the printer
+  has it, else live from the Klipper link (this computer's receipt time, strictly increasing:
+  the cursor), else klippy.log followed. FFI `nvm_klipper_messages_json(id, since)`; the window's
+  Klipper tab (gui/klipperlog.h) polls it, says which way the lines come, and echoes its own
+  commands where there is no store. `nocry-vm messages ID [--follow]` the same.
+  SEEN on a stock K1C copy: G28's and Creality's print start (16-point probe, "Mesh Bed Leveling
+  Complete", "File opened", "Done printing file") live in the tab and in --follow; on a SimpleAF
+  copy the same through Moonraker.
+- **adb connections end when dropped** (5a04749): the reader thread held the connection, so
+  every `Connection::to` kept one of nocry-adbd's 16 host slots until the program ended (seen:
+  "refused, 16 hosts are connected already" after a few minutes of 5-second queries). Now the
+  last `Connection`/`AdbStream` handle shuts the socket.
+
+**Golden printers** (disk-level, printer off)
+- `snapshot ID NAME [--note TEXT] [--took DURATION] [--speedups TEXT]`, `snapshots [--json]`,
+  `create NEWNAME from=SNAPSHOT [setting=value ...]`, `restore ID SNAPSHOT --yes`,
+  `snapshot-import FOLDER NAME [...]` (a hand-made copy of a printer's folder; only read),
+  `snapshot-delete NAME`.
+- Kept in `<work>/snapshots/NAME/` (beside machines/; `snapshot::root()`): snapshot.json (name,
+  kind, format, taken, date, model, model_name, firmware, settings, mods, printer_name, from, note,
+  took_s/took, speedups, bytes, copy) and printer/ - the printer's whole directory except what a run
+  leaves (run/, run.owner, launch.log) and the terminals' locks (*.hold): disk.img, sdcard.img,
+  chip-flash/, unit and box flash and state files, cfs.txt, cfg*/, fw*/, uboot, machine.json,
+  printer.json. Nothing in a printer's directory names its own path (run_dir is derived from the
+  id), so only machine.json changes: a new printer gets the name, a new `created`,
+  "from_snapshot", and loses net_port, net_more and adb_port (and started); then
+  `Machine::allocate_ports` gives it its own, clash-free, at once. Restore keeps the printer's
+  name, ports and created; the same model only.
+- **"kind"**: "disk" now. A whole-printer live snapshot (every emulator's state and the shared
+  clock, item 1) is meant to be another kind in the same catalogue, with its files beside
+  printer/ under the same NAME, listed by `snapshots` and used by `create ... from=` and `restore`.
+- Copy-on-write: FICLONE on Linux (btrfs, XFS: the owner's /home is btrfs - a snapshot or a printer
+  from one takes no room until it changes; the four imported ones: 15.3 GiB, 0 exclusive), clonefile
+  on macOS (APFS), else a copy that leaves holes (Windows; ReFS block cloning not done).
+- Made atomically (built under `.NAME.partial`, renamed into place). A printer made from a snapshot
+  shares the snapshot's identity (serial, MAC in its image): harmless with the user-mode network,
+  but two such printers on the same Creality Cloud account would look alike.
+
+**The catalogue** (see `nocry-vm snapshots`; "saves" = what each printer made from it skips)
+| Snapshot | Model | What it is | Took to make | From it to Klipper ready |
+| --- | --- | --- | --- | --- |
+| k1c-stock-selfchecked | K1C (1.3.3.5) | stock, first-start pages, self-check (input shaping ends in key:2000 as on every emulated K1C), home screen; Ethernet, adb, shell | 21 min (SEEN, no speed-ups) | 56 s (SEEN) |
+| hi-cfs-stock-selfchecked | Hi (1.1.0.79) + one CFS (model) | stock, first-start pages, Wi-Fi joined, whole self-check incl. the 81-point mesh (camera item fails: none emulated), home screen; adb, shell | 37 min (SEEN, no speed-ups) | 103 s (SEEN) |
+| k3-stock-selfchecked | K3 (4.0.3.3.17) + CFS nano (model) | stock, first-start pages, Wi-Fi joined, the whole self-check with every item ticked (~73 min of it: nozzle pick/place, cutter, input shaping, offsets of all four nozzles), home screen; adb (no shell UART on the K3) | 85 min (SEEN, no speed-ups) | 196 s (SEEN) |
+| saf-k1c | K1C | SimpleAF (pellcorp, --install loadcells), Kalico in the chips, load cells calibrated (imported) | ~45 min (estimate) | 41 s (SEEN) |
+| saf-k1-max | K1 Max | SimpleAF, Kalico (imported) | ~45 min (estimate) | - |
+| saf-k1-se | K1 SE | SimpleAF, Kalico (imported) | ~40 min (estimate) | - |
+| saf-k1c-cfs-kit-afc | K1C + CFS kit | saf-k1c with the K1 CFS kit, one box, AFC, a Spoolman tag (imported) | ~65 min (estimate) | - |
+
+The imported ones were copied (copy-on-write) from ~/nocry-work/src/k1-saf-work/snapshots/* and
+~/nocry-work/src/k1-cfs-kit-work/snapshots/*, which are untouched. No speed-ups were on while the
+stock ones were made: the installed emulators did not have fast heating yet. Each stock snapshot
+has its first-start pages done, so a test that is about those pages must make a new printer.
+
+**What the GUI should show (not done: the 3D-view and services jobs are in gui/main.cpp)**
+- Create dialog: "Start from" - a list of the snapshots of the chosen model (or all, choosing the
+  model), with date, note and "saves Nm"; and the two preset dials (print accuracy vs speed,
+  hardware emulation vs simulation) with an "Advanced" switch that shows every setting they set,
+  each editable, the dial then reading "Custom".
+- Printer list / printer settings, while a printer is off: "Snapshot..." (name, note), "Restore
+  from snapshot..." (confirm: replaces its storage and settings), and the snapshots under a
+  "Snapshots" page with delete. While it runs the button says why it is disabled ("switch it off
+  first"; a running snapshot is the later live kind).
+- The printer's window: "from snapshot NAME (date)" in its details; the presets and the tweaks
+  panel's settings as saved per-printer settings (advanced mode as above).
+
+**Open**
+- `wait idle` is Klipper's idle: during a self-check run from the screen it is reached between two
+  steps. To wait for the screen's whole self-check, watch `messages --follow` or the screen.
+- Hosts: built and tested on Linux only. macOS (clonefile) and Windows (plain copy; run_dir and
+  sockets as elsewhere in the launcher) not compiled here.
+- run-test SEEN to "complete": a stock K1C copy through the link (Creality's print start: heat,
+  16-point probe, then the file; 230-530 s for a home-and-move file) and a SimpleAF K1C copy through
+  Moonraker (67 s). Its "errors" include Creality's own noise ("Unknown command:..." key61 lines its
+  screen causes), as Klipper reports them.
+- A live snapshot (item 1) is its own project.

@@ -140,7 +140,8 @@ fn way(m: &Machine) -> Option<&'static str> {
         None => has_adb.then_some("adb"),
         Some(v) if v["job"] == "moonraker" => Some("moonraker"),
         Some(v) if v["job"] == "creality" => Some(if has_adb { "adb" } else { "creality" }),
-        Some(_) => None,
+        // nothing answers on its network (yet: a Hi before it joins Wi-Fi): our adb, where it goes another way
+        Some(_) => has_adb.then_some("adb"),
     }
 }
 
@@ -270,6 +271,7 @@ struct LinkState {
 }
 
 struct Link {
+    made: Instant,
     state: std::sync::Mutex<LinkState>,
     asked: std::sync::Mutex<Instant>,
     gone: std::sync::atomic::AtomicBool,
@@ -419,7 +421,7 @@ fn link(m: &Machine) -> Option<std::sync::Arc<Link>> {
         *l.asked.lock().unwrap() = Instant::now();
         return Some(l.clone());
     }
-    let l = std::sync::Arc::new(Link { state: Default::default(), asked: std::sync::Mutex::new(Instant::now()), gone: Default::default() });
+    let l = std::sync::Arc::new(Link { made: Instant::now(), state: Default::default(), asked: std::sync::Mutex::new(Instant::now()), gone: Default::default() });
     {
         let mut st = l.state.lock().unwrap();
         st.way = "adb";
@@ -433,8 +435,8 @@ fn link(m: &Machine) -> Option<std::sync::Arc<Link>> {
 
 fn from_adb(m: &Machine, s: &mut Seen) -> bool {
     let Some(l) = link(m) else { return false };
-    // a new link: its program starts on the printer (a second or two)
-    let until = Instant::now() + Duration::from_secs(10);
+    // a new link: its program starts on the printer (a second or two); later looks do not wait
+    let until = l.made + Duration::from_secs(10);
     while !l.state.lock().unwrap().started && Instant::now() < until && !l.gone.load(std::sync::atomic::Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -567,7 +569,8 @@ pub fn judge(want: Want, s: &Seen) -> Verdict {
     let ready = s.klippy.as_deref() == Some("ready");
     let there = match want {
         Want::Ready => ready,
-        Want::Idle => ready && !s.print_in(&["printing", "paused"]) && !s.busy,
+        // (print_stats there too: Klipper just ready has not all its objects yet, and starts its own macros)
+        Want::Idle => ready && s.print.is_some() && !s.print_in(&["printing", "paused"]) && !s.busy,
         Want::Printing => ready && s.print_in(&["printing"]),
         Want::PrintDone => s.print_in(&ENDED),
         Want::Off | Want::Running => unreachable!(),
@@ -961,6 +964,7 @@ mod tests {
         assert_eq!(judge(Want::Ready, &seen("startup", "standby")), Verdict::NotYet);
         assert_eq!(judge(Want::Ready, &seen("ready", "standby")), Verdict::There);
         assert_eq!(judge(Want::Idle, &seen("ready", "complete")), Verdict::There);
+        assert_eq!(judge(Want::Idle, &Seen { print: None, ..seen("ready", "") }), Verdict::NotYet);
         assert_eq!(judge(Want::Idle, &seen("ready", "printing")), Verdict::NotYet);
         assert_eq!(judge(Want::Idle, &Seen { busy: true, ..seen("ready", "standby") }), Verdict::NotYet);
         assert_eq!(judge(Want::Printing, &seen("ready", "printing")), Verdict::There);

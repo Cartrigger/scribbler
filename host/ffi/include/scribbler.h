@@ -176,17 +176,23 @@ int nvm_motion_purge_now(const nvm_motion *m, float *to);
  * {"ok":true,"terminals":[{"id":"console","name":"Console"},...]} */
 char *nvm_terminals_json(const char *id);
 
-/* One terminal, kept on its port until closed: connected whenever the printer runs and nobody
- * else has the port (the emulator serves one client on it), showing the port's log when not.
+/* One terminal on a port, until closed. "console" and "shell" show the port's log as the
+ * emulator writes it and take the port itself only when asked: nvm_term_attach asks once (the
+ * emulator serves one client a port: `scribbler console` and scripts can have it otherwise);
+ * a refusal, a printer that is off, a connection that ends or nvm_term_detach leave it alone
+ * again until the next nvm_term_attach. "adb" is connected whenever its connection is.
  * The terminal itself - escape sequences, the grid, the scrollback - is in the library; a
  * window paints the cells and sends keys. */
 typedef struct nvm_term nvm_term;
 nvm_term *nvm_term_open(const char *id, const char *which);
 void nvm_term_close(nvm_term *t);
+void nvm_term_attach(const nvm_term *t);
+void nvm_term_detach(const nvm_term *t);
 /* Goes up with every change of what there is to show (cells, cursor, state, scrolling). */
 uint64_t nvm_term_generation(const nvm_term *t);
-/* 0: not connected (the printer is off; the log's end is shown), 1: connected, 2: another
- * program has the port; who: {"ok":true,"state":2,"holder":"..."} */
+/* 0: not connected (the log is shown), 1: connected, 2: another program has the port (for
+ * "console"/"shell": had it when last asked), 3: being attached. {"ok":true,"state":2,
+ * "holder":"who has it","why":"in state 0, why the last attach failed or ended, if not detached"} */
 int nvm_term_state(const nvm_term *t);
 char *nvm_term_state_json(const nvm_term *t);
 

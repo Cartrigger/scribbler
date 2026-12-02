@@ -41,17 +41,29 @@ pub unsafe extern "C" fn nvm_term_generation(t: *const nvm_term) -> u64 {
     (*t).0.generation()
 }
 
-/// 0: not connected (the printer is off), 1: connected, 2: somebody else has the port.
+/// "console" / "shell": asks for the port, once (see include/scribbler.h).
+#[no_mangle]
+pub unsafe extern "C" fn nvm_term_attach(t: *const nvm_term) {
+    (*t).0.attach();
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_term_detach(t: *const nvm_term) {
+    (*t).0.detach();
+}
+
+/// 0: not connected, 1: connected, 2: somebody else has the port, 3: being attached.
 #[no_mangle]
 pub unsafe extern "C" fn nvm_term_state(t: *const nvm_term) -> c_int {
     (*t).0.state().0
 }
 
-/// {"ok":true,"state":0|1|2,"holder":"who has the port, in state 2"}
+/// {"ok":true,"state":0|1|2|3,"holder":"who has the port, in state 2","why":"in state 0: why not, if known"}
 #[no_mangle]
 pub unsafe extern "C" fn nvm_term_state_json(t: *const nvm_term) -> *mut c_char {
-    let (state, holder) = (*t).0.state();
-    guarded(move || Ok(json!({"state": state, "holder": holder})))
+    let (state, note) = (*t).0.state();
+    let (holder, why) = if state == term::STATE_HELD { (note, String::new()) } else { (String::new(), note) };
+    guarded(move || Ok(json!({"state": state, "holder": holder, "why": why})))
 }
 
 #[no_mangle]

@@ -396,6 +396,7 @@ protected:
     {
         QSettings().setValue("printer-window/state", saveState());
         if (!running || quiet) {
+            releasePorts();
             e->accept();
             return;
         }
@@ -410,7 +411,15 @@ protected:
             powerOff(false);
         else if (box.clickedButton() != keep)
             return e->ignore();
+        releasePorts();
         e->accept();
+    }
+    // The window goes (it is hidden, kept for its next opening): the console and the shell are let
+    // go of, so that scribbler console and scripts can have them. Nothing takes them again until asked.
+    void releasePorts()
+    {
+        for (auto *p : std::as_const(serialPages))
+            p->detach();
     }
 
 public:
@@ -435,8 +444,9 @@ public:
                 pages->addTab(adbPage, tr("adb"));
                 continue;
             }
-            auto *t = new TerminalView(id, port);
-            terminals << t;
+            auto *t = new SerialPage(id, port);
+            serialPages << t;
+            terminals << t->terminal;
             pages->addTab(t, port == "console" ? tr("Console") : port == "shell" ? tr("Shell") : v.toObject()["name"].toString());
         }
         if (adbPage) {
@@ -456,8 +466,8 @@ public:
         pages->setTabToolTip(0, tr("The printer's touch screen"));
         for (int i = 0; i < terminals.size(); i++)
             pages->setTabToolTip(i + 1, terminals[i]->port() == "adb" ? tr("A shell through the printer's adb service (the printer was made with it): connected when asked")
-                                        : terminals[i]->port() == "console" ? tr("The board's serial console: what Linux says as it starts, and its login prompt")
-                                                                           : tr("A root shell of our own on the board's spare serial port (the printer was made with it)"));
+                                        : terminals[i]->port() == "console" ? tr("The board's serial console: what Linux says as it starts, and its login prompt. Attached only when asked; until then its log.")
+                                                                           : tr("A root shell of our own on the board's spare serial port (the printer was made with it). Attached only when asked; until then its log."));
         showPage(QSettings().value("printer-window/page/" + id).toString());
         connect(pages, &QTabWidget::currentChanged, this, [this](int i) {
             QSettings().setValue("printer-window/page/" + id, i >= 1 && i <= terminals.size() ? terminals[i - 1]->port()
@@ -509,7 +519,8 @@ public:
         }
     }
     // For the selftest, on the terminal in front: "type" TEXT (with \r for Enter, \e Escape, \cX Ctrl+X),
-    // "size" (tell the far end the window's size), "scroll" LINES, "page" NAME, "grab" FILE.png.
+    // "size" (tell the far end the window's size), "scroll" LINES, "page" NAME, "grab" FILE.png; "attach" /
+    // "detach" (the Console's or Shell's buttons), "closewindow" / "showwindow" (the window closed and opened again).
     void play(const QString &what, QString arg)
     {
         auto *t = pages->currentIndex() >= 1 ? terminals.value(pages->currentIndex() - 1) : nullptr;
@@ -521,6 +532,14 @@ public:
             // (the Tweaks page's own words: tweak ID VALUE, prepare ID, restart, advanced on|off)
         } else if (filesPage && filesPage->play(what, arg)) {
             // (the Files page's own words: remote, local, select, upload, download, drop, fill, press, ...)
+        } else if ((what == "attach" || what == "detach") && pages->currentIndex() >= 1) {
+            // the serial page in front: Attach / Detach
+            if (auto *sp = dynamic_cast<SerialPage *>(pages->currentWidget()))
+                what == "attach" ? sp->attach() : sp->detach();
+        } else if (what == "closewindow") {
+            close();
+        } else if (what == "showwindow") {
+            show();
         } else if (adbPage && what == "connect") {
             adbPage->connectNow();
         } else if (adbPage && what == "disconnect") {
@@ -1239,6 +1258,7 @@ private:
     KlipperLog *klipperLog = nullptr;
     TweaksPage *tweaksPage = nullptr;
     QList<TerminalView *> terminals;
+    QList<SerialPage *> serialPages;    // the console's and the shell's, attached only when asked
     AdbPage *adbPage = nullptr;
     FilesPage *filesPage = nullptr;
     int shellTabs = 0;
@@ -1672,6 +1692,20 @@ public:
         fnote->setWordWrap(true);
         fnote->setEnabled(false);
         fresh->addRow(fnote);
+
+        // the serial ports in a printer's window: attached when asked, or when their tab is opened
+        auto *ports = section(l, tr("Printer windows"));
+        auto *autoAttach = new QCheckBox(tr("Attach the Console and Shell tabs when they are opened"));
+        autoAttach->setObjectName("terminal-attach-on-open");
+        autoAttach->setChecked(QSettings().value("preferences/terminal-attach-on-open", false).toBool());
+        ports->addRow(autoAttach);
+        auto *pnote = new QLabel(tr("A board's serial port serves one program at a time. Off, a tab shows the port's log and takes the port only "
+                                    "when you press Attach, so that scribbler console and scripts can have it. Either way a port is let go of "
+                                    "with Detach and when the printer's window closes."));
+        pnote->setWordWrap(true);
+        pnote->setEnabled(false);
+        ports->addRow(pnote);
+        connect(autoAttach, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("preferences/terminal-attach-on-open", on); });
 
         l->addStretch(1);
         auto *bb = new QDialogButtonBox(QDialogButtonBox::Close);

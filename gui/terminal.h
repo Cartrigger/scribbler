@@ -49,8 +49,29 @@ public:
         }
     }
     bool connected() const { return state == 1; }
-    std::function<QString()> whyNot;    // what to say while not connected, where the usual words do not fit (adb)
+    std::function<QString()> whyNot;    // what to say while not connected, where the usual words do not fit (adb; empty: nothing)
     QString port() const { return which; }
+
+    // The console and the shell are attached to only when asked (nvm_term_attach): until then the
+    // page shows the port's log as the emulator writes it, and the port is free for others.
+    void attach()
+    {
+        open();
+        nvm_term_attach(term);
+        refresh(true);
+    }
+    void detach()
+    {
+        if (term)
+            nvm_term_detach(term);
+        refresh(true);
+    }
+    // 0 not attached, 1 attached, 2 another has it (when last asked), 3 attaching
+    int portState() const { return state; }
+    QString holderName() const { return holder; }
+    QString whyOff() const { return why; }
+    bool isRunning() const { return running; }
+    std::function<void()> stateChanged;     // the state above changed
     // adb: the shell was left ("exit") while the connection lives; shellAgain opens another
     bool shellEnded() const { return term && nvm_term_ended(term); }
     void shellAgain()
@@ -91,14 +112,20 @@ protected:
         ascent = m.ascent();
     }
 
-    // The port is taken when the terminal is first looked at, not when its window opens: one
-    // terminal at a time can have it, and a window that only shows the screen should not.
-    void showEvent(QShowEvent *) override
+    // The terminal is opened when first looked at. adb's has its own Connect; the console and the
+    // shell are attached when asked, or when shown if Preferences say so.
+    void open()
     {
         if (!term) {
             term = nvm_term_open(id.toUtf8().constData(), which.toUtf8().constData());
             fit();
         }
+    }
+    void showEvent(QShowEvent *) override
+    {
+        open();
+        if (which != "adb" && QSettings().value("preferences/terminal-attach-on-open", false).toBool() && (state == 0 || state == 2))
+            attach();
     }
     void resizeEvent(QResizeEvent *) override
     {
@@ -116,9 +143,9 @@ protected:
         nvm_term_resize(term, rows, cols);
     }
 
-    void refresh()
+    void refresh(bool hidden = false)
     {
-        if (!term || !isVisible())
+        if (!term || (!isVisible() && !hidden))
             return;
         const quint64 g = nvm_term_generation(term);
         if (g == generation)
@@ -131,10 +158,14 @@ protected:
             generation = ~quint64(0);
             return;
         }
-        const int s = nvm_term_state(term);
-        if (s != state) {
+        const QJsonObject st = take(nvm_term_state_json(term));
+        const int s = st["state"].toInt();
+        if (s != state || st["holder"].toString() != holder || st["why"].toString() != why) {
             state = s;
-            holder = s == 2 ? take(nvm_term_state_json(term))["holder"].toString() : QString();
+            holder = st["holder"].toString();
+            why = st["why"].toString();
+            if (stateChanged)
+                stateChanged();
         }
         settingBar = true;
         bar->setRange(0, int(view.scrollback));
@@ -230,10 +261,13 @@ protected:
         if (live)
             return;
         // not connected: what is shown is the end of the port's log, greyed, and why
-        p.fillRect(rect().adjusted(0, 0, -bar->width(), 0), QColor(ground.red(), ground.green(), ground.blue(), 120));
+        p.fillRect(rect().adjusted(0, 0, -bar->width(), 0), QColor(ground.red(), ground.green(), ground.blue(), which == "adb" ? 120 : 70));
         QString why;
-        if (whyNot)
+        if (whyNot) {
             why = whyNot();
+            if (why.isEmpty())
+                return;
+        }
         else if (state == 2)
             why = tr("In use by %1. One terminal at a time can have a port; this is its log so far.").arg(holder);
         else if (running)
@@ -472,7 +506,7 @@ protected:
 
 private:
     static constexpr int pad = 3;
-    QString id, which, holder;
+    QString id, which, holder, why;
     nvm_term *term = nullptr;
     nvm_term_view view{};
     QVector<nvm_cell> cells;
@@ -484,6 +518,80 @@ private:
     int state = 0, wheel = 0;
     bool running = false, settingBar = false, hasSel = false, marking = false;
     Place selA, selB;
+};
+
+// The board's console or our shell on its spare UART: the terminal, and above it whether it is
+// attached, with Attach / Detach. The emulator serves one client a port, so the page takes it only
+// when asked (or when shown, if Preferences say so) and lets go when asked, when the window
+// closes, or when the printer stops; until then it shows the port's log as the board writes it.
+class SerialPage : public QWidget
+{
+public:
+    SerialPage(const QString &id, const QString &which, QWidget *parent = nullptr) : QWidget(parent)
+    {
+        auto *l = new QVBoxLayout(this);
+        l->setContentsMargins(0, 0, 0, 0);
+        l->setSpacing(0);
+        auto *row = new QHBoxLayout;
+        row->setContentsMargins(6, 4, 6, 4);
+        button = new QPushButton(tr("Attach"));
+        label = new QLabel;
+        label->setWordWrap(true);
+        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        row->addWidget(button);
+        row->addWidget(label, 1);
+        l->addLayout(row);
+        terminal = new TerminalView(id, which);
+        terminal->whyNot = [] { return QString(); };    // (the line above says it)
+        terminal->stateChanged = [this] { look(); };
+        l->addWidget(terminal, 1);
+        port = which == "shell" ? tr("the shell port") : tr("the console");
+        connect(button, &QPushButton::clicked, this, [this] {
+            const int s = terminal->portState();
+            s == 1 || s == 3 ? detach() : attach();
+        });
+        auto *t = new QTimer(this);
+        connect(t, &QTimer::timeout, this, [this] { look(); });
+        t->start(500);
+        look();
+    }
+
+    TerminalView *terminal;
+    void attach()
+    {
+        terminal->attach();
+        terminal->setFocus();
+        look();
+    }
+    void detach()
+    {
+        terminal->detach();
+        look();
+    }
+
+private:
+    void look()
+    {
+        const int s = terminal->portState();
+        const bool running = terminal->isRunning();
+        const QString why = terminal->whyOff();
+        button->setText(s == 1 || s == 3 ? tr("Detach") : tr("Attach"));
+        button->setEnabled(s == 1 || s == 3 || running);
+        button->setToolTip(s == 1 || s == 3 ? tr("Let go of %1: scribbler console and scripts can have it then").arg(port)
+                                            : tr("Take %1 to type on it. Only one program can have it at a time. (Preferences can make this tab attach by itself when opened.)").arg(port));
+        const QString text = s == 1 ? tr("Attached: what you type goes to the board. Nothing else (scribbler console, a script) can use %1 until you detach.").arg(port)
+                             : s == 3 ? tr("Attaching…")
+                             : s == 2 ? tr("Not attached: %1 is in use by %2. This is its log as it comes; Attach tries again.").arg(port, terminal->holderName())
+                             : !running ? tr("The printer is off: the end of its last log.")
+                             : !why.isEmpty() ? tr("Not attached: %1. This is the log as it comes.").arg(why)
+                                              : tr("Not attached: this is the log as the board writes it, and %1 stays free for scribbler console and scripts. Attach to type.").arg(port);
+        if (text != label->text())
+            label->setText(text);
+    }
+
+    QPushButton *button;
+    QLabel *label;
+    QString port;
 };
 
 // A shell through the printer's adb service, in the same terminal: connected when asked and

@@ -5076,3 +5076,40 @@ see the hand-back for the list.
   closes; it grabs a restarted printer's console within seconds), which locks out `scribbler console`
   and scripts; a guest `reboot` on the CFS-C line hangs in the rtos stage ("vendor init...") - only
   stop/start works.
+
+## Console and Shell tabs attach only when asked (2026-12-02)
+
+- **Why the launcher held every console:** nothing needed it. A printer's window is never deleted
+  when closed (`PrinterWindow`, `WA_DeleteOnClose` off: it is hidden and kept for its next opening),
+  and its terminal's `term::Session` asked for the port again and again for as long as it lived
+  (every 300-400 ms, across restarts). The window also came back on the page it was left on, so a
+  window last left on Console took the port as it opened. The boot log never depended on it: QEMU's
+  socket chardev with `logfile=console.log` writes the log with or without a client
+  (`qemu_chr_write_buffer` logs what the disconnected backend refused), and the "last log, greyed"
+  view, the Logs tab and the SV08's wait for "login:" read console.log, not the socket; `scribbler
+  wait` does not use the console.
+  No QEMU change, no mux: QEMU's `mux=on` shares a chardev between front ends (serial + monitor), not
+  between socket clients, and the log already covers every reader that only reads.
+- **Now** (`term::Session::on_request`, used by `Session::of`; FFI `nvm_term_attach` /
+  `nvm_term_detach`, state 3 "attaching", `why` in the state JSON): the Console and Shell tabs show
+  the port's log as the emulator writes it (followed incrementally, no longer re-read whole at each
+  change) and take the port only on **Attach** - once: a refusal ("in use by ..."), a printer that is
+  off, a connection that ends (the printer stopped or restarted) or **Detach** leave it alone until
+  the next Attach. Closing the window detaches (`PrinterWindow::releasePorts`). Switching tabs does
+  not (an attach the owner asked for stays while the window is open; the line above the terminal
+  says so). adb's shell and `scribbler console` are as before.
+- **Preferences > Printer windows:** "Attach the Console and Shell tabs when they are opened"
+  (`preferences/terminal-attach-on-open`, default off): then a tab attaches when shown, once each time.
+- The page is `SerialPage` (gui/terminal.h): Attach/Detach and a line saying attached / not attached
+  (why) / in use by whom / printer off. Selftest words: `attach`, `detach`, `closewindow`, `showwindow`.
+- **SEEN** on a K1C of this job (from k1c-stock, no speed-ups needed: no heating or printing), own GUI
+  build on a private Xvfb with a private config, `scribbler console` run in a pty as the other user:
+  a window opened on Console does not attach; Attach attaches, shows the login prompt answering Enter
+  and the CLI is refused; Detach and closing the window free it (the CLI then attaches); Attach while
+  the CLI has it shows "in use by scribbler console in a terminal (process N)"; a whole launcher
+  (private work dir) with no window, then with the window on Console, holds nothing; attached, then
+  the printer stopped and started: the tab says the connection ended, shows the new boot from the
+  log, and 15 s later the CLI attaches; the Shell tab: Attach, `uname -a`, Detach, CLI then has it;
+  the preference on: the tab attaches when shown, closing the window lets go.
+- Not run: macOS, Windows (the library passes `cargo check --target x86_64-pc-windows-gnu`; the Qt
+  code is portable Qt). gui/build/scribbler-gui is not rebuilt by this job.

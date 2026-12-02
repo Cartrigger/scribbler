@@ -9,9 +9,10 @@
 //! The terminal itself - what the escape sequences do to a grid of cells, the scrollback - is
 //! the `vt100` crate's; `Engine` wraps it (cells with resolved colours, answers to the
 //! questions a program asks its terminal, keys as a terminal sends them). `Session` keeps one
-//! `Engine` on one port from a thread of its own, across the printer's restarts; the window
-//! paints its cells and sends keys (host/ffi), `scribbler console` uses the same pieces in the
-//! user's own terminal.
+//! `Engine` on one port from a thread of its own; the window paints its cells and sends keys
+//! (host/ffi), `scribbler console` uses the same pieces in the user's own terminal. The window's
+//! sessions take their port only when asked (`Session::on_request`): until then they show the
+//! port's log as the emulator writes it, and the port stays free for others.
 
 use crate::machine::Machine;
 use crate::qmp::Stream;
@@ -535,6 +536,15 @@ pub fn attach(m: &Machine, which: &str, who: &str) -> Attach {
     }
 }
 
+/// What a file holds from `from` to `to` (None if it cannot be read).
+fn grown(path: &Path, from: u64, to: u64) -> Option<Vec<u8>> {
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut out = Vec::new();
+    f.take(to - from).read_to_end(&mut out).ok()?;
+    Some(out)
+}
+
 /// The end of a file, from the start of a line.
 pub fn tail(path: &Path, bytes: u64) -> Vec<u8> {
     let Ok(mut f) = std::fs::File::open(path) else { return Vec::new() };
@@ -566,6 +576,8 @@ enum Out {
 pub const STATE_OFF: i32 = 0;
 pub const STATE_CONNECTED: i32 = 1;
 pub const STATE_HELD: i32 = 2;
+/// (a session that attaches on request: `Session::attach` was called and the port is being asked for)
+pub const STATE_ATTACHING: i32 = 3;
 
 struct Inner {
     engine: Mutex<Engine>,
@@ -579,6 +591,15 @@ struct Inner {
     ended: Arc<AtomicBool>,
     /// something was connected here before (a port without a log then keeps its screen)
     was_connected: AtomicBool,
+    /// Attach on request (the window's Console and Shell): the port is asked for only after
+    /// `Session::attach`, once; a refusal, a printer that is off, a connection that ends or
+    /// `Session::detach` leave it alone again until the next `attach`. Otherwise (adb's shell)
+    /// the port is asked for again and again for as long as the session lives.
+    on_request: bool,
+    /// the port is wanted (always, for a session that is not `on_request`)
+    want: AtomicBool,
+    /// something changed that the session's thread should not sleep through
+    kick: AtomicBool,
 }
 
 impl Inner {
@@ -592,32 +613,47 @@ impl Inner {
 
     fn nap(&self, ms: u64) {
         let mut left = ms;
-        while left > 0 && !self.closed.load(Ordering::SeqCst) {
+        while left > 0 && !self.closed.load(Ordering::SeqCst) && !self.kick.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(left.min(100)));
             left = left.saturating_sub(100);
         }
     }
 
-    /// While nobody is connected: what the log says, anew whenever it changed.
+    /// While nobody is connected: what the log says, followed as it grows (the emulator writes
+    /// it whether a terminal is on the port or not), anew when it is a new one.
     fn show_log(&self, log: &Path, shown: &mut Option<u64>) {
         // (a terminal without a log - adb's - keeps what it showed last)
         if log.as_os_str().is_empty() {
             return;
         }
         let len = std::fs::metadata(log).map(|m| m.len()).unwrap_or(0);
-        if *shown != Some(len) {
-            *shown = Some(len);
-            let mut e = self.engine.lock().unwrap();
-            e.reset();
-            e.replay(&tail(log, LOG_TAIL));
-            drop(e);
-            self.generation.fetch_add(1, Ordering::SeqCst);
+        if *shown == Some(len) {
+            return;
         }
+        let more = match *shown {
+            Some(was) if was < len && len - was <= LOG_TAIL => grown(log, was, len),
+            _ => None,
+        };
+        let mut e = self.engine.lock().unwrap();
+        match more {
+            Some(bytes) => e.replay(&bytes),
+            None => {
+                e.reset();
+                e.replay(&tail(log, LOG_TAIL));
+            }
+        }
+        drop(e);
+        *shown = Some(len);
+        self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
     fn connected(&self, mut s: Box<dyn Stream>, log: &Path) -> std::io::Result<()> {
         let mut w = s.try_clone_box()?;
         *self.stream.lock().unwrap() = Some(s.try_clone_box()?);
+        // let go of before it was had (`Session::detach` found no stream to end yet)
+        if !self.want.load(Ordering::SeqCst) {
+            return Ok(());
+        }
         // the start-up so far, then what comes; what arrived in between is in both
         let before = tail(log, LOG_TAIL);
         {
@@ -697,16 +733,33 @@ pub struct Session(Arc<Inner>);
 impl Session {
     /// `attach` is asked for the port again and again until it gives it; `log` is the port's log.
     pub fn open(attach: impl Fn() -> Attach + Send + 'static, log: PathBuf) -> Session {
-        Session::open_with(attach, log, Arc::new(AtomicBool::new(false)))
+        Session::open_with(attach, log, Arc::new(AtomicBool::new(false)), false)
     }
 
-    fn open_with(attach: impl Fn() -> Attach + Send + 'static, log: PathBuf, ended: Arc<AtomicBool>) -> Session {
+    /// As `open`, but the port is asked for only when `attach` is called (see `Inner::on_request`);
+    /// until then, and between, the session shows the port's log as it grows.
+    pub fn on_request(attach: impl Fn() -> Attach + Send + 'static, log: PathBuf) -> Session {
+        Session::open_with(attach, log, Arc::new(AtomicBool::new(false)), true)
+    }
+
+    fn open_with(attach: impl Fn() -> Attach + Send + 'static, log: PathBuf, ended: Arc<AtomicBool>, on_request: bool) -> Session {
         let inner = Arc::new(Inner { engine: Mutex::new(Engine::new(24, 80)), generation: AtomicU64::new(1), state: Mutex::new((STATE_OFF, String::new())),
-                                     closed: AtomicBool::new(false), out: Mutex::new(None), stream: Mutex::new(None), ended, was_connected: AtomicBool::new(false) });
+                                     closed: AtomicBool::new(false), out: Mutex::new(None), stream: Mutex::new(None), ended, was_connected: AtomicBool::new(false),
+                                     on_request, want: AtomicBool::new(!on_request), kick: AtomicBool::new(false) });
         let me = inner.clone();
         std::thread::spawn(move || {
             let mut shown = None;
             while !me.closed.load(Ordering::SeqCst) {
+                me.kick.store(false, Ordering::SeqCst);
+                if !me.want.load(Ordering::SeqCst) {
+                    // left alone: the port's log as it comes, and the state as it was left
+                    me.show_log(&log, &mut shown);
+                    me.nap(400);
+                    continue;
+                }
+                if me.on_request {
+                    me.set_state(STATE_ATTACHING, "");
+                }
                 match attach() {
                     Attach::Open(s, hold) => {
                         let _ = me.connected(s, &log);
@@ -716,16 +769,28 @@ impl Session {
                         }
                         drop(hold);
                         shown = None;
+                        if me.on_request {
+                            // let go: when asked (detach), or the far end went (the printer stopped)
+                            let asked = !me.want.swap(false, Ordering::SeqCst);
+                            me.set_state(STATE_OFF, if asked { "" } else { "the connection ended (the printer stopped or restarted)" });
+                            continue;
+                        }
                         me.set_state(STATE_OFF, "");
                         me.nap(300);
                     }
                     Attach::Held(who) => {
+                        if me.on_request {
+                            me.want.store(false, Ordering::SeqCst);
+                        }
                         me.set_state(STATE_HELD, &who);
                         me.show_log(&log, &mut shown);
                         me.nap(1000);
                     }
                     Attach::Off => {
-                        me.set_state(STATE_OFF, "");
+                        if me.on_request {
+                            me.want.store(false, Ordering::SeqCst);
+                        }
+                        me.set_state(STATE_OFF, if me.on_request { "nothing to attach to: the printer is off, or was started before its ports were sockets" } else { "" });
                         me.show_log(&log, &mut shown);
                         me.nap(400);
                     }
@@ -735,12 +800,14 @@ impl Session {
         Session(inner)
     }
 
-    /// The terminal `which` ("console", "shell") of the printer `id`.
+    /// The terminal `which` ("console", "shell") of the printer `id`: its log, and the port
+    /// itself only when asked (`attach`) - QEMU serves one client a port, and a terminal that took
+    /// it by itself would keep `scribbler console` and scripts off it.
     pub fn of(id: &str, which: &str, who: &str) -> Session {
         let (id, which, who) = (id.to_string(), which.to_string(), who.to_string());
         let log = Machine::open(&id).map(|m| log_file(&m, &which)).unwrap_or_default();
         let raw = Machine::open(&id).is_ok_and(|m| bare_lf(&m, &which));
-        let s = Session::open(move || Machine::open(&id).map(|m| attach(&m, &which, &who)).unwrap_or(Attach::Off), log);
+        let s = Session::on_request(move || Machine::open(&id).map(|m| attach(&m, &which, &who)).unwrap_or(Attach::Off), log);
         s.set_bare_lf(raw);
         s
     }
@@ -777,7 +844,22 @@ impl Session {
                 }
                 Err(_) => Attach::Off,
             }
-        }, PathBuf::new(), ended)
+        }, PathBuf::new(), ended, false)
+    }
+
+    /// Asks for the port (a session made `on_request`): once; `state` says how that went.
+    pub fn attach(&self) {
+        self.0.want.store(true, Ordering::SeqCst);
+        self.0.kick.store(true, Ordering::SeqCst);
+    }
+
+    /// Lets go of the port, or does not take it if it was being asked for.
+    pub fn detach(&self) {
+        self.0.want.store(false, Ordering::SeqCst);
+        self.0.kick.store(true, Ordering::SeqCst);
+        if let Some(s) = self.0.stream.lock().unwrap().as_ref() {
+            s.shutdown();
+        }
     }
 
     /// adb's shell ended while its connection lives; `again` opens another.
@@ -793,7 +875,8 @@ impl Session {
         self.0.generation.load(Ordering::SeqCst)
     }
 
-    /// (STATE_..., who has the port when it is held by another)
+    /// (STATE_..., who has the port when it is held by another; in STATE_OFF, for a session
+    /// that attaches on request, why the last attach did not get it or ended, if it did not end by `detach`)
     pub fn state(&self) -> (i32, String) {
         self.0.state.lock().unwrap().clone()
     }
@@ -1111,6 +1194,78 @@ mod tests {
             let _ = port_end.set_read_timeout(Some(Duration::from_millis(50)));
             matches!(port_end.read(&mut [0u8; 8]), Ok(0))
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A session that attaches on request: the log as it grows and nobody on the port until
+    /// asked; then the port; let go of when asked, when the far end goes, and not asked for
+    /// again by itself after any of those or after a refusal.
+    #[test]
+    fn a_session_attached_on_request() {
+        let dir = std::env::temp_dir().join(format!("scribbler-term-request-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("console.log");
+        std::fs::write(&log, b"U-Boot\r\n").unwrap();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (held, asked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+        let (held2, asked2) = (held.clone(), asked.clone());
+        let s = Session::on_request(move || {
+            asked2.fetch_add(1, Ordering::SeqCst);
+            if held2.load(Ordering::SeqCst) {
+                return Attach::Held("scribbler console (another terminal)".into());
+            }
+            match TcpStream::connect(("127.0.0.1", port)) {
+                Ok(s) => Attach::Open(Box::new(s), None),
+                Err(_) => Attach::Off,
+            }
+        }, log.clone());
+        let line = |n: usize| s.with(|e| row(e, n));
+        let accept = || {
+            let mut got = None;
+            until("a client on the port", || { got = listener.accept().ok(); got.is_some() });
+            let (c, _) = got.unwrap();
+            c.set_nonblocking(false).unwrap();
+            c
+        };
+        // left alone: the log, followed as it grows, and nobody asks for the port
+        until("the log is shown", || line(0) == "U-Boot");
+        std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(b"Starting kernel\r\n").unwrap();
+        until("the log's new lines are shown", || line(1) == "Starting kernel");
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!((asked.load(Ordering::SeqCst), s.state().0), (0, STATE_OFF));
+        assert!(listener.accept().is_err());
+        assert!(!s.write(b"x"));
+        // asked: attached; let go of when asked
+        s.attach();
+        let mut port_end = accept();
+        until("connected", || s.state().0 == STATE_CONNECTED);
+        assert!(s.write(b"x"));
+        assert_eq!(read_some(&mut port_end, 1), b"x");
+        s.detach();
+        until("let go", || s.state() == (STATE_OFF, String::new()));
+        let _ = port_end.set_read_timeout(Some(Duration::from_secs(5)));
+        assert!(matches!(port_end.read(&mut [0u8; 8]), Ok(0)));
+        // the far end goes: not asked for again by itself, and said why
+        s.attach();
+        let port_end = accept();
+        until("connected again", || s.state().0 == STATE_CONNECTED);
+        let n = asked.load(Ordering::SeqCst);
+        drop(port_end);
+        until("ended", || s.state().0 == STATE_OFF);
+        assert!(s.state().1.contains("connection ended"));
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(asked.load(Ordering::SeqCst), n);
+        assert!(listener.accept().is_err());
+        // held by another: said who, and not asked for again until the next attach
+        held.store(true, Ordering::SeqCst);
+        s.attach();
+        until("held", || s.state().0 == STATE_HELD);
+        assert_eq!(s.state().1, "scribbler console (another terminal)");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(asked.load(Ordering::SeqCst), n + 1);
+        s.close();
         let _ = std::fs::remove_dir_all(dir);
     }
 

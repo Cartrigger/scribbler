@@ -6,7 +6,6 @@
  * device, 1d50:614e, with the chip's number as its serial number).
  *
  *   -chardev socket,id=c,path=...,reconnect-ms=500 -device scribbler-usb-chip,chardev=c,bus=usb-bus.N,port=P
- *   ("nocry-usb-chip", its name before the rename, is the same device, for a release or two)
  *
  * - The device is plugged in while the chip says its port is alive ('A'), and pulled out when
  *   it says it is not ('D': the chip was reset) or the socket closes (its emulator is gone).
@@ -414,16 +413,9 @@ static const TypeInfo link_info = {
     .class_init = link_class_init,
 };
 
-/* the device's name from before the project's rename, for a release or two: the same device */
-static const TypeInfo link_old_name_info = {
-    .name = "nocry-usb-chip",
-    .parent = TYPE_USB_CHIP_LINK,
-};
-
 static void link_register(void)
 {
     type_register_static(&link_info);
-    type_register_static(&link_old_name_info);
 }
 
 type_init(link_register)

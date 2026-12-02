@@ -7,15 +7,7 @@
 #ifndef SCRIBBLER_WIFI_AP_H
 #define SCRIBBLER_WIFI_AP_H
 
-/*
- * The networks on the air: SCRIBBLER_AP_COUNT of them, the first two always.  The last two are
- * the networks of before the project's rename, for printers that joined one of them then: on
- * the air only when the emulator is started with SCRIBBLER_WIFI_OLD_NAMES=1 (the launcher does
- * that for a printer made before the rename), for a release or two.
- */
-#define SCRIBBLER_AP_MAX    4
-#define SCRIBBLER_AP_COUNT  scribbler_ap_count()
-int scribbler_ap_count(void);
+#define SCRIBBLER_AP_COUNT  2
 
 typedef struct ScribblerAP {
     const char *ssid;

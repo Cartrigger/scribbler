@@ -1580,29 +1580,20 @@ index d154d81..f6c489a 100644
  
  #endif /* HW_SD_ALLWINNER_SDHOST_H */
 diff --git a/include/qemu/osdep.h b/include/qemu/osdep.h
-index 1ec5b42..c4c5d51 100644
+index 1ec5b42..997d2cf 100644
 --- a/include/qemu/osdep.h
 +++ b/include/qemu/osdep.h
-@@ -871,6 +871,24 @@ static inline int platform_does_not_support_system(const char *command)
+@@ -871,6 +871,15 @@ static inline int platform_does_not_support_system(const char *command)
  }
  #endif /* !HAVE_SYSTEM_FUNCTION */
  
-+/*
-+ * scribbler: a setting from the environment, SCRIBBLER_<name> - or, for a release or two after
-+ * the project's rename, the same setting under its old name NOCRY_<name>.
-+ */
++/* scribbler: a setting from the environment, SCRIBBLER_<name> */
 +static inline const char *scribbler_getenv(const char *name)
 +{
-+    char now[96], old[96];
-+    const char *v;
++    char var[96];
 +
-+    snprintf(now, sizeof(now), "SCRIBBLER_%s", name);
-+    v = getenv(now);
-+    if (!v) {
-+        snprintf(old, sizeof(old), "NOCRY_%s", name);
-+        v = getenv(old);
-+    }
-+    return v;
++    snprintf(var, sizeof(var), "SCRIBBLER_%s", name);
++    return getenv(var);
 +}
 +
  #ifdef __cplusplus

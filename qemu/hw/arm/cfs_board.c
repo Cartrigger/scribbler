@@ -8,9 +8,10 @@
  *   unit NUMBER VERSION          the chip's number and the 25 characters the loader says (cfs0_050_G30-...)
  *   selfstart SECONDS            (the frame's) the loader starts the program by itself so long after power-on
  *   serial TEXT                  the box's serial number (19 characters), put into its EEPROM when that is new
- *   slot LETTER spool|none [card] [PERCENT]
- *                                what is at slot A..D's inlet; "card": its spool carries a MIFARE Classic
- *                                card (blank: the tags' format is not known); how much is on the spool
+ *   slot LETTER spool|none [card|RECORD] [PERCENT]
+ *                                what is at slot A..D's inlet; "card": its spool carries a blank MIFARE
+ *                                Classic card; RECORD (the 40 characters of the model's "slot" line): a
+ *                                Creality tag with it (unit_bus.c, creality_tag_*); how much is on the spool
  *   path MM                      from the box's hub to the tool head's filament switch (the model's tube)
  *   climate RH CELSIUS           what the humidity sensor reads
  *   at LETTER TIP [TAIL]         (store) where a slot's filament ends
@@ -117,6 +118,7 @@ static const int cfs_i2c[NBUS][2] = { { GD32_PIN('B', 8), GD32_PIN('B', 9) }, { 
 
 typedef struct CfsSlotW {
     bool present, jam, carded;
+    char record[49];            /* the tag's record ("": a blank card) */
     double tip;                 /* where the filament's front end is, from the inlet switch (0: none in) */
     double tail;                /* where its other end is, once the spool has run out (-1: on the spool) */
     double loose;               /* between spool and drive */
@@ -690,6 +692,9 @@ static bool cb_describe(UnitFrame *u, const char *line, bool store)
 
             if (!strcmp(t, "card")) {
                 s->carded = true;
+            } else if (strlen(t) >= 40 && strlen(t) <= 48 && strspn(t, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") == strlen(t)) {
+                s->carded = true;
+                strcpy(s->record, t);
             } else if (sscanf(t, "%lf", &v) == 1 && v >= 0 && v <= 100) {
                 s->left = FULL_MM * v / 100;
             } else {
@@ -745,7 +750,9 @@ static void cb_start(UnitFrame *u)
             s->tip = HAND;
             s->loose = SLACK;
         }
-        unit_card_init(&s->card, uid);
+        if (!s->record[0] || !unit_card_creality(&s->card, uid, s->record)) {
+            unit_card_init(&s->card, uid);
+        }
     }
     /* the EEPROM, kept beside the flash file; a new one gets the serial number */
     if (u->flash_path) {
@@ -854,9 +861,9 @@ static void cb_status(UnitFrame *u, GString *o)
     for (i = 0; i < 4; i++) {
         CfsSlotW *s = &w->s[i];
 
-        g_string_append_printf(o, "%s{\"spool\": %s, \"card\": %s, \"tip\": %.1f, \"tail\": %.1f, \"loose\": %.1f, \"left_mm\": %.0f, "
+        g_string_append_printf(o, "%s{\"spool\": %s, \"card\": %s, \"record\": \"%s\", \"tip\": %.1f, \"tail\": %.1f, \"loose\": %.1f, \"left_mm\": %.0f, "
                                "\"angle\": %.0f, \"jam\": %s, \"motor_mm_s\": %.1f, \"sense_v\": %.2f, \"red\": %d, \"white\": %d}", i ? ", " : "",
-                               s->present ? "true" : "false", s->carded ? "true" : "false", s->tip, s->tail, s->loose, s->left, s->angle,
+                               s->present ? "true" : "false", s->carded ? "true" : "false", s->record, s->tip, s->tail, s->loose, s->left, s->angle,
                                s->jam ? "true" : "false", s->motor.speed, s->motor.sense, u->level[cfs_red[i]], u->level[cfs_white[i]]);
     }
     g_string_append_printf(o, "], \"i2c\": [%u, %u, %u, %u]", w->i2c[0].starts, w->i2c[1].starts, w->i2c[2].starts, w->i2c[3].starts);

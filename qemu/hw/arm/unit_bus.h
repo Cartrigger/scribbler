@@ -80,16 +80,34 @@ void unit_aht_init(UnitAht *a, double rh, double celsius);
  * Status2's Crypto1On, the FIFO and its level, BitFraming's StartSend and last bits, Control's
  * RxLastBits, TxMode / RxMode (the CRC the chip adds and strips: frames here carry none), and the
  * FM175xx's extended registers behind register 0x0f.  The card: REQA / WUPA -> ATQA 04 00,
- * anticollision -> uid + BCC, select -> SAK 08, authentication with any key (the chip does Crypto-1:
- * nothing of it here), read 30 -> 16 bytes, write a0 -> 4-bit ACK, 16 bytes -> ACK, halt 50 00.
+ * anticollision -> uid + BCC, select -> SAK 08, authentication (the chip does Crypto-1: nothing of
+ * it here) with any key on a blank card, with the sector trailer's key A or B on a card that
+ * `keys` says, read 30 -> 16 bytes, write a0 -> 4-bit ACK, 16 bytes -> ACK, halt 50 00.
  * Every authentication, read and write is told to `note` (what a program does with a tag).
  */
 typedef struct UnitCard {
     uint8_t uid[4];
     uint8_t block[64][16];
+    bool keys;                                  /* authentication only with the trailer's keys */
     bool dirty;                                 /* written since the board last looked */
 } UnitCard;
 void unit_card_init(UnitCard *c, const uint8_t uid[4]);
+
+/*
+ * ---- Creality's spool tags (the CFS's MIFARE Classic cards) ----
+ * Sector 1 holds the spool: blocks 4..6 are the 48 characters of the record (the 40 a CFS box
+ * says on the bus: date 5, supplier 4, batch 2, material 6, colour 7, length in metres 4, serial
+ * 6, reserve 6; then "00000000"), AES-128-ECB under a fixed key; the sector's keys A and B are
+ * the first 6 bytes of AES-128-ECB(uid four times) under another fixed key; its access bits are
+ * the transport ones (ff 07 80 69).  unit_bus.c has the keys and where they are published.
+ */
+void creality_tag_key(const uint8_t uid[4], uint8_t key[6]);
+/* text: the record, 40 characters or up to 48 (filled with '0'); false if it is not 40..48 */
+bool creality_tag_encode(const char *text, uint8_t out[48]);
+/* back to the 48 characters (no terminator) */
+void creality_tag_decode(const uint8_t in[48], char text[48]);
+/* the card a spool with this record carries: blank, then sector 1 written and keyed */
+bool unit_card_creality(UnitCard *c, const uint8_t uid[4], const char *text);
 
 typedef struct UnitReader {
     UnitI2cDev dev;

@@ -200,10 +200,13 @@ pub fn description(u: &Unit, model: &Value, settings: &Value, version: &str, box
                 let s: Vec<&str> = l.split_whitespace().collect();
                 if s.len() >= 4 && s[0] == "slot" && s[1] == (b + 1).to_string() && s[2].len() == 1 {
                     let left = s.get(4).and_then(|p| p.parse::<u32>().ok()).filter(|p| *p <= 100);
+                    // a tagged spool's record goes on its card (cfs_board.c writes it as Creality's tags are
+                    // written); "unknown": a spool without a card
+                    let card = if s[3].len() == 40 && s[3].bytes().all(|c| c.is_ascii_alphanumeric()) { format!(" {}", s[3]) } else { String::new() };
                     out += &match (s[3], left) {
                         ("none", _) => format!("slot {} none\n", s[2]),
-                        (_, Some(p)) => format!("slot {} spool {p}\n", s[2]),
-                        _ => format!("slot {} spool\n", s[2]),
+                        (_, Some(p)) => format!("slot {} spool{card} {p}\n", s[2]),
+                        _ => format!("slot {} spool{card}\n", s[2]),
                     };
                 }
             }
@@ -360,7 +363,7 @@ mod tests {
     fn the_cfs_boxes_with_their_own_program() {
         let models: Value = serde_json::from_str(include_str!("models.json")).unwrap();
         let hi = models.as_array().unwrap().iter().find(|m| m["id"] == "hi").unwrap();
-        let fw = json!({"cfs": "2", "cfs_emulation": "firmware", "cfs_slots": "1B=none"});
+        let fw = json!({"cfs": "2", "cfs_emulation": "firmware", "cfs_slots": "1B=none 1C=unknown"});
         assert!(wanted(hi, &json!({"cfs": "2"})).is_empty());
         let w = wanted(hi, &fw);
         assert_eq!(w.iter().map(|u| (u.id, u.board, u.index, u.prefix.as_str(), u.hardware)).collect::<Vec<_>>(),
@@ -369,9 +372,11 @@ mod tests {
         let boxes = crate::cfs::description(hi, &fw).unwrap();
         let d = description(&w[1], hi, &fw, "cfs0_050_G30-cfs0_000_152", &boxes);
         assert!(d.contains("unit 43465342000000000000000b cfs0_050_G30-cfs0_000_152\nselfstart 5\nserial NOCRYVMCFS000000002\n"), "{d}");
-        assert!(d.contains("slot A spool 100\nslot B spool 100\nslot C spool 100\nslot D spool 100\npath 1600\n"), "{d}");
+        assert!(d.contains("slot A spool AB1240276A210100101E88E50330000005000000 100\nslot B spool AB1240276A21010010FDD8350330000006000000 100\n\
+                            slot C spool AB1240276A21010010FFFFFF0330000007000000 100\nslot D spool AB1240276A21010010E539350330000008000000 100\n\
+                            path 1600\n"), "{d}");
         let d1 = description(&w[0], hi, &fw, "cfs0_050_G30-cfs0_000_152", &boxes);
-        assert!(d1.contains("slot B none\n"), "{d1}");
+        assert!(d1.contains("slot B none\nslot C spool\nslot D spool AB124"), "{d1}");
         let rest = without_firmware_boxes(&boxes, hi, &fw);
         assert!(!rest.lines().any(|l| l.starts_with("box ") || l.starts_with("slot ")));
         assert_eq!(control_words(&w[1], "cfs2a=out cfs1b=in"), ("cfs1a=out".into(), "cfs1b=in".into()));

@@ -1631,6 +1631,7 @@ void gd32_usart_cut(GD32State *s, bool cut)
 #define DMA0        0x20000
 #define ADC1        0x12800
 #define ADC2        0x13c00
+#define TIMER0      0x12c00         /* the advanced timer, as TIMER1..6 (PWM; no interrupt wired: no program here wants one) */
 #define USART0      0x13800
 #define UART3       0x04c00
 #define UART4       0x05000
@@ -1642,6 +1643,9 @@ static bool whole_read(GD32State *s, unsigned page, unsigned reg, uint32_t *v)
     switch (page) {
     case TIMER1 ... TIMER1 + 0x400 * 5:
         *v = tim_read(&s->tim[page / 0x400], reg);
+        return true;
+    case TIMER0:
+        *v = tim_read(&s->tim0, reg);
         return true;
     case DMA0:
         *v = dma_read(s, reg);
@@ -1665,6 +1669,9 @@ static bool whole_write(GD32State *s, unsigned page, unsigned reg, uint32_t val)
     switch (page) {
     case TIMER1 ... TIMER1 + 0x400 * 5:
         tim_write(&s->tim[page / 0x400], reg, val);
+        return true;
+    case TIMER0:
+        tim_write(&s->tim0, reg, val);
         return true;
     case DMA0:
         dma_write(s, reg, val);
@@ -1706,6 +1713,8 @@ static void whole_reset(GD32State *s)
         memset(s->tim[i].reg, 0, sizeof(s->tim[i].reg));
         tim_update(&s->tim[i]);
     }
+    memset(s->tim0.reg, 0, sizeof(s->tim0.reg));
+    tim_update(&s->tim0);
     memset(s->dma_ch, 0, sizeof(s->dma_ch));
     memset(s->adc12, 0, sizeof(s->adc12));
     memset(s->uart_stub, 0, sizeof(s->uart_stub));
@@ -1768,6 +1777,9 @@ static void whole_init(GD32State *s, Object *owner, const char *name, DeviceStat
         s->tim[i].timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tim_expired, &s->tim[i]);
         s->tim[i].irq = qdev_get_gpio_in(armv7m, tim_irqn[i]);
     }
+    s->tim0.chip = s;
+    s->tim0.n = 100;                            /* (not TIMER1's DMA request: tim_expired()) */
+    s->tim0.timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tim_expired, &s->tim0);
     for (i = 0; i < 7; i++) {
         s->dma_irq[i] = qdev_get_gpio_in(armv7m, 11 + i);
     }

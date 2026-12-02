@@ -424,10 +424,16 @@ Seen in runs through the launcher (2026-11-30):
 - **Which units have a firmware option** (each the program of your printer's own firmware package,
   in an emulated chip behind our loader `firmware/unit-boot`; the model stays the default):
   the CFS nano on a K3 (RS-485) and on a SPARKX i7 (CAN, board 015) - `feed_unit_emulation=firmware`;
-  the SPARKX i7's CFS lite - `cfs_emulation=firmware`; and the CFS mini on a SPARKX i7 -
+  the CFS box of the Hi and the K2 family (cfs0, RS-485) and the SPARKX i7's CFS lite -
+  `cfs_emulation=firmware` (`cfs=2`: two boxes, an emulator each); and the CFS mini on a SPARKX i7 -
   `cfs_mini=on`, which has no model at all. Seen for each: found by the printer's power-on tool,
-  shown on its screen, a load and an unload from the screen. Not yet: the first CFS box and the
-  CFS Pro (RS-485, Hi / K2), the tag boards; no unit reads tags in this form yet.
+  shown on its screen, a load and an unload from the screen; for the CFS box on a Hi also its
+  self-check, a change of colour and a two-colour job. A CFS box in this form starts its
+  program by itself 5 s after power-on when no tool speaks to it, as a real box does (for a
+  printer without Creality's tool). Its program finds a spool's tag by turning the spool past
+  the reader and reads it with a key made from the tag's number, but our tags are blank, so its
+  spools show as without a tag ("?": set the filament on the screen before loading). Not yet:
+  the CFS Pro, the tag boards.
 
 - A print with nozzle changes: Creality's "4-Color Benchy_PLA.gcode" from the K3's SD card,
   started from the screen, ran to "Print completed" (42 minutes of the printer's time). The

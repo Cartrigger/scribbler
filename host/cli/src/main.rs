@@ -50,8 +50,9 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      unit's own program from the printer's firmware, in an emulated chip - the K3's on
                                      RS-485, the SPARKX i7's on CAN),
                                      feed_unit_hardware (300|200: which board and program, with firmware, on a K3),
-                                     cfs_emulation (model|firmware: the SPARKX i7's CFS lite as a model or running its
-                                     own program, from fw/cfslite of the printer's firmware), cfs_mini (on|off: a CFS
+                                     cfs_emulation (model|firmware: the filament boxes as a model or running their own
+                                     program from the printer's firmware, an emulator a box - the CFS of the Hi and the
+                                     K2 family from fw/cfs, the SPARKX i7's CFS lite from fw/cfslite), cfs_mini (on|off: a CFS
                                      mini on the SPARKX i7's CAN bus, running its own program - there is no model of
                                      it; it is the box after the others: control ID cfs2a=out ...),
                                      feed_unit_program (package|blank: blank lets the printer write the program),

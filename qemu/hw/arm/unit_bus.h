@@ -17,6 +17,8 @@
 
 typedef struct UnitI2cDev {
     uint8_t addr;                               /* 7 bits */
+    uint8_t mask;                               /* address bits it answers whatever they are (a 24C16's block bits) */
+    uint8_t called;                             /* the address it was called by (at the start) */
     void *opaque;
     bool (*start)(void *opaque, bool read);     /* addressed (again, at a repeated start): true to acknowledge */
     bool (*write)(void *opaque, uint8_t byte);  /* a byte from the master: true to acknowledge */
@@ -57,6 +59,8 @@ typedef struct UnitEeprom {
     bool dirty;
 } UnitEeprom;
 void unit_eeprom_init(UnitEeprom *e, uint8_t addr, uint8_t *mem, uint32_t size);
+/* ... a 24C04..24C16: the address's high bits are the device address's low ones (one byte address after it) */
+void unit_eeprom_blocks(UnitEeprom *e);
 
 /* an AHT20 / AHT30 humidity and temperature sensor: "ac 33 00" measures, 6 bytes (7 with a CRC) read */
 typedef struct UnitAht {
@@ -68,6 +72,44 @@ typedef struct UnitAht {
     int got;
 } UnitAht;
 void unit_aht_init(UnitAht *a, double rh, double celsius);
+
+/*
+ * ---- a tag reader of the MFRC522 kind (NXP's register set; Fudan's FM175xx answers the same) on
+ * I2C, with a MIFARE Classic 1K card in its field or none ----
+ * What the units' programs use: Command (soft reset, Idle, Transceive, MFAuthent, CalcCRC), ComIrq,
+ * Status2's Crypto1On, the FIFO and its level, BitFraming's StartSend and last bits, Control's
+ * RxLastBits, TxMode / RxMode (the CRC the chip adds and strips: frames here carry none), and the
+ * FM175xx's extended registers behind register 0x0f.  The card: REQA / WUPA -> ATQA 04 00,
+ * anticollision -> uid + BCC, select -> SAK 08, authentication with any key (the chip does Crypto-1:
+ * nothing of it here), read 30 -> 16 bytes, write a0 -> 4-bit ACK, 16 bytes -> ACK, halt 50 00.
+ * Every authentication, read and write is told to `note` (what a program does with a tag).
+ */
+typedef struct UnitCard {
+    uint8_t uid[4];
+    uint8_t block[64][16];
+    bool dirty;                                 /* written since the board last looked */
+} UnitCard;
+void unit_card_init(UnitCard *c, const uint8_t uid[4]);
+
+typedef struct UnitReader {
+    UnitI2cDev dev;
+    uint8_t reg[64], ext[64];
+    uint8_t fifo[64];
+    int nfifo;
+    int ptr;                                    /* register address given: -1 none yet in this write */
+    uint8_t at;                                 /* the register read next */
+    int ext_at;
+    /* the card in the field now (NULL: none), asked at each frame */
+    UnitCard *(*card)(void *opaque);
+    void (*note)(void *opaque, const char *what);
+    void *opaque;
+    UnitCard *active;                           /* selected (anticollision and select done) */
+    int state;                                  /* the card's: idle, ready, active, halted */
+    int write_block;                            /* -1, or the block whose 16 bytes come next */
+    int auth_sector;                            /* -1: none */
+    unsigned frames, answered, auths, reads, writes;
+} UnitReader;
+void unit_reader_init(UnitReader *r, uint8_t addr);
 
 /* ---- SPI, the chip the master; modes 0 and 3 (sampled on the rising edge) ---- */
 

@@ -156,6 +156,7 @@ struct GD32State {
     uint32_t fmc_stat, fmc_ctl, fmc_addr;
     unsigned flash_writes;
     GD32Timer tim[6];               /* TIMER1 to TIMER6 */
+    GD32Timer tim0;                 /* TIMER0, the advanced timer: PWM only (the CFS box's hub motor) */
     struct GD32Dma {
         uint32_t ctl, cnt, paddr, maddr;
         unsigned done;

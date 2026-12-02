@@ -25,14 +25,19 @@
  *   f0 02             start the program: 75, and it is started if it is whole
  *   f0 06             "erase the private pages" (asked of boxes): 20, nothing erased
  *   0b 01 (to ff)     start the program, no answer;  0b 00, 56: stay (an update begun is forgotten)
- * The block at 0x08000100: the board's name (12 characters: the version's first half) and, at
- * 0x0800010c, the kind - filled in by whoever makes the chip's flash (the emulator's unit frame).
+ * The block at 0x08000100: the board's name (12 characters: the version's first half), at
+ * 0x0800010c the kind, at 0x0800010d the self-start time in seconds (0: none of its own) - filled
+ * in by whoever makes the chip's flash (the emulator's unit frame).
  * The CFS mini's program marks its way into the loader: 0x8a in the last byte of RAM before it
  * resets the chip; that mark (cleared) keeps the loader from starting the program by itself.
  * A whole program: Creality's images carry at 0x200 their version (12 characters), a CRC-16
  * (polynomial 8005, over the image with these two fields as zeros) and their length.
  * By itself the loader starts a whole program WAIT_MS after the reset or after the last frame
- * meant for it.  It runs on the chip's internal 8 MHz oscillator and leaves the chip as a reset
+ * meant for it - or, when the block gives a self-start time, that many seconds after the reset if
+ * no frame came for it by then: as a real CFS box, whose program starts by itself a few seconds
+ * after power-on, so that a printer without Creality's tool (AFC on a K1, say) finds it running.
+ * Once a tool has spoken to it (the printer's start-up script: 56 to the program, which resets
+ * into the loader, then 0b 00 to all), the loader waits WAIT_MS after its last frame as before.  It runs on the chip's internal 8 MHz oscillator and leaves the chip as a reset
  * does; the program sets up everything itself.  The loader keeps below the program and writes
  * only where the program goes: never the pages from APP_END on, where a program keeps its
  * settings and the unit's serial number.
@@ -115,7 +120,8 @@ enum { IDLE, WANT_LEN, WANT_DATA, WRITTEN };
 __attribute__((section(".boardname"), used)) const volatile struct {
     char name[12] __attribute__((nonstring));
     u8 kind;
-} board = { NAME, KIND };
+    u8 self_s;                              /* seconds to the program's start by itself when nobody speaks (0: WAIT_MS) */
+} board = { NAME, KIND, 0 };
 
 static volatile u32 now_ms;
 static volatile u8 ring[512];                 /* bytes come in by interrupt and wait here */
@@ -132,6 +138,7 @@ static u32 prev_len;
 static u8 prev_answer;
 static int app_ok;
 static int stay;                            /* the program asked to stay in the loader (MARK) */
+static int spoken;                          /* a frame meant for the loader has come since the reset */
 
 void systick(void)
 {
@@ -576,6 +583,7 @@ static void frame_in(void)
         return;                                 /* the program's commands: not here */
     }
     accepted_ms = now_ms;
+    spoken = 1;
 }
 
 static void byte_in(u8 b)
@@ -663,7 +671,8 @@ void reset(void)
             ring_out++;
         }
         idle();
-        if (app_ok && !stay && state != WANT_LEN && state != WANT_DATA && now_ms - accepted_ms >= WAIT_MS) {
+        if (app_ok && !stay && state != WANT_LEN && state != WANT_DATA
+            && now_ms - accepted_ms >= (spoken || !board.self_s || board.self_s == 0xff ? WAIT_MS : board.self_s * 1000u)) {
             start_program();
         }
     }

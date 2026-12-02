@@ -694,7 +694,8 @@ impl Machine {
                     .and_then(|v| serde_json::from_str::<Value>(v.as_str()?).ok())
                     .unwrap_or(Value::Null);
             }
-            // boxes that run their own program (`units`): the lite as box 1 in the model's place, the mini after the boxes
+            // boxes that run their own program (`units`): each in its box's place (the CFS boxes, the lite as box 1),
+            // the mini after the boxes
             for u in crate::units::wanted(&model, &self.meta["settings"]) {
                 let st = self.endpoints().find(&format!("{}-qmp", u.id))
                     .and_then(|e| ask(&e, "qom-get", json!({"path": "/machine", "property": "status"})).ok())
@@ -703,7 +704,7 @@ impl Machine {
                 if !s["cfs"].is_object() {
                     s["cfs"] = json!({"at_toolhead": 0, "boxes": []});
                 }
-                let at = if u.id == "lite" { 0 } else { crate::units::mini_box(&model, &self.meta["settings"]) - 1 };
+                let at = crate::units::box_at(&u);
                 if let Some(list) = s["cfs"]["boxes"].as_array_mut() {
                     while list.len() < at {
                         list.push(Value::Null);

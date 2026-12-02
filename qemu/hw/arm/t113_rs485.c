@@ -1207,7 +1207,8 @@ static void rs485_cfs_after(T113Rs485 *s, int64_t now)
         wake = unit;
     }
     if (s->cfs_link) {
-        if (s->boards.cfs) {
+        if (s->boards.cfs && cfs_boxes(s->boards.cfs) > 0) {
+            /* (with no box of the model's - all of them run their own program - the units write it: unit_frame.c) */
             qatomic_set(&s->cfs_link->at_toolhead, cfs_at_toolhead(s->boards.cfs));
         }
         if (s->boards.nano) {

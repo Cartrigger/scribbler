@@ -23,7 +23,9 @@
  *   address when the flash file is made.  Without it the flash has the loader only, and the
  *   printer's power-on tool writes the program.
  * desc: the unit: "unit NUMBER VERSION" (the chip's 12-byte number, 24 hex digits, and the 25
- *   characters the loader says), then the board's own lines (its file says which).
+ *   characters the loader says), "selfstart SECONDS" (the loader starts the program by itself so
+ *   long after power-on when no tool speaks to it, as a real box does; without: 30 s after the
+ *   last frame for it), then the board's own lines (its file says which).
  * link: the file shared with the simulated machine (creality_cfs.h, CfsLink).  Without it the
  *   machine is a stand-in: the property "couple" says where the extruder is and so on.
  * store: where the board writes how it was left, when nothing moves.
@@ -69,9 +71,10 @@ typedef struct UnitClass {
 #define UNIT_MACHINE_GET_CLASS(obj) OBJECT_GET_CLASS(UnitClass, (obj), TYPE_UNIT_MACHINE)
 
 #define UNIT_NAME_AT    0x100           /* the loader's block: the board's name */
+#define UNIT_SELF_AT    0x10d           /* ... and the seconds after which it starts the program by itself (0: its own 30) */
 #define FLASH_AT        0x08000000u
 
-static const UnitBoard *const unit_boards[] = { &unit_board_nano, &unit_board_nano_can, &unit_board_lite, &unit_board_mini };
+static const UnitBoard *const unit_boards[] = { &unit_board_nano, &unit_board_nano_can, &unit_board_lite, &unit_board_mini, &unit_board_cfs };
 
 /* ---- for the boards ---- */
 
@@ -454,6 +457,14 @@ static bool frame_describe(UnitFrame *u, const char *line, bool store)
         strcpy(u->version, b);
         u->has_unit_line = true;
     }
+    if (!store && !strcmp(word, "selfstart")) {
+        /* the loader starts the program by itself so many seconds after power-on when nobody speaks to it (a real box's manner) */
+        if (sscanf(line, "%*s %u", &x) != 1 || x > 250) {
+            return false;
+        }
+        u->self_start = x;
+        return true;
+    }
     /* the board sees every line, the "unit" line too (its version says which board it is) */
     return u->board->describe ? u->board->describe(u, line, store) || (!store && !strcmp(word, "unit")) : !strcmp(word, "unit");
 }
@@ -580,6 +591,7 @@ static void frame_init(MachineState *machine)
         memset(gd32_flash(&u->chip), 0xff, b->loader_max);
         frame_load(u, "loader", u->loader_path, 0, b->loader_max);
         memcpy(gd32_flash(&u->chip) + UNIT_NAME_AT, u->version, 12);    /* the board this unit is */
+        gd32_flash(&u->chip)[UNIT_SELF_AT] = u->self_start;
     }
     flash_save(u);
 
@@ -763,7 +775,7 @@ static void frame_class_init(ObjectClass *oc, const void *data)
     mc->default_cpus = mc->min_cpus = mc->max_cpus = 1;
     mc->no_floppy = mc->no_cdrom = mc->no_parallel = 1;
     object_class_property_add_str(oc, "board", frame_get_board, frame_set_board);
-    object_class_property_set_description(oc, "board", "Which unit's board: nano (on RS-485), nano-can (the CAN builds, cfs4_015)");
+    object_class_property_set_description(oc, "board", "Which unit's board: nano (on RS-485), nano-can (the CAN builds, cfs4_015), lite, mini, cfs (the first CFS box, cfs0)");
     object_class_property_add_str(oc, "desc", frame_get_desc, frame_set_desc);
     object_class_property_set_description(oc, "desc", "The file that describes the unit (the lines of the unit's model)");
     object_class_property_add_str(oc, "flash", frame_get_flash, frame_set_flash);

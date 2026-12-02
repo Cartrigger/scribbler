@@ -1,15 +1,18 @@
 //! Creality's filament units with their own program in an emulated chip, other than the CFS nano
-//! (`nano.rs` has that one): the CFS lite and the CFS mini of the SPARKX i7's CAN bus. Each is an
-//! emulator of its own (qemu/hw/arm/unit_frame.c with the unit's board: lite_board.c,
-//! mini_board.c) behind a boot loader of ours (firmware/unit-boot), running the program the
-//! printer's own firmware package ships for it - never one of ours.
+//! (`nano.rs` has that one): the first CFS box (cfs0) of the Hi and the K2 family on their RS-485
+//! line, and the CFS lite and the CFS mini of the SPARKX i7's CAN bus. Each is an emulator of its
+//! own (qemu/hw/arm/unit_frame.c with the unit's board: cfs_board.c, lite_board.c, mini_board.c)
+//! behind a boot loader of ours (firmware/unit-boot), running the program the printer's own
+//! firmware package ships for it - never one of ours.
 //!
 //! The printer's settings (`nocry-vm set ID ...`, from the next start):
 //! - cfs_emulation=model | firmware
 //!       how the printer's filament box is emulated where it has one (`cfs=on`). "model" (the
 //!       default): the box in the board's emulator that answers the bus as its program would
-//!       (creality_cfs.c). "firmware": the box's own program in an emulated chip; for now the
-//!       CFS lite of the SPARKX i7 (fw/cfslite/cfs2_030_G31-*.bin), one box.
+//!       (creality_cfs.c). "firmware": the box's own program in an emulated chip, one emulator a
+//!       box (`cfs=2`: two): the CFS of the Hi and the K2 family (fw/cfs/cfs0_050_G30-*.bin, the
+//!       box's loader starting it by itself 5 s after power-on as a real box does), the CFS lite of
+//!       the SPARKX i7 (fw/cfslite/cfs2_030_G31-*.bin, one box).
 //! - cfs_mini=off | on
 //!       a CFS mini (two slots, on the CAN bus) beside whatever else is fitted: its own program
 //!       (fw/cfsmini/cfs3_013_G31-*.bin) - there is no model of it. The printers whose software
@@ -42,6 +45,30 @@ pub struct Unit {
 
 pub const LOADER_LITE: &[u8] = include_bytes!("../../../firmware/unit-boot/lite.bin");
 pub const LOADER_MINI: &[u8] = include_bytes!("../../../firmware/unit-boot/mini.bin");
+pub const LOADER_CFS: &[u8] = include_bytes!("../../../firmware/unit-boot/cfs.bin");
+
+/// The seconds after power-on in which a firmware CFS box's loader starts its program by itself
+/// when nobody speaks to it (a real box's manner; the printer's start-up script resets it into
+/// the loader again with 56 and keeps it there with 0b 00).
+pub const CFS_SELF_START: u32 = 5;
+
+/// The units' names among the printer's emulators for its boxes 1..4.
+const BOX_IDS: [&str; 4] = ["box1", "box2", "box3", "box4"];
+
+/// The printer's box is the first CFS (cfs0: the Hi's, the K2 family's).
+fn cfs0_model(model: &Value) -> bool {
+    model["cfs"]["version"].as_str().is_some_and(|v| v.starts_with("cfs0") && v.len() == 25)
+}
+
+/// The settings run the printer's CFS boxes as their own program.
+pub fn cfs0_firmware(model: &Value, settings: &Value) -> bool {
+    cfs0_model(model) && crate::cfs::count(model, settings) > 0 && settings["cfs_emulation"].as_str() == Some("firmware")
+}
+
+/// Which of the printer's boxes a unit is, from 0 (its control words' number less one).
+pub fn box_at(u: &Unit) -> usize {
+    u.prefix.trim_start_matches("cfs").parse::<usize>().unwrap_or(1).saturating_sub(1)
+}
 
 /// The printer's box is a CFS lite (the SPARKX i7's).
 fn lite_model(model: &Value) -> bool {
@@ -80,6 +107,15 @@ pub fn mini_box(model: &Value, settings: &Value) -> usize {
 /// The units of this printer that run their own program, in the order they are started.
 pub fn wanted(model: &Value, settings: &Value) -> Vec<Unit> {
     let mut out = Vec::new();
+    if cfs0_firmware(model, settings) {
+        let hardware = &model["cfs"]["version"].as_str().unwrap_or("cfs0_050_G30")[..12];
+        // (a &'static str: the few hardware halves there are)
+        let hardware: &'static str = if hardware == "cfs0_050_G32" { "cfs0_050_G32" } else { "cfs0_050_G30" };
+        for b in 0..crate::cfs::count(model, settings) {
+            out.push(Unit { id: BOX_IDS[b], board: "cfs", index: 1 + b as u32, loader: LOADER_CFS, package_dir: "cfs", hardware,
+                            prefix: format!("cfs{}", b + 1) });
+        }
+    }
     if lite_firmware(model, settings) {
         out.push(Unit { id: "lite", board: "lite", index: 1, loader: LOADER_LITE, package_dir: "cfslite", hardware: "cfs2_030_G31", prefix: "cfs1".into() });
     }
@@ -95,8 +131,8 @@ pub fn check_setting(model: &Value, key: &str, value: &Value) -> Result<(), Stri
     match key {
         "cfs_emulation" => match value.as_str() {
             Some("model") => Ok(()),
-            Some("firmware") if lite_model(model) => Ok(()),
-            Some("firmware") => Err("cfs_emulation: this printer's filament box is emulated as a model only (the firmware kind exists for the SPARKX i7's CFS lite)".into()),
+            Some("firmware") if lite_model(model) || cfs0_model(model) => Ok(()),
+            Some("firmware") => Err("cfs_emulation: this printer's filament box is emulated as a model only (the firmware kind exists for the CFS of the Hi and the K2 family and for the SPARKX i7's CFS lite)".into()),
             _ => Err("cfs_emulation: model (the box answers as its program would) or firmware (the box's own program in an emulated chip)".into()),
         },
         "cfs_mini" if !mini_supported(model) => Err("cfs_mini: this printer's software does not know a CFS mini (the SPARKX i7's does)".into()),
@@ -147,6 +183,38 @@ fn slots_of(boxes: &str, number: usize) -> u8 {
 /// file name; `boxes`: the description the model's boxes would have had (the lite's slots come from it).
 pub fn description(u: &Unit, model: &Value, settings: &Value, version: &str, boxes: &str) -> String {
     let mut out = format!("# {} running its own program. Made by the launcher at each start: do not edit.\n", u.board);
+    match u.board {
+        "cfs" => {
+            // box b of the model's description: the same chip's number, serial number and slots, so that the
+            // printer takes it for the same box whichever kind runs (its saved addresses are by the number)
+            let b = box_at(u);
+            let line = boxes.lines().filter(|l| l.starts_with("box ")).nth(b).unwrap_or("");
+            let w: Vec<&str> = line.split_whitespace().collect();
+            let uid = w.get(1).copied().filter(|x| x.len() == 24).map(str::to_string)
+                .unwrap_or_else(|| format!("434653{:02x}00000000000000{:02x}", b'A' + b as u8, 0x0a + b));
+            out += &format!("unit {uid} {version}\nselfstart {CFS_SELF_START}\n");
+            if let Some(serial) = w.get(3) {
+                out += &format!("serial {serial}\n");
+            }
+            for l in boxes.lines() {
+                let s: Vec<&str> = l.split_whitespace().collect();
+                if s.len() >= 4 && s[0] == "slot" && s[1] == (b + 1).to_string() && s[2].len() == 1 {
+                    let left = s.get(4).and_then(|p| p.parse::<u32>().ok()).filter(|p| *p <= 100);
+                    out += &match (s[3], left) {
+                        ("none", _) => format!("slot {} none\n", s[2]),
+                        (_, Some(p)) => format!("slot {} spool {p}\n", s[2]),
+                        _ => format!("slot {} spool\n", s[2]),
+                    };
+                }
+            }
+            // (the tube where the model says it; else 1600 mm, not the model's 1100: the program's search for a
+            // spool's tag pushes the filament up to 1250 mm past the hub, short of the head - cfs_board.c)
+            let tube = boxes.lines().find_map(|l| l.strip_prefix("tube ")).and_then(|t| t.trim().parse::<u32>().ok()).unwrap_or(1600);
+            out += &format!("path {tube}\nclimate 35 25\n");
+            return out;
+        }
+        _ => {}
+    }
     match u.id {
         "lite" => {
             out += &format!("unit 4c4954450000000000000001 {version}\n");
@@ -174,7 +242,7 @@ pub fn description(u: &Unit, model: &Value, settings: &Value, version: &str, box
 /// The model's description of the boxes without the boxes that run their own program (a box
 /// described twice would answer twice at one address).
 pub fn without_firmware_boxes(text: &str, model: &Value, settings: &Value) -> String {
-    if !lite_firmware(model, settings) {
+    if !lite_firmware(model, settings) && !cfs0_firmware(model, settings) {
         return text.to_string();
     }
     let mut out = String::new();
@@ -185,14 +253,15 @@ pub fn without_firmware_boxes(text: &str, model: &Value, settings: &Value) -> St
             out.push('\n');
         }
     }
-    out += "# (box 1, a CFS lite, runs its own program in an emulator of its own: lite.txt)\n";
+    out += if cfs0_firmware(model, settings) { "# (the boxes run their own program, each in an emulator of its own: box1.txt ...)\n" }
+           else { "# (box 1, a CFS lite, runs its own program in an emulator of its own: lite.txt)\n" };
     out
 }
 
 /// The command line of a unit's emulator, after the program's name.
 pub fn args(u: &Unit, dir: &Path, run: &Path, program: Option<&Path>, ends: &mut crate::qmp::Endpoints) -> Vec<std::ffi::OsString> {
     let comma = |p: &Path| p.display().to_string().replace(',', ",,");
-    let box_ = u.prefix.trim_start_matches("cfs").parse::<u32>().unwrap_or(1).saturating_sub(1);
+    let box_ = box_at(u);
     let mut machine = format!("creality-unit,board={},index={},box={box_},desc={},flash={},loader={},link={},store={}", u.board, u.index,
                               comma(&dir.join(desc_file(u))), comma(&dir.join(flash_file(u))), comma(&run.join(loader_file(u))),
                               comma(&run.join(crate::cfs::LINK)), comma(&dir.join(store_file(u))));
@@ -234,7 +303,9 @@ pub fn as_box(status: &Value, kind: &str) -> Value {
         if let Some(slots) = o.get_mut("slots").and_then(Value::as_array_mut) {
             for s in slots.iter_mut() {
                 let spool = s["spool"].as_bool().unwrap_or(false);
-                s["left"] = json!(if spool { 100 } else { 0 });
+                // (the CFS box's board says what is on the spool: 330 m a full one)
+                let left = s["left_mm"].as_f64().map(|mm| (mm / 3300.0).round().clamp(0.0, 100.0) as u64).unwrap_or(100);
+                s["left"] = json!(if spool { left } else { 0 });
                 s["tag"] = json!("");
             }
         }
@@ -267,7 +338,9 @@ mod tests {
         let w = wanted(i7, &both);
         assert_eq!(w.iter().map(|u| (u.id, u.index, u.prefix.as_str())).collect::<Vec<_>>(), [("lite", 1, "cfs1"), ("mini", 2, "cfs2")]);
         assert_eq!(wanted(i7, &json!({"cfs_mini": "on"}))[0].prefix, "cfs1");
-        assert!(check_setting(i7, "cfs_emulation", &json!("firmware")).is_ok() && check_setting(k2, "cfs_emulation", &json!("firmware")).is_err());
+        assert!(check_setting(i7, "cfs_emulation", &json!("firmware")).is_ok() && check_setting(k2, "cfs_emulation", &json!("firmware")).is_ok());
+        let k1c = models.as_array().unwrap().iter().find(|m| m["id"] == "k1c-cfsc").unwrap();
+        assert!(check_setting(k1c, "cfs_emulation", &json!("firmware")).is_err());
         assert!(check_setting(i7, "cfs_mini", &json!("on")).is_ok() && check_setting(k2, "cfs_mini", &json!("on")).is_err());
         let boxes = "tube 550\nbox 43465341 cfs2_030_G31-cfs2_000_054 NOCRYVMCFS000000001\nslot 1 A AB12 100\nslot 1 B none\nslot 1 C AB13 100\nslot 1 D none\n";
         let d = description(&w[0], i7, &both, "cfs2_030_G31-cfs2_000_054", boxes);
@@ -280,5 +353,29 @@ mod tests {
         let line: Vec<String> = args(&w[1], Path::new("/m"), Path::new("/m/run"), None, &mut ends).iter().map(|a| a.to_string_lossy().to_string()).collect();
         assert!(line.join(" ").contains("-M creality-unit,board=mini,index=2,box=1,desc=/m/mini.txt,flash=/m/mini-flash.bin,loader=/m/run/mini-boot.bin,"));
         assert!(&LOADER_LITE[0x100..0x10d] == b"cfs2_030_G31\x05" && &LOADER_MINI[0x100..0x10d] == b"cfs3_013_G31\x06");
+        assert!(&LOADER_CFS[0x100..0x10e] == b"cfs0_050_G30\x01\x00");
+    }
+
+    #[test]
+    fn the_cfs_boxes_with_their_own_program() {
+        let models: Value = serde_json::from_str(include_str!("models.json")).unwrap();
+        let hi = models.as_array().unwrap().iter().find(|m| m["id"] == "hi").unwrap();
+        let fw = json!({"cfs": "2", "cfs_emulation": "firmware", "cfs_slots": "1B=none"});
+        assert!(wanted(hi, &json!({"cfs": "2"})).is_empty());
+        let w = wanted(hi, &fw);
+        assert_eq!(w.iter().map(|u| (u.id, u.board, u.index, u.prefix.as_str(), u.hardware)).collect::<Vec<_>>(),
+                   [("box1", "cfs", 1, "cfs1", "cfs0_050_G30"), ("box2", "cfs", 2, "cfs2", "cfs0_050_G30")]);
+        assert_eq!(box_at(&w[1]), 1);
+        let boxes = crate::cfs::description(hi, &fw).unwrap();
+        let d = description(&w[1], hi, &fw, "cfs0_050_G30-cfs0_000_152", &boxes);
+        assert!(d.contains("unit 43465342000000000000000b cfs0_050_G30-cfs0_000_152\nselfstart 5\nserial NOCRYVMCFS000000002\n"), "{d}");
+        assert!(d.contains("slot A spool 100\nslot B spool 100\nslot C spool 100\nslot D spool 100\npath 1600\n"), "{d}");
+        let d1 = description(&w[0], hi, &fw, "cfs0_050_G30-cfs0_000_152", &boxes);
+        assert!(d1.contains("slot B none\n"), "{d1}");
+        let rest = without_firmware_boxes(&boxes, hi, &fw);
+        assert!(!rest.lines().any(|l| l.starts_with("box ") || l.starts_with("slot ")));
+        assert_eq!(control_words(&w[1], "cfs2a=out cfs1b=in"), ("cfs1a=out".into(), "cfs1b=in".into()));
+        let st = json!({"slots": [{"spool": true, "left_mm": 165000.0}, {"spool": false}]});
+        assert_eq!(as_box(&st, "cfs")["slots"][0]["left"], 50);
     }
 }

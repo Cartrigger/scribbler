@@ -72,6 +72,7 @@ struct UnitFrame {
     uint8_t uid[12];
     char version[26];                   /* the 25 characters the loader says: board, "-", program */
     bool has_unit_line;
+    uint8_t self_start;                 /* "selfstart": the loader's own start after so many seconds (0: none) */
 
     int level[UNIT_PINS];               /* the chip's pins as it drives them; -1: not */
     CfsLink *link, own_link;
@@ -117,6 +118,6 @@ unsigned unit_volts(UnitFrame *u, double v);
 /* the chip's RAM */
 uint8_t *unit_ram(UnitFrame *u);
 
-extern const UnitBoard unit_board_nano, unit_board_nano_can, unit_board_lite, unit_board_mini;
+extern const UnitBoard unit_board_nano, unit_board_nano_can, unit_board_lite, unit_board_mini, unit_board_cfs;
 
 #endif

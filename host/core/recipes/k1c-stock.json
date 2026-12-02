@@ -37,6 +37,6 @@
   ],
   "result": {
     "snapshot": "k1c-stock",
-    "note": "Stock K1C (firmware ${firmware}) after the first-start pages (English, screws, welcome, privacy, network skipped, time zone, cloud) and the self-check (nozzle: ${hotend}, bed: ${bed}, input shaping: ${shaping} - key:2000 on every emulated K1C: Restart; then 'Self-check completed'; an update offer cancelled). Home screen, Klipper ready. Ethernet, adb (nocry-adbd), shell=on. No Moonraker on stock: nocry-vm wait uses adb. Took ${took} by the recipe."
+    "note": "Stock K1C (firmware ${firmware}) after the first-start pages (English, screws, welcome, privacy, network skipped, time zone, cloud) and the self-check (nozzle: ${hotend}, bed: ${bed}, input shaping: ${shaping} - key:2000 on every emulated K1C: Restart; then 'Self-check completed'; an update offer cancelled). Home screen, Klipper ready. Ethernet, adb (nocry-adbd), shell=on. No Moonraker on stock: scribbler wait uses adb. Took ${took} by the recipe."
   }
 }

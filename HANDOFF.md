@@ -1431,6 +1431,19 @@ Open items that have a cause to find or a piece to build; the sections above hav
        scripts and jobs. Cheap, and helps every job; do it first, with #2.
     8. **Skip input shaping in the self-check.** A printer tweak.
     Not worth it: speeding up print moves (the chips then need more host and get slowed).
+  - **Two presets when creating a printer** (the owner), two independent dials in the create
+    dialog and `create ... print=... hardware=...`, each expanding to the saved tweaks above,
+    which stay editable afterwards:
+    - **Print experience, accuracy vs speed:** *Accurate* (real heating, heat soak,
+      meshing, the full first start and self-check); *Balanced*; *Fast* (fast heating, no
+      soak, a saved flat mesh, fast-forward while idle, first start skipped, short CFS
+      flushes).
+    - **Hardware, emulation vs simulation:** *Emulated* (every chip and unit on its real
+      firmware); *Mixed* (the printer's controller chips emulated, filament units
+      simulated, or as the model's default); *Simulated* (our own models of the chips and
+      units where they exist, the fewest emulator cores).
+    The window shows both choices. Jobs pick *Fast* unless the test is about what it skips
+    (see agent-rules.md).
 
 ## Creality's Allwinner printers (surveyed 2026-11-29)
 

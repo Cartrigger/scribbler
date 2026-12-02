@@ -195,9 +195,12 @@ fn tap(listen: Endpoint, chip: Endpoint, log: std::path::PathBuf) -> Result<()> 
 
 /// Writes down where the first chip's emulator says the axes are: lines of
 /// "ms x y z e hotend bed". While nothing moves, one line a second is enough.
-fn record_motion(from: Endpoint, log: std::path::PathBuf) {
+fn record_motion(from: Endpoint, log: std::path::PathBuf, id: String) {
     std::thread::spawn(move || {
         let Ok(mut out) = File::create(&log) else { return };
+        // the filament that reaches the nozzle, as "tool" lines between the axes' (motion.rs)
+        let link = log.with_file_name(crate::cfs::LINK);
+        let mut feed = FeedWatch::default();
         loop {
             let Ok(s) = from.connect() else {
                 std::thread::sleep(Duration::from_millis(500));
@@ -216,10 +219,50 @@ fn record_motion(from: Endpoint, log: std::path::PathBuf) {
                 }
                 last = place.to_string();
                 last_ms = ms;
+                if let Some(tool) = feed.look(&link, &id, ms) {
+                    let _ = writeln!(out, "{tool}");
+                }
                 let _ = writeln!(out, "{line}");
             }
         }
     });
+}
+
+/// Which filament reaches the nozzle: from the boxes' shared file (at_toolhead: a box's or feed
+/// unit's slot; in_head: a nozzle changer's hot end), looked at every 100 ms, and its colour from
+/// the printer's status, asked when the filament changed and every 10 s while it is the same.
+#[derive(Default)]
+struct FeedWatch {
+    looked: Option<Instant>,
+    asked: Option<Instant>,
+    link: (i32, i32),
+    said: Option<(u32, Option<u32>)>,
+}
+
+impl FeedWatch {
+    /// A "tool" line to write before the axes' line at `ms`, when the filament or its colour changed.
+    fn look(&mut self, link: &Path, id: &str, ms: f64) -> Option<String> {
+        if self.looked.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) {
+            return None;
+        }
+        self.looked = Some(Instant::now());
+        // CfsLink (qemu/hw/arm/creality_cfs.h): at_toolhead at byte 4, in_head at byte 36
+        let b = std::fs::read(link).ok().filter(|b| b.len() >= 40)?;
+        let int = |at: usize| i32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+        let now = (int(4), int(36));
+        if now == self.link && self.asked.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            return None;
+        }
+        self.link = now;
+        self.asked = Some(Instant::now());
+        let status = Machine::open(id).map(|m| m.status()).unwrap_or(Value::Null);
+        let fed = crate::motion::feed_of(&status, now.0, now.1);
+        if self.said == Some(fed) {
+            return None;
+        }
+        self.said = Some(fed);
+        Some(format!("tool {ms:.0} {} {}", fed.0, fed.1.map(|c| format!("{c:06X}")).unwrap_or_else(|| "-".into())))
+    }
 }
 
 const STICK: &str = "netstick";
@@ -712,7 +755,7 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         tap(ends.get(&format!("pad-{}", c.name)), ends.get(&c.name), run.join(format!("tap-{}.log", c.name)))?;
     }
     if !chips.is_empty() {
-        record_motion(ends.get("motion"), run.join("motion.log"));
+        record_motion(ends.get("motion"), run.join("motion.log"), m.id.clone());
     }
     // the SoC's own RISC-V core, where the printer's controller is that (the SPARKX i8's own board)
     let core = core(desc, chips.len());

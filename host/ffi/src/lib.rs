@@ -213,6 +213,12 @@ pub unsafe extern "C" fn nvm_gcode_json(id: *const c_char, script: *const c_char
     guarded(move || Machine::open(&id)?.gcode(&script))
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn nvm_gcode_messages_json(id: *const c_char, since: f64) -> *mut c_char {
+    let id = text(id);
+    guarded(move || Machine::open(&id)?.gcode_messages(since))
+}
+
 // ---- the screen
 
 #[allow(non_camel_case_types)]
@@ -329,4 +335,35 @@ pub unsafe extern "C" fn nvm_motion_strands(m: *const nvm_motion, from: u64, cou
 #[no_mangle]
 pub unsafe extern "C" fn nvm_motion_clear(m: *mut nvm_motion) {
     (*m).0.clear();
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_motion_feeds(m: *const nvm_motion, from: u64, count: u64, to: *mut u32) -> u64 {
+    let f = &(*m).0.feeds;
+    let from = (from as usize).min(f.len());
+    let n = (count as usize).min(f.len() - from);
+    std::ptr::copy_nonoverlapping(f[from..].as_ptr(), to, n);
+    n as u64
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_motion_feed_now(m: *const nvm_motion) -> u32 {
+    (*m).0.feed
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_motion_purge_count(m: *const nvm_motion) -> u64 {
+    (*m).0.purges.len() as u64
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_motion_purges(m: *const nvm_motion, from: u64, count: u64, to: *mut f32, feeds: *mut u32) -> u64 {
+    let (p, f) = (&(*m).0.purges, &(*m).0.purge_feeds);
+    let from = (from as usize).min(p.len());
+    let n = (count as usize).min(p.len() - from);
+    std::ptr::copy_nonoverlapping(p[from..].as_ptr() as *const f32, to, n * 4);
+    if !feeds.is_null() {
+        std::ptr::copy_nonoverlapping(f[from..].as_ptr(), feeds, n);
+    }
+    n as u64
 }

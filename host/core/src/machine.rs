@@ -1140,6 +1140,28 @@ impl Machine {
         }
     }
 
+    /// What Klipper said and was told after `since` (Moonraker's time, s; 0 for all it keeps), as
+    /// Mainsail's console shows it: Moonraker's gcode_store, the last 200 at most, oldest first -
+    /// {"messages": [{"time", "type" ("command" | "response"), "message", "error" (bool:
+    /// `message_is_error`)}], "via": "moonraker"}; the next call takes the last one's time. A printer without Moonraker
+    /// (Creality's own LAN protocol only) has no such store: an error says so.
+    pub fn gcode_messages(&self, since: f64) -> Result<Value> {
+        let network = self.meta["settings"]["network"].as_str().unwrap_or("none");
+        let Some(port) = self.meta["net_port"].as_u64().filter(|_| network != "none") else {
+            bail!("This printer has no network (Settings): Klipper's messages come over it.");
+        };
+        let url = format!("http://127.0.0.1:{}/server/gcode_store?count=200", port + 3);
+        let r = ureq::get(&url).timeout(std::time::Duration::from_secs(5)).call()
+            .map_err(|_| anyhow!("Klipper's messages: no Moonraker answers on this printer's network (not up yet, or a printer without it)"))?;
+        let v: Value = serde_json::from_str(&r.into_string()?)?;
+        let all = v["result"]["gcode_store"].as_array().cloned().unwrap_or_default();
+        let messages: Vec<Value> = all.into_iter().filter(|m| m["time"].as_f64().unwrap_or(0.0) > since).map(|mut m| {
+            m["error"] = json!(m["type"] != "command" && message_is_error(m["message"].as_str().unwrap_or("")));
+            m
+        }).collect();
+        Ok(json!({"via": "moonraker", "messages": messages}))
+    }
+
     /// The G-code files on the printer.
     pub fn files(&self) -> Value {
         let image = self.data_image();
@@ -1167,6 +1189,13 @@ impl Machine {
         fs.write(&format!("{}/printer_data/gcodes/{name}", self.data_dir()), file)?;
         Ok(name)
     }
+}
+
+/// A line of Klipper's console that reports an error: Klipper's own "!! ...", and Creality's
+/// error codes ("{\"code\":\"key849\", ...}"; key61 is its "unknown command").
+pub fn message_is_error(m: &str) -> bool {
+    let m = m.trim_start();
+    m.starts_with("!!") || m.starts_with("Error") || m.contains("\"code\":\"key")
 }
 
 /// Bytes a file takes on the disk (an image is mostly holes).

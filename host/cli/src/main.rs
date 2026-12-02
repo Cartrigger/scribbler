@@ -81,6 +81,7 @@ const USAGE: &str = "usage: nocry-vm <command>
   mv ID FROM TO                      file, links to folders are not followed. rm removes folders with all in them, without asking
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
   gcode ID COMMAND                   a G-code command to the running printer's Klipper (over its network), and its answer
+  messages ID                        what Klipper said and was told lately, as a console shows it (through Moonraker)
   lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N
                                      ask the running printer over its network, as Creality Print would
   describe PRINTER.CFG [FW-DIR] [CHIP=DONOR ...]
@@ -188,6 +189,14 @@ fn go(args: &[String]) -> Result<()> {
         "gcode" => {
             if args.len() < 3 { bail!("gcode ID COMMAND") }
             show(&id()?.gcode(&args[2..].join(" "))?);
+        }
+        "messages" => {
+            // Klipper's console: what it said and was told (Moonraker's store), oldest first
+            let v = id()?.gcode_messages(0.0)?;
+            for m in v["messages"].as_array().into_iter().flatten() {
+                let mark = if m["type"] == "command" { "> " } else if m["error"] == true { "!! " } else { "" };
+                println!("{mark}{}", m["message"].as_str().unwrap_or(""));
+            }
         }
         "lan" => {
             let Some(action) = args.get(2) else { bail!("lan ID status|send FILE|upload FILE|print NAME|pause|resume|stop|gcode CMD|nozzle N|bed N") };

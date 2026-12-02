@@ -85,6 +85,10 @@ char *nvm_lan_json(const char *id, const char *action, const char *arg);
  * printer has it, else as Creality Print sends one): {"ok":true,"via":"moonraker|lan","answer"},
  * or {"ok":false,"error": Klipper's own message}. Waits until the command is done. */
 char *nvm_gcode_json(const char *id, const char *script);
+/* What Klipper said and was told after `since` (Moonraker's time, seconds; 0 for all it keeps),
+ * through Moonraker's gcode_store: {"ok":true,"via":"moonraker","messages":[{"time":T,"type":
+ * "command"|"response","message":TEXT,"error":BOOL},...]}, oldest first; an error where Moonraker does not answer. */
+char *nvm_gcode_messages_json(const char *id, double since);
 
 /* The printer's screen, live. A screen keeps trying to reach its printer until closed. */
 typedef struct nvm_screen nvm_screen;
@@ -118,6 +122,17 @@ int nvm_motion_poll(nvm_motion *m, uint32_t *epoch, uint64_t *strands, double *p
 uint64_t nvm_motion_strands(const nvm_motion *m, uint64_t from, uint64_t count, float *to);
 /* Forgets the plastic laid so far. */
 void nvm_motion_clear(nvm_motion *m);
+/* The filament of finished strands from..from+count, one word each: bit 31 the colour is known,
+ * bits 24..30 the feed (1 + 4 * box + slot of a filament box or feed unit, 65 + n a nozzle
+ * changer's hot end n, 0 not known), bits 0..23 the colour 0xRRGGBB. Returns how many. */
+uint64_t nvm_motion_feeds(const nvm_motion *m, uint64_t from, uint64_t count, uint32_t *to);
+/* The filament in the nozzle now (of the strand being laid), as nvm_motion_feeds gives it. */
+uint32_t nvm_motion_feed_now(const nvm_motion *m);
+/* Filament pushed out with the nozzle standing still (purges, as into a filament box's chute):
+ * how many there are, and from..from+count of them, 4 floats each (x, y, z of the nozzle, mm of
+ * filament) and, if feeds is not NULL, a feed word each. Returns how many were copied. */
+uint64_t nvm_motion_purge_count(const nvm_motion *m);
+uint64_t nvm_motion_purges(const nvm_motion *m, uint64_t from, uint64_t count, float *to, uint32_t *feeds);
 
 /* The terminals on the serial ports of a printer's board: "console" (its Linux console) always,
  * "shell" where the printer was made with our shell on the board's spare UART.

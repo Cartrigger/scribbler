@@ -18,8 +18,12 @@
    "nozzle's tip; the default in heads), selector (from the selector's middle, turning with it); to_on: what a bar's end is fixed to.",
    "when: cfs, !cfs, unit, !unit (as fitted). mirror: true - the same again the other way round in X. repeat n, step [x, y, z].",
    "Numbers may be little sums: + - * / ( ) of numbers and W, D, H, BX, BY, BZ (the bed's size and the build's height), FLOOR (-base),",
-   "TOP (H - base), X0, Y0 (where the bed's front left corner is in the frame's x and y), CFS (boxes fitted), UNIT (1: a feed unit)."
+   "TOP (H - base), X0, Y0 (where the bed's front left corner is in the frame's x and y), CFS (boxes fitted), UNIT (1: a feed unit).",
+   "faint (at the top) {on: [anchors]}: the parts fixed to these are cosmetic - drawn as faint shadows when the window's 'See through'",
+   "is ticked, so that nothing hides the print; a part's own \"faint\": true or false overrides. Discs and spools are drawn round.",
+   "A bed slinger's bed (plate, frame, carriage, at -3 to -19 under Z 0) rides above its Y rails: rails and base stay below -20."
  ],
+ "faint": {"on": ["frame"]},
  "colours": {"frame": "#42474f", "base": "#21242a", "rail": "#8c919c", "head": "#333840", "black": "#1b1c1f", "dark": "#26282d", "alu": "#9aa0a8", "silver": "#b8bcc2", "white": "#d8dadd", "glass": "#2c3a46", "screen": "#0d1a26", "spool": "#2a2c31", "hub": "#18191c", "brass": "#d9ad4d", "plastic": "#e07d24", "cfs": "#d0d2d6", "blue": "#3f7fd8"},
  "heads": {
   "nozzle": [
@@ -269,8 +273,9 @@
   "ender3-v3-ke": {
    "frame": "slinger", "outer": [433, 366, 490], "base": 70, "offset": [30, 0], "colours": {"frame": "#3c4048"}, "head": "sprite",
    "parts": [
-    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+28"], "s": ["BX+60", "D", 56], "col": "base"},
-    {"name": "y rods", "c": ["X0+BX/2-50", "D/2", "FLOOR+60"], "s": [8, "D-20", 8], "col": "rail", "mirror": true},
+    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+20"], "s": ["BX+60", "D", 40], "col": "base"},
+    {"name": "y rods", "c": ["X0+BX/2-50", "D/2", -26], "s": [8, "D-20", 8], "col": "rail", "mirror": true},
+    {"name": "y blocks", "on": "bed", "c": ["BX/2-50", "BY/2", -20], "s": [14, 36, 6], "col": "black", "mirror": true},
     {"name": "carriage", "on": "bed", "c": ["BX/2", "BY/2", -16], "s": ["BX-30", "BY-30", 5], "col": "#2b2e33"},
     {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -5], "s": ["BX+6", "BY+6", 8], "col": "#3a3d42"},
     {"name": "knobs", "on": "bed", "kind": "disc", "c": [18, 18, -24], "r": 12, "t": 8, "axis": "z", "col": "#d9b23a", "mirror": true, "repeat": 2, "step": [0, "BY-36", 0]},
@@ -290,9 +295,10 @@
   "cr10-se": {
    "frame": "slinger", "outer": [490, 470, 625], "base": 95, "offset": [25, 0], "colours": {"frame": "#33363d"}, "head": "sprite",
    "parts": [
-    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+40"], "s": ["BX+130", "D", 80], "col": "base"},
-    {"name": "base top", "c": ["X0+BX/2", "D/2", "FLOOR+82"], "s": ["BX+60", "D-10", 4], "col": "#2b2e33"},
-    {"name": "y rails", "c": ["X0+BX/2-45", "D/2", "FLOOR+88"], "s": [12, "D-20", 8], "col": "rail", "mirror": true},
+    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+30"], "s": ["BX+130", "D", 60], "col": "base"},
+    {"name": "base top", "c": ["X0+BX/2", "D/2", -33], "s": ["BX+60", "D-10", 4], "col": "#2b2e33"},
+    {"name": "y rails", "c": ["X0+BX/2-45", "D/2", -27], "s": [12, "D-20", 8], "col": "rail", "mirror": true},
+    {"name": "y blocks", "on": "bed", "c": ["BX/2-45", "BY/2", -20], "s": [16, 36, 6], "col": "black", "mirror": true},
     {"name": "carriage", "on": "bed", "c": ["BX/2", "BY/2", -16], "s": ["BX-30", "BY-30", 5], "col": "#2b2e33"},
     {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -5], "s": ["BX+6", "BY+6", 8], "col": "#3a3d42"},
     {"name": "knobs", "on": "bed", "kind": "disc", "c": [18, 18, -24], "r": 12, "t": 8, "axis": "z", "col": "#d9b23a", "mirror": true, "repeat": 2, "step": [0, "BY-36", 0]},
@@ -311,10 +317,11 @@
    ]
   },
   "hi": {
-   "frame": "slinger", "outer": [409, 392, 477], "base": 55, "colours": {"frame": "#80858d", "base": "#5a5e66"}, "head": "hi",
+   "frame": "slinger", "outer": [409, 392, 477], "base": 65, "colours": {"frame": "#80858d", "base": "#5a5e66"}, "head": "hi",
    "parts": [
-    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+26"], "s": ["W", "D", 52], "col": "base"},
-    {"name": "y rods", "c": ["X0+BX/2-60", "D/2", "FLOOR+58"], "s": [8, "D-20", 8], "col": "rail", "mirror": true},
+    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+17"], "s": ["W", "D", 34], "col": "base"},
+    {"name": "y rods", "c": ["X0+BX/2-60", "D/2", -27], "s": [8, "D-20", 8], "col": "rail", "mirror": true},
+    {"name": "y blocks", "on": "bed", "c": ["BX/2-60", "BY/2", -20], "s": [16, 40, 6], "col": "black", "mirror": true},
     {"name": "carriage", "on": "bed", "c": ["BX/2", "BY/2", -16], "s": ["BX-30", "BY-30", 5], "col": "#2b2e33"},
     {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -5], "s": ["BX+6", "BY+6", 8], "col": "#3a3d42"},
     {"name": "uprights", "c": ["X0-42", "D/2+30", "(FLOOR+TOP-30)/2"], "s": [36, 56, "TOP-FLOOR-30"], "col": "frame", "mirror": true},
@@ -342,8 +349,9 @@
   "ender3-v4": {
    "frame": "slinger", "outer": [396, 359, 456], "base": 60, "offset": [20, 0], "colours": {"frame": "#2f3238"}, "head": "hi",
    "parts": [
-    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+26"], "s": ["BX+70", "D", 52], "col": "base"},
-    {"name": "y rail", "c": ["X0+BX/2", "D/2", "FLOOR+56"], "s": [14, "D-20", 8], "col": "rail"},
+    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+16"], "s": ["BX+70", "D", 32], "col": "base"},
+    {"name": "y rail", "c": ["X0+BX/2", "D/2", -24], "s": [14, "D-20", 8], "col": "rail"},
+    {"name": "y block", "on": "bed", "c": ["BX/2", "BY/2", -19], "s": [30, 50, 4], "col": "black"},
     {"name": "carriage", "on": "bed", "c": ["BX/2", "BY/2", -16], "s": ["BX-30", "BY-30", 5], "col": "#2b2e33"},
     {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -5], "s": ["BX+6", "BY+6", 8], "col": "#3a3d42"},
     {"name": "uprights", "c": ["X0-36", "D/2+30", "(FLOOR+TOP-30)/2"], "s": [26, 40, "TOP-FLOOR-30"], "col": "frame", "mirror": true},
@@ -360,9 +368,10 @@
   "ender3-v3-mega": {
    "frame": "slinger", "outer": [590, 588, 697], "base": 90, "offset": [20, 0], "colours": {"frame": "#33363d"}, "head": "sprite",
    "parts": [
-    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+40"], "s": ["BX+90", "D", 80], "col": "base"},
-    {"name": "y rails", "c": ["X0+BX/2-90", "D/2", "FLOOR+86"], "s": [12, "D-20", 8], "col": "rail", "mirror": true},
-    {"name": "y motors", "c": ["X0+BX/2-90", 20, "FLOOR+100"], "s": [42, 40, 42], "col": "black", "mirror": true},
+    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+25"], "s": ["BX+90", "D", 50], "col": "base"},
+    {"name": "y rails", "c": ["X0+BX/2-90", "D/2", -36], "s": [12, "D-20", 8], "col": "rail", "mirror": true},
+    {"name": "y blocks", "on": "bed", "c": ["BX/2-90", "BY/2", -25], "s": [16, 40, 14], "col": "black", "mirror": true},
+    {"name": "y motors", "c": ["X0+BX/2-90", 20, -62], "s": [42, 40, 42], "col": "black", "mirror": true},
     {"name": "carriage", "on": "bed", "c": ["BX/2", "BY/2", -16], "s": ["BX-30", "BY-30", 5], "col": "#2b2e33"},
     {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -5], "s": ["BX+6", "BY+6", 8], "col": "#3a3d42"},
     {"name": "knobs", "on": "bed", "kind": "disc", "c": [18, 18, -24], "r": 12, "t": 8, "axis": "z", "col": "#d9b23a", "mirror": true, "repeat": 2, "step": [0, "BY-36", 0]},
@@ -381,9 +390,10 @@
   "sparkx-i7": {
    "frame": "slinger", "outer": [470, 423, 456], "base": 60, "offset": [25, 0], "colours": {"frame": "#d9dbde", "base": "#c4c7cb", "rail": "#8f949b"}, "head": "sparkx-i7",
    "parts": [
-    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+28"], "s": ["BX+110", "D", 56], "col": "base"},
-    {"name": "light strip", "c": ["X0+BX/2", -1, "FLOOR+40"], "s": ["BX", 3, 6], "col": "#5fb0ff"},
-    {"name": "y rail", "c": ["X0+BX/2", "D/2", "FLOOR+60"], "s": [14, "D-20", 8], "col": "rail"},
+    {"name": "base", "c": ["X0+BX/2", "D/2", "FLOOR+16"], "s": ["BX+110", "D", 32], "col": "base"},
+    {"name": "light strip", "c": ["X0+BX/2", -1, "FLOOR+20"], "s": ["BX", 3, 6], "col": "#5fb0ff"},
+    {"name": "y rail", "c": ["X0+BX/2", "D/2", -24], "s": [14, "D-20", 8], "col": "rail"},
+    {"name": "y block", "on": "bed", "c": ["BX/2", "BY/2", -19], "s": [30, 50, 4], "col": "black"},
     {"name": "carriage", "on": "bed", "c": ["BX/2", "BY/2", -16], "s": ["BX-30", "BY-30", 5], "col": "#2b2e33"},
     {"name": "bed frame", "on": "bed", "c": ["BX/2", "BY/2", -5], "s": ["BX+6", "BY+6", 8], "col": "#3a3d42"},
     {"name": "uprights", "c": ["X0-40", "D/2+30", "(FLOOR+TOP-34)/2"], "s": [34, 50, "TOP-FLOOR-34"], "col": "frame", "mirror": true},
@@ -434,8 +444,8 @@
     {"name": "frame", "kind": "edges", "from": [0, 0, "FLOOR"], "to": ["W", "D", "TOP"], "p": 30},
     {"name": "handles", "c": [-6, "D/2", "FLOOR+40"], "s": [12, 120, 24], "col": "black", "mirror": true},
     {"name": "z motors", "c": [40, 40, "FLOOR+100"], "s": [46, 46, 46], "col": "black", "mirror": true, "repeat": 2, "step": [0, "D-80", 0]},
-    {"name": "bed stand", "c": ["W/2", "D/2", -40], "s": ["BX+20", 80, 70], "col": "#2b2e33"},
-    {"name": "bed frame", "c": ["X0+BX/2", "Y0+BY/2", -8], "s": ["BX+10", "BY+10", 10], "col": "#33363c"},
+    {"name": "bed stand", "c": ["W/2", "D/2", -40], "s": ["BX+20", 80, 70], "col": "#2b2e33", "faint": false},
+    {"name": "bed frame", "c": ["X0+BX/2", "Y0+BY/2", -8], "s": ["BX+10", "BY+10", 10], "col": "#33363c", "faint": false},
     {"name": "lcd box", "c": ["W-110", 18, "FLOOR+60"], "s": [110, 36, 70], "col": "black"},
     {"name": "screen bezel", "c": ["W-122", -2, "FLOOR+66"], "s": [70, 7, 42], "tilt": 30, "turn": 0, "col": "black"},
     {"name": "screen", "c": ["W-122", "-2-4", "FLOOR+66"], "s": [62, 2, 34], "tilt": 30, "turn": 0, "col": "screen"},

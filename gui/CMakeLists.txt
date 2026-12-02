@@ -16,15 +16,17 @@ endif()
 
 # nocry-vm-core through its C interface (host/ffi), built by cargo
 set(NVM_HOST ${CMAKE_SOURCE_DIR}/../host)
-set(NVM_FFI_LIB ${NVM_HOST}/target/release/${CMAKE_STATIC_LIBRARY_PREFIX}nocry_vm_ffi${CMAKE_STATIC_LIBRARY_SUFFIX})
+# (NVM_CARGO_TARGET: another cargo target directory, for a build that must not replace host/target's programs)
+set(NVM_CARGO_TARGET ${NVM_HOST}/target CACHE PATH "cargo's target directory for the host library")
+set(NVM_FFI_LIB ${NVM_CARGO_TARGET}/release/${CMAKE_STATIC_LIBRARY_PREFIX}nocry_vm_ffi${CMAKE_STATIC_LIBRARY_SUFFIX})
 # always ask cargo (it is a no-op when nothing changed), so library edits reach the window
 add_custom_target(nvm_ffi_build
-  COMMAND cargo build --release -p nocry-vm-ffi -p nocry-vm
+  COMMAND cargo build --release --target-dir ${NVM_CARGO_TARGET} -p nocry-vm-ffi -p nocry-vm
   WORKING_DIRECTORY ${NVM_HOST}
   BYPRODUCTS ${NVM_FFI_LIB}
   COMMENT "cargo build nocry-vm-ffi" VERBATIM)
 
-set(SOURCES main.cpp widgets.h view3d.h terminal.h files.h resources.qrc)
+set(SOURCES main.cpp widgets.h view3d.h terminal.h files.h klipperlog.h resources.qrc)
 if(WIN32)
   list(APPEND SOURCES packaging/nocry-vm.rc)
 endif()

@@ -4391,3 +4391,92 @@ driver is Ingenic's own `serial_ingenic_*`, the KE's image has the same.
   (~/nocry-work/src/k1-shell-work/build) and run as above; serial.c is compiled into all four
   emulators but only built here for mipsel. Not installed into ~/nocry-work/vm/build (main
   decides). cargo test / describe-all not affected (no host code changed).
+
+## The 3D view: filament colours, smooth fast prints, purges; round spools, rails under the bed, "See through"; a Klipper tab (2026-12-01)
+
+Scratch, scripts and pictures: ~/nocry-work/src/view3d-work/v2/ (pics/before, pics/after, sheets
+pics/*.png; scripts/ shoot.sh, measure2.sh, feed.py (replays a motion.log at its own pace),
+k3trace.py, fastgcode.py; the recorded traces print1-motion-*.log, k3-synthetic.log).
+
+**Why fast prints looked jagged - the cause, measured.** Not the sampling: the view does not
+take positions from the status poll but from run/motion.log, which the mainboard chip's emulator
+writes every 4 ms of machine time while something moves (printer_boards.c motion_report). A fast
+print on a Hi (view-fast2.gcode: circles r 20/8/4 as 0.5 mm segments, a square, a zigzag, at
+SET_VELOCITY_LIMIT 500/20000; seen at up to 503 mm/s, median 317) gives 2 mm chords at most, and
+circles drawn from them are round. What broke the lines was the extruder: each sample's own
+filament share swung from -0.081 to +0.265 mm per mm of path (1st/99th percentile; nominal
+0.037), 254 of 1427 moving samples at print height had the extruder going back and 363 had it
+standing. Two reasons: pressure advance (0.04 on the Hi) takes filament back as the head slows
+into a corner, and the extruder is on another chip (the Hi's nozzle board) whose emulator runs
+up to 3 ms ahead of or behind the axes' - against 4 ms samples. The old model ended a strand at
+every such sample (gaps) and made each strand as wide as its own share (0.15..1.6 mm, jumping).
+**Fix** (host/core/src/motion.rs, 254b653): a strand's width comes from the filament per mm over
+the last 6 mm of path; the extruder may run back up to 0.6 mm below its furthest inside a line;
+a sample where it stood at its furthest right after a line or a standstill is held and laid if
+the next sample lays (a late extruder), dropped if not (a travel). A real retraction (further
+back) or a travel (extruder standing) still lays nothing. No change to the emulator was needed;
+the simulator's stream stays as it was (old launchers read it as before). Pictures:
+pics/jagged-pair.png (the recorded print replayed, old view left, new right).
+
+**Colours.** The filament in the nozzle comes from the simulator: the boxes' shared file
+run/world.cfs (CfsLink: at_toolhead = 1 + 4 * box + slot, written by the CFS model, the firmware
+boxes, the K1 kit, the nano, lite and mini; in_head = the K3's hot end in the head). The runner
+(record_motion, `FeedWatch`) looks at it every 100 ms and writes `tool <ms> <feed> <rrggbb|->`
+lines into motion.log (feed 0 none: the nozzle keeps the last; 1..16 a box slot; 65+n a hot end);
+the colour from the printer's status when the feed changes and every 10 s: a slot's 40-character
+tag (CFS model) or record (firmware box), the K3's tag board, else unknown. motion.log thus keeps
+the colours: a window opened later, or a replay, draws them. Unknown colours: a box slot's usual
+colour (red, blue, yellow, white by slot), a hot end's usual tint, else the plastic colour. The
+K3's rack shows each hot end's band and tube in its filament colour (tags, or what it printed).
+Purges: filament pushed beyond the furthest with the nozzle standing (>= 1.5 mm) is kept as a
+heap where the nozzle stood, in its colour, heaps at one place one under the other (the chute).
+Not done: the G-code's tool changes and slicer colours (not needed); Klipper/AFC lane colours of a
+spool without a tag set on the screen (shows the slot's usual colour); the i8's selector channel.
+- SEEN on "view Hi" (cfs=on, model): `tool 1004 1 E53935` from slot 1A's tag, the print drawn red
+  live (pics/after/live-hi-red.png); the purge column at the chute (pics/purges.png).
+- The second colour was NOT seen on a running printer: T1C stopped both times with key849
+  "retrude error, failed to exit connections" (the CFS model pulling 1A back, at slow-down 3-20;
+  RESUME then skipped the change). For the CFS model's owner.
+- Four heads: a SYNTHETIC K3 replay (k3-synthetic.log: the Hi's recorded layers, each given to
+  another hot end with tool lines 65..68 in the four default tag colours, and a 40 mm purge
+  before each): pics/k3-edge.png (layers red, blue, yellow, white; before all orange),
+  pics/k3-rack.png (the bands). No K3 was run by this job (the other jobs' K3 was not touched).
+
+**Looks (gui/looks.json, view3d.h).**
+- Round parts: discs and spools are cylinders now (a second instanced mesh, 24 sides, smooth
+  normals) instead of three crossed boxes.
+- Bed slingers' Y rails: they were drawn at or above the bed's surface (y rods of the Hi at
+  -1..+7 mm with Z 0 the bed's top, through the bed for its whole depth). Now base and rails stay
+  under -20 and blocks on the bed ride on them, under the carriage (-13..-19): Hi (base 55 -> 65),
+  KE, CR-10 SE, V4, V3 Mega, i7/i8. pics/hi-cfs-rails.png, pics/slingers-front.png.
+- "See through" (a box beside "Colour by height", off by default, remembered as
+  printer-window/see-through): the cosmetic parts drawn at alpha 0.16 after everything else
+  without writing depth. Which parts: looks.json `"faint": {"on": ["frame"]}` - all parts fixed
+  to the frame (frame, panels, screen, spools, boxes) - and a part's own `"faint": true|false`
+  (the SV08's bed stand and bed frame stay solid). Bed, print, head, gantry and the other moving
+  parts stay solid. pics/after/*-seethrough.png.
+- For pictures: NOCRY_VM_GRAB=view (the 3D view alone), NOCRY_VM_CAMERA="X Y Z DIST AZ EL",
+  NOCRY_VM_SEE_THROUGH=0|1 (without touching the setting), NOCRY_VM_WINDOW=WxH.
+
+**Klipper tab** (gui/klipperlog.h): a page beside Screen/Console/Shell/adb/Files: Klipper's
+console from Moonraker's gcode_store (`Machine::gcode_messages(since)`, `nocry-vm messages ID`,
+`nvm_gcode_messages_json`; each message with an error flag: "!!", "Error", Creality's
+{"code":"key..."}), commands in blue after "> ", errors red; asked every 1.5 s only while the
+printer runs on a network and its window is shown (every 5 s while Moonraker does not answer),
+3000 lines kept, selectable; a command line of its own; the Machine panel's Command line answers
+show there too. Printers without Moonraker (Creality's LAN protocol only) show only the commands
+sent from the window and their answers. SEEN on view-Hi (after joining its Wi-Fi from our shell,
+wpa_supplicant's control socket + udhcpc) and read-only on "SAF K1C pellcorp layout" (AFC's lane
+messages; its little HTML stripped). Not seen: SimpleAF's "Bed Warp Stabilization" lines (no
+print start of that printer was in its store at the time). pics/after/klipper-tab-hi.png.
+
+**Cost** (Mesa llvmpipe on a private Xvfb, host load 17-43 from other jobs; old and new windows
+side by side on the same replayed print, scripts/measure2.sh): frame time the same (7.4 vs 7.3
+ms with 25 forced redraws a second); window process CPU 92 -> 105 % live and 135-140 -> 150-155 %
+forced (about a tenth of a core more; perf: 95 % of it in llvmpipe's rasterizer, our code 0.5 %;
+fewer cylinder sides did not change it). Memory: one u32 per strand more, purges a few.
+
+**Builds.** gui/CMakeLists.txt takes NVM_CARGO_TARGET (default host/target as before) so that a
+private build does not replace host/target's programs. gui/build/nocry-vm-gui was NOT rebuilt;
+the owner's launcher shows all this from its next build. The CLI that writes tool lines is the
+one a printer is started with (host/target/release/nocry-vm after the next cargo build).

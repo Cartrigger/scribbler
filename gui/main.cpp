@@ -10,6 +10,7 @@
 #include "view3d.h"
 #include "terminal.h"
 #include "files.h"
+#include "klipperlog.h"
 
 static QString human(double bytes)
 {
@@ -186,14 +187,22 @@ public:
         vrow->addWidget(frame);
         auto *byHeight = new QCheckBox(tr("Colour by height"));
         vrow->addWidget(byHeight);
+        auto *seeThrough = new QCheckBox(tr("See through"));
+        seeThrough->setToolTip(tr("The frame, panels, screen, spools and other parts that could hide the print as faint shadows"));
+        // (NOCRY_VM_SEE_THROUGH=0|1: for the self-test's pictures, without touching the setting)
+        seeThrough->setChecked(qEnvironmentVariableIsSet("NOCRY_VM_SEE_THROUGH") ? qEnvironmentVariableIntValue("NOCRY_VM_SEE_THROUGH") != 0
+                                                                                : QSettings().value("printer-window/see-through", false).toBool());
+        solid->setSeeThrough(seeThrough->isChecked());
+        vrow->addWidget(seeThrough);
         vrow->addStretch(1);
         ml->addLayout(vrow);
         const int flat = views->count() - 1;
         views->setCurrentIndex(QSettings().value("printer-window/view", 0).toInt());
-        auto pick = [this, pictures, frame, byHeight, flat](int i) {
+        auto pick = [this, pictures, frame, byHeight, seeThrough, flat](int i) {
             pictures->setCurrentIndex(i == flat ? 1 : 0);
             frame->setEnabled(i != flat);
             byHeight->setEnabled(i != flat);
+            seeThrough->setEnabled(i != flat);
             if (i != flat)
                 solid->setView(i);
             QSettings().setValue("printer-window/view", i);
@@ -202,6 +211,11 @@ public:
         pick(views->currentIndex());
         connect(frame, &QCheckBox::toggled, this, [this](bool on) { solid->setShowMachine(on); });
         connect(byHeight, &QCheckBox::toggled, this, [this](bool on) { solid->setColourByHeight(on); });
+        connect(seeThrough, &QCheckBox::toggled, this, [this](bool on) {
+            solid->setSeeThrough(on);
+            if (!qEnvironmentVariableIsSet("NOCRY_VM_SEE_THROUGH"))
+                QSettings().setValue("printer-window/see-through", on);
+        });
         graph = new TempGraph;
         ml->addWidget(graph);
         auto *form = new QFormLayout;
@@ -243,6 +257,8 @@ public:
                 gcodeLine->setEnabled(true);
                 gcodeLine->setFocus();
                 gcodeAnswer->setText(r["ok"].toBool() ? tr("%1: done").arg(c) : tr("%1: %2").arg(c, r["error"].toString()));
+                if (klipperLog)
+                    klipperLog->sent(c, r);
             });
         });
         ledBox = new QWidget;
@@ -398,6 +414,8 @@ protected:
 public:
     bool quiet = false;      // close without asking (the selftest)
     void lookFrom(int view) { solid->setView(view); }       // for a picture; the chooser and what it remembers stay
+    QImage viewPicture() { return solid->grabFramebuffer(); }  // the 3D view alone, for a picture
+    void lookAt(const QVector3D &p, float d, float az, float el) { solid->setCamera(p, d, az, el); }
 
     // The pages in the middle: "screen", and the board's serial ports the library names
     // ("console"; "shell" on a printer made with it). Each printer's window comes back on the
@@ -425,6 +443,10 @@ public:
             pages->addTab(filesPage, tr("Files"));
             pages->setTabToolTip(pages->count() - 1, tr("Copy files between this computer and the printer through its adb service: connected when asked"));
         }
+        // Klipper's console: what it says and is told, through Moonraker
+        klipperLog = new KlipperLog(id);
+        pages->addTab(klipperLog, tr("Klipper"));
+        pages->setTabToolTip(pages->count() - 1, tr("Klipper's messages and the commands it was given, as a web interface's console shows them (through Moonraker, while the printer runs on a network)"));
         pages->setTabToolTip(0, tr("The printer's touch screen"));
         for (int i = 0; i < terminals.size(); i++)
             pages->setTabToolTip(i + 1, terminals[i]->port() == "adb" ? tr("A shell through the printer's adb service (the printer was made with it): connected when asked")
@@ -433,7 +455,8 @@ public:
         showPage(QSettings().value("printer-window/page/" + id).toString());
         connect(pages, &QTabWidget::currentChanged, this, [this](int i) {
             QSettings().setValue("printer-window/page/" + id, i >= 1 && i <= terminals.size() ? terminals[i - 1]->port()
-                                 : filesPage && pages->widget(i) == filesPage ? QStringLiteral("files") : QStringLiteral("screen"));
+                                 : filesPage && pages->widget(i) == filesPage ? QStringLiteral("files")
+                                 : pages->widget(i) == klipperLog ? QStringLiteral("klipper") : QStringLiteral("screen"));
             if (i >= 1 && i <= terminals.size())
                 terminals[i - 1]->setFocus();
         });
@@ -471,6 +494,8 @@ public:
             pages->setCurrentIndex(0);
         if (page == "files" && filesPage)
             pages->setCurrentWidget(filesPage);
+        if (page == "klipper" && klipperLog)
+            pages->setCurrentWidget(klipperLog);
     }
     // For the selftest, on the terminal in front: "type" TEXT (with \r for Enter, \e Escape, \cX Ctrl+X),
     // "size" (tell the far end the window's size), "scroll" LINES, "page" NAME, "grab" FILE.png.
@@ -996,6 +1021,8 @@ private:
         }
 
         hasNetwork = net != "none" && port;
+        if (klipperLog)
+            klipperLog->setActive(running && hasNetwork);
         for (QAction *a : job->actions())
             if (a != jobNote)
                 a->setEnabled(running && hasNetwork && webUi.isEmpty());
@@ -1064,6 +1091,16 @@ private:
             for (const auto &v : ch["at"].toArray())
                 at.append(v.toInt());
             solid->setChanger(ch["place_y"].toDouble(), px, at, ch["clamp_open"].toBool());
+        }
+        {   // a nozzle changer's hot ends: each one's filament colour, from the spools' tags (the K3's tag board)
+            QVector<qint64> rgb;
+            for (const auto &v : tags["tags"].toArray()) {
+                const QString t = v.toObject()["tag"].toString();
+                bool ok = false;
+                const qint64 c = t.size() == 40 && v.toObject()["read"].toBool(true) ? t.mid(18, 6).toLongLong(&ok, 16) : -1;
+                rgb.append(ok ? c : -1);
+            }
+            solid->setHotendColours(rgb);
         }
         if (p["selector"].isObject())       // a filament selector on the tool head (the SPARKX i8): its disc in the 3D view
             solid->setSelector(p["selector"].toObject()["angle"].toDouble());
@@ -1136,6 +1173,7 @@ private:
     ScreenView *screen;
     QWidget *screenPage = nullptr;      // the middle of the window: the screen's page, and the terminals'
     QTabWidget *pages = nullptr;
+    KlipperLog *klipperLog = nullptr;
     QList<TerminalView *> terminals;
     AdbPage *adbPage = nullptr;
     FilesPage *filesPage = nullptr;
@@ -2546,6 +2584,13 @@ int main(int argc, char **argv)
         w->quiet = true;
         if (qEnvironmentVariableIsSet("NOCRY_VM_VIEW"))    // the machine's picture from that view (0 corner, 1 front, 2 top)
             QTimer::singleShot(1500, [w] { w->lookFrom(qEnvironmentVariableIntValue("NOCRY_VM_VIEW")); });
+        // NOCRY_VM_CAMERA="X Y Z DISTANCE AZIMUTH ELEVATION": the 3D view from there (a point on the bed, mm; radians)
+        if (qEnvironmentVariableIsSet("NOCRY_VM_CAMERA"))
+            QTimer::singleShot(1700, [w] {
+                const QStringList c = qEnvironmentVariable("NOCRY_VM_CAMERA").split(' ', Qt::SkipEmptyParts);
+                if (c.size() == 6)
+                    w->lookAt(QVector3D(c[0].toFloat(), c[1].toFloat(), c[2].toFloat()), c[3].toFloat(), c[4].toFloat(), c[5].toFloat());
+            });
         // NOCRY_VM_PAGE=console|shell: with that page in front. NOCRY_VM_TERM_PLAY="SECONDS WHAT ARG|...":
         // things done to its terminal at those moments (`PrinterWindow::play`: type, size, scroll, page, grab)
         if (qEnvironmentVariableIsSet("NOCRY_VM_PAGE"))
@@ -2554,7 +2599,14 @@ int main(int argc, char **argv)
             QTimer::singleShot(int(step.section(' ', 0, 0).toDouble() * 1000), [w, step] { w->play(step.section(' ', 1, 1), step.section(' ', 2)); });
         if (args.size() >= 7)       // ... X Y: with a touch there, a second and a half after the start
             QTimer::singleShot(1500, [&, w] { w->tap(args[5].toDouble(), args[6].toDouble()); });
-        QTimer::singleShot(int(args.value(4, "4").toDouble() * 1000), [&, w] { QApplication::exit(w->grab().save(args[3]) ? 0 : 1); });
+        // NOCRY_VM_WINDOW=WxH: the window that size; NOCRY_VM_GRAB=view: the picture of the 3D view alone
+        const QStringList size = qEnvironmentVariable("NOCRY_VM_WINDOW").split('x');
+        if (size.size() == 2)
+            w->resize(size[0].toInt(), size[1].toInt());
+        QTimer::singleShot(int(args.value(4, "4").toDouble() * 1000), [&, w] {
+            const bool view = qEnvironmentVariable("NOCRY_VM_GRAB") == "view";
+            QApplication::exit((view ? w->viewPicture().save(args[3]) : w->grab().save(args[3])) ? 0 : 1);
+        });
     }
     const int status = app.exec();
     nvm_keep_running();

@@ -135,6 +135,19 @@ public:
         clamp = clampOpen;
         update();
     }
+    // The colour of each hot end's filament (a nozzle changer), 0xRRGGBB, -1 where not known:
+    // from the printer's status (its tag board); what it prints says it too (nvm_motion_feeds).
+    void setHotendColours(const QVector<qint64> &rgb)
+    {
+        bool changed = false;
+        for (int i = 0; i < rgb.size() && i < 16; i++)
+            if (rgb[i] >= 0 && rgb[i] != hotendRgb[i]) {
+                hotendRgb[i] = rgb[i];
+                changed = true;
+            }
+        if (changed)
+            update();
+    }
     void clearPlastic()
     {
         nvm_motion_clear(motion);
@@ -158,9 +171,25 @@ public:
         }
         update();
     }
+    // Looks at `point` from `distance` mm, turned `azimuth` about Z and `elevation` up (radians):
+    // for pictures (the self-test's NOCRY_VM_CAMERA).
+    void setCamera(const QVector3D &point, float distance, float azimuth, float elevation)
+    {
+        at = point + bedShift();
+        dist = distance;
+        az = azimuth;
+        el = elevation;
+        turned = true;
+        update();
+    }
     // The machine with its moving bed, or only the bed with the part standing still.
     void setShowMachine(bool on) { showMachine = on; update(); }
     bool machineShown() const { return showMachine; }
+    // The machine's cosmetic parts (looks.json "faint": the frame, its panels, the screen, the
+    // spools ...) drawn as faint shadows, so that nothing hides the print; the bed, the print,
+    // the head and what moves stay solid.
+    void setSeeThrough(bool on) { seeThrough = on; update(); }
+    bool seesThrough() const { return seeThrough; }
     // Colours the plastic by height instead of by layer.
     void setColourByHeight(bool on) { byHeight = on; update(); }
     bool colourByHeight() const { return byHeight; }
@@ -185,7 +214,8 @@ public:
         const float rgb[3] = {float(c.redF()), float(c.greenF()), float(c.blueF())};
         memcpy(plasticColour, rgb, sizeof rgb);
         for (size_t i = 0; i < plastic.count(); i++)
-            memcpy(&plastic.data[i * STRIDE + 8], rgb, sizeof rgb);
+            if (!strandFeed[i])     // (strands of a known filament keep its colour)
+                memcpy(&plastic.data[i * STRIDE + 8], rgb, sizeof rgb);
         plastic.sent = 0;
         update();
     }
@@ -197,9 +227,12 @@ public:
 protected:
     static constexpr int STRIDE = 12;       // floats for one box: a, b, width and height, colour and layer
 
-    // A growing list of boxes, and its copy on the graphics card.
+    // A growing list of boxes, and its copy on the graphics card. Round ones are drawn as
+    // cylinders along a-b, as wide and as high as a box would be (a disc, a spool, a rod).
     struct Boxes {
+        explicit Boxes(bool roundOnes = false) : round(roundOnes) {}
         std::vector<float> data;
+        bool round;
         GLuint buf = 0, vao = 0;
         size_t cap = 0, sent = 0;           // boxes the card's buffer has room for; boxes it has
         size_t count() const { return data.size() / STRIDE; }
@@ -228,6 +261,8 @@ protected:
         if (e != epoch) {
             epoch = e;
             plastic.clear();
+            strandFeed.clear();
+            nPurges = 0;
             layers.clear();
             lifted = false;
             nseg = 0;
@@ -235,10 +270,26 @@ protected:
         }
         if (n > nseg) {
             std::vector<float> fresh(size_t(n - nseg) * 7);
+            std::vector<quint32> feeds(size_t(n - nseg), 0);
             uint64_t got = nvm_motion_strands(motion, nseg, n - nseg, fresh.data());
-            for (uint64_t i = 0; i < got; i++)
-                addStrand(plastic, fresh.data() + i * 7, false);
+            nvm_motion_feeds(motion, nseg, got, feeds.data());
+            for (uint64_t i = 0; i < got; i++) {
+                addStrand(plastic, fresh.data() + i * 7, false, feeds[i]);
+                strandFeed.push_back(feeds[i]);
+                const quint32 f = (feeds[i] >> 24) & 0x7f;
+                if (f >= 65 && f < 65 + 16 && (feeds[i] >> 31))
+                    hotendRgb[f - 65] = feeds[i] & 0xffffff;
+            }
             nseg += got;
+        }
+        tailFeed = nvm_motion_feed_now(motion);
+        const quint64 np = nvm_motion_purge_count(motion);
+        if (np != nPurges) {
+            purgeAt.resize(size_t(np) * 4);
+            purgeFeed.resize(size_t(np));
+            nvm_motion_purges(motion, 0, np, purgeAt.data(), purgeFeed.data());
+            nPurges = np;
+            changed = true;
         }
         if (layers.size() != before && layersChanged)
             layersChanged(int(layers.size()));
@@ -261,15 +312,41 @@ protected:
         }
         return int(layers.size()) - 1;
     }
-    // One box for a strand: as high as its layer, as wide as the filament that went into it makes it.
-    void addStrand(Boxes &to, const float *s, bool peek)
+    // The colour of a filament (nvm_motion_feeds' word): its own where known; else a filament
+    // box's slot's or a hot end's usual one; else the plastic's.
+    void feedColour(quint32 w, float *rgb) const
+    {
+        static const float slot[4][3] = {{0.90f, 0.22f, 0.21f}, {0.12f, 0.53f, 0.90f}, {0.99f, 0.85f, 0.21f}, {0.93f, 0.93f, 0.93f}};
+        static const float hotend[6][3] = {{0.85f, 0.70f, 0.15f}, {0.86f, 0.86f, 0.88f}, {0.55f, 0.56f, 0.60f},
+                                           {0.45f, 0.30f, 0.85f}, {0.30f, 0.70f, 0.40f}, {0.80f, 0.25f, 0.22f}};
+        const quint32 feed = (w >> 24) & 0x7f;
+        if (w >> 31) {
+            rgb[0] = float((w >> 16) & 0xff) / 255, rgb[1] = float((w >> 8) & 0xff) / 255, rgb[2] = float(w & 0xff) / 255;
+            // (a white filament a little grey, so that its layers and edges still show under the light)
+            const float m = qMax(rgb[0], qMax(rgb[1], rgb[2]));
+            if (m > 0.9f)
+                for (int k = 0; k < 3; k++)
+                    rgb[k] *= 0.9f / m;
+        } else if (feed >= 65) {
+            memcpy(rgb, hotend[(feed - 65) % 6], 3 * sizeof(float));
+        } else if (feed >= 1) {
+            memcpy(rgb, slot[(feed - 1) % 4], 3 * sizeof(float));
+        } else {
+            memcpy(rgb, plasticColour, 3 * sizeof(float));
+        }
+    }
+    // One box for a strand: as high as its layer, as wide as the filament that went into it makes
+    // it, in its filament's colour.
+    void addStrand(Boxes &to, const float *s, bool peek, quint32 feed)
     {
         const float filamentArea = 3.14159265f * 0.875f * 0.875f;     // filament of 1.75 mm
         int l = layerOf(s, peek);
         float h = layers.empty() ? 0.2f : layers[size_t(qMin(l, int(layers.size()) - 1))].h;
         float len = std::hypot(s[2] - s[0], s[3] - s[1]);
         float w = qBound(0.15f, s[6] * filamentArea / (qMax(len, 0.05f) * h), 1.6f);
-        to.add({s[0], s[1], s[4]}, {s[2], s[3], s[4]}, w, h, plasticColour, float(l));
+        float rgb[3];
+        feedColour(feed, rgb);
+        to.add({s[0], s[1], s[4]}, {s[2], s[3], s[4]}, w, h, rgb, float(l));
         zmax = qMax(zmax, s[4]);
     }
 
@@ -303,6 +380,16 @@ protected:
         float w, h;
         float rgb[3];
         quint8 on, toOn;
+        bool round = false;         // a cylinder (discs, spools), not a box
+        bool faint = false;         // a cosmetic part: drawn see-through when the window asks for it
+    };
+    // the parts of a look that stand still: boxes and round ones, those on top of the frame last
+    struct Still {
+        Boxes box, round{true};
+        size_t boxLow = 0, roundLow = 0;    // the parts before those on top
+        void clear() { box.clear(); round.clear(); boxLow = roundLow = 0; }
+        void add(const Bar &b) { (b.round ? round : box).add(b.a, b.b, b.w, b.h, b.rgb, -1); }
+        void markLow() { boxLow = box.count(); roundLow = round.count(); }
     };
     struct Look {
         bool flying = false, unitDefault = false;
@@ -459,18 +546,14 @@ protected:
         const QColor col = pal.contains(name) ? pal[name] : QColor::isValidColorName(name) ? QColor(name) : QColor(110, 115, 125);
         const size_t first = out.size();
         const QString kind = p["kind"].toString("box");
-        // a round thing as three boxes across each other: a cross and a square in its middle
-        // (a twelve-cornered stair of a circle, r at its widest)
+        // a round thing: a cylinder r in radius, t thick, about the axis through c
         auto disc = [&](const QVector3D &c, float r, float t, const QString &axis) {
-            const float ext[3][2] = {{2 * r, 0.83f * r}, {0.83f * r, 2 * r}, {1.5f * r, 1.5f * r}};     // along the disc's two directions
-            for (const auto &e : ext) {
-                if (axis == "z")
-                    out.push_back(centred(c, {1, 0, 0}, e[0], e[1], t));
-                else if (axis == "y")
-                    out.push_back(centred(c, {1, 0, 0}, e[0], t, e[1]));
-                else
-                    out.push_back(centred(c, {0, 1, 0}, e[0], t, e[1]));
-            }
+            const QVector3D n = axis == "z" ? QVector3D(0, 0, 1) : axis == "y" ? QVector3D(0, 1, 0) : QVector3D(1, 0, 0);
+            QVector3D side, up;
+            sidesOf(n, side, up);
+            Bar b{c + up * r - n * (t / 2), c + up * r + n * (t / 2), 2 * r, 2 * r, {}, 0, 0};
+            b.round = true;
+            out.push_back(b);
         };
         if (kind == "box") {
             const QVector3D c = vec(p["c"]), s = vec(p["s"]);
@@ -520,15 +603,18 @@ protected:
         }
         // the parts of a spool other than its filament are the spool's own grey; everything else the part's colour
         const QColor flange = pal.value("spool", QColor(40, 42, 46)), hub = pal.value("hub", QColor(25, 26, 28));
+        // cosmetic or not: as the part says, else as the look file says of what it is fixed to
+        const bool faint = p.contains("faint") ? p["faint"].toBool() : faintOn.contains(on);
         for (size_t k = first; k < out.size(); k++) {
             QColor c = col;
-            if (kind == "spool" && k >= first + 3)
-                c = k >= out.size() - 3 ? hub : flange;
+            if (kind == "spool" && k > first)
+                c = k == out.size() - 1 ? hub : flange;
             out[k].rgb[0] = float(c.redF());
             out[k].rgb[1] = float(c.greenF());
             out[k].rgb[2] = float(c.blueF());
             out[k].on = on;
             out[k].toOn = toOn;
+            out[k].faint = faint;
         }
         // "mirror": the same again the other way round in X, about the bed's middle (the head's
         // for a part on the head); "repeat": n times, each "step" on from the last
@@ -555,13 +641,20 @@ protected:
     }
 
     // Reads the look again (the model, the bed, the kind of machine or what is fitted changed),
-    // puts what stands still in `frameBoxes` once, keeps the moving parts for each picture.
+    // puts what stands still in `frameStill` and `faintStill` once, keeps the moving parts for each picture.
     void reshape()
     {
         look = Look();
-        for (Boxes *b : {&frameBoxes, &bedBoxes, &headBoxes})
-            b->clear();
+        for (Still *s : {&frameStill, &faintStill, &bedStill, &headStill})
+            s->clear();
         const QJsonObject all = lookFile();
+        // which parts are cosmetic (see-through on request): those fixed to what the file's
+        // "faint" names, unless a part says "faint" itself
+        static const QHash<QString, quint8> anchorNames = {{"frame", OnFrame}, {"bed", OnBed}, {"gantry", OnGantry}, {"head", OnHead}, {"selector", OnSelector}};
+        faintOn.clear();
+        for (const auto &v : all["faint"].toObject()["on"].toArray())
+            if (anchorNames.contains(v.toString()))
+                faintOn.insert(anchorNames[v.toString()]);
         const QJsonObject looks = all["looks"].toObject();
         const QString id = looks.contains(lookId) ? lookId : gantry.size() == 4 ? "_flying" : box ? "_box" : "_slinger";
         const QJsonObject L = resolve(looks, id, 0);
@@ -647,20 +740,22 @@ protected:
                 if (bottom >= look.top - 1)
                     above.push_back(b);
                 else
-                    frameBoxes.add(b.a, b.b, b.w, b.h, b.rgb, -1);
+                    (b.faint ? faintStill : frameStill).add(b);
             } else if (b.on == OnBed && b.toOn == OnBed) {
                 onBed.push_back(b);         // drawn where the bed is (the shift), after its plate
             } else if (b.on == OnHead && b.toOn == OnHead) {
-                headBoxes.add(b.a, b.b, b.w, b.h, b.rgb, -1);       // drawn where the nozzle is
+                headStill.add(b);           // drawn where the nozzle is
             } else {
                 look.moving.push_back(b);
             }
         }
-        frameSolid = frameBoxes.count();
+        frameStill.markLow();
+        faintStill.markLow();
         for (const Bar &b : above)
-            frameBoxes.add(b.a, b.b, b.w, b.h, b.rgb, -1);
+            (b.faint ? faintStill : frameStill).add(b);
         // the bed: plate, and lines every 20 mm, drawn where the bed is; then the look's parts under it
-        auto put = [this](QVector3D a, QVector3D b, float w, float h, std::initializer_list<float> c) { bedBoxes.add(a, b, w, h, c.begin(), -1); };
+        Boxes &bedBoxes = bedStill.box;
+        auto put = [&bedBoxes](QVector3D a, QVector3D b, float w, float h, std::initializer_list<float> c) { bedBoxes.add(a, b, w, h, c.begin(), -1); };
         const auto line = {0.27f, 0.30f, 0.35f};
         put({0, BY / 2, -0.06f}, {BX, BY / 2, -0.06f}, BY, 3, {0.17f, 0.19f, 0.22f});
         for (float v = 0; v <= BX; v += 20)
@@ -669,9 +764,9 @@ protected:
             put({0, v, 0}, {BX, v, 0}, 0.5f, 0.05f, line);
         put({0, -3, 0.2f}, {14, -3, 0.2f}, 2, 0.3f, {0.85f, 0.3f, 0.3f});     // X, at the origin
         put({-3, 0, 0.2f}, {-3, 14, 0.2f}, 2, 0.3f, {0.3f, 0.75f, 0.4f});       // Y
-        plate = bedBoxes.count();
+        bedStill.markLow();         // (the plate alone: what is drawn without the machine)
         for (const Bar &b : onBed)
-            bedBoxes.add(b.a, b.b, b.w, b.h, b.rgb, -1);
+            bedStill.add(b);
         if (!turned)
             applyView(view);
         update();
@@ -682,6 +777,7 @@ protected:
     {
         Boxes &m = machine;
         m.clear();
+        machineRound.clear();
         const float BX = float(bedX), BY = float(bedY), TOP = float(tall), YF = BY / 2;    // YF: the nozzle's line on a KE
         const float x = head().x(), y = head().y(), z = head().z();
         const QVector3D off = bedShift();
@@ -707,7 +803,7 @@ protected:
             const bool onHead = b.on == OnHead || b.on == OnSelector;
             if ((!showMachine && !onHead) || (changer && onHead))
                 continue;
-            m.add(where(b.on, b.a), where(b.toOn, b.b), b.w, b.h, b.rgb, -1);
+            (b.round ? machineRound : m).add(where(b.on, b.a), where(b.toOn, b.b), b.w, b.h, b.rgb, -1);
         }
         if (showMachine && flying()) {
             // The gantry at its height: a rail along each side between its two corners, the
@@ -792,7 +888,14 @@ protected:
                 put({gx, gy, rz + 215}, {gx, gy, gz + 30}, 3, 3, tube);                       // the tube, up and out
             };
             for (int n = 0; n < hotendAt.size(); n++) {
-                const auto &tint = tints[n % 6];
+                // the hot end's band and tube in its filament's colour where it is known (the
+                // printer's tags, or what it printed), else in the usual colour of its place
+                float own[3];
+                if (n < 16 && hotendRgb[n] >= 0)
+                    own[0] = float((hotendRgb[n] >> 16) & 0xff) / 255, own[1] = float((hotendRgb[n] >> 8) & 0xff) / 255, own[2] = float(hotendRgb[n] & 0xff) / 255;
+                else
+                    std::copy(tints[n % 6].begin(), tints[n % 6].end(), own);
+                const std::initializer_list<float> tint = {own[0], own[1], own[2]};
                 if (hotendAt[n] >= 0 && hotendAt[n] < places) {
                     cartridge(float(rackX[hotendAt[n]]), ry, rz, tint);
                     guide(float(rackX[hotendAt[n]]), ry + 12, rz + 94, tint);
@@ -818,6 +921,27 @@ protected:
         put({nx - 21, ny + 4, nz + 70}, {nx + 21, ny + 4, nz + 70}, 40, 52, {0.20f, 0.22f, 0.26f});
         if (carried)
             hotend(nx, ny, nz, {0.62f, 0.45f, 0.25f});
+    }
+
+    // The purges (filament pushed out with the nozzle standing, as into a box's chute): each a
+    // little heap of its filament's colour and of its volume, where the nozzle stood - in the
+    // machine, not on the bed; those at one place one under the other, as they fall.
+    void buildPurges()
+    {
+        purgeRound.clear();
+        const float BY = float(bedY), TOP = float(tall);
+        QHash<QPair<int, int>, float> below;        // how far down the heap at a place goes
+        for (size_t i = 0; i < size_t(nPurges); i++) {
+            const float *q = &purgeAt[i * 4];
+            const float x = q[0], y = !box ? BY / 2 : q[1], z = box && !flying() ? TOP : q[2];
+            const QPair<int, int> cell(int(std::floor(x / 20)), int(std::floor(y / 20)));
+            const float d = 7, h = qBound(1.5f, q[3] * 2.405f / (3.14159f * 3.5f * 3.5f), 12.f);
+            const float top = z - 2 - below.value(cell);
+            below[cell] = qMin(below.value(cell) + h, 160.f);
+            float rgb[3];
+            feedColour(purgeFeed[i], rgb);
+            purgeRound.add({x, y + d / 2, top}, {x, y + d / 2, top - h}, d, d, rgb, -1);
+        }
     }
 
     // ---- the camera: turns about a point ----
@@ -959,12 +1083,12 @@ void main() {
   gl_Position = (colour.a >= 0. && colour.a > cut) ? vec4(2., 2., 2., 1.) : view * vec4(p, 1.);
 })";
         static const char *fs = R"(
-in vec3 vn; in vec4 vc; in vec3 vp; out vec4 o; uniform vec3 eye;
+in vec3 vn; in vec4 vc; in vec3 vp; out vec4 o; uniform vec3 eye; uniform float alpha;
 void main() {
   vec3 n = normalize(vn), l1 = normalize(vec3(0.35, -0.5, 0.8)), l2 = normalize(vec3(-0.6, 0.4, 0.3));
   float d = 0.36 + 0.52 * max(dot(n, l1), 0.) + 0.2 * max(dot(n, l2), 0.);
   float s = pow(max(dot(reflect(-l1, n), normalize(eye - vp)), 0.), 24.) * 0.18;
-  o = vec4(vc.rgb * d + s, 1.);
+  o = vec4(vc.rgb * d + s, alpha);
 })";
         // the same text serves OpenGL 3.3 and OpenGL ES 3 (ANGLE, where Windows has no OpenGL)
         const QByteArray head = context()->isOpenGLES() ? "#version 300 es\nprecision highp float;\n" : "#version 330 core\n";
@@ -991,12 +1115,31 @@ void main() {
         glGenBuffers(1, &cube);
         glBindBuffer(GL_ARRAY_BUFFER, cube);
         glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(v.size() * sizeof(float)), v.data(), GL_STATIC_DRAW);
+        // the unit cylinder, the round boxes' shape: along x from 0 to 1, a circle 1 across with
+        // its middle at y 0, z -0.5 (it hangs below the line as a box does); the side's normals
+        // point out from the axis (smooth), the ends' along it; wound counter-clockwise from outside
+        std::vector<float> r;
+        auto vert = [&r](float x, float a, float nx, float ny, float nz) {
+            r.insert(r.end(), {x, 0.5f * std::cos(a), -0.5f + 0.5f * std::sin(a), nx, ny, nz});
+        };
+        for (int i = 0; i < ROUND_SIDES; i++) {
+            const float a0 = float(2 * 3.14159265358979 * i / ROUND_SIDES), a1 = float(2 * 3.14159265358979 * (i + 1) / ROUND_SIDES);
+            const float c0 = std::cos(a0), s0 = std::sin(a0), c1 = std::cos(a1), s1 = std::sin(a1);
+            vert(0, a0, 0, c0, s0), vert(0, a1, 0, c1, s1), vert(1, a0, 0, c0, s0);     // the side
+            vert(1, a0, 0, c0, s0), vert(0, a1, 0, c1, s1), vert(1, a1, 0, c1, s1);
+            r.insert(r.end(), {1, 0, -0.5f, 1, 0, 0}), vert(1, a0, 1, 0, 0), vert(1, a1, 1, 0, 0);     // the end at b
+            r.insert(r.end(), {0, 0, -0.5f, -1, 0, 0}), vert(0, a1, -1, 0, 0), vert(0, a0, -1, 0, 0);  // the end at a
+        }
+        glGenBuffers(1, &cylinder);
+        glBindBuffer(GL_ARRAY_BUFFER, cylinder);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(r.size() * sizeof(float)), r.data(), GL_STATIC_DRAW);
     }
 
     // Forgets what is on the graphics card; the boxes themselves stay.
     void dropGl()
     {
-        for (Boxes *b : {&plastic, &tailBox, &machine, &frameBoxes, &bedBoxes, &headBoxes}) {
+        for (Boxes *b : {&plastic, &tailBox, &machine, &machineRound, &purgeRound, &frameStill.box, &frameStill.round, &faintStill.box, &faintStill.round,
+                         &bedStill.box, &bedStill.round, &headStill.box, &headStill.round}) {
             if (b->buf)
                 glDeleteBuffers(1, &b->buf);
             if (b->vao)
@@ -1004,9 +1147,11 @@ void main() {
             b->buf = b->vao = 0;
             b->cap = b->sent = 0;
         }
-        if (cube)
-            glDeleteBuffers(1, &cube);
-        cube = 0;
+        for (GLuint *m : {&cube, &cylinder}) {
+            if (*m)
+                glDeleteBuffers(1, m);
+            *m = 0;
+        }
         delete prog;
         prog = nullptr;
         ready = false;
@@ -1022,7 +1167,7 @@ void main() {
             glGenVertexArrays(1, &b.vao);
             glGenBuffers(1, &b.buf);
             glBindVertexArray(b.vao);
-            glBindBuffer(GL_ARRAY_BUFFER, cube);
+            glBindBuffer(GL_ARRAY_BUFFER, b.round ? cylinder : cube);
             glEnableVertexAttribArray(0);
             glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, nullptr);
             glEnableVertexAttribArray(1);
@@ -1047,7 +1192,13 @@ void main() {
             b.sent = n;
         }
         glBindVertexArray(b.vao);
-        glDrawArraysInstanced(GL_TRIANGLES, 0, 36, GLsizei(qMin(n, upTo)));
+        glDrawArraysInstanced(GL_TRIANGLES, 0, b.round ? ROUND_SIDES * 12 : 36, GLsizei(qMin(n, upTo)));
+    }
+    // both kinds of a still set, all of it or only what is not on top of the frame
+    void draw(Still &s, bool all)
+    {
+        draw(s.box, all ? s.box.count() : s.boxLow);
+        draw(s.round, all ? s.round.count() : s.roundLow);
     }
 
     void paintGL() override
@@ -1074,26 +1225,48 @@ void main() {
         prog->setUniformValue("byheight", byHeight ? 1.f : 0.f);
         tailBox.clear();
         if (hasTail)
-            addStrand(tailBox, tail, true);
+            addStrand(tailBox, tail, true, tailFeed);
         prog->setUniformValue("zmax", zmax);
         // the strand being laid may start a layer of its own
         const float top = float(layers.size()) - 1;
         prog->setUniformValue("now", hasTail ? qMax(top, tailBox.data[11]) : top);
         prog->setUniformValue("cut", cutAt);
         buildMachine();
+        prog->setUniformValue("alpha", 1.f);
         prog->setUniformValue("shift", QVector3D());
-        if (showMachine)
-            draw(frameBoxes, el < 1.2f ? frameBoxes.count() : frameSolid);     // from above: without what stands on top
-
+        const bool fromSide = el < 1.2f;        // from above: without what stands on top of the frame
+        if (showMachine) {
+            draw(frameStill, fromSide);
+            if (!seeThrough)
+                draw(faintStill, fromSide);
+        }
         draw(machine);
+        draw(machineRound);
         if (lookHead) {
             prog->setUniformValue("shift", nozzleAt);
-            draw(headBoxes);
+            draw(headStill, true);
         }
         prog->setUniformValue("shift", bedShift());
-        draw(bedBoxes, showMachine ? bedBoxes.count() : plate);
+        draw(bedStill, showMachine);
         draw(plastic);
         draw(tailBox);
+        if (showMachine) {
+            prog->setUniformValue("shift", QVector3D());
+            buildPurges();
+            draw(purgeRound);
+        }
+        if (showMachine && seeThrough) {
+            // the cosmetic parts last, faint, over what is solid: they hide nothing (no depth
+            // written), and the picture's own alpha stays as it was
+            prog->setUniformValue("shift", QVector3D());
+            prog->setUniformValue("alpha", 0.16f);
+            glEnable(GL_BLEND);
+            glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+            glDepthMask(GL_FALSE);
+            draw(faintStill, fromSide);
+            glDepthMask(GL_TRUE);
+            glDisable(GL_BLEND);
+        }
         glBindVertexArray(0);
         prog->release();
         if (stats.on)
@@ -1116,14 +1289,20 @@ void main() {
             sum += ms;
             worst = qMax(worst, ms);
             if (++n == 250) {
-                fprintf(stderr, "Machine3D: %d frames, mean %.3f ms, worst %.3f ms, %llu boxes of machine\n", n, sum / n, worst,
-                        static_cast<unsigned long long>(w->machineBoxes()));
+                fprintf(stderr, "Machine3D: %d frames, mean %.3f ms, worst %.3f ms, %llu boxes of machine, %llu strands\n", n, sum / n, worst,
+                        static_cast<unsigned long long>(w->machineBoxes()), static_cast<unsigned long long>(w->plastic.count()));
                 sum = worst = 0;
                 n = 0;
             }
         }
     } stats;
-    size_t machineBoxes() const { return machine.count() + frameBoxes.count() + bedBoxes.count() + headBoxes.count(); }
+    size_t machineBoxes() const
+    {
+        size_t n = machine.count() + machineRound.count();
+        for (const Still *s : {&frameStill, &faintStill, &bedStill, &headStill})
+            n += s->box.count() + s->round.count();
+        return n;
+    }
 
 private:
     nvm_motion *motion;
@@ -1145,14 +1324,20 @@ private:
     float cutAt = 1e9f;             // layers above this one are not drawn
     float plasticColour[3] = {0.91f, 0.49f, 0.14f};
 
+    std::vector<quint32> strandFeed;            // each finished strand's filament (nvm_motion_feeds)
+    quint32 tailFeed = 0;                       // ... the strand's being laid
+    std::vector<float> purgeAt;                 // purges: x, y, z, filament mm each (nvm_motion_purges)
+    std::vector<quint32> purgeFeed;
+    quint64 nPurges = 0;
+    qint64 hotendRgb[16] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};     // setHotendColours()
     std::vector<Layer> layers;
     float curLift = 0, zmax = 0.4f;
     bool lifted = false;            // curLift is that of a strand
-    Boxes plastic, tailBox, machine;
-    Boxes frameBoxes;               // the look's parts that stand still, those on top of the frame last (reshape())
-    size_t frameSolid = 0;          // ... the boxes before those
-    Boxes bedBoxes, headBoxes;      // the bed's plate and the look's parts on the bed; those on the head: each drawn shifted to where it is
-    size_t plate = 0;               // the boxes of the plate alone
+    Boxes plastic, tailBox, machine, machineRound{true}, purgeRound{true};
+    Still frameStill, faintStill;   // the look's parts that stand still: solid ones, cosmetic ones (reshape())
+    Still bedStill, headStill;      // the bed's plate (its low part) and the look's parts on the bed; those on the head: each drawn shifted to where it is
+    QSet<quint8> faintOn;           // the anchors whose parts are cosmetic (looks.json "faint")
+    bool seeThrough = false;        // the cosmetic parts drawn faint (setSeeThrough())
     QVector3D nozzleAt;             // where the head is drawn (buildMachine())
     bool lookHead = false;          // the look's head is drawn (not the plain one, not a changer's)
 
@@ -1165,6 +1350,7 @@ private:
 
     QOpenGLShaderProgram *prog = nullptr;
     QMetaObject::Connection lost;
-    GLuint cube = 0;
+    static constexpr int ROUND_SIDES = 24;      // a cylinder's sides (smooth normals: 24 look round)
+    GLuint cube = 0, cylinder = 0;
     bool ready = false;
 };

@@ -1700,8 +1700,10 @@ static void t113_init(MachineState *machine)
                 }
             }
         }
-        serial_mm_init(sysmem, T113_UART0 + i * 0x400, 2, qdev_get_gpio_in(s->gic, T113_IRQ_UART0 + i),
-                       115200, chr, DEVICE_LITTLE_ENDIAN);
+        /* a chip's or a unit's line (a plain -serial, "serialN", or the RS-485 boards): nothing sent is lost */
+        serial_mm_set_lossless(serial_mm_init(sysmem, T113_UART0 + i * 0x400, 2, qdev_get_gpio_in(s->gic, T113_IRQ_UART0 + i),
+                                              115200, chr, DEVICE_LITTLE_ENDIAN),
+                               i != s->console_uart && chr && (i == s->rs485_uart || g_str_has_prefix(chr->label, "serial")));
     }
 
     if (s->storage_nand) {

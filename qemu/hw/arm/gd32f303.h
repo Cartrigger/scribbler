@@ -129,6 +129,7 @@ struct GD32State {
     unsigned boot_chunk_got;        /* bytes of the chunk now coming in, its check sum included */
     bool boot_receiving;            /* a program is coming in: its length (boot_lenbytes < 5), then its chunks */
     bool boot_new;                  /* a program was written: 02 fd restarts the chip into it */
+    bool boot_partial;              /* a program began to come and did not all come: no program to start */
     QEMUTimer *boot_reset_timer;
 
     /* E230: TIMER2, the 16-bit counter Klipper keeps time with */

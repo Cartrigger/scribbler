@@ -992,8 +992,10 @@ static void h616_init(MachineState *machine)
 
     for (i = 0; i < 6; i++) {
         if (serial_hd(i)) {
-            serial_mm_init(sysmem, H616_UART0 + i * 0x400, 2, qdev_get_gpio_in(s->gic, H616_IRQ_UART0 + i),
-                           115200, serial_hd(i), DEVICE_LITTLE_ENDIAN);
+            /* (the console is UART0; a -serial on another is a chip's or a part's line: nothing sent is lost) */
+            serial_mm_set_lossless(serial_mm_init(sysmem, H616_UART0 + i * 0x400, 2, qdev_get_gpio_in(s->gic, H616_IRQ_UART0 + i),
+                                                  115200, serial_hd(i), DEVICE_LITTLE_ENDIAN),
+                                   i != 0 && g_str_has_prefix(serial_hd(i)->label, "serial"));
         }
     }
 

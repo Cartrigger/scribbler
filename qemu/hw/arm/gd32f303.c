@@ -15,6 +15,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "qemu/osdep.h"
+#include <glib/gstdio.h>
 #include "qemu/main-loop.h"
 #include "qemu/units.h"
 #include "qemu/log.h"
@@ -588,8 +589,19 @@ static void boot_answer(GD32State *s, uint8_t v)
  * Kalico's builds have it ("mcu0_021_000"), after the loader's own half ("mcu0_120_G32").
  * Seen nowhere and so not done: the loader's CRC-16 test of the program (the check value at
  * 0x20c is not a CRC-16 of any of the usual kinds over the obvious ranges).
+ *
+ * A program that began to come and did not all come (the line went quiet for BOOT_IDLE_NS, or
+ * 02 fd came first) leaves the chip with none: a real loader has written over the old one by
+ * then.  So the chip stays in the loader (boot_partial): 02 fd is answered 21 de, bytes of
+ * Klipper's do not start the old program, and 00 ff gives the program's half as "..._000_000",
+ * which makes the next mcu_update write it again.  Seen on a K1 Max (SimpleAF's first power
+ * cycle): the line from the pad stopped for 43 s within the 14th of 18 chunks, Creality's
+ * mcu_util went on to the next chip saying "fw_update success" all the same, and the chip
+ * started its old program - Kalico then ran with Creality's firmware in the mainboard chip.
  */
 #define BOOT_SECTOR_KIB 1
+/* a pause this long in the chip's own time (slowed with the printer, not the host's: a host that
+ * stalls the pad's emulator is no pause on the line) ends a program coming in */
 #define BOOT_IDLE_NS    (2 * NANOSECONDS_PER_SECOND)
 
 static uint8_t boot_sum(const uint8_t *p, size_t n)
@@ -629,6 +641,12 @@ static void boot_version_now(GD32State *s, uint8_t out[25])
     bool have = s->boot_new ? boot_prog_version(s->boot_prog, s->boot_prog_len, own)
                             : boot_prog_version(flash + GD32_APP_OFFSET, memory_region_size(&s->flash) - GD32_APP_OFFSET, own);
 
+    if (s->boot_partial) {
+        /* no whole program: its half says none (the loader's half's first 4 characters, "_000_000") */
+        memcpy(own, s->boot_hw[0] ? s->boot_hw : s->boot_version, 4);
+        memcpy(own + 4, "_000_000", 8);
+        have = true;
+    }
     memcpy(out, s->boot_version, 25);
     if (s->boot_hw[0] && have) {
         memset(out, '0', 25);
@@ -667,10 +685,27 @@ static void boot_reset_now(void *opaque)
     async_safe_run_on_cpu(CPU(s->armv7m.cpu), boot_install, RUN_ON_CPU_HOST_PTR(s));
 }
 
+/*
+ * Whether a program is half-written, kept beside the program's file (<file>.partial) so that it
+ * outlives the printer being switched off: a chip switched off in the middle of a transfer starts
+ * again in its loader with no program, not in the old one.
+ */
+static void boot_partial_mark(GD32State *s, bool on)
+{
+    g_autofree char *mark = s->boot_flash_path ? g_strconcat(s->boot_flash_path, ".partial", NULL) : NULL;
+
+    s->boot_partial = on;
+    if (mark && on) {
+        g_file_set_contents(mark, "", 0, NULL);
+    } else if (mark) {
+        g_unlink(mark);
+    }
+}
+
 /* a byte of a program coming in (01 fe): true while one is coming */
 static bool boot_receive(GD32State *s, uint8_t b)
 {
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     static int64_t last;
     uint32_t chunk;
 
@@ -678,9 +713,10 @@ static bool boot_receive(GD32State *s, uint8_t b)
         return false;
     }
     if (last && now - last > BOOT_IDLE_NS) {
-        /* the tool gave up half-way: commands again */
+        /* the tool gave up half-way: commands again, and no program to start (boot_partial) */
         warn_report("boot loader: a program stopped coming after %u of %u bytes", s->boot_prog_got, s->boot_prog_len);
         s->boot_receiving = false;
+        boot_partial_mark(s, true);
         s->boot_lenbytes = 0;
         last = 0;
         return false;
@@ -704,6 +740,7 @@ static bool boot_receive(GD32State *s, uint8_t b)
             s->boot_prog_len = len;
             s->boot_prog_got = s->boot_chunk_got = 0;
             s->boot_new = false;
+            boot_partial_mark(s, true);     /* until all of it has come */
             boot_answer(s, 0x75);
         }
         return true;
@@ -735,6 +772,7 @@ static bool boot_receive(GD32State *s, uint8_t b)
         }
     }
     s->boot_new = true;
+    boot_partial_mark(s, false);
     info_report("boot loader: a new program of %u bytes written", s->boot_prog_len);
     boot_answer(s, 0x20);
     return true;
@@ -778,6 +816,11 @@ static bool boot_byte(GD32State *s, uint8_t b)
             boot_answer(s, s->boot_flash_path ? BOOT_SECTOR_KIB : 0x21);
             break;
         case 0x02:
+            if (s->boot_partial) {
+                warn_report("boot loader: no whole program to start (one stopped coming half-way): 21 de");
+                boot_answer(s, 0x21);
+                break;
+            }
             boot_answer(s, 0x75);
             s->boot = false;
             s->boot_frame = false;
@@ -807,6 +850,9 @@ static bool boot_byte(GD32State *s, uint8_t b)
         s->boot_cmd = b;
         return true;
     }
+    if (s->boot_partial) {
+        return true;                /* no program to give the line to */
+    }
     s->boot = false;
     s->boot_frame = false;
     return false;
@@ -830,6 +876,13 @@ void gd32_boot_loader_writable(GD32State *s, const char *hw, const char *flash_p
     if (flash_path && *flash_path) {
         s->boot_flash_path = g_strdup(flash_path);
         s->boot_reset_timer = timer_new_ms(QEMU_CLOCK_REALTIME, boot_reset_now, s);
+        g_autofree char *mark = g_strconcat(flash_path, ".partial", NULL);
+
+        if (g_file_test(mark, G_FILE_TEST_EXISTS)) {
+            /* switched off in the middle of a transfer: no program, the loader stays */
+            s->boot_partial = true;
+            warn_report("boot loader: a program was half-written when the chip was switched off: no program to start");
+        }
     }
 }
 

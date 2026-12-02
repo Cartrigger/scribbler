@@ -125,8 +125,12 @@ static void x2000_init(MachineState *ms)
      * that, or QEMU paces the port as if it were hundreds of times slower.
      */
     for (n = 0; n < X2000_NUART; n++) {
-        serial_mm_init(sysmem, X2000_UART + n * 0x1000, 2, s->irq[X2000_IRQ_UART0 - n], 150000000 / 16,
-                       serial_hd(n == xc->console_uart ? 0 : hd++), DEVICE_LITTLE_ENDIAN);
+        Chardev *chr = serial_hd(n == xc->console_uart ? 0 : hd++);
+        SerialMM *uart = serial_mm_init(sysmem, X2000_UART + n * 0x1000, 2, s->irq[X2000_IRQ_UART0 - n], 150000000 / 16,
+                                        chr, DEVICE_LITTLE_ENDIAN);
+
+        /* a chip's line (a plain -serial, "serialN"; terminals are named chardevs): nothing sent is lost */
+        serial_mm_set_lossless(uart, n != xc->console_uart && chr && g_str_has_prefix(chr->label, "serial"));
     }
 
     /* MSC0: the eMMC.  MSC1: Wi-Fi.  MSC2 has nothing connected. */

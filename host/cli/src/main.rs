@@ -43,6 +43,9 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      such as SimpleAF; config: from the printer's own printer.cfg, the default)
                                      cfs (filament boxes, on printers that know them: on|off|1..4), cfs_slots (what is
                                      in them: 1A=pla/FF0000/80,1B=unknown,1C=none ...)
+                                     cfs_kit (on|off: the K1 Series CFS Upgrade Kit on a K1, K1C, K1 Max or K1 SE - its tool
+                                     head with the cutter lever, chute and wiper, its CH340 USB cable with the boxes behind it:
+                                     then cfs, cfs_slots and cfs_emulation as for the Hi; for SimpleAF with AFC)
                                      feed_unit (the K3's filament feed unit, CFS nano: on|off), feed_unit_spools (the
                                      inlets with filament: ABCD, or fewer, or none), feed_unit_tags (the spools' tags:
                                      A=pla/FF0000/80,B=none ...; none; off: no board that reads them),

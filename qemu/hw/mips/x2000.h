@@ -134,7 +134,12 @@ struct X2000State {
     uint32_t rotate;                /* the window shows the picture turned clockwise by 0, 90, 180 or 270 degrees */
     bool ethernet;                  /* the board has its Ethernet socket and PHY fitted (K1 Max) */
     char *cfs, *cfs_link, *cfs_store;  /* the CFS-C kit's USB-to-CAN adapter on it, with box and cutter module (x2000_cfsc.c) */
+    char *cfs_usb;                  /* "ch341": instead, the K1 CFS kit's CH340 cable with an RS-485 line (x2000_ch341.c) */
+    char *rs485_unit;               /* ... and the units at its far end in emulators of their own (ID:ID...) */
 };
+
+struct USBBus;
+void x2000_ch341_plug(Object *machine, struct USBBus *bus, const char *cfs, const char *link, const char *store, const char *units);
 
 #define TYPE_X2000_MSC "x2000-msc"
 #define TYPE_X2000_WIFI "x2000-wifi"

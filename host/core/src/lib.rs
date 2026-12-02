@@ -15,6 +15,7 @@ pub mod units;
 pub mod disk;
 pub mod ext4;
 pub mod firmware;
+pub mod hardware_mods;
 pub mod ingenic;
 pub mod lan;
 pub mod machine;

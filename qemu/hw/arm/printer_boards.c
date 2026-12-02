@@ -196,6 +196,56 @@ static bool cutter_held(double at, bool below, double end, double x)
 }
 
 /*
+ * ---- the K1 Series CFS Upgrade Kit's tool head (kit_update()) ----
+ * The kit's extruder has a cutter lever that the head strikes along +Y against a pin on the
+ * frame at the back left, a switch that closes only near the end of the lever's travel, and a
+ * filament sensor; along the same back edge are the purge chute and a wiper strip.  The head
+ * goes into all of them along Y: each is a region of the back edge - an opening from x[0] to
+ * x[1], beyond y_from - and what is wrong is said as it happens: a region entered from the side
+ * (the head beyond its front edge but beside the opening, then moved along X into it), left
+ * sideways the same way, or (min_z) entered or stood in with the nozzle less than min_z over
+ * the bed (the K1's bed hangs below the head: the chute jams under it).  Regions with "side"
+ * false (the wiper strip) are only counted.  The lever: touched from `touch` in Y, its switch
+ * closed from `home` on (a cut), pushed beyond `end` it would break.  All of it is data from the
+ * launcher (host/core/src/hardware_mods.json): the numbers there say what is measured and what
+ * is chosen.
+ */
+#define NREGION         4
+#define KIT_Z_SLACK     0.5         /* mm: min_z is a chosen safe height, not an edge (Kalico's Z and the machine's differ by the probe's offset) */
+
+typedef struct KitRegion {
+    char name[16];
+    double x[2], y_from;
+    double min_z;                   /* 0: the bed's height does not matter */
+    bool side;                      /* entering or leaving along X beyond y_from is a collision */
+} KitRegion;
+
+/* 0: in front of the region; 1: beyond its front edge, beside its opening; 2: in it */
+static int kit_where(const KitRegion *r, double x, double y)
+{
+    return y < r->y_from ? 0 : x >= r->x[0] && x <= r->x[1] ? 2 : 1;
+}
+
+/* the head went from `was` to `now` (kit_where) with the nozzle z over the bed: what went wrong, or NULL */
+static const char *kit_wrong(const KitRegion *r, int was, int now, double z, bool *low_told)
+{
+    if (now != 2) {
+        *low_told = false;
+    }
+    if (r->side && was == 1 && now == 2) {
+        return "entered from the side (not straight along Y)";
+    }
+    if (r->side && was == 2 && now == 1) {
+        return "left sideways (not straight along Y)";
+    }
+    if (now == 2 && r->min_z > 0 && z < r->min_z - KIT_Z_SLACK && !*low_told) {
+        *low_told = true;
+        return "with the bed too high (nozzle less than min_z over it): it jams under the bed";
+    }
+    return NULL;
+}
+
+/*
  * ---- Klipper's deadlines, as a chip sees them on its line (kw_*) ----
  * Klipper on the board must answer some of what a chip says within a time the chip keeps:
  * while homing or probing on a switch that another chip reads, each chip's "trsync" expires
@@ -1132,6 +1182,25 @@ int main(void)
               "a lever at the low end, with and without the frame at the high end (the i7, the K2)");
     }
     {
+        /* the K1 CFS kit's back edge: the chute (min_z 30, side) and the wiper strip (counted only) */
+        KitRegion chute = { "chute", { 142, 153 }, 221, 30, true }, wiper = { "wiper", { 153.5, 178 }, 224, 0, false };
+        bool low = false;
+
+        CHECK(kit_where(&chute, 148, 200) == 0 && kit_where(&chute, 148, 225.3) == 2 && kit_where(&chute, 165, 225.3) == 1,
+              "the kit's chute: in front, in it, beside it");
+        CHECK(!kit_wrong(&chute, 0, 2, 35, &low) && !kit_wrong(&chute, 2, 0, 35, &low),
+              "AFC's poop with min_z / safe_loc_y: in straight along Y with the bed down, out the same way");
+        CHECK(kit_wrong(&chute, 1, 2, 35, &low) && kit_wrong(&chute, 2, 1, 35, &low),
+              "into or out of the chute along X beyond its front edge: a collision");
+        low = false;
+        CHECK(kit_wrong(&chute, 0, 2, 5, &low) && low && !kit_wrong(&chute, 2, 2, 5, &low) && !kit_wrong(&chute, 2, 0, 5, &low) && !low,
+              "into the chute with the bed 5 mm under the nozzle: said once, until the head is out");
+        low = false;
+        CHECK(!kit_wrong(&chute, 0, 2, 29.91, &low), "the bed at min_z by Kalico's reckoning, 0.09 mm less by the machine's: nothing wrong");
+        CHECK(!kit_wrong(&wiper, 1, 2, 2, &low) && !kit_wrong(&wiper, 2, 1, 2, &low),
+              "the wiper strip is wiped along X: nothing wrong");
+    }
+    {
         /* Klipper's deadlines on a chip's line: a dictionary, a get_clock answer, a trsync and steps */
         static KWatch k;
         int64_t span = 0, left, ns;
@@ -1461,6 +1530,13 @@ typedef struct BoardDesc {
     /* the silicone strip the nozzle is wiped on, fixed to the frame at the nozzle's height: the
        nozzle sensor feels it, most on the strip's middle line (wiper_y), nothing wiper_reach away */
     double wiper_x[2], wiper_y, wiper_reach, wiper_counts;
+    /* the K1 CFS kit's tool head (kit_update()): its cutter lever, struck along +Y at X lever_x[0..1]
+       (fitted when lever_x[1] > lever_x[0]), and the regions of the back edge */
+    struct {
+        double lever_x[2], lever_touch, lever_home, lever_end;
+        int nregion;
+        KitRegion region[NREGION];
+    } kit;
     double bed_size[2];             /* the bed's size, mm */
     struct {                        /* thermistors that only feel the room, or mcu -1 */
         int mcu, channel;
@@ -1924,6 +2000,14 @@ struct BoardState {
     bool box_cut;                   /* the cutter's lever is pushed home */
     int8_t stop_told[NAXIS];        /* an end switch on another chip: what that chip was last told of it (0 nothing, 1 open, 2 pressed) */
     int8_t cut_told;                /* ... and the switch at the filament cutter, on a printer without boxes */
+    /* the K1 CFS kit's head (kit_update(), on the chip that steps X): where the head was against each
+       region, the bed-too-high told; counts; the last thing that went wrong */
+    int8_t kit_at[NREGION];
+    bool kit_low[NREGION];
+    int kit_entries[NREGION], kit_wrongs[NREGION];
+    int kit_strikes, kit_cuts, kit_broken;
+    bool kit_touched, kit_home, kit_past;
+    char kit_last[200];
     /* a filament selector (selector_tick()): its motor's pins as the chip drives them, when the disc was last moved */
     int sel_pin[2];
     int64_t sel_at;
@@ -1939,6 +2023,8 @@ struct BoardState {
 
 static void board_notify(BoardState *s, int pin);
 static bool box_lever(BoardState *s, double mm);
+#define kit_lever(d)    ((d)->kit.lever_x[1] > (d)->kit.lever_x[0])
+static void kit_update(BoardState *s);
 #define BOX_LEVER_MM    3.0         /* the switch at the cutter lets go this far before the lever stops the head */
 static void axis_stop_update(BoardState *s, int axis);
 static void probe_update(BoardState *s);
@@ -3638,6 +3724,10 @@ static bool box_lever(BoardState *s, double mm)
     const BoardDesc *d = s->d;
     double x = coordinate(s, AXIS_X);
 
+    if (kit_lever(d)) {
+        /* the K1 CFS kit's lever: struck along +Y; its switch (and the cut) only from "home" on */
+        return x >= d->kit.lever_x[0] && x <= d->kit.lever_x[1] && coordinate(s, AXIS_Y) >= d->kit.lever_home;
+    }
     if (d->xstop_y[1] > d->xstop_y[0]) {
         /* the K3's cutter: what stops the head at the end of X, between two places in Y */
         double y = coordinate(s, AXIS_Y);
@@ -3931,6 +4021,55 @@ static void cutter_update(BoardState *s)
     }
 }
 
+/*
+ * The K1 CFS kit's tool head (head comment at kit_where()): on the chip that steps X - every
+ * step of X, Y or Z - the lever's strikes and cuts are counted and the regions of the back edge
+ * watched.  What goes wrong is said on the emulator's error output (run/<chip>.err) and kept for
+ * the status ("kit").  The lever's switch is cutter_update()'s, as any cutter switch.
+ */
+static void kit_update(BoardState *s)
+{
+    const BoardDesc *d = s->d;
+    double x, y, z;
+    int i;
+
+    if ((!kit_lever(d) && !d->kit.nregion) || !pin_here(s, s->axis[AXIS_X].step_pin)) {
+        return;
+    }
+    x = coordinate(s, AXIS_X);
+    y = coordinate(s, AXIS_Y);
+    z = coordinate(s, AXIS_Z);
+    if (kit_lever(d)) {
+        bool in = x >= d->kit.lever_x[0] && x <= d->kit.lever_x[1];
+        bool touched = in && y >= d->kit.lever_touch, home = in && y >= d->kit.lever_home;
+        bool past = in && d->kit.lever_end > 0 && y > d->kit.lever_end;
+
+        s->kit_strikes += touched && !s->kit_touched;
+        s->kit_cuts += home && !s->kit_home;
+        if (past && !s->kit_past) {
+            s->kit_broken++;
+            snprintf(s->kit_last, sizeof(s->kit_last), "cutter lever pushed past its end (Y %.2f > %.2f) at X %.2f", y, d->kit.lever_end, x);
+            fprintf(stderr, "kit: %s\n", s->kit_last);
+        }
+        s->kit_touched = touched;
+        s->kit_home = home;
+        s->kit_past = past;
+    }
+    for (i = 0; i < d->kit.nregion; i++) {
+        const KitRegion *r = &d->kit.region[i];
+        int now = kit_where(r, x, y);
+        const char *wrong = kit_wrong(r, s->kit_at[i], now, z, &s->kit_low[i]);
+
+        s->kit_entries[i] += now == 2 && s->kit_at[i] != 2;
+        if (wrong) {
+            s->kit_wrongs[i]++;
+            snprintf(s->kit_last, sizeof(s->kit_last), "%s: %s at X %.2f Y %.2f Z %.2f", r->name, wrong, x, y, z);
+            fprintf(stderr, "kit: %s\n", s->kit_last);
+        }
+        s->kit_at[i] = now;
+    }
+}
+
 static void zlimit_update(BoardState *s)
 {
     const BoardDesc *d = s->d;
@@ -4138,6 +4277,7 @@ static void axis_give_place(BoardState *s)
         s->w->pos[AXIS_Y] = llrint(held[1] * a[AXIS_Y].steps_per_mm);
     }
     cutter_update(s);
+    kit_update(s);
     changer_update(s);
 }
 
@@ -4237,8 +4377,11 @@ static void axis_step(BoardState *s, int axis, int level)
     }
     s->axis_blocked[axis] = false;
     axis_stop_update(s, axis);
-    if (axis == AXIS_X) {
-        cutter_update(s);
+    if (axis == AXIS_X || (kit_lever(d) && axis <= AXIS_Y)) {
+        cutter_update(s);                       /* (the K1 kit's lever is struck along Y) */
+    }
+    if ((kit_lever(d) || d->kit.nregion) && axis <= AXIS_Z) {
+        kit_update(s);
     }
     if (axis <= AXIS_Y) {
         changer_update(s);
@@ -5676,6 +5819,34 @@ static const BoardDesc *desc_load(const char *path)
     d->wiper_y = desc_num(sub, "y", 0);
     d->wiper_reach = desc_num(sub, "reach", 0);
     d->wiper_counts = desc_num(sub, "counts", 0);
+    sub = qdict_get_qdict(o, "kit");            /* the K1 CFS kit's tool head (kit_update()) */
+    {
+        QDict *lever = sub ? qdict_get_qdict(sub, "lever") : NULL;
+
+        d->kit.lever_x[0] = desc_num(lever, "x0", 0);
+        d->kit.lever_x[1] = desc_num(lever, "x1", 0);
+        d->kit.lever_touch = desc_num(lever, "touch", 1e9);
+        d->kit.lever_home = desc_num(lever, "home", 1e9);
+        d->kit.lever_end = desc_num(lever, "end", 0);
+        l = sub ? qdict_get_qlist(sub, "regions") : NULL;
+        d->kit.nregion = 0;
+        if (l) {
+            QLIST_FOREACH_ENTRY(l, e) {
+                QDict *r = qobject_to(QDict, qlist_entry_obj(e));
+
+                if (r && d->kit.nregion < NREGION) {
+                    KitRegion *k = &d->kit.region[d->kit.nregion++];
+
+                    g_strlcpy(k->name, qdict_get_try_str(r, "name") ?: "?", sizeof(k->name));
+                    k->x[0] = desc_num(r, "x0", 0);
+                    k->x[1] = desc_num(r, "x1", 0);
+                    k->y_from = desc_num(r, "y_from", 1e9);
+                    k->min_z = desc_num(r, "min_z", 0);
+                    k->side = qdict_get_try_bool(r, "side", false);
+                }
+            }
+        }
+    }
     /* accelerometers: "accels", a list; "accel" is one ADXL345 on the tool head, as descriptions had it before */
     for (i = 0; i < NACCEL; i++) {
         d->accel[i].cs = NOPIN;
@@ -6112,6 +6283,21 @@ static char *boards_get_status(Object *obj, Error **errp)
                            w->therm_open & 1 ? "true" : "false", w->therm_open & 2 ? "true" : "false",
                            w->heater_dead & 1 ? "true" : "false", w->heater_dead & 2 ? "true" : "false",
                            w->bed_tilt[0], w->bed_tilt[1], w->bed_bow);
+    if (kit_lever(d) || d->kit.nregion) {
+        /* the K1 CFS kit's head: counted by the chip that steps X (the status is asked of the first) */
+        g_string_append_printf(o, ", \"kit\": {\"lever\": {\"touched\": %s, \"home\": %s, \"strikes\": %d, \"cuts\": %d, \"past_end\": %d}, \"regions\": [",
+                               s->kit_touched ? "true" : "false", s->kit_home ? "true" : "false", s->kit_strikes, s->kit_cuts, s->kit_broken);
+        for (i = 0; i < d->kit.nregion; i++) {
+            g_string_append_printf(o, "%s{\"name\": \"%s\", \"in\": %s, \"entries\": %d, \"wrong\": %d}", i ? ", " : "",
+                                   d->kit.region[i].name, s->kit_at[i] == 2 ? "true" : "false", s->kit_entries[i], s->kit_wrongs[i]);
+        }
+        g_string_append(o, "], \"last_wrong\": ");
+        if (s->kit_last[0]) {
+            g_string_append_printf(o, "\"%s\"}", s->kit_last);
+        } else {
+            g_string_append(o, "null}");
+        }
+    }
     if (d->touch_signal != NOPIN) {
         g_string_append_printf(o, ", \"touch\": {\"out\": %s, \"pushed\": %s}", w->touch_down ? "true" : "false",
                                w->touch_hit ? "true" : "false");

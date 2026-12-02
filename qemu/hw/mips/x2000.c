@@ -192,14 +192,19 @@ static void x2000_init(MachineState *ms)
      * or the CFS-C kit: cfs=FILE) - the older firmware lines were never run with a controller
      * there.  The kit's USB-to-CAN adapter is plugged into its one port (x2000_cfsc.c).
      */
-    if (machine_usb(ms) || s->cfs) {
+    /* (or the K1 CFS kit's CH340 cable, cfs-usb=ch341, with the boxes on the RS-485 line behind it: x2000_ch341.c) */
+    bool ch341 = s->cfs_usb && !strcmp(s->cfs_usb, "ch341");
+
+    if (machine_usb(ms) || s->cfs || ch341) {
         DeviceState *dev = qdev_new(TYPE_DWC2_USB);
 
         object_property_add_const_link(OBJECT(dev), "dma-mr", OBJECT(sysmem));
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, X2000_OTG);
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->irq[X2000_IRQ_OTG]);
-        if (s->cfs) {
+        if (ch341) {
+            x2000_ch341_plug(OBJECT(ms), &DWC2_USB(dev)->bus, s->cfs, s->cfs_link, s->cfs_store, s->rs485_unit);
+        } else if (s->cfs) {
             USBDevice *ad = USB_DEVICE(qdev_new("x2000-cfsc-adapter"));
 
             qdev_prop_set_string(DEVICE(ad), "cfs", s->cfs);
@@ -258,6 +263,8 @@ static void x2000_set_ethernet(Object *obj, bool value, Error **errp)
 X2000_STR_PROP("cfs", cfs)
 X2000_STR_PROP("cfs-link", cfs_link)
 X2000_STR_PROP("cfs-store", cfs_store)
+X2000_STR_PROP("cfs-usb", cfs_usb)
+X2000_STR_PROP("rs485-unit", rs485_unit)
 
 static void x2000_machine_class_init(ObjectClass *oc, const void *data)
 {
@@ -270,6 +277,11 @@ static void x2000_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "cfs-link", "File shared with the controller chips' emulators (filament, extruder)");
     object_class_property_add_str(oc, "cfs-store", x2000_get_cfs_store, x2000_set_cfs_store);
     object_class_property_set_description(oc, "cfs-store", "File that keeps how the box was left");
+    object_class_property_add_str(oc, "cfs-usb", x2000_get_cfs_usb, x2000_set_cfs_usb);
+    object_class_property_set_description(oc, "cfs-usb",
+        "ch341: the K1 CFS kit's CH340 USB cable with an RS-485 line of filament boxes (cfs=FILE describes them) instead of the CFS-C kit");
+    object_class_property_add_str(oc, "rs485-unit", x2000_get_rs485_unit, x2000_set_rs485_unit);
+    object_class_property_set_description(oc, "rs485-unit", "With cfs-usb=ch341: character devices (ID:ID...) that are the line to units in emulators of their own");
 
     object_class_property_add_bool(oc, "ethernet", x2000_get_ethernet, x2000_set_ethernet);
     object_class_property_set_description(oc, "ethernet",

@@ -708,7 +708,7 @@ index 390f0fd..c864241 100644
  common_ss.add(when: 'CONFIG_LOONGSON3V', if_true: files('loongson3_bootp.c'))
  mips_ss.add(when: 'CONFIG_LOONGSON3V', if_true: files('loongson3_virt.c'))
  mips_ss.add(when: 'CONFIG_MALTA', if_true: files('malta.c'))
-+mips_ss.add(when: 'CONFIG_X2000', if_true: files('x2000.c', 'x2000_soc.c', 'x2000_msc.c', 'x2000_dpu.c', 'x2000_wifi.c', 'x2000_touch.c', 'x2000_eeprom.c', 'x2000_vpu.c', 'x2000_cfsc.c', 'cfsc_kit.c', '../arm/creality_cfs.c'))
++mips_ss.add(when: 'CONFIG_X2000', if_true: files('x2000.c', 'x2000_soc.c', 'x2000_msc.c', 'x2000_dpu.c', 'x2000_wifi.c', 'x2000_touch.c', 'x2000_eeprom.c', 'x2000_vpu.c', 'x2000_cfsc.c', 'cfsc_kit.c', '../arm/creality_cfs.c', 'x2000_ch341.c', '../arm/t113_rs485.c', '../arm/creality_nano.c', '../arm/t113_can.c'))
  mips_ss.add(when: 'CONFIG_MIPS_CPS', if_true: files('cps.c'))
  
  if 'CONFIG_TCG' in config_all_accel

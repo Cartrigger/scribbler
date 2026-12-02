@@ -1,0 +1,58 @@
+[
+  {
+    "id": "k1-cfs-kit",
+    "name": "K1 Series CFS Upgrade Kit",
+    "kind": "hardware",
+    "about": "Creality's kit that puts a first-generation CFS box on a K1, K1C, K1 Max or K1 SE: a new extruder with a cutter lever struck along +Y against a pin at the back left, a switch that closes near the end of the lever's travel and a filament sensor; a purge chute and wiper strip at the back edge; a USB cable with a CH340 USB-to-RS-485 adapter into the printer's USB port. The kit's own Creality firmware (2.3.5.x) is not emulated: this is for SimpleAF with the AFC add-on, which writes its own configuration.",
+    "applies": {"models": ["k1", "k1c", "k1-max", "k1-se"], "boards": ["k1"]},
+    "excludes": ["k1-cfsc-kit"],
+    "when": {"create": true, "later": "any time, from the next start"},
+    "fit_setting": "cfs_kit",
+    "settings": {
+      "cfs": {"label": "CFS boxes", "kind": "int", "min": 0, "max": 4, "default": 1},
+      "cfs_slots": {"kind": "slots"},
+      "cfs_emulation": {"kind": "choice", "choices": ["model", "firmware"], "default": "model"},
+      "cfs_program": {"kind": "package-file", "dir": "usr/share/klipper/fw/cfs", "from": "any package on disk (the K1's has none: a Hi or K2 package)", "when": "cfs_emulation=firmware"}
+    },
+    "head": {
+      "sensor": {"chip": "nozzle", "pin": "PA10", "pull": "up", "active": "low", "link": "cfs.at_head", "config": "^!nozzle_mcu:PA10"},
+      "cutter": {"axis": "y", "dir": "+", "x": [36, 48], "touch": 218.5, "home": 224.0, "end": 225.6,
+                 "switch": {"chip": "nozzle", "pin": "PA8", "closed_at": "home", "level": "high", "config": "nozzle_mcu:PA8"}},
+      "regions": [
+        {"name": "cutter pin", "x": [36, 48], "y_from": 218.5, "enter": "y"},
+        {"name": "chute", "x": [142, 153], "y_from": 221, "min_z": 30, "enter": "y"},
+        {"name": "wiper", "x": [153.5, 178], "y_from": 224}
+      ]
+    },
+    "per_model": {
+      "k1-max": {
+        "head": {
+          "cutter": {"axis": "y", "dir": "+", "x": [32, 44], "touch": 300, "home": 306, "end": 0,
+                     "switch": {"chip": "nozzle", "pin": "PA8", "closed_at": "home", "level": "high", "config": "nozzle_mcu:PA8"}},
+          "regions": [
+            {"name": "cutter pin", "x": [32, 44], "y_from": 300, "enter": "y"},
+            {"name": "chute", "x": [179, 186.5], "y_from": 299, "min_z": 30, "enter": "y"},
+            {"name": "wiper", "x": [187, 210], "y_from": 304}
+          ]
+        }
+      }
+    },
+    "devices": [{"bus": "usb-host", "type": "ch341", "port": "front", "to": "rs485:cfs",
+                 "serial_path": "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"}],
+    "buses": [{"id": "cfs", "kind": "rs485", "baud": 230400,
+               "units": {"kind": "cfs0", "count": "cfs", "emulation": "cfs_emulation",
+                         "version": "cfs0_050_G30-cfs0_000_152", "tube": 1500, "self_start_s": 5}}],
+    "controls": [{"words": "cfs{n}{slot}=out|in|empty|jam|ok", "label": "Spool"},
+                 {"words": "cfs{n}=off|on", "label": "Box cable"},
+                 {"words": "ch341=off|on", "label": "USB cable"}],
+    "status": ["cfs", "kit", "ch341"],
+    "config": {"stock": "none: SimpleAF + AFC write it", "note": "Creality's 2.3.5 kit firmware is not supported"},
+    "values": {
+      "k1": "lever, switch, chute, wiper: Creality's kit box.cfg for the K1 as quoted in mikeinredding's AFC CFS document, and pellcorp's values in pellcorp/creality#1709",
+      "k1-max": "lever and switch measured by users (mikeinredding); chute X 185 Y 305.5 Z 30 (AFC PR #916)",
+      "k1c": "ASSUMED: the K1's values (same 220 mm frame); not measured anywhere",
+      "k1-se": "ASSUMED: the K1's values (same 220 mm frame); not measured anywhere",
+      "chosen": "the X windows of the lever (+-6 mm), chute and wiper around the quoted points; the lever's end on the K1 Max (none); the switch's level (high while closed, as AFC's cutter_sensor_pin without '!' wants); the box's tube length; the box's 5 s self-start"
+    }
+  }
+]

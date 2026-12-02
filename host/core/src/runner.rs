@@ -755,6 +755,12 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         args.insert(at, ends.get(&core_control_end(c)).qemu_chardev(CORE_CONTROL, 500).into());
         args.insert(at, "-chardev".into());
     }
+    // devices of fitted hardware mods (the K1 CFS kit's CH340 cable on the board's USB: hardware_mods.rs)
+    let fitted = crate::hardware_mods::machine_options(&m.model(), &m.meta["settings"]);
+    if !fitted.is_empty() {
+        machine += &fitted;
+        args[1] = machine.clone().into();
+    }
     if let Some(text) = crate::cfs::description(&m.model(), &m.meta["settings"]) {
         std::fs::write(m.dir.join(crate::cfs::FILE), text).context("writing the filament boxes' description")?;
         machine += &crate::cfs::machine_options(&m.model(), &m.meta["settings"], &m.dir, run);

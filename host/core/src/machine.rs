@@ -135,6 +135,12 @@ impl Machine {
     }
 
     pub fn model(&self) -> Value {
+        // as the fitted hardware mods make it (the K1 CFS kit: a model that can have boxes)
+        crate::hardware_mods::model_with(self.base_model(), &self.meta["settings"])
+    }
+
+    /// The printer's model as models.json has it, without what fitted mods add.
+    fn base_model(&self) -> Value {
         model(self.meta["model"].as_str().unwrap_or("")).unwrap_or_else(|| json!({"name": self.meta["model"], "pad": "nebula"}))
     }
 
@@ -349,7 +355,19 @@ impl Machine {
     /// a feed unit that has a filament for each hot end ("paths": 4) - for a printer whose
     /// settings fit it with one; from the configuration `prepare` left in cfg-now.
     pub fn box_member(&self) -> Option<Value> {
+        self.box_member_in(&self.desc())
+    }
+
+    /// As `box_member`, with the simulated machine's description `d` (the K1 CFS kit's coupling is
+    /// to switches of the description, not of a [box] in printer.cfg: hardware_mods.rs).
+    pub fn box_member_in(&self, d: &Value) -> Option<Value> {
         let cfg = self.dir.join("cfg-now").join("printer.cfg");
+        if crate::runner::units_test(&self.dir).is_none() && crate::hardware_mods::cfs_kit(&self.model(), &self.meta["settings"]).is_some() {
+            if cfs::count(&self.model(), &self.meta["settings"]) == 0 && crate::units::wanted(&self.model(), &self.meta["settings"]).is_empty() {
+                return None;
+            }
+            return crate::hardware_mods::box_coupling(d, &self.model(), &self.meta["settings"]);
+        }
         if let Some(text) = crate::runner::units_test(&self.dir) {
             // a development test (runner.rs, UNITS_TEST): coupled as the units in the file want it
             let mut b = cfg::box_coupling(&cfg);
@@ -498,7 +516,10 @@ impl Machine {
                 }
             }
         }
-        if let Some(b) = self.box_member() {
+        // fitted hardware the configuration does not know (the K1 CFS kit's head: hardware_mods.rs)
+        let mut guesses = guesses;
+        guesses.extend(crate::hardware_mods::describe(&mut d, &self.model(), &self.meta["settings"]));
+        if let Some(b) = self.box_member_in(&d) {
             d["box"] = b;
         }
         d["guesses"] = json!(guesses);
@@ -859,6 +880,11 @@ impl Machine {
                 bail!("\"{k}\" is chosen when a printer is made (create NAME MODEL {k}=...): its storage is not changed afterwards");
             } else if v.is_null() {
                 self.meta["settings"].as_object_mut().unwrap().remove(k);
+            } else if crate::hardware_mods::is_setting(k) {
+                // a part fitted to the printer that its firmware does not know (the K1 CFS kit)
+                crate::hardware_mods::check_setting(&self.base_model(), k, v).map_err(|e| anyhow!(e))?;
+                self.meta["settings"][k] = v.clone();
+                let _ = std::fs::remove_file(self.dir.join(cfs::STORE));
             } else if k == "cfs" || k == "cfs_slots" {
                 // filament boxes: only on a printer whose firmware knows them
                 cfs::check_setting(&self.model(), k, v).map_err(|e| anyhow!(e))?;

@@ -154,6 +154,10 @@ pub fn description(model: &Value, settings: &Value) -> Option<String> {
     if let Some(tube) = model["cfs"]["tube"].as_u64() {
         out += &format!("tube {tube}\n");
     }
+    // boxes whose program starts by itself after power-on (the K1 CFS kit's: its host, AFC, never speaks to a loader)
+    if let Some(s) = model["cfs"]["self_start_s"].as_u64() {
+        out += &format!("selfstart {s}\n");
+    }
     for b in 0..n {
         // the chip's number and the serial number are made up: the printer only wants them to differ
         let uid: Vec<u8> = [b"CFS".as_slice(), &[b'A' + b as u8, 0, 0, 0, 0, 0, 0, 0, 0x0a + b as u8]].concat();

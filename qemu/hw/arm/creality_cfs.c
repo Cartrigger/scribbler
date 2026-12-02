@@ -152,6 +152,8 @@ typedef struct CfsBox {
     uint8_t loader_addr;        /* given by the printer's tool; 0: none yet */
     uint8_t addr;               /* the program's: fe until given one */
     int64_t reset_at;           /* 0, or when it falls back into its boot loader */
+    int64_t loader_at;          /* with selfstart: when it came into its loader (0: not yet seen) */
+    bool loader_held;           /* ... and a tool speaks the loader's protocol to it (f0): it waits to be told */
     uint32_t random;
     int temp, humidity;
     CfsSlot slot[4];
@@ -185,6 +187,8 @@ struct Cfs {
     double e_mm, e_seen;
     uint32_t cuts, cuts_seen;
     bool machine;               /* the machine has said where its extruder is */
+    int64_t selfstart;          /* ns: a box's loader starts the program by itself this long after power-on or a reset
+                                   ("selfstart SECONDS"; the K1 CFS kit, whose host - AFC - never speaks to a loader); 0: never */
     CfsReply *out;              /* where answers go while a call runs */
     int nout;
 };
@@ -349,6 +353,10 @@ bool cfs_describe(Cfs *c, const char *line)
     }
     if (!strcmp(word, "module") && sscanf(line, "%*s %lf", &v) == 1 && v >= 50 && v <= 2000) {
         c->module_at = v;
+        return true;
+    }
+    if (!strcmp(word, "selfstart") && sscanf(line, "%*s %lf", &v) == 1 && v >= 0 && v <= 60) {
+        c->selfstart = (int64_t)(v * 1000) * MS;
         return true;
     }
     if (!strcmp(word, "tube") && sscanf(line, "%*s %lf", &v) == 1 && v >= 200 && v <= 2400) {
@@ -652,6 +660,8 @@ void cfs_machine(Cfs *c, double e_mm, uint32_t cuts)
     c->cuts = cuts;
 }
 
+static void box_starts(CfsBox *b);
+
 static void cfs_advance(Cfs *c, int64_t now)
 {
     double dt = (now - c->now) / 1e9, de = c->e_mm - c->e_seen;
@@ -668,6 +678,8 @@ static void cfs_advance(Cfs *c, int64_t now)
             /* the chip resets itself: its boot loader again, the motors stand, the filament stays where it is */
             b->reset_at = 0;
             b->loader = true;
+            b->loader_at = now;
+            b->loader_held = false;
             b->loader_addr = 0;
             b->addr = b->lite ? 0x31 : 0xfe;
             b->sync = false;
@@ -678,6 +690,18 @@ static void cfs_advance(Cfs *c, int64_t now)
             b->error = 0;
             for (k = 0; k < 4; k++) {
                 b->slot[k].read = false;
+            }
+        }
+        if (c->selfstart && b->loader && !b->off && !b->loader_held) {
+            /*
+             * The K1 CFS kit's box (the description's "selfstart"): its program starts by itself
+             * some seconds after power-on (mikeinredding's AFC CFS document; AFC never runs a loader).
+             * The time is chosen.  A tool that speaks the loader's protocol (f0) keeps it there.
+             */
+            if (!b->loader_at) {
+                b->loader_at = now ? now : 1;
+            } else if (now - b->loader_at >= c->selfstart) {
+                box_starts(b);
             }
         }
         moving |= b->hub || b->op.kind != OP_NONE;
@@ -746,6 +770,10 @@ int64_t cfs_wake(const Cfs *c)
         if (b->op.kind != OP_NONE || b->hub || b->reset_at || box_to_preload(b) >= 0) {
             return 20 * MS;
         }
+        if (c->selfstart && b->loader && !b->off && !b->loader_held) {
+            wake = 100 * MS;                    /* its program will start by itself */
+            continue;
+        }
         if (b->out >= 0) {
             wake = 50 * MS;                     /* the extruder may move it */
         }
@@ -790,6 +818,7 @@ static void box_loader(Cfs *c, CfsBox *b, int nth, uint8_t addr, uint8_t cmd, co
         b->loader_addr = data[0];
         cfs_say(c, data[0], 0, 0xa0, reply, 14, 0);
     } else if (cmd == 0xf0 && b->loader_addr && addr == b->loader_addr && len) {
+        b->loader_held = true;
         if (data[0] == 0) {
             cfs_say(c, addr, 0, 0xf0, b->version, strlen(b->version), 0);
             return;
@@ -1541,6 +1570,7 @@ bool cfs_control(Cfs *c, int64_t now, const char *word)
         } else if (!strcmp(value, "on")) {
             if (b->off) {               /* power again: its boot loader */
                 b->off = false;
+                b->loader_at = 0;
                 b->reset_at = now;
             }
         } else {

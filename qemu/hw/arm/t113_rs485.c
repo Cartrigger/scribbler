@@ -263,7 +263,7 @@ static bool rs485_describe(Rs485Boards *b, const char *line)
     if (sscanf(line, "%15s", word) != 1 || word[0] == '#') {
         return true;
     }
-    if (!strcmp(word, "box") || !strcmp(word, "slot") || !strcmp(word, "climate") || !strcmp(word, "tube") || !strcmp(word, "speed") ||
+    if (!strcmp(word, "box") || !strcmp(word, "slot") || !strcmp(word, "climate") || !strcmp(word, "tube") || !strcmp(word, "selfstart") || !strcmp(word, "speed") ||
         !strcmp(word, "state") || !strcmp(word, "left")) {
         if (!b->cfs) {
             b->cfs = cfs_new();
@@ -1708,6 +1708,10 @@ void t113_rs485_cfs(Chardev *chr, const char *boxes_file, const char *link_file,
         return;                         /* the tag board alone: no motors, nothing shared with the machine */
     }
     s->cfs_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, rs485_cfs_timer, s);
+    if (s->boards.cfs && cfs_wake(s->boards.cfs) >= 0) {
+        /* boxes whose program starts by itself (creality_cfs.c "selfstart"): the time runs from power-on */
+        timer_mod(s->cfs_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + cfs_wake(s->boards.cfs));
+    }
     if (link_file && *link_file) {
         s->cfs_link = cpu_clock_share_file(link_file, sizeof(CfsLink));
         if (!s->cfs_link) {
@@ -2851,6 +2855,28 @@ int main(void)
     tags_tests();
     can_tests();
     lite_tests();
+    {
+        /* the K1 CFS kit's box ("selfstart"): its program starts by itself, unless a tool speaks the loader's protocol */
+        Cfs *k = cfs_new();
+        CfsReply out[CFS_REPLIES_MAX];
+        char st[4096];
+        bool loader, started;
+
+        cfs_describe(k, "selfstart 5");
+        cfs_describe(k, "box 43465341000000000000000a cfs0_050_G30-cfs0_000_152 KIT1");
+        cfs_step(k, 1000000ll, out);
+        cfs_status(k, st, sizeof(st));
+        loader = strstr(st, "boot loader") != NULL;
+        cfs_step(k, 4000000000ll, out);
+        cfs_status(k, st, sizeof(st));
+        loader = loader && strstr(st, "boot loader") != NULL;
+        cfs_step(k, 6100000000ll, out);
+        cfs_status(k, st, sizeof(st));
+        started = strstr(st, "no address") != NULL;
+        printf("%s selfstart: in its loader at power-on and 4 s on, its program (no address yet) after 5 s\n", loader && started ? "ok    " : "FAILED");
+        failed += !(loader && started);
+        cfs_free(k);
+    }
     printf(failed ? "%d FAILED\n" : "all passed\n", failed);
     return failed != 0;
 }

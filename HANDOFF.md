@@ -3798,3 +3798,80 @@ are a printer's side of its socket; con.py types at the program's shell).
   printer_boards 37, unit_bus 14, bxcan 21); chip-check basics PASS on the K1's GD32F303 (0.9981)
   and the SV08's STM32F103 (1.0000) on the final build; describe-all byte-identical
   between the committed launcher and this one (all 12).
+
+## Stepper drivers' serial lines: datagrams taken from the sync nibble, not from line quiet (2026-12-01)
+
+**Problem**: a stock K1 (1.3.3.5, Creality's own chip programs) shut down on G28 with "Unable
+to read tmc uart 'stepper_y' register IFCNT" when the host was loaded (~11) and time slowed; the
+K1 Max and K1 SE under Kalico (SimpleAF job) failed 3 of 3 the same way on stepper_x.
+
+**Cause** (`printer_boards.c`, "stepper drivers' serial lines"; seen with the line traced): the
+simulated TMC2208/2209 ended a datagram after 1.33 ms of chip time with the line high (12 bits
+at 9000 baud), and took the bit time from the start bit alone.
+- Klipper writes a register and then reads IFCNT to check the write. The time between the two
+  is the host's round trip: the same in host time, so the slower chip time runs, the shorter it
+  is in chip time. Under 1.33 ms the write and the read were taken as one frame and the read was
+  never answered.
+- Creality's gpio_out_reset() makes the pin an output before it sets it high: a ~55-cycle low
+  glitch on the line each time the firmware takes it back after a read. After a missed read, the
+  decoder took that glitch as the next request's start bit (bit time 55 cycles), so the retries
+  were lost too, five times, and Klipper gave up.
+- Found with the first version of the new decoder: as the firmware lets go of the line to listen,
+  it pulls it low for ~2 cycles (output low, then input). Taken as "another datagram follows",
+  this left every read unanswered (30 of 30 at boot).
+
+**Fix**:
+- `tmc_take()`, a pure decoder (after hx711_ready()): a datagram begins with a fall; the bit
+  time comes from the sync nibble (four bits from the start bit's fall to the fall after bit 2,
+  as the driver and Klipper's tmcuart.c reckon it); each byte is sampled mid-bit from its own
+  start bit; the register byte says 4 or 8 bytes. Nothing depends on how long the line rests
+  between datagrams. Changes that begin no datagram (glitches) are dropped.
+- `driver_pin()`: on each fall the whole datagrams before it are taken; a write followed by
+  nothing is taken 12 of its own bit times after the last change. `Driver.line` (a `TmcLine`)
+  replaces edge_at / edge_level / nedge.
+- A read is kept (`read_waits`, `read_reg`, `read_bt`, `read_end`) and answered when the chip
+  lets go within 16 bit times of its end (with a wire each way: when the line stays high); a
+  later datagram supersedes it. The answer goes at the request's own bit time.
+- `NOCRY_TMC_TRACE=1` in a chip emulator's environment: the line's changes and each datagram on
+  its stderr (machines/ID/run/<chip>.err).
+- 7 stand-alone checks (`cc -DPRINTER_BOARDS_TEST`, 44 in all): a read; a write not whole before
+  its last stop bit; a write and a read one bit time after it as two datagrams; the 55-cycle
+  glitch before a read; a late first change and a late fifth change (the firmware's new rate);
+  changes that are no datagram dropped.
+
+**Seen** (private build, printer "TMC K1" etc., host load from other jobs' printers 8-25):
+- Stock K1, first version of the decoder: 30 of 30 reads at boot unanswered (the let-go fall),
+  which is how the third cause was found; with the final one:
+- Stock K1: 10 of 10 G28 at load 8.5-15; then a homing-heavy sequence (G28, moves, G28 X Y,
+  G28 X, G28 Y, G28) 3 of 3 at load 17-25 with ten busy loops added, time slowed by the lag
+  control up to 20x (factor > 1 in 85 % of the samples); after a whole restart the same sequence
+  4 of 4 at load 13-18. On the line: 1397 reads and 195 writes in the first series alone, bit
+  times 2897-3032 cycles (40000 baud at 120 MHz, the firmware's own reckoning), none unanswered.
+- Stock Hi (TMC2208, one wire on the mainboard chip, a wire each way on the nozzle chip):
+  5 of 5 G28 at load 13-16; 3499 reads, 29 writes, none unanswered.
+- SV08 (Sovol's image 2.3.3, chip firmware 7.22, mainline Klipper at 72 MHz: bit time 1800):
+  5 of 5 G28 through Moonraker at load 12-17; 1687 reads, 165 writes.
+- Stock K1C (1.3.3.5): 5 of 5 G28 and 2 of 2 homing-heavy sequences at load 10-15; 3079 reads,
+  363 writes. (Its first-start self-check from the screen was not run.)
+- Second proof, the SimpleAF job's runs (Kalico on the K1 Max and K1 SE, a build of the whole
+  working tree): with this fix both home X, Y (sensorless) and Z (load cells); without it both
+  failed 3 of 3 with "Unable to read tmc uart 'stepper_x' register IFCNT".
+- Not SEEN: the old code failing in this job (the failure was seen by the previous job, and
+  3 of 3 by the SimpleAF job); a run at truly low host load (other jobs kept it at 10 or more).
+- Regression: stand-alone printer_boards 44 checks, RS-485 / unit_bus / bxcan all passed;
+  cargo test 81; chip-check basics PASS on the K1's GD32F303 (1.0001) and the SV08's
+  STM32F103 (0.9998), on the private build. No host code changed (describe-all not affected).
+
+**Open**:
+- The K1's kernel (4.4.94) oopsed once on the root-shell UART after a flood of ^C (previous
+  job's printer; board then 100% busy, lag control pegged at 20x for 12 min):
+  `Unable to handle kernel paging request at virtual address 0000014c, epc == 802d869c`,
+  `__uart_start.isra.1+0xc/0x40` from `uart_start` <- `n_tty_receive_buf_common` <-
+  `flush_to_ldisc` (kworker), then `kthread_data` oops #2 and "exited with preempt_count 1".
+  n_tty echoing input to a port that was gone. The 4.4 kernel's tty hang-up race or our X2000E
+  UART model (e.g. TX-empty interrupts while input floods). Not chased.
+- Once (this job's run, host load ~22) the K1's shell UART stopped sending mid-line for good
+  (no echo, no output; Klipper itself unaffected); a whole restart cleared it. Perhaps the same
+  UART path. Not chased.
+- Klipper warns "Stepper stepper_x phase change (was 5 now 38)" after homing: the model's MSCNT
+  does not follow the steps. Harmless here; not changed.

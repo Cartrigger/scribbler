@@ -642,6 +642,143 @@ static int hx711_ready(HX711Line *h, int32_t value)
     return 0;
 }
 
+/*
+ * A stepper driver's serial line as its receiver takes it (Trinamic's one-wire UART; the
+ * driver model is the emulator's, below).  The line is the chip's edges, in its CPU cycles.
+ * A datagram begins with a fall; its first byte's low half, the sync nibble 0101 after the
+ * start bit, gives the bit time - the four bits from that fall to the fall after bit 2, as
+ * the driver measures it and as Klipper's tmcuart.c reckons it does (tmcuart_send_sync_event:
+ * the rest of a request goes at that very rate).  Each byte is then looked at in the middle
+ * of its bits from the fall of its own start bit, and the datagram is as long as its register
+ * byte says (4 bytes to read, 8 to write).  So nothing hangs on how long the line rests
+ * before or after a datagram: that is the time the printer's computer takes to send the
+ * next request, which an emulated chip sees shorter the more its time is slowed.
+ * Edges that do not begin a datagram are dropped one by one: Creality's firmware sets its pin
+ * to an output before it sets it high (gd32f30x_gpio.c gpio_out_reset()), so at the end of
+ * every read the line falls for about half a microsecond - a real driver's receiver finds the
+ * line high again in the middle of that "start bit".
+ */
+#define TMC_MAX_EDGES   128
+typedef struct TmcLine {
+    uint64_t at[TMC_MAX_EDGES];     /* the line's changes, in the chip's CPU cycles */
+    uint8_t level[TMC_MAX_EDGES];
+    int n;
+    uint64_t bt;                    /* the bit time of the last datagram taken; 0 before one */
+} TmcLine;
+
+static int tmc_level_at(const TmcLine *l, uint64_t t)
+{
+    int i, v = 1;                   /* high before the first change */
+
+    for (i = 0; i < l->n && l->at[i] <= t; i++) {
+        v = l->level[i];
+    }
+    return v;
+}
+
+static void tmc_drop(TmcLine *l, int k)
+{
+    memmove(l->at, l->at + k, (l->n - k) * sizeof(l->at[0]));
+    memmove(l->level, l->level + k, (l->n - k) * sizeof(l->level[0]));
+    l->n -= k;
+}
+
+/* a change of the line at `t` (the rest level, high, before any datagram is not one) */
+static void tmc_edge(TmcLine *l, uint64_t t, int level)
+{
+    if (!l->n && level) {
+        return;
+    }
+    if (l->n == TMC_MAX_EDGES) {
+        tmc_drop(l, 1);
+    }
+    l->at[l->n] = t;
+    l->level[l->n++] = level;
+}
+
+/*
+ * The next whole datagram on the line by `now`: its length (4 or 8, its bytes in msg, the
+ * end of its last stop bit in *end) and the edges it took gone; 0 if none is whole yet.  Bit
+ * times outside min_bt..max_bt are no datagram's.
+ */
+static int tmc_take(TmcLine *l, uint64_t now, uint64_t min_bt, uint64_t max_bt, uint8_t msg[8], uint64_t *end)
+{
+    for (;;) {
+        uint64_t t0, bt, s, after;
+        int k, b, j, len = 8;
+        bool ok;
+
+        while (l->n && l->level[0] != 0) {
+            tmc_drop(l, 1);
+        }
+        if (!l->n) {
+            return 0;
+        }
+        t0 = l->at[0];
+        if (l->n < 5) {
+            if (now < t0 + 5 * max_bt) {
+                return 0;               /* the sync nibble may still come */
+            }
+            tmc_drop(l, 1);
+            continue;
+        }
+        bt = (l->at[4] - t0 + 2) / 4;
+        ok = bt >= min_bt && bt <= max_bt;
+        for (k = 1; k <= 4 && ok; k++) {
+            uint64_t want = t0 + k * bt;
+
+            ok = l->level[k] == (k & 1) && l->at[k] + bt / 2 >= want && l->at[k] <= want + bt / 2;
+        }
+        if (!ok) {
+            tmc_drop(l, 1);
+            continue;
+        }
+        s = t0;
+        for (b = 0; b < len && ok; b++) {
+            uint8_t v = 0;
+
+            if (b) {
+                /* the next start bit: the first fall after the middle of the stop bit before */
+                after = s + 19 * bt / 2;
+                for (k = 0; k < l->n && (l->at[k] <= after || l->level[k]); k++) {
+                }
+                if (k == l->n) {
+                    if (now < after + 12 * bt) {
+                        return 0;       /* still to come */
+                    }
+                    ok = false;
+                    break;
+                }
+                s = l->at[k];
+            }
+            if (now < s + 19 * bt / 2) {
+                return 0;               /* not all of this byte yet */
+            }
+            if (tmc_level_at(l, s + bt / 2) != 0 || tmc_level_at(l, s + 19 * bt / 2) != 1) {
+                ok = false;             /* no start bit, or no stop bit */
+                break;
+            }
+            for (j = 0; j < 8; j++) {
+                v |= tmc_level_at(l, s + (2 * j + 3) * bt / 2) << j;
+            }
+            msg[b] = v;
+            if (b == 2) {
+                len = v & 0x80 ? 8 : 4;
+            }
+        }
+        if (!ok) {
+            tmc_drop(l, 1);
+            continue;
+        }
+        for (k = 0; k < l->n && l->at[k] <= s + 19 * bt / 2; k++) {
+        }
+        tmc_drop(l, k);
+        *end = s + 10 * bt;
+        l->bt = bt;
+        return len;
+    }
+}
+
 #ifdef PRINTER_BOARDS_TEST
 
 static int checks, failed;
@@ -742,6 +879,55 @@ static void kw_test_send(KWatch *k, int dir, int64_t ns, const char *id, int64_t
     blk[n++] = crc & 0xff;
     blk[n++] = 0x7e;
     kw_bytes(k, dir, blk, n, ns);
+}
+
+/*
+ * A TMC request as Klipper's tmcuart.c puts it on the line: each byte with its start and stop
+ * bit, a change of the line only where the level changes; the first five changes (the sync
+ * nibble) `late0` and `late4` cycles after their times, the rest at the rate the firmware then
+ * reckons the driver measured (cfg + (late4 - late0) / 4) from the fifth.  Returns the end of
+ * the last stop bit.
+ */
+static uint64_t tmc_put(TmcLine *l, uint64_t t, const uint8_t *msg, int len, uint64_t cfg, uint64_t late0, uint64_t late4)
+{
+    int bits[80], n = 0, i, b, level = 1, changes = 0;
+    uint64_t bt = cfg, at = t, from = 0;
+
+    for (i = 0; i < len; i++) {
+        bits[n++] = 0;
+        for (b = 0; b < 8; b++) {
+            bits[n++] = msg[i] >> b & 1;
+        }
+        bits[n++] = 1;
+    }
+    for (i = 0; i < n; i++) {
+        if (bits[i] != level) {
+            level = bits[i];
+            if (changes < 4) {
+                at = t + i * cfg + (changes ? 0 : late0);
+            } else if (changes == 4) {
+                at = t + i * cfg + late4;
+                bt = cfg + ((int64_t)late4 - (int64_t)late0) / 4;
+                from = i;
+            } else {
+                at = t + 4 * cfg + late4 + (i - from) * bt;
+            }
+            tmc_edge(l, at, level);
+            changes++;
+        }
+    }
+    return t + 4 * cfg + late4 + (n - from) * bt;
+}
+
+static int tmc_take_all(TmcLine *l, uint64_t now, uint8_t got[4][8], int lens[4])
+{
+    uint64_t end;
+    int k = 0, len;
+
+    while (k < 4 && (len = tmc_take(l, now, 120, 30000, got[k], &end))) {
+        lens[k++] = len;
+    }
+    return k;
 }
 
 int main(void)
@@ -1089,6 +1275,47 @@ int main(void)
               "four gauges: pressed %.3f mm at (60, 150): %d %d %d %d over rest, the nearest corner most, %.0f together",
               -z, last[0] - 83000, last[1] - 83000, last[2] - 83000, last[3] - 83000, sum);
     }
+    {
+        /* a TMC driver's line: the K1's mainboard chip at 120 MHz, 40000 baud: 3000 cycles a bit */
+        static const uint8_t rd[4] = { 0xf5, 0x03, 0x02, 0x25 };          /* read IFCNT of the driver at address 3 */
+        static const uint8_t wr[8] = { 0xf5, 0x03, 0x90, 0x00, 0x08, 0x18, 0x10, 0x56 };
+        TmcLine l = { 0 };
+        uint8_t got[4][8];
+        int lens[4], n;
+        uint64_t end, e2;
+
+        end = tmc_put(&l, 1000000, rd, 4, 3000, 0, 0);
+        n = tmc_take_all(&l, end, got, lens);
+        CHECK(n == 1 && lens[0] == 4 && !memcmp(got[0], rd, 4) && l.bt == 3000 && !l.n,
+              "TMC line: a read request, taken when the chip lets go (bit time %d)", (int)l.bt);
+        end = tmc_put(&l, 2000000, wr, 8, 3000, 0, 0);
+        n = tmc_take_all(&l, end - 3000, got, lens);
+        CHECK(n == 0, "TMC line: a write is not whole before the middle of its last stop bit");
+        e2 = tmc_put(&l, end + 3000, rd, 4, 3000, 0, 0);       /* the read a bit time after the write */
+        n = tmc_take_all(&l, e2, got, lens);
+        CHECK(n == 2 && lens[0] == 8 && !memcmp(got[0], wr, 8) && lens[1] == 4 && !memcmp(got[1], rd, 4),
+              "TMC line: a write and a read straight after it are two datagrams (%d)", n);
+        tmc_edge(&l, 3000000, 0);                               /* the firmware's pin set to an output before it is set high */
+        tmc_edge(&l, 3000055, 1);
+        end = tmc_put(&l, 3000055 + 113300, rd, 4, 3000, 0, 0);
+        n = tmc_take_all(&l, end, got, lens);
+        CHECK(n == 1 && lens[0] == 4 && !memcmp(got[0], rd, 4),
+              "TMC line: a fall of 55 cycles 0.9 ms before a read is no datagram, the read is taken");
+        end = tmc_put(&l, 4000000, wr, 8, 3000, 900, 300);     /* the start bit 0.3 us late, the sync nibble's end on time */
+        n = tmc_take_all(&l, end, got, lens);
+        CHECK(n == 1 && lens[0] == 8 && !memcmp(got[0], wr, 8) && l.bt == 2850,
+              "TMC line: a late first change: the bit time as the firmware reckons it (%d), the write taken", (int)l.bt);
+        end = tmc_put(&l, 5000000, wr, 8, 3000, 0, 1400);      /* the sync nibble's end 1.4 us late: 3350 a bit after it */
+        n = tmc_take_all(&l, end, got, lens);
+        CHECK(n == 1 && lens[0] == 8 && !memcmp(got[0], wr, 8) && l.bt == 3350,
+              "TMC line: a late fifth change: the rest at the firmware's new rate (%d), the write taken", (int)l.bt);
+        tmc_edge(&l, 6000000, 0);
+        tmc_edge(&l, 6000700, 1);
+        tmc_edge(&l, 6009000, 0);
+        tmc_edge(&l, 6012000, 1);
+        n = tmc_take_all(&l, 6400000, got, lens);
+        CHECK(n == 0 && !l.n, "TMC line: changes that are no datagram are dropped by the time a sync nibble would have been whole");
+    }
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }
@@ -1371,15 +1598,15 @@ static const Heater bed_default = { NOPIN, 0, 0, 300, 0.45, 550 };
  * and four data bytes to write.  A read is answered with 0x05, 0xff, register, four bytes, CRC.
  * The firmware bit-bangs the line, so the bytes are taken from the times of its edges.
  */
-#define TMC_MAX_EDGES   128
 typedef struct Driver {
     struct BoardState *board;
     int tx_pin, rx_pin, diag_pin;
     uint8_t version;
     uint32_t reg[128];
-    uint64_t edge_at[TMC_MAX_EDGES];    /* CPU cycle of each change of the line by the chip */
-    uint8_t edge_level[TMC_MAX_EDGES];
-    int nedge;
+    TmcLine line;                   /* what the chip has put on the line, not yet taken */
+    bool read_waits;                /* the last datagram taken was a read, not answered yet: */
+    uint8_t read_reg;
+    uint64_t read_bt, read_end;     /* its bit time, the end of its last stop bit */
     uint64_t bits[2];               /* the answer, sent from bit 0 */
     int nbits, sent;
     uint64_t bit_cycles, reply_at;
@@ -1903,6 +2130,8 @@ static unsigned board_adc_read(void *opaque, int channel)
 
 /* ---- stepper drivers' serial lines ---- */
 
+static bool tmc_trace;      /* NOCRY_TMC_TRACE=1: the line's edges and the datagrams taken from them, on stderr */
+
 static uint8_t tmc_crc(const uint8_t *d, int n)
 {
     uint8_t crc = 0;
@@ -1916,55 +2145,57 @@ static uint8_t tmc_crc(const uint8_t *d, int n)
     return crc;
 }
 
-/* the chip let go of the line (to listen) or left it high for a while: take what it sent */
-static void driver_request(Driver *d, uint64_t end, bool listening)
+static void driver_trace_edges(Driver *d, uint64_t now, const char *why)
+{
+    TmcLine *l = &d->line;
+    GString *g = g_string_new(NULL);
+    int k;
+
+    g_string_append_printf(g, "tmc %d %s at %" PRIu64 " (%" PRId64 " ns), edges %d:", (int)(d - d->board->driver), why, now,
+                           qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), l->n);
+    for (k = 0; k < l->n; k++) {
+        g_string_append_printf(g, " %c%" PRId64, l->level[k] ? '+' : '-', (int64_t)(l->at[k] - now));
+    }
+    fprintf(stderr, "%s\n", g->str);
+    g_string_free(g, true);
+}
+
+/* a whole datagram from the chip, its last stop bit ending at `end`: a write is done, a read kept to be answered */
+static void driver_datagram(Driver *d, const uint8_t *msg, int len, uint64_t bt, uint64_t end)
+{
+    bool ok = tmc_crc(msg, len - 1) == msg[len - 1] && (msg[0] & 0xf) == 5;
+
+    if (tmc_trace) {
+        fprintf(stderr, "tmc %d datagram bt=%" PRIu64 " %02x %02x %02x %02x", (int)(d - d->board->driver), bt,
+                msg[0], msg[1], msg[2], msg[3]);
+        if (len == 8) {
+            fprintf(stderr, " %02x %02x %02x %02x", msg[4], msg[5], msg[6], msg[7]);
+        }
+        fprintf(stderr, ": %s\n", !ok ? "bad CRC" : msg[2] & 0x80 ? "written" : "a read");
+    }
+    if (!ok) {
+        return;
+    }
+    if (msg[2] & 0x80) {
+        d->reg[msg[2] & 0x7f] = ldl_be_p(msg + 3);
+        d->reg[IFCNT] = (d->reg[IFCNT] + 1) & 0xff;
+        return;
+    }
+    d->read_reg = msg[2];
+    d->read_bt = bt;
+    d->read_end = end;
+    d->read_waits = true;
+}
+
+/* the chip let go of the line at `now` to listen: the answer to its read */
+static void driver_answer(Driver *d, uint64_t now)
 {
     GD32State *mcu = pin_mcu(d->board, d->tx_pin);
-    uint8_t msg[8] = { 0 }, ans[8];
-    uint64_t bt;
+    uint64_t bt = d->read_bt;
+    uint8_t ans[8];
     uint32_t v;
-    int i, n, nbit = 0, len, reg;
-    uint8_t bit[128];
+    int i, reg = d->read_reg;
 
-    n = d->nedge;
-    d->nedge = 0;
-    if (n < 4 || d->edge_level[0] != 0) {
-        return;
-    }
-    bt = d->edge_at[1] - d->edge_at[0];         /* the start bit of 0x05 is one bit long */
-    if (!bt) {
-        return;
-    }
-    for (i = 0; i < n; i++) {
-        uint64_t until = i + 1 < n ? d->edge_at[i + 1] : end;
-        int run = (until - d->edge_at[i] + bt / 2) / bt;
-
-        while (run-- > 0 && nbit < 128) {
-            bit[nbit++] = d->edge_level[i];
-        }
-    }
-    while (nbit < 80) {
-        bit[nbit++] = 1;
-    }
-    for (len = 0; len < 8 && !bit[len * 10]; len++) {   /* each byte: a start bit, eight bits, a stop bit */
-        for (i = 0; i < 8; i++) {
-            msg[len] |= bit[len * 10 + 1 + i] << i;
-        }
-    }
-    if (len < 4 || (msg[0] & 0xf) != 5) {
-        return;
-    }
-    reg = msg[2] & 0x7f;
-    if (msg[2] & 0x80) {
-        if (len == 8 && tmc_crc(msg, 7) == msg[7]) {
-            d->reg[reg] = ldl_be_p(msg + 3);
-            d->reg[IFCNT] = (d->reg[IFCNT] + 1) & 0xff;
-        }
-        return;
-    }
-    if (!listening || len != 4 || tmc_crc(msg, 3) != msg[3]) {
-        return;
-    }
     v = d->reg[reg];
     if (reg == IOIN) {
         v = d->version << 24 | 0x40;
@@ -1985,13 +2216,48 @@ static void driver_request(Driver *d, uint64_t end, bool listening)
     /*
      * The firmware looks at the line once every bit time, from four bit times after it let
      * go, for up to 64 bit times; start in the middle between two of its looks, eight bit
-     * times on.
+     * times on.  At the request's own rate: the firmware reads at the rate it sent at.
      */
     d->bit_cycles = bt;
-    d->reply_at = end + 11 * bt + bt / 2;
+    d->reply_at = now + 11 * bt + bt / 2;
     d->nbits = 80;
     d->sent = 0;
     timer_mod(d->timer, gd32_cycles_time(mcu, d->reply_at));
+}
+
+/*
+ * Take the whole datagrams the chip has sent by `now`.  `listening`: the chip waits for an
+ * answer now - it let go of its one wire, or with a wire each way left its line high for a
+ * while.  A read is answered if it was the last datagram and the chip let go soon after it:
+ * Creality's firmware pulls the line low for a few cycles as it lets go (it sets the pin's
+ * output low before it makes it an input), which looks like the start of another datagram
+ * but never is one.
+ */
+static void driver_request(Driver *d, uint64_t now, bool listening)
+{
+    GD32State *mcu = pin_mcu(d->board, d->tx_pin);
+    uint8_t msg[8];
+    uint64_t end;
+    int len;
+
+    if (tmc_trace && d->line.n) {
+        driver_trace_edges(d, now, listening ? "listens" : "looks");
+    }
+    /* a bit from one to 250 microseconds long: Trinamic's drivers take 9000 baud to about 750 kbaud */
+    while ((len = tmc_take(&d->line, now, mcu->hz / 1000000, mcu->hz / 4000, msg, &end))) {
+        d->read_waits = false;      /* a read followed by another datagram is not waited for */
+        driver_datagram(d, msg, len, d->line.bt, end);
+    }
+    if (!listening) {
+        return;
+    }
+    if (d->read_waits && now <= d->read_end + 16 * d->read_bt) {
+        driver_answer(d, now);
+    } else if (d->read_waits && tmc_trace) {
+        fprintf(stderr, "tmc %d: the read of %02x not waited for\n", (int)(d - d->board->driver), d->read_reg);
+    }
+    d->read_waits = false;
+    d->line.n = 0;                  /* what was not a datagram by now never will be */
 }
 
 static void driver_timer(void *opaque)
@@ -2021,8 +2287,8 @@ static void driver_timer(void *opaque)
 static void driver_pin(Driver *d, int level)
 {
     GD32State *mcu = pin_mcu(d->board, d->tx_pin);
-    uint64_t now = gd32_cycles(mcu);
-    int64_t quiet = 12 * NANOSECONDS_PER_SECOND / 9000;     /* twelve bit times at the slowest rate used */
+    TmcLine *l = &d->line;
+    uint64_t now = gd32_cycles(mcu), bt = 0;
 
     if (d->nbits) {
         return;                                 /* we are answering */
@@ -2031,18 +2297,25 @@ static void driver_pin(Driver *d, int level)
         driver_request(d, now, true);
         return;
     }
-    if (!d->nedge && level) {
+    if (level == 0 && l->n) {
+        driver_request(d, now, false);          /* a fall may begin the next datagram: those before it are whole */
+    }
+    tmc_edge(l, now, level);
+    if (!l->n) {
         return;                                 /* the line at rest */
     }
-    if (d->nedge < TMC_MAX_EDGES) {
-        d->edge_at[d->nedge] = now;
-        d->edge_level[d->nedge++] = level;
+    /*
+     * Whatever is whole by twelve bit times after the line last changed is taken then (the
+     * chip gives up waiting for an answer after 64): this datagram's bit time once its sync
+     * nibble is in, else the last one's, else that at the slowest rate used (9000 baud).  (Not
+     * a "sync nibble" that begins with the firmware's glitch, far longer than any bit.)
+     */
+    if (l->n >= 5 && !l->level[0]) {
+        bt = (l->at[4] - l->at[0]) / 4;
+        bt = bt <= mcu->hz / 4000 ? bt : 0;
     }
-    if (d->rx_pin != d->tx_pin && d->nedge >= 2) {
-        /* the answer is waited for only 64 bit times: twelve of this request's own, then */
-        quiet = muldiv64(12 * (d->edge_at[1] - d->edge_at[0]), NANOSECONDS_PER_SECOND, mcu->hz);
-    }
-    timer_mod(d->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + quiet);
+    bt = bt ? bt : l->bt ? l->bt : mcu->hz / 9000;
+    timer_mod(d->timer, gd32_cycles_time(mcu, now + 12 * bt));
 }
 
 /* a motor driven against the end of its travel: its driver's DIAG pin says "stalled" for a while */
@@ -4672,6 +4945,7 @@ static void board_init(BoardState *s)
             continue;
         }
         dr->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, driver_timer, dr);
+        tmc_trace = g_strcmp0(getenv("NOCRY_TMC_TRACE"), "1") == 0;
         dr->stall_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, driver_stall_end, dr);
         if (dr->rx_pin == dr->tx_pin) {
             gd32_set_idle(pin_mcu(s, dr->rx_pin), dr->rx_pin & 0xff, 1);

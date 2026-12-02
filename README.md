@@ -224,6 +224,48 @@ the window is closed.
   macOS disk image. Beyond that workflow's smoke test nothing has been run there; on Windows
   there is no `debugfs`, so no mods and no reading of a printer's storage.
 
+## Golden printers and recipes
+
+A **golden printer** is a switched-off printer kept as a snapshot in a useful state: first-start
+pages done and the self-check run, or SimpleAF installed and calibrated. A new printer made from
+one (`nocry-vm create NAME from=SNAPSHOT`) starts there in seconds instead of half an hour or
+more. `nocry-vm snapshots` lists them; `snapshot`, `restore`, `snapshot-delete` keep them.
+
+A snapshot holds the maker's firmware, so none can be shipped. **Recipes** are: scripted setup
+steps, shipped with this program (host/core/recipes/), that make the same golden printers from
+your own firmware, and make them again after an update of the emulators:
+
+    nocry-vm recipe list                          # the recipes, their models, what each starts from
+    nocry-vm golden make k1c-stock                # a new K1C, its first start and self-check -> k1c-stock (8 min)
+    nocry-vm golden make k1-simpleaf              # from k1c-stock: SimpleAF, calibrated -> k1c-simpleaf (12 min)
+    nocry-vm golden make k1c-simpleaf-cfs-afc     # from k1c-simpleaf: the K1 CFS kit with AFC (4 min)
+    nocry-vm golden make hi-cfs-stock             # a new Hi with a CFS box, first start and self-check (40-50 min)
+    nocry-vm create "My K1C" from=k1c-stock       # then: a printer from it, in seconds
+
+`golden make` makes a printer of its own, runs the recipe on it (its window opens in the
+launcher when one is open), takes the snapshot and deletes the printer; the steps and how long
+each took are written to `<work>/recipe-logs/`. A recipe that starts from another recipe's golden
+printer says so (`--with-base` makes that one first). If a step fails, the message names it and
+the printer is kept, switched off, to be looked at. Printers with our adb service need the adb
+daemon: `--adbd FILE` (nocry-adbd, built by tools/hi/build-adbd.sh, `--mips` for the K1 family),
+or the file in `<work>/tools/nocry-adbd-mipsel` / `nocry-adbd-arm`. `recipe run PRINTER ID` runs a
+recipe's steps on a printer you have; `name=value` sets a recipe's parameters (for SimpleAF:
+`saf_repo=`, `saf_ref=` - a git URL or a bundle file of this computer). The SimpleAF and AFC
+recipes need the internet on the printer's side (they clone from GitHub); the times are from one
+computer.
+
+What a recipe is: a JSON file with the models (and firmware) it is for, what it starts from (a
+new printer, another recipe, a snapshot), the settings it needs, its steps, and the golden
+printer's name and note. Steps: start, stop, power_cycle, wait (`ready`, `idle`, ... as `nocry-vm
+wait`), gcode, adb (a command; `until` repeats it), adb_bg (a long one such as an installer, left
+running on the printer, its log followed), push, git, control, set, tap, wait_log, message,
+sleep. Screen taps are checked against what the printer's screen app writes in its own log
+("change language btn clicked", "load page selftestall"), or against the screen changing at all;
+no picture of the maker's screens is in a recipe or in this repository. Your own recipes go in
+`<work>/recipes/*.json` (one with a shipped recipe's id takes its place); `recipe show ID` prints
+a shipped one to start from. A recipe may turn speed-ups on while it runs (`"speedups":
+{"fast_heat": "on"}`); the golden printer has them off again, and its note says they were used.
+
 ## By hand
 
 Without the launcher - the Ingenic boards (for the Hi see its own section):

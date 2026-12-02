@@ -4658,3 +4658,105 @@ has its first-start pages done, so a test that is about those pages must make a 
   Moonraker (67 s). Its "errors" include Creality's own noise ("Unknown command:..." key61 lines its
   screen causes), as Klipper reports them.
 - A live snapshot (item 1) is its own project.
+
+## Recipes: golden printers from the user's own firmware (2026-12-02)
+
+Golden printers (snapshots, `snapshot.rs`) hold the maker's firmware and can never be shipped.
+Recipes are our steps only, shipped in the program, so every user makes the same golden
+printers from their own firmware, and makes them again after an emulator update. Code:
+host/core/src/recipe.rs (engine), host/core/recipes/*.json (built in with include_str!),
+host/cli/src/recipes.rs; hooks: lib.rs `pub mod recipe;`, main.rs the arms `recipe` and
+`golden` and their usage lines. Nothing in tools.rs, snapshot.rs or machine.rs changed: the
+engine calls `tools::wait`, `snapshot::take` / `create_from`, `Machine::gcode` / `control` /
+`set_settings` / `start` / `stop`, `adbfiles::sh` and `Sync::send` as they are.
+
+**Commands**
+- `nocry-vm recipe list [--json]`, `recipe show ID`, `recipe run PRINTER ID [name=value ...] [--hidden] [--verbose]`.
+- `nocry-vm golden make ID [--model M] [--as NAME] [--replace] [--keep] [--with-base] [--adbd FILE] [name=value ...]`:
+  a new printer (create_with, `from.new` options; adb gets `--adbd`, else $NOCRY_VM_ADBD, else
+  `<work>/tools/nocry-adbd-mipsel|arm` or beside the program) or one from the base recipe's
+  golden printer (`from.recipe`; `--with-base` makes it first), the recipe's settings and
+  speed-ups set, the steps run, the printer stopped, the speed-ups set back to off, the snapshot
+  taken (note from `result.note` with captured values, took = base's took + this run, speedups
+  in words), the printer deleted. A failed step: the error names it ("step 12/25 (Creality
+  Cloud: Next): touched 3 times at (532, 430); the screen log did not say /load page
+  selftestall/"), the printer is switched off and kept for a look.
+- `golden list`: each recipe's golden printer and whether it is made.
+- Each run's log (every step, its time, the long commands' output) in `<work>/recipe-logs/`.
+- A started printer is shown by an open launcher: the engine appends `--show ID` to
+  `<work>/launcher-request`, the launcher's own request file (portable; `--hidden` leaves it out).
+
+**Format** (validated when loaded: unknown keys, step kinds, regexes, durations, log names; a
+user's recipe in `<work>/recipes/*.json` with a shipped id replaces it). Top: id, title, about,
+models, firmware (globs; another firmware gets a note, not a refusal), from ({new: options} |
+{recipe} | {snapshot}), settings, speedups, params ({name: {default, about}}), logs ({alias:
+path on the printer}), screen ([w, h] the taps are written in), steps, result ({snapshot (may
+hold ${model}), note}). Steps, one kind each: start, stop (adb `sync` first), power_cycle, wait
+(tools::Want, timeout, grace), gcode (one or a list), adb (expect, capture, until/every),
+adb_bg (a script pushed to /tmp, nohup'd, its output in `log` on the printer followed every
+10 s to an exit marker; survives adb dropping out), push, git (clone or fetch+checkout -B; a
+bundle file of this computer is pushed first, origin set to `origin`), control, set, tap
+(expect {log, match} or "change"; within, tries, settle), wait_log (capture), mark, message
+(Klipper's, via tools::klipper_messages), sleep, note. Common: say, timeout, optional, if
+("${param}" non-empty), when ({log, match, within, back}: the step only if that line comes;
+back = lines to look back). Log cursors: a running printer's logs are read from their end at
+the start of a run; a recipe that switches a printer off keeps where they ended in
+`<printer>/recipe-cursors.json` (copied into its snapshot), so a later run reads only what is new.
+
+**Screen without pictures:** Creality's screen app (display-server, K1 family and the Hi) logs
+every page and button to `<data>/creality/userdata/log/display-server.log` ("load the
+changelanguage", "change language btn clicked", "agree the PrivacyPolicy", "load page
+selftestall", "check the ringing fail", "ui_event_msgbtn1", "close the selftest_messagebox",
+"has new version!"; the Hi: "taylor index :N, result:R" per self-check item). A tap waits for
+its line (log read over adb from a cursor; lines marked with sed so the trimmed output keeps
+the count); pages that log nothing are checked by the screen changing at all (QMP screendump to
+a temp file, hashed, deleted - nothing kept) and settle until two pictures agree. Taps are QMP
+input-send-event abs + button, as the window's. A tap that brought nothing is repeated
+("tries"): pages that are still loading drop touches (the K1's network and cloud pages, 15-20 s).
+First-start flags (system_config.json self_test_sw / agree_privacy / language) could be set over
+adb instead, but the self-check itself must run on the screen; the recipes run the pages as a
+person does, so the state is the real one.
+
+**The recipes, proven** (SEEN, `golden make` on this computer, host load 3-14, no fixed slow-down, from the shared emulator build;
+each compared with the hand-made golden printer by reading both snapshots' storage with debugfs)
+| Recipe -> golden printer | Took (by hand) | Same as the hand-made one |
+| --- | --- | --- |
+| k1c-stock -> k1c-stock | 8m 14s (21 min) | system_config.json byte-equal but for serial, MAC, host name; the same config/ files, printer.cfg and gcode_macro.cfg; the screen log ends the same (ringing fail, close the selftest_messagebox, home page, update offer); Klipper ready over adb. No speed-ups (the K1C's heating checks take seconds) |
+| k1-simpleaf -> k1c-simpleaf | 11m 52s; 20m 06s from a new printer (~45 min) | pellcorp.done the same packages, Kalico in all three chips (mcu.versions and chip-flash the same), the same config files, counts_per_gram 80.00067 (80.001). SimpleAF upstream main 6232a75 (hand-made: 25c9fc3). Root not switched on on the screen (adb is root; the installer does not need it) |
+| k1c-simpleaf-cfs-afc -> k1c-simpleaf-cfs-afc | 3m 38s; 23m 44s from a new printer (~65 min) | AFC.cfg, AFC_Hardware.cfg, AFC_CFS_1.cfg, AFC_Macro_Vars.cfg, start_end.cfg byte-equal to saf-k1c-cfs-pellcorp-layout; printer.cfg the same but where `[include AFC/*.cfg]` stands (the hand-made one had --update run since); AFC DEV 3ea4343, SimpleAF fork cfs-afc 0756f07 cloned from GitHub; "CFS Ready" |
+| hi-cfs-stock -> hi-cfs-stock | 46m 22s, fast_heat on while making (37 min, none) - slower: a second Hi ran its self-check beside it, and the 81-point leveling took 26 min (hand-made ~5) | the same config/ files and system_config.json (but serial, MAC, host name), printer.cfg byte-equal above its SAVE_CONFIG block, which has the same sections (auto_addr, heater_bed, box, input_shaper, bed_mesh default); self-check items all 1 but the camera (0, none emulated); Klipper ready through Moonraker on Wi-Fi; fast_heat off in the snapshot |
+
+Found while proving them:
+- The K1C's error box is logged before the self-check item that caused it (one run: error code
+  2000 box, then 2060, then "check the ringing fail"): `when` takes `back` (lines to look back).
+- Pages that are still loading drop touches (K1C network Skip, Creality Cloud Next: 15-20 s), so
+  taps are repeated until their line comes.
+- The Hi's privacy page comes with "I have read and agree" ticked: a touch unticks it, and the
+  Creality Cloud page then asks for consent in a box. After Creality Cloud's Skip the Hi shows
+  the self-check's welcome page, which logs nothing; "load page selftestall" comes only with
+  "Start detecting". The recipe also waits for "Load cloud user information" and 6 s before
+  Skip, as a person would (not shown to be needed).
+- `adbfiles::sh` trims its output: blank lines of a log were lost and the cursor went wrong;
+  lines are now marked with sed on the printer.
+
+**What still needs the screen:** the K1C's and the Hi's first-start pages and self-check (the
+screen app runs the self-check; its result items, the error box and "Self-check completed" are
+answered there). Flags in system_config.json (self_test_sw, agree_privacy, language,
+time_zone, server_local) would skip the pages, but not run the self-check; the recipes do what a
+person does. Everything after (SimpleAF, AFC) is adb, G-code and controls.
+
+**Not done:** (e) the K3 (its hand-made self-check took 85 min; same screen app family, the
+same approach should work: its screen is 480 x 800); K1 / K1 Max / K1 SE stock recipes (the
+SimpleAF recipe is written for any K1 but has only the K1C's base); the speed-ups in the K1C's
+self-check (its heating checks take seconds, nothing to gain); root on the K1C's screen (not
+needed by SimpleAF's installer through our adb, which is root).
+
+**For the GUI later (not done: gui/main.cpp is other jobs')**
+- Launcher menu "Make golden printer...": the recipes (`recipe::all()`, summary(): title,
+  models, what each starts from, whether its golden printer is made), a model where a recipe has
+  several, its parameters with their defaults and "about"; runs `recipe::make` in a thread with
+  the step lines in a log pane (each `say` line), Cancel = stop the printer (its run is kept,
+  switched off, as on a failure). FFI to add: `nvm_recipes_json()`, `nvm_golden_make(json, cb)`.
+- Create dialog: "Start from" lists golden printers (snapshots) of the model and, greyed with
+  "Make it (about N min)", those a recipe could make but that are not there yet.
+- A golden printer's details: the recipe and the run's log (`<work>/recipe-logs/`).

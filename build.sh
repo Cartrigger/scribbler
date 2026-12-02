@@ -7,14 +7,13 @@
 #
 # usage: build.sh            build (first run: fetch QEMU, configure)
 #        build.sh --clean    throw the QEMU tree and the build away first
-# Work directory: $SCRIBBLER_WORK (default ~/scribbler-work/vm; ~/nocry-work/vm where only that one is,
-# from before the rename; $NOCRY_VM_WORK is read too, for a release or two).  Result: <work>/build/qemu-system-{mipsel,arm,aarch64,riscv64}
+# Work directory: $SCRIBBLER_WORK (default ~/scribbler-work/vm).  Result: <work>/build/qemu-system-{mipsel,arm,aarch64,riscv64}
 # Needs: git, a C compiler, meson, ninja, glib2, pixman, libslirp (the printers' network), GTK 3
-# for run.sh's window (and SDL2 if wanted).  SCRIBBLER_CONFIGURE (or NOCRY_VM_CONFIGURE) replaces "--enable-gtk" among
+# for run.sh's window (and SDL2 if wanted).  SCRIBBLER_CONFIGURE replaces "--enable-gtk" among
 # the options for QEMU's configure: the manager needs no window of QEMU's ("--disable-gtk").
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-WORK=${SCRIBBLER_WORK:-${NOCRY_VM_WORK:-$(w=$HOME/scribbler-work/vm; [ -d "$w" ] || [ ! -d "$HOME/nocry-work/vm" ] || w=$HOME/nocry-work/vm; echo "$w")}}
+WORK=${SCRIBBLER_WORK:-$HOME/scribbler-work/vm}
 QEMU_TAG=v11.1.3
 QEMU_URL=https://gitlab.com/qemu-project/qemu.git
 
@@ -33,19 +32,13 @@ fi
 if ! grep -q CONFIG_KE_MAINBOARD hw/arm/meson.build; then
     for p in "$HERE"/patches/*.patch; do git apply "$p"; done
 fi
-# our changes from before the project's rename (nocry-vm): the names in QEMU's own files differ
-if grep -q CONFIG_KE_MAINBOARD hw/arm/meson.build && ! grep -q scribbler_getenv include/qemu/osdep.h; then
-    echo "The QEMU tree in $WORK/qemu has this repository's patch from before the rename to scribbler." >&2
-    echo "Run build.sh --clean (it fetches QEMU again), or undo the old patch there by hand and run this again." >&2
-    exit 1
-fi
 # our own files: linked, so that edits in this repository are what gets built
 "$HERE/tools/link-qemu-tree.sh" "$WORK/qemu" "$HERE"
 
 mkdir -p "$WORK/build"; cd "$WORK/build"
 if [ ! -f build.ninja ] || ! grep -q riscv64-softmmu config.status; then
     "$WORK/qemu/configure" --target-list=mipsel-softmmu,arm-softmmu,aarch64-softmmu,riscv64-softmmu --disable-docs \
-        --disable-werror --disable-guest-agent --disable-tools ${SCRIBBLER_CONFIGURE:-${NOCRY_VM_CONFIGURE:---enable-gtk}}
+        --disable-werror --disable-guest-agent --disable-tools ${SCRIBBLER_CONFIGURE:---enable-gtk}
 fi
 EXE=$([ "${OS:-}" = Windows_NT ] && echo .exe || true)
 ninja "qemu-system-mipsel$EXE" "qemu-system-arm$EXE" "qemu-system-aarch64$EXE" "qemu-system-riscv64$EXE"

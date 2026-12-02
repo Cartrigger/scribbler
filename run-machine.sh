@@ -31,7 +31,7 @@ IMG=$(realpath "${1:?usage: run-machine.sh <eMMC image> <printer.cfg | descripti
 WHAT=$(realpath "${2:?the printer: its printer.cfg, or a description made by tools/printer-desc.py}")
 FW=$(realpath "${3:?the directory with the firmware of the microcontrollers}"); shift 3
 HERE=$(cd "$(dirname "$0")" && pwd)
-WORK=${SCRIBBLER_WORK:-${NOCRY_VM_WORK:-$(w=$HOME/scribbler-work/vm; [ -d "$w" ] || [ ! -d "$HOME/nocry-work/vm" ] || w=$HOME/nocry-work/vm; echo "$w")}}
+WORK=${SCRIBBLER_WORK:-$HOME/scribbler-work/vm}
 RUN=${RUN:-$(mktemp -d /tmp/scribbler.XXXXXX)}
 mkdir -p "$RUN"; cd "$RUN"
 trap 'kill $(jobs -p) 2>/dev/null' EXIT

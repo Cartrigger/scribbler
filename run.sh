@@ -10,7 +10,7 @@
 #   QEMU=path chooses the emulator binary (default: the build in $SCRIBBLER_WORK or ~/scribbler-work/vm).
 set -euo pipefail
 BOARD=${1:?usage: run.sh <nebula|k1> <eMMC image> [qemu options]}; IMG=${2:?eMMC image}; shift 2
-WORK=${SCRIBBLER_WORK:-${NOCRY_VM_WORK:-$(w=$HOME/scribbler-work/vm; [ -d "$w" ] || [ ! -d "$HOME/nocry-work/vm" ] || w=$HOME/nocry-work/vm; echo "$w")}}
+WORK=${SCRIBBLER_WORK:-$HOME/scribbler-work/vm}
 QEMU=${QEMU:-$WORK/build/qemu-system-mipsel}
 exec "$QEMU" -M "$BOARD" -accel "tcg,tb-size=${TB_SIZE:-1024}" -name "scribbler: ${BOARD%%,*} ($(basename "$IMG"))" \
     -drive "file=$IMG,format=raw,if=sd,cache=${DISK_CACHE:-writeback}" \

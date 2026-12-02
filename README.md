@@ -1,12 +1,13 @@
 # scribbler
 
 An emulator for Creality's Linux-based 3D printers, for trying firmware without a printer:
-Creality's own, NebulaOS, SimpleAF, nocryboot and nocry-rescue. Two families of boards are
-modelled, each as a QEMU machine:
+Creality's own, NebulaOS, SimpleAF, nocryboot and nocry-rescue.
 
 (Named after Tom Stanton's description of how a 3D printer works: it scribbles one layer, moves
 up, and scribbles the next)
 
+ Two families of boards are modelled, each as a QEMU machine:
+ 
 - **Ingenic X2000E** (MIPS): the Nebula Pad and the K1 mainboards - Ender-3 V3 KE, CR-10 SE,
   K1, K1 Max, K1C, K1 SE.
 - **Allwinner T113** (ARM): the Creality Hi, the Ender-3 V4, the K2, the K2 Pro, the K3 with

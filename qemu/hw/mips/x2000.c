@@ -129,8 +129,8 @@ static void x2000_init(MachineState *ms)
         SerialMM *uart = serial_mm_init(sysmem, X2000_UART + n * 0x1000, 2, s->irq[X2000_IRQ_UART0 - n], 150000000 / 16,
                                         chr, DEVICE_LITTLE_ENDIAN);
 
-        /* a chip's line (a plain -serial, "serialN"; terminals are named chardevs): nothing sent is lost */
-        serial_mm_set_lossless(uart, n != xc->console_uart && chr && g_str_has_prefix(chr->label, "serial"));
+        /* every UART but the console and the shell is a chip's line (or nothing): nothing sent is lost */
+        serial_mm_set_lossless(uart, n != xc->console_uart && chr && strcmp(chr->label, "shell") != 0);
     }
 
     /* MSC0: the eMMC.  MSC1: Wi-Fi.  MSC2 has nothing connected. */

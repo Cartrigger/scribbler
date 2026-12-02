@@ -1,9 +1,9 @@
 {
   "id": "k1c-stock",
-  "title": "Stock K1C: first-start pages and self-check",
-  "about": "A new K1C from Creality's firmware, taken through its first-start pages on the screen (English, the shipping screws, welcome, the privacy policy, network skipped, time zone, cloud) and its whole self-check, to the home screen with Klipper ready. The taps are checked against what the screen app writes in its own log (display-server.log on the printer), never against pictures of its screens. Input shaping ends in key:2000 (Move queue overflow) on every emulated K1C, as on the hand-made golden printer: the recipe answers that box with Restart, as a person would.",
-  "models": ["k1c"],
-  "firmware": ["CR4CU220812S11_*1.3.3.5*"],
+  "title": "Stock K1C (or K1 SE): first-start pages and self-check",
+  "about": "A new K1C (with --model k1-se: a K1 SE, whose screen app has the same pages in the same places) from Creality's firmware, taken through its first-start pages on the screen (English, the shipping screws, welcome, the privacy policy, network skipped, time zone, cloud) and its whole self-check, to the home screen with Klipper ready. The taps are checked against what the screen app writes in its own log (display-server.log on the printer), never against pictures of its screens. Input shaping ends in key:2000 (Move queue overflow) on every emulated K1C (and K1 SE), as on the hand-made golden printer: the recipe answers that box with Restart, as a person would. Not for the K1 Max: its input shaping passes, auto leveling follows, and then its AI (camera) item never ends, as no camera is emulated.",
+  "models": ["k1c", "k1-se"],
+  "firmware": ["CR4CU220812S11_*1.3.3.5*", "CR4CU220812S11_*1.3.3.46*"],
   "from": {"new": {"adb": true, "shell": true}},
   "settings": {"network": "ethernet"},
   "logs": {"screen": "/usr/data/creality/userdata/log/display-server.log"},
@@ -21,22 +21,24 @@
     {"tap": [725, 38], "say": "network: Skip (the page takes a while to load: touched again until it goes)", "expect": {"log": "screen", "match": "load the TimezoneSettings"}, "within": "12s", "tries": 6},
     {"tap": [532, 430], "say": "time zone: Next", "expect": {"log": "screen", "match": "Load SelftestDevice bingding page"}, "within": "20s"},
     {"tap": [532, 430], "say": "Creality Cloud: Next", "expect": {"log": "screen", "match": "load page selftestall"}, "within": "20s"},
-    {"tap": [550, 430], "say": "self-check: Start detecting", "expect": {"log": "screen", "match": "start checkself all"}, "within": "20s", "settle": "2s"},
+    {"tap": [550, 430], "say": "self-check: Start detecting (the screen changes; Creality Cloud's Next is in the same place, and a touch on it is sometimes taken by this page too, which starts the self-check by itself)", "expect": "change", "within": "20s", "tries": 3, "settle": "2s"},
+    {"wait_log": "screen", "match": "start checkself all", "timeout": "2m", "say": "the self-check has begun"},
     {"wait_log": "screen", "match": "check the hotend (completed|fail)", "timeout": "15m", "say": "self-check: nozzle heating", "capture": "hotend"},
     {"wait_log": "screen", "match": "check the bed (completed|fail)", "timeout": "20m", "say": "self-check: bed heating", "capture": "bed"},
     {"wait_log": "screen", "match": "check the ringing (\\w+)", "timeout": "45m", "say": "self-check: fans, then input shaping (measured with the accelerometer)", "capture": "shaping"},
-    {"tap": [734, 140], "say": "the error box (key:2000 on an emulated K1C): Ok", "when": {"log": "screen", "match": "Errormsgbox create success", "within": "30s", "back": 150}, "expect": {"log": "screen", "match": "ui_event_msgbtn1"}},
+    {"tap": [734, 140], "say": "the error box (key:2000 on an emulated K1C): Ok", "when": {"log": "screen", "match": "Errormsgbox create success", "within": "30s", "back": 300}, "expect": {"log": "screen", "match": "ui_event_msgbtn1"}},
     {"tap": [291, 328], "say": "the warning: Restart (Klipper)", "when": {"log": "screen", "match": "key:20[0-9][0-9]", "within": "15s"}, "expect": {"log": "screen", "match": "don't upload and restart"}},
-    {"wait_log": "screen", "match": "klipper connect success", "timeout": "5m", "say": "Klipper back", "optional": true},
-    {"tap": [400, 430], "say": "\"Self-check completed\": Ok", "expect": {"log": "screen", "match": "close the selftest_messagebox"}, "within": "20s", "tries": 4},
+    {"wait_log": "screen", "match": "klipper connect success", "timeout": "5m", "say": "Klipper back", "optional": true, "when": {"log": "screen", "match": "don't upload and restart", "within": "5s", "back": 20}},
+    {"tap": [400, 430], "say": "\"Self-check completed\": Ok", "expect": {"log": "screen", "match": "close the (selftest_)?messagebox"}, "within": "20s", "tries": 6},
     {"tap": [290, 416], "say": "\"New version is found\" (only with the internet): Cancel", "when": {"log": "screen", "match": "has new version", "within": "60s"}, "expect": "change", "within": "15s"},
     {"wait": "ready", "timeout": "10m", "say": "Klipper ready (asked through our adb: the stock K1 has no Moonraker)"},
     {"adb": "cat /usr/data/creality/userdata/config/system_config.json", "expect": "\"self_test_sw\":0", "say": "the screen app has the first start as done"},
     {"adb": "cat /usr/data/creality/userdata/config/system_version.json", "expect": "\"sys_version\":\"([^\"]+)\"", "capture": "firmware", "say": "the firmware's version"},
+    {"adb": "/usr/bin/get_sn_mac.sh model", "expect": "^\\s*(?:CR-)?(.+?)\\s*$", "capture": "model_name", "say": "the model, as the printer names it"},
     {"stop": true}
   ],
   "result": {
-    "snapshot": "k1c-stock",
-    "note": "Stock K1C (firmware ${firmware}) after the first-start pages (English, screws, welcome, privacy, network skipped, time zone, cloud) and the self-check (nozzle: ${hotend}, bed: ${bed}, input shaping: ${shaping} - key:2000 on every emulated K1C: Restart; then 'Self-check completed'; an update offer cancelled). Home screen, Klipper ready. Ethernet, adb (nocry-adbd), shell=on. No Moonraker on stock: scribbler wait uses adb. Took ${took} by the recipe."
+    "snapshot": "${model}-stock",
+    "note": "Stock ${model_name} (firmware ${firmware}) after the first-start pages (English, screws, welcome, privacy, network skipped, time zone, cloud) and the self-check (nozzle: ${hotend}, bed: ${bed}, input shaping: ${shaping} - on an emulated K1C or K1 SE it ends in key:2000, answered with Restart; then 'Self-check completed'; an update offer cancelled). Home screen, Klipper ready. Ethernet, adb (nocry-adbd), shell=on. No Moonraker on stock: scribbler wait uses adb. Took ${took} by the recipe."
   }
 }

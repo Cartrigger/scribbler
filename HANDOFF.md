@@ -1346,6 +1346,35 @@ Open items that have a cause to find or a piece to build; the sections above hav
   | FM15L013 secure RFID chip | internal, not available | can only be simulated, once its protocol is known |
   | Wi-Fi chips | vendor blobs | simulated at the driver level; emulating them is impractical |
   | i8's RISC-V co-processor | Creality's Klipper build | emulated |
+- **Fast-forward while idle** (added 2026-12-01, the owner's wish). The opposite of the dynamic
+  slow-down: when every emulator of a printer is idle - a heat soak (SimpleAF's 8-minute
+  "Bed Warp Stabilisation"), a G4 dwell, waiting for a heater - let the printer's one shared
+  time run FASTER than real time, so the wait passes in a fraction of it, with nothing
+  skipped and no change to the guest. Klipper and the chips never notice, since they share
+  that time.
+  - It needs the shared clock (NocryClock, system/cpu-timers.c) to accept factors below 1,
+    with the same per-source requests: any chip, the board, a unit or a deadline that needs
+    real pace vetoes it at once.
+  - It needs a safe notion of "idle": all vCPUs halted or sleeping, no step queue, no trsync
+    armed, no heater ramp the user watches.
+  - It must stay faithful for the host side too: Moonraker's and the screen's timeouts run
+    on the guest's clock.
+  - A per-printer option, off by default, shown in the window ("fast-forward 6x") and in the
+    tweaks panel below.
+- **A tweaks engine** (added 2026-12-01, the owner's proposal): a panel in the printer window,
+  enabled like the console, with settings the user changes there and that we apply. Three
+  layers:
+  - emulator tweaks in our own code, e.g. an "instant heater" or "fast heater (10x)" that
+    reaches the requested temperature at once or quickly - per printer, off by default, since
+    PID calibration and Klipper's heater checks expect a real curve; and fast-forward above;
+  - live printer tweaks through Klipper's own commands over Moonraker, e.g. SimpleAF's heat
+    soak off with `SET_PIN PIN=Bed_Warp_Stabilisation VALUE=0`;
+  - persistent printer tweaks through a small Python agent we write and install with our adb
+    only when a tweak needs it, editing the printer's files the printer's own way (SimpleAF's
+    config overrides), with apply, revert and current state.
+
+  Tweaks are a data catalogue, like mods.json: name, description, which printers and
+  firmware, layer, how to read the state, how to apply and how to undo.
 
 ## Creality's Allwinner printers (surveyed 2026-11-29)
 

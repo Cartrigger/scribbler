@@ -4188,3 +4188,34 @@ installer-keep-checked-out-branch (one fix).
   RS-485 all passed; describe-all byte-identical (cfg.rs untouched); both emulators built from my
   private tree and from the shared tree in a private build dir. chip-check not run (no chip code
   changed; the kit block is inactive without "kit"). Nothing installed into ~/nocry-work/vm/build.
+
+## Dynamic slow-down stuck at 20 with idle emulators: the stall watch's 2 s hold (2026-12-01)
+
+Notes, runs and tools: ~/nocry-work/src/slowdown-stuck.md, ~/nocry-work/src/slowdown-stuck/ (clk50.py logs the clock
+file every 50 ms; loadrun.sh pins a printer's emulators and N busy loops to 4 CPUs; hiccuprun.sh stops one chip's
+emulator MS ms every EVERY s; build/ arm only).
+- **Mechanism**: `stall_pct()` asks for 20 while a chip's emulator is silent 8 ms, and `kw_tick()` held every request -
+  a stall's too - at its top for 2 s of host time. Whole emulators stop 10-70 ms now and then on this host under other
+  jobs' load (swap, memory; seen on a Hi at load 12, several emulators at once); each stop cost 2 s at 20, and stops
+  more often than every 2 s kept the printer at 20 with idle emulators ("keeping chips in sync"). Reproduced on the
+  shared build: a chip's emulator stopped 15 ms every 1.5 s -> factor median 20, 78 % of samples at the top.
+  "cfs0 Hi"'s case itself left no log (its run/ is from the later model run) and ran on the 15:56 build, i.e. the
+  lag-tick watch of 551f520 with the same 2 s hold.
+- **Fix** (869be0f): a stall's request lasts while the chip is silent and until its own lag report after it ran again
+  is within 1.5 ms (at most 1 s), then lets go as lag does; deadlines keep their 2 s hold; entering a stall unchanged.
+  Same 15 ms / 1.5 s stops: median 1, 2 % at the top.
+- **SEEN with the fix** (my build dir; printers "slow K1C" - the SAF K1C snapshot copied - and "slow Hi", both deleted):
+  SIGSTOP 300 ms mid-PROBE on the K1C 8 of 8 (mcu, bed, nozzle; "caught up in 20-21 ms more"); K1C G28 and the
+  SimpleAF print "complete" (106 mm) with 4 pinned busy loops for 90 s, factor 1 within 10 s after them; Hi G28 and a
+  short print to "Finished SD card print" under the same load; chip-check basics PASS (K1C GD32F303 0.9943, SV08
+  STM32F103 1.0000); stand-alone printer_boards 50 checks.
+- **Not installed** into ~/nocry-work/vm/build (ask main); aarch64 not rebuilt here (same file).
+- **Siblings, not changed** (details in the notes):
+  - the Hi's board watch reads 100 % busy even at 20 while its vCPU threads mostly wait (futex_wait, ~40 % of a core
+    each): board_pct swings 1-20 every few seconds on an idle Hi;
+  - the K3's [BM2355] "Timer too close" during input shaping (nano-source job's k3-base/clk.log): board_pct
+    oscillating 1-20 every 3-6 s - quick to rise, 1 % per 10 ms down - so it let go too early, in troughs of 1.0-1.3;
+    a slower fall or a decaying floor in cpu-timers.c board_want_pct() is the next thing to try;
+  - a stock Hi's chip emulator ends (exit status 0) when SIGSTOPped even 15 ms, and the runner stops the printer (the
+    K1C's survive 300 ms) - so the stall test runs on the K1C;
+  - key849 at the 1A -> 1C change of the two-colour job on a new Hi with the firmware box (no self-check done).

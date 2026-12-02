@@ -17,7 +17,7 @@
 //!   without it the unit feeds four hot ends of a nozzle changer (the K3).
 //! - "path": mm of tube from the unit to the tool head's filament switch (without: 500).
 //!
-//! The printer's settings (`nocry-vm set ID ...`):
+//! The printer's settings (`scribbler set ID ...`):
 //! - feed_unit=on | off        fitted or not. From the next start.
 //! - feed_unit_spools=ABC      the inlets that have filament (default: all four, ABCD; "none").
 //! - feed_unit_tags=A=pla/FF0000/80,B=none ...
@@ -46,7 +46,7 @@
 //! The tags are read by a board of their own on the same line (address 0x11, in the emulator
 //! in t113_rs485.c), not by the unit; a printer has it when it has the unit.
 //!
-//! While the printer runs, `nocry-vm control ID nano_a=out` and the like are the person at the
+//! While the printer runs, `scribbler control ID nano_a=out` and the like are the person at the
 //! unit (`control_words`), `tag_a=off` and the like the person at the spools
 //! (`tag_control_words`), and `status` has them under "feed_unit" and "tags".
 //! The unit's words, for an inlet A to D (the emulator takes them; creality_nano.c says what

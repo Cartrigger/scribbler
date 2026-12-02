@@ -62,7 +62,7 @@ pub fn emulator(name: &str) -> anyhow::Result<PathBuf> {
     if let Some(d) = exe_dir() {
         places.push(d.join("qemu"));
         places.push(d.join("../Resources/qemu"));
-        places.push(d.join("../lib/nocry-vm/qemu"));
+        places.push(d.join("../lib/scribbler/qemu"));
         places.push(d.clone());
     }
     places.push(work().join("build"));
@@ -100,17 +100,17 @@ pub fn i_am_the_cli() {
     AM_CLI.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-/// This project's command line tool ("nocry-vm"), which also keeps a running printer together:
+/// This project's command line tool ("scribbler"), which also keeps a running printer together:
 /// this program if it is that, else beside it (in a macOS bundle the window has that name, and
-/// the tool is "nocry-vm-cli").
+/// the tool is "scribbler-cli").
 pub fn cli() -> PathBuf {
-    let file = format!("nocry-vm{}", std::env::consts::EXE_SUFFIX);
+    let file = format!("scribbler{}", std::env::consts::EXE_SUFFIX);
     if let Ok(me) = std::env::current_exe() {
         if AM_CLI.load(std::sync::atomic::Ordering::SeqCst) {
             return me;
         }
         if let Some(d) = me.parent() {
-            for p in [d.join("nocry-vm-cli"), d.join(&file)] {
+            for p in [d.join("scribbler-cli"), d.join(&file)] {
                 if p.is_file() && p != me {
                     return p;
                 }

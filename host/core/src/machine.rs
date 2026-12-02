@@ -145,7 +145,7 @@ pub fn list() -> Vec<Machine> {
 }
 
 /// What ties a started printer to the program that started it (`Machine::start_tied`): the
-/// writing end of a pipe the printer's `nocry-vm run` reads. Dropped - or the program gone
+/// writing end of a pipe the printer's `scribbler run` reads. Dropped - or the program gone
 /// by a crash or a kill - the printer is switched off; `keep` lets it run on by itself.
 pub struct Tie(std::process::ChildStdin);
 
@@ -256,7 +256,13 @@ impl Machine {
             return own;
         }
         let user = std::env::var("USER").unwrap_or_default();
-        std::env::temp_dir().join(format!("nocry-vm-{user}")).join(&self.id)
+        let now = std::env::temp_dir().join(format!("scribbler-{user}")).join(&self.id);
+        // a printer started before the rename (nocry-vm) runs on where it began; until a release or two on
+        let old = std::env::temp_dir().join(format!("nocry-vm-{user}")).join(&self.id);
+        if !now.is_dir() && old.join("endpoints.json").is_file() {
+            return old;
+        }
+        now
     }
 
     pub fn endpoints(&self) -> Endpoints {
@@ -583,7 +589,7 @@ impl Machine {
 
     // ---- running it
 
-    /// Starts the printer (a `nocry-vm run` of its own that outlives this program) and waits
+    /// Starts the printer (a `scribbler run` of its own that outlives this program) and waits
     /// until its board's emulator answers.
     pub fn start(&mut self) -> Result<Option<String>> {
         self.start_with(false).map(|(note, _)| note)
@@ -673,7 +679,7 @@ impl Machine {
         let mut cmd = Command::new(paths::cli());
         cmd.arg("run").arg(&self.id).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).current_dir(&self.dir);
         if tied {
-            // the tie: `nocry-vm run`'s standard input is a pipe whose other end this program holds (runner::tied)
+            // the tie: `scribbler run`'s standard input is a pipe whose other end this program holds (runner::tied)
             cmd.stdin(Stdio::piped()).env("NOCRY_VM_TIED", "1");
         } else {
             cmd.env_remove("NOCRY_VM_TIED");
@@ -717,7 +723,7 @@ impl Machine {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        // ... and its `nocry-vm run` has ended: it removes its sockets last, and a start right
+        // ... and its `scribbler run` has ended: it removes its sockets last, and a start right
         // after this must not lose its own to that
         crate::runner::wait_gone(&self.dir, Duration::from_secs(10));
         Ok(())

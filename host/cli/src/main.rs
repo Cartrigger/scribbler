@@ -1,8 +1,8 @@
-//! nocry-vm from the command line. `run` is what a started printer is: it keeps the printer's
+//! scribbler from the command line. `run` is what a started printer is: it keeps the printer's
 //! emulators together until the board is switched off (the window starts printers this way).
 
 use anyhow::{bail, Result};
-use nocry_vm_core::machine::{self, Machine};
+use scribbler_core::machine::{self, Machine};
 use std::path::Path;
 
 mod console;
@@ -11,7 +11,7 @@ mod jobs;
 mod recipes;
 mod tweaks;
 
-const USAGE: &str = "usage: nocry-vm <command>
+const USAGE: &str = "usage: scribbler <command>
   list                               the printers
   models [--all]                     the printers that can be made and have been seen to work; --all: also the
                                      untested ones, and those the emulator cannot run yet, with the reason
@@ -171,7 +171,7 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
                                      a chip without firmware of its own runs another's (as the Hi's does)
   delete ID
   run ID                             be the printer: start its emulators and stay until it is switched off
-Printers are kept in $NOCRY_VM_WORK (see `nocry-vm where`).";
+Printers are kept in $NOCRY_VM_WORK (see `scribbler where`).";
 
 fn pairs(args: &[String]) -> serde_json::Value {
     let mut v = serde_json::json!({});
@@ -193,10 +193,10 @@ fn show(v: &serde_json::Value) {
 }
 
 fn main() {
-    nocry_vm_core::paths::i_am_the_cli();
+    scribbler_core::paths::i_am_the_cli();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Err(e) = go(&args) {
-        eprintln!("nocry-vm: {e:#}");
+        eprintln!("scribbler: {e:#}");
         std::process::exit(1);
     }
 }
@@ -206,7 +206,7 @@ fn go(args: &[String]) -> Result<()> {
     let id = || -> Result<Machine> {
         match args.get(1) {
             Some(id) => Machine::open(id),
-            None => bail!("which printer? (nocry-vm list)"),
+            None => bail!("which printer? (scribbler list)"),
         }
     };
     match cmd {
@@ -229,7 +229,7 @@ fn go(args: &[String]) -> Result<()> {
                     if m["firmware_at_hand"] == true { "at hand" } else if m["can_fetch"] == true { "can be fetched" } else { "missing" });
             }
         }
-        "where" => println!("{}", nocry_vm_core::paths::work().display()),
+        "where" => println!("{}", scribbler_core::paths::work().display()),
         "create" if args.iter().skip(2).any(|a| a.starts_with("from=")) => jobs::create_from(args, pairs)?,
         "create" => {
             let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE] [shell=on] [adb=ADBD] [without=LINK,LINK...]") };
@@ -239,7 +239,7 @@ fn go(args: &[String]) -> Result<()> {
             let mut dials = serde_json::json!({});
             for o in &options {
                 let (k, v) = o.split_once('=').unwrap();
-                if nocry_vm_core::tweaks::dial_of(k, &serde_json::json!(v)).is_some() {
+                if scribbler_core::tweaks::dial_of(k, &serde_json::json!(v)).is_some() {
                     dials[k] = serde_json::json!(v);
                 } else {
                     chosen[k] = serde_json::json!(v);
@@ -291,7 +291,7 @@ fn go(args: &[String]) -> Result<()> {
         }
         "describe" => {
             let Some(cfg) = args.get(1) else { bail!("describe PRINTER.CFG [FW-DIR]") };
-            let mut hints = nocry_vm_core::cfg::Hints::default();
+            let mut hints = scribbler_core::cfg::Hints::default();
             let mut fw = None;
             for a in &args[2..] {
                 match a.split_once('=') {
@@ -299,7 +299,7 @@ fn go(args: &[String]) -> Result<()> {
                     _ => fw = Some(Path::new(a)),
                 }
             }
-            let (d, guesses) = nocry_vm_core::cfg::describe_with(Path::new(cfg), fw, &hints)?;
+            let (d, guesses) = scribbler_core::cfg::describe_with(Path::new(cfg), fw, &hints)?;
             for g in guesses {
                 eprintln!("guess: {g}");
             }
@@ -310,7 +310,7 @@ fn go(args: &[String]) -> Result<()> {
             use std::io::Write;
             // output and errors as they come, each to its own; the command's exit status is this
             // program's where the daemon tells it (nocry-adbd; android-tools' adbd does not: 0)
-            let status = nocry_vm_core::adb::Connection::to(&id()?)?.exec(&args[2..].join(" "), &mut |err, b| {
+            let status = scribbler_core::adb::Connection::to(&id()?)?.exec(&args[2..].join(" "), &mut |err, b| {
                 let _ = if err { std::io::stderr().write_all(b) } else { std::io::stdout().write_all(b).and_then(|_| std::io::stdout().flush()) };
             })?;
             if let Some(s) = status.filter(|s| *s != 0) {
@@ -335,7 +335,7 @@ fn go(args: &[String]) -> Result<()> {
         "restore" => jobs::restore(args)?,
         "recipe" => recipes::recipe(args)?,
         "golden" => recipes::golden(args)?,
-        "run" => nocry_vm_core::runner::run(&id()?)?,
+        "run" => scribbler_core::runner::run(&id()?)?,
         _ => {
             println!("{USAGE}");
             if !matches!(cmd, "" | "help" | "--help" | "-h") {

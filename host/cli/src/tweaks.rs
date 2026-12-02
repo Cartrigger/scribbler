@@ -1,8 +1,8 @@
 //! `tweaks ID [--json]` and `tweak ID NAME=VALUE ... | --prepare NAME | --restart` (core: tweaks).
 
 use anyhow::{bail, Result};
-use nocry_vm_core::machine::Machine;
-use nocry_vm_core::tweaks;
+use scribbler_core::machine::Machine;
+use scribbler_core::tweaks;
 use serde_json::Value;
 
 pub fn list(args: &[String]) -> Result<()> {
@@ -26,14 +26,14 @@ pub fn list(args: &[String]) -> Result<()> {
         }
         if let Some(a) = t["action"].as_object() {
             println!("  {:<14} {}: {}", "", a["label"].as_str().unwrap_or(""),
-                     if a["enabled"] == true { "possible (nocry-vm tweak ID --prepare ...)".to_string() } else { a["why_not"].as_str().unwrap_or("").to_string() });
+                     if a["enabled"] == true { "possible (scribbler tweak ID --prepare ...)".to_string() } else { a["why_not"].as_str().unwrap_or("").to_string() });
         }
     }
     let r = &v["restart"];
     if r["needed"] == true {
         println!("needs restart ({}): {}", r["service"].as_str().unwrap_or("Klipper"),
                  r["items"].as_array().into_iter().flatten().filter_map(|i| i["what"].as_str()).collect::<Vec<_>>().join("; "));
-        println!("  {}", if r["allowed"] == true { "nocry-vm tweak ID --restart".to_string() } else { r["why"].as_str().unwrap_or("").to_string() });
+        println!("  {}", if r["allowed"] == true { "scribbler tweak ID --restart".to_string() } else { r["why"].as_str().unwrap_or("").to_string() });
     }
     if r["last"].is_object() {
         println!("last restart: {} ({} s, {})", if r["last"]["ready"] == true { "Klipper came back ready" } else { "Klipper did NOT come back ready" },

@@ -108,8 +108,8 @@ pub fn set_screen(image: &Path, screen: &str) -> Result<()> {
 /// The development shell's unit, into the printer's copy of the image (see the top).
 pub fn add_shell(image: &Path, scratch: &Path) -> Result<()> {
     let unit = format!(
-        "# nocry-vm: a root shell for development on the board's spare serial port (not Sovol's)\n\
-         [Unit]\nDescription=nocry-vm development shell on {SHELL_UART}\n\n\
+        "# scribbler: a root shell for development on the board's spare serial port (not Sovol's)\n\
+         [Unit]\nDescription=scribbler development shell on {SHELL_UART}\n\n\
          [Service]\nEnvironment=TERM=linux HOME=/root\nWorkingDirectory=/root\nExecStart=/bin/bash\n\
          StandardInput=tty\nStandardOutput=tty\nStandardError=tty\nTTYPath=/dev/{SHELL_UART}\nTTYReset=yes\n\
          Restart=always\nRestartSec=1\n\n[Install]\nWantedBy=multi-user.target\n");
@@ -225,7 +225,7 @@ mod tests {
 
     #[test]
     fn a_stick_with_one_file() {
-        let dir = std::env::temp_dir().join(format!("nocry-vm-stick-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("scribbler-stick-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("stick.img");
         wifi_stick(&path).unwrap();
@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn names_must_be_short() {
-        let dir = std::env::temp_dir().join(format!("nocry-vm-stick2-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("scribbler-stick2-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert!(fat_stick(&dir.join("s.img"), "X", &[("a-long-file-name.txt", b"x")]).is_err());
         let _ = std::fs::remove_dir_all(dir);

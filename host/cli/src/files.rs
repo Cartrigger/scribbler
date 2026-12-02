@@ -1,9 +1,9 @@
 //! `ls`, `push`, `pull`, `rm`, `mv`, `mkdir`: files on a running printer through its adb service.
 
 use anyhow::{bail, Result};
-use nocry_vm_core::adb::Connection;
-use nocry_vm_core::adbfiles::{self, Answer, Control};
-use nocry_vm_core::machine::Machine;
+use scribbler_core::adb::Connection;
+use scribbler_core::adbfiles::{self, Answer, Control};
+use scribbler_core::machine::Machine;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;

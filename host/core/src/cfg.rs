@@ -1267,7 +1267,7 @@ cut_pos_max:-10
 
     #[test]
     fn the_x_switch_on_the_tool_head_and_the_cutter_by_stallguard() {
-        let dir = std::env::temp_dir().join(format!("nocry-vm-cfg-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("scribbler-cfg-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("printer.cfg");
         std::fs::write(&path, I7_LIKE).unwrap();
@@ -1333,7 +1333,7 @@ cut_pos_max:-10
     #[test]
     fn a_sovol_sv08() {
         // the sections of Sovol's printer.cfg (image 2.3.3) that Creality's printers have not
-        let dir = std::env::temp_dir().join(format!("nocry-vm-sv08cfg-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("scribbler-sv08cfg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("printer.cfg"), "[mcu]\nserial: /dev/ttyACM1\n[mcu extra_mcu]\nserial: /dev/ttyACM0\n[printer]\nkinematics: corexy\n\
             [adxl345]\ncs_pin:extra_mcu:PB12\n[probe]\npin: extra_mcu:PB6\nx_offset: -17\ny_offset: 10\n[probe_pressure]\npin: ^!PE12\n\
@@ -1405,7 +1405,7 @@ cut_pos_max:-10
 
     #[test]
     fn the_i8s_filament_selector() {
-        let dir = std::env::temp_dir().join(format!("nocry-vm-cfg-sel-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("scribbler-cfg-sel-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("printer.cfg");
         let sel = "[filament_selector_opt]\nphoto_pins: nozzle_mcu:PC6, nozzle_mcu:PC7, nozzle_mcu:PC8\nmotor_pin1: nozzle_mcu:PB0\n\

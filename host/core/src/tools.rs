@@ -751,7 +751,7 @@ pub fn collect_logs(m: &Machine, dir: &Path, messages: Option<&dyn Fn(&Machine, 
         }
     }
     let status = m.status();
-    put("status.json", Ok((serde_json::to_vec_pretty(&status)?, "nocry-vm status".into())));
+    put("status.json", Ok((serde_json::to_vec_pretty(&status)?, "scribbler status".into())));
     if running {
         if let Some(f) = messages {
             put("messages.json", f(m, 0.0).and_then(|v| Ok((serde_json::to_vec_pretty(&v)?, v["via"].as_str().unwrap_or("").to_string()))));
@@ -822,7 +822,7 @@ pub fn run_test(id: &str, t: &Test, messages: Option<&dyn Fn(&Machine, f64) -> R
     let left = || Waiting { timeout: timeout.saturating_sub(began.elapsed()), grace };
     let m = Machine::open(id)?;
     if !m.running() {
-        bail!("the printer is off (nocry-vm start {id})");
+        bail!("the printer is off (scribbler start {id})");
     }
     let text = std::fs::read(&t.file).with_context(|| format!("reading {}", t.file.display()))?;
     let name: String = t.file.file_name().unwrap_or_default().to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
@@ -867,7 +867,7 @@ pub fn run_test(id: &str, t: &Test, messages: Option<&dyn Fn(&Machine, f64) -> R
     // Klipper's messages from here on: the errors among them
     let mut since = messages.and_then(|f| f(&m, 0.0).ok()).and_then(|v| v["messages"].as_array().and_then(|a| a.last()).and_then(|l| l["time"].as_f64())).unwrap_or(0.0);
     // the file, with its start line
-    let tmp = std::env::temp_dir().join(format!("nocry-vm-run-test-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("scribbler-run-test-{}", std::process::id()));
     let upload = match &t.start {
         Some(start) => {
             std::fs::create_dir_all(&tmp)?;

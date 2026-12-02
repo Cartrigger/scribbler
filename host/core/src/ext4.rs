@@ -276,7 +276,7 @@ mod tests {
 
     /// Made in a file of its own, then looked over by e2fsck (which knows no offsets).
     fn check(bytes: u64) {
-        let path = std::env::temp_dir().join(format!("nocry-vm-ext4-test-{}-{bytes}.img", std::process::id()));
+        let path = std::env::temp_dir().join(format!("scribbler-ext4-test-{}-{bytes}.img", std::process::id()));
         let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
         f.set_len(bytes).unwrap();
         make(&mut f, 0, bytes, "test").unwrap();

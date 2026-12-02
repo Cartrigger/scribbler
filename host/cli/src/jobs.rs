@@ -3,9 +3,9 @@
 //! restore, create ... from=).
 
 use anyhow::{bail, Result};
-use nocry_vm_core::machine::Machine;
-use nocry_vm_core::snapshot::{self, Taking};
-use nocry_vm_core::tools::{self, Outcome, Want, Waiting};
+use scribbler_core::machine::Machine;
+use scribbler_core::snapshot::{self, Taking};
+use scribbler_core::tools::{self, Outcome, Want, Waiting};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -85,7 +85,7 @@ pub fn wait(args: &[String]) -> Result<()> {
     match r {
         Ok(code) => exit(code),
         Err(e) => {
-            eprintln!("nocry-vm: {e:#}");
+            eprintln!("scribbler: {e:#}");
             exit(3)
         }
     }
@@ -122,7 +122,7 @@ pub fn run_test(args: &[String]) -> Result<()> {
     match r {
         Ok(code) => exit(code),
         Err(e) => {
-            eprintln!("nocry-vm: {e:#}");
+            eprintln!("scribbler: {e:#}");
             exit(3)
         }
     }
@@ -212,7 +212,7 @@ pub fn snapshots(args: &[String]) -> Result<()> {
         return Ok(());
     }
     if all.is_empty() {
-        println!("no snapshots yet (nocry-vm snapshot ID NAME; they are kept in {})", snapshot::root().display());
+        println!("no snapshots yet (scribbler snapshot ID NAME; they are kept in {})", snapshot::root().display());
     }
     for s in &all {
         println!("{:<28} {:<5} {:<14} {}  saves {:<8} {}", s["name"].as_str().unwrap_or(""), s["kind"].as_str().unwrap_or(""), s["model_name"].as_str().unwrap_or("?"),

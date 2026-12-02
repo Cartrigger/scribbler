@@ -4,7 +4,7 @@
 #include <QtConcurrent>
 #include <QtMath>
 #include <functional>
-#include "nocry_vm.h"
+#include "scribbler.h"
 
 inline QJsonObject take(char *s)
 {

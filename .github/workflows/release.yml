@@ -54,35 +54,36 @@ jobs:
         run: |
           V=${GITHUB_REF_NAME#v}; [[ "$GITHUB_REF" == refs/tags/* ]] || V=dev
           A=AppDir
-          mkdir -p $A/usr/bin/qemu $A/usr/bin/tools $A/usr/share/applications $A/usr/share/icons/hicolor/256x256/apps $A/usr/share/nocry-vm
-          cp gui/build/nocry-vm-gui host/target/release/nocry-vm $A/usr/bin/
+          mkdir -p $A/usr/bin/qemu $A/usr/bin/tools $A/usr/share/applications $A/usr/share/icons/hicolor/256x256/apps $A/usr/share/scribbler
+          # nocry-vm: the old name of the command line tool, which says so and runs scribbler (for a release or two)
+          cp gui/build/scribbler-gui host/target/release/scribbler host/target/release/nocry-vm $A/usr/bin/
           cp work/build/qemu-system-mipsel work/build/qemu-system-arm work/build/qemu-system-aarch64 work/build/qemu-system-riscv64 $A/usr/bin/qemu/
           cp "$(command -v debugfs || echo /usr/sbin/debugfs)" $A/usr/bin/tools/
-          cp gui/packaging/nocry-vm.desktop $A/usr/share/applications/
-          cp gui/packaging/nocry-vm.png $A/usr/share/icons/hicolor/256x256/apps/
-          cp LICENSE $A/usr/share/nocry-vm/
+          cp gui/packaging/scribbler.desktop $A/usr/share/applications/
+          cp gui/packaging/scribbler.png $A/usr/share/icons/hicolor/256x256/apps/
+          cp LICENSE $A/usr/share/scribbler/
           wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
           chmod +x linuxdeploy*.AppImage
           export EXTRA_PLATFORM_PLUGINS="libqoffscreen.so;libqwayland-generic.so;libqwayland-egl.so"
-          export QMAKE=/usr/bin/qmake6 APPIMAGE_EXTRACT_AND_RUN=1 LDAI_OUTPUT=nocry-vm-$V-x86_64.AppImage
+          export QMAKE=/usr/bin/qmake6 APPIMAGE_EXTRACT_AND_RUN=1 LDAI_OUTPUT=scribbler-$V-x86_64.AppImage
           ./linuxdeploy-x86_64.AppImage --appdir $A --plugin qt --output appimage \
             --executable $A/usr/bin/qemu/qemu-system-mipsel --executable $A/usr/bin/qemu/qemu-system-arm --executable $A/usr/bin/qemu/qemu-system-aarch64 --executable $A/usr/bin/qemu/qemu-system-riscv64 --executable $A/usr/bin/tools/debugfs \
-            --desktop-file $A/usr/share/applications/nocry-vm.desktop --icon-file $A/usr/share/icons/hicolor/256x256/apps/nocry-vm.png
-          ls -l nocry-vm-*.AppImage
+            --desktop-file $A/usr/share/applications/scribbler.desktop --icon-file $A/usr/share/icons/hicolor/256x256/apps/scribbler.png
+          ls -l scribbler-*.AppImage
       - name: Smoke test
         run: |
           export APPIMAGE_EXTRACT_AND_RUN=1 QT_QPA_PLATFORM=offscreen NOCRY_VM_WORK=$PWD/smoke
-          timeout 60 ./nocry-vm-*.AppImage --selftest "$PWD/shot.png"
+          timeout 60 ./scribbler-*.AppImage --selftest "$PWD/shot.png"
           ls -l shot.png
-          ./nocry-vm-*.AppImage --appimage-extract >/dev/null
+          ./scribbler-*.AppImage --appimage-extract >/dev/null
           squashfs-root/usr/bin/qemu/qemu-system-arm -M help | grep printer-boards
           squashfs-root/usr/bin/qemu/qemu-system-mipsel -M help | grep -E "nebula|k1"
           squashfs-root/usr/bin/qemu/qemu-system-riscv64 -M help | grep t113-c906
           squashfs-root/usr/bin/qemu/qemu-system-aarch64 -M help | grep sovol-sv08
-          squashfs-root/usr/bin/nocry-vm models
+          squashfs-root/usr/bin/scribbler models
       - uses: actions/upload-artifact@v4
-        with: { name: linux, path: "nocry-vm-*.AppImage" }
+        with: { name: linux, path: "scribbler-*.AppImage" }
 
   windows:
     name: Windows (portable folder)
@@ -136,25 +137,26 @@ jobs:
         shell: pwsh
         run: |
           $v = if ($env:GITHUB_REF -like 'refs/tags/*') { $env:GITHUB_REF_NAME.TrimStart('v') } else { 'dev' }
-          $d = "nocry-vm-$v-windows-x64"
+          $d = "scribbler-$v-windows-x64"
           New-Item -ItemType Directory $d | Out-Null
-          Copy-Item gui/build/nocry-vm-gui.exe, host/target/release/nocry-vm.exe, LICENSE $d/
+          # nocry-vm.exe: the old name of the command line tool, which says so and runs scribbler.exe (for a release or two)
+          Copy-Item gui/build/scribbler-gui.exe, host/target/release/scribbler.exe, host/target/release/nocry-vm.exe, LICENSE $d/
           Copy-Item -Recurse qemu-stage/qemu $d/qemu
-          windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw $d/nocry-vm-gui.exe
+          windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw $d/scribbler-gui.exe
           # app-local C++ runtime: no separate (administrator) redistributable install
           Get-ChildItem "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT\*.dll" | Copy-Item -Destination $d/
-          & "$d/nocry-vm.exe" models; if ($LASTEXITCODE) { exit 1 }
+          & "$d/scribbler.exe" models; if ($LASTEXITCODE) { exit 1 }
           Compress-Archive -Path $d -DestinationPath "$d.zip" -CompressionLevel Optimal
-          Get-ChildItem nocry-vm-*.zip | Select-Object Name, Length
+          Get-ChildItem scribbler-*.zip | Select-Object Name, Length
       - name: Smoke test
         shell: pwsh
         run: |
           $env:QT_QPA_PLATFORM = 'offscreen'; $env:NOCRY_VM_WORK = "$PWD\smoke"
-          $d = (Get-ChildItem -Directory nocry-vm-*-windows-x64).FullName
-          $p = Start-Process "$d\nocry-vm-gui.exe" -ArgumentList '--selftest', "$PWD\shot.png" -PassThru -Wait
+          $d = (Get-ChildItem -Directory scribbler-*-windows-x64).FullName
+          $p = Start-Process "$d\scribbler-gui.exe" -ArgumentList '--selftest', "$PWD\shot.png" -PassThru -Wait
           if (-not (Test-Path shot.png)) { Write-Error "no picture (exit $($p.ExitCode))"; exit 1 }
       - uses: actions/upload-artifact@v4
-        with: { name: windows, path: "nocry-vm-*.zip" }
+        with: { name: windows, path: "scribbler-*.zip" }
 
   macos:
     name: macOS dmg (Apple silicon)
@@ -174,12 +176,12 @@ jobs:
         with: { version: "${{ env.QT_VERSION }}", cache: true }
       - name: Icon
         run: |
-          I=nocry-vm.iconset; mkdir $I
+          I=scribbler.iconset; mkdir $I
           for s in 16 32 128 256 512; do
-            sips -z $s $s gui/packaging/nocry-vm-1024.png --out $I/icon_${s}x${s}.png >/dev/null
-            sips -z $((s*2)) $((s*2)) gui/packaging/nocry-vm-1024.png --out $I/icon_${s}x${s}@2x.png >/dev/null
+            sips -z $s $s gui/packaging/scribbler-1024.png --out $I/icon_${s}x${s}.png >/dev/null
+            sips -z $((s*2)) $((s*2)) gui/packaging/scribbler-1024.png --out $I/icon_${s}x${s}@2x.png >/dev/null
           done
-          iconutil -c icns $I -o gui/packaging/nocry-vm.icns
+          iconutil -c icns $I -o gui/packaging/scribbler.icns
       - name: Build
         run: |
           (cd host && cargo build --release)
@@ -187,9 +189,9 @@ jobs:
           cmake --build gui/build
       - name: Bundle
         run: |
-          APP=gui/build/nocry-vm.app
+          APP=gui/build/scribbler.app
           mkdir -p $APP/Contents/Resources/qemu $APP/Contents/Resources/tools $APP/Contents/libs
-          cp host/target/release/nocry-vm $APP/Contents/MacOS/nocry-vm-cli
+          cp host/target/release/scribbler $APP/Contents/MacOS/scribbler-cli
           cp work/build/qemu-system-mipsel work/build/qemu-system-arm work/build/qemu-system-aarch64 work/build/qemu-system-riscv64 $APP/Contents/Resources/qemu/
           cp "$(brew --prefix e2fsprogs)/sbin/debugfs" $APP/Contents/Resources/tools/
           # the libraries the emulators and debugfs need, into the bundle
@@ -202,34 +204,34 @@ jobs:
             while [ "$n" -gt 1 ]; do install_name_tool -delete_rpath @executable_path/../../libs/ "$f"; n=$((n-1)); done
           done
           # ad-hoc signatures (no Apple developer certificate): the programs inside first, the bundle that seals them last
-          for f in $APP/Contents/libs/* $APP/Contents/Resources/qemu/* $APP/Contents/Resources/tools/* $APP/Contents/MacOS/nocry-vm-cli; do codesign --force -s - "$f"; done
+          for f in $APP/Contents/libs/* $APP/Contents/Resources/qemu/* $APP/Contents/Resources/tools/* $APP/Contents/MacOS/scribbler-cli; do codesign --force -s - "$f"; done
           codesign --force --deep -s - $APP
           codesign --verify --deep $APP
       - name: Smoke test
         run: |
-          APP=gui/build/nocry-vm.app
+          APP=gui/build/scribbler.app
           $APP/Contents/Resources/qemu/qemu-system-arm -M help | grep printer-boards
           $APP/Contents/Resources/qemu/qemu-system-mipsel -M help | grep -E "nebula|k1"
           $APP/Contents/Resources/qemu/qemu-system-aarch64 -M help | grep sovol-sv08
           $APP/Contents/Resources/qemu/qemu-system-riscv64 -M help | grep t113-c906
-          NOCRY_VM_WORK=$PWD/smoke $APP/Contents/MacOS/nocry-vm-cli models
-          NOCRY_VM_WORK=$PWD/smoke QT_QPA_PLATFORM=offscreen $APP/Contents/MacOS/nocry-vm --selftest "$PWD/shot.png" &
+          NOCRY_VM_WORK=$PWD/smoke $APP/Contents/MacOS/scribbler-cli models
+          NOCRY_VM_WORK=$PWD/smoke QT_QPA_PLATFORM=offscreen $APP/Contents/MacOS/scribbler --selftest "$PWD/shot.png" &
           pid=$!; (sleep 60; kill $pid 2>/dev/null) & wait $pid || true
           ls -l shot.png
       - name: Disk image
         run: |
           V=${GITHUB_REF_NAME#v}; [[ "$GITHUB_REF" == refs/tags/* ]] || V=dev
-          mkdir dmgroot && cp -R gui/build/nocry-vm.app dmgroot/
+          mkdir dmgroot && cp -R gui/build/scribbler.app dmgroot/
           for i in 1 2 3; do
-            create-dmg --volname "nocry-vm" --volicon gui/packaging/nocry-vm.icns \
-              --window-size 560 360 --icon-size 112 --icon "nocry-vm.app" 150 170 \
-              --app-drop-link 410 170 --hide-extension "nocry-vm.app" --no-internet-enable \
-              "nocry-vm-$V-macos-arm64.dmg" dmgroot && break
-            rm -f nocry-vm-*.dmg; sleep 5
+            create-dmg --volname "scribbler" --volicon gui/packaging/scribbler.icns \
+              --window-size 560 360 --icon-size 112 --icon "scribbler.app" 150 170 \
+              --app-drop-link 410 170 --hide-extension "scribbler.app" --no-internet-enable \
+              "scribbler-$V-macos-arm64.dmg" dmgroot && break
+            rm -f scribbler-*.dmg; sleep 5
           done
-          ls -l nocry-vm-*.dmg
+          ls -l scribbler-*.dmg
       - uses: actions/upload-artifact@v4
-        with: { name: macos, path: "nocry-vm-*.dmg" }
+        with: { name: macos, path: "scribbler-*.dmg" }
 
   publish:
     name: Publish pre-release
@@ -251,8 +253,8 @@ jobs:
           body: |
             **Early.** The manager and the emulators for Linux, Windows and macOS (Apple silicon). Run on Linux by its author; the Windows and macOS packages are built and started by this workflow and have not yet been used by a person.
 
-            - Linux: `nocry-vm-*-x86_64.AppImage` (make it executable)
-            - Windows: `nocry-vm-*-windows-x64.zip` (unzip anywhere and run `nocry-vm-gui.exe`; nothing is installed)
-            - macOS: `nocry-vm-*-macos-arm64.dmg` (unsigned: right-click the app and choose Open the first time)
+            - Linux: `scribbler-*-x86_64.AppImage` (make it executable)
+            - Windows: `scribbler-*-windows-x64.zip` (unzip anywhere and run `scribbler-gui.exe`; nothing is installed)
+            - macOS: `scribbler-*-macos-arm64.dmg` (unsigned: right-click the app and choose Open the first time)
 
             No firmware of Creality's is in these packages: making a printer fetches it from Creality, or takes a file you have.

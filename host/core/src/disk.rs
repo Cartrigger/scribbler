@@ -170,7 +170,7 @@ impl<'a> Fs<'a> {
         if !self.usable() {
             bail!("debugfs (from e2fsprogs) is needed to put files into a printer's storage and was not found");
         }
-        let file = std::env::temp_dir().join(format!("nocry-vm-debugfs-{}-{:x}.txt", std::process::id(), self.offset));
+        let file = std::env::temp_dir().join(format!("scribbler-debugfs-{}-{:x}.txt", std::process::id(), self.offset));
         std::fs::write(&file, commands.join("\n") + "\n")?;
         let mut c = Command::new(crate::paths::tool("debugfs"));
         c.arg("-w").arg("-f").arg(&file).arg(format!("{}?offset={}", self.image.display(), self.offset));

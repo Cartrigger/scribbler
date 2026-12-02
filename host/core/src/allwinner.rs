@@ -60,7 +60,7 @@ const ENV: [(&str, &str); 13] = [
 ];
 
 const SHELL_SERVICE: &str = "#!/bin/sh /etc/rc.common
-# nocry-vm: a shell for development on the printer's unused second UART (chosen when the
+# scribbler: a shell for development on the printer's unused second UART (chosen when the
 # printer was made; the emulator switches that UART on with -M ...,debug-uart=on)
 START=11
 USE_PROCD=1
@@ -78,7 +78,7 @@ start_service() {
 /// setsid, cttyhack or getty; its Python can do it. Where there is no Python the service
 /// starts the shell without (as it did before this helper: no job control).
 const SHELL_HELPER: &str = "#!/usr/bin/python3
-# nocry-vm: the development shell on the spare UART, with that UART as its controlling terminal
+# scribbler: the development shell on the spare UART, with that UART as its controlling terminal
 import fcntl, os, sys, termios
 os.setsid()
 fd = os.open(sys.argv[1], os.O_RDWR)
@@ -90,7 +90,7 @@ os.execv(\"/bin/sh\", [\"/bin/sh\"])
 ";
 
 pub(crate) const ADB_SERVICE: &str = "#!/bin/sh /etc/rc.common
-# nocry-vm: adb over the network for development (chosen when the printer was made). This
+# scribbler: adb over the network for development (chosen when the printer was made). This
 # stands in the place of the firmware's own /etc/init.d/adbd, which starts the same daemon for
 # USB only; two of them fight over a port, and the firmware's will not do anyway: its \"adb
 # shell\" is a login prompt. The daemon is one's own build (tools/hi/build-adbd.sh, nocry-adbd):
@@ -449,7 +449,7 @@ fn development(image: &Path, o: &Options, say: &dyn Fn(&str)) -> Result<()> {
     if !fs.usable() {
         bail!("the development services need debugfs (from e2fsprogs) to be put on the printer, and it was not found");
     }
-    let tmp = std::env::temp_dir().join(format!("nocry-vm-service-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("scribbler-service-{}", std::process::id()));
     let service = |name: &str, order: u32, text: &str| -> Result<()> {
         std::fs::write(&tmp, text)?;
         fs.mkdirs("/upper/etc/init.d")?;
@@ -591,7 +591,7 @@ pub(crate) mod tests {
         }
         assert_eq!(&tail[..512 * 32], &head[1024..]);
         // as the launcher's own reader finds them
-        let path = std::env::temp_dir().join(format!("nocry-vm-gpt-test-{}.img", std::process::id()));
+        let path = std::env::temp_dir().join(format!("scribbler-gpt-test-{}.img", std::process::id()));
         std::fs::write(&path, &head).unwrap();
         assert_eq!(crate::disk::partition(&path, "rootfs_data"), Some(parts[7].first * 512));
         assert_eq!(crate::disk::partition(&path, "UDISK"), Some(parts[11].first * 512));

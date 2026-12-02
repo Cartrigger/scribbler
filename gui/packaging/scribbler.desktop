@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=nocry-vm
+Name=scribbler
 Comment=Emulated Creality printers
-Exec=nocry-vm-gui
-Icon=nocry-vm
+Exec=scribbler-gui
+Icon=scribbler
 Categories=Development;Emulator;
 Terminal=false

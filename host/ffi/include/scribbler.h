@@ -1,9 +1,9 @@
-/* C interface to nocry-vm-core (see host/ffi). Strings are UTF-8; every char* returned by the
+/* C interface to scribbler-core (see host/ffi). Strings are UTF-8; every char* returned by the
  * library must be released with nvm_string_free(). Functions returning JSON answer
  * {"ok":true,...} or {"ok":false,"error":"..."}. Most of them read a disk image or ask an
  * emulator, which can take a moment: call them from a worker thread. */
-#ifndef NOCRY_VM_H
-#define NOCRY_VM_H
+#ifndef SCRIBBLER_H
+#define SCRIBBLER_H
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -43,7 +43,7 @@ char *nvm_create_json(const char *name, const char *model, const char *source_im
  * program: if the program goes without nvm_keep_running - it crashed, it was killed - the
  * printer is switched off, so that no emulators are left behind unasked. nvm_keep_running
  * unties every printer this program started: they run on without it. Call it wherever the
- * program ends in an orderly way. (`nocry-vm start` from a terminal ties nothing.) */
+ * program ends in an orderly way. (`scribbler start` from a terminal ties nothing.) */
 char *nvm_start_json(const char *id);
 void nvm_keep_running(void);
 /* Pulls the plug. */

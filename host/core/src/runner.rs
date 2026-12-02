@@ -1,7 +1,7 @@
 //! Keeps a started printer together: one emulator for the SoC's board and one for each
 //! microcontroller, all on the same simulated machine, joined by their serial lines.
 //!
-//! This is what `nocry-vm run <printer>` does, in a process of its own, so that a printer goes
+//! This is what `scribbler run <printer>` does, in a process of its own, so that a printer goes
 //! on running when the window that started it is closed. In the run directory it leaves:
 //! printer.json (the description in use), console.log (the board's serial console), for each
 //! chip <name>.err and tap-<name>.log (what passed between Klipper and the chip), motion.log
@@ -119,7 +119,7 @@ pub fn core_args(c: &Chip, kernel: &Path, ends: &mut Endpoints) -> Vec<OsString>
 
 /// The lifeline: an emulator's standard input is a pipe whose other end this program holds
 /// (in the `Child`, for as long as that lives - nothing is ever written to it), and
-/// NOCRY_LIFELINE=1 tells the emulator to end when that pipe closes. However `nocry-vm run`
+/// NOCRY_LIFELINE=1 tells the emulator to end when that pipe closes. However `scribbler run`
 /// goes - an exit, a crash, a kill - its emulators go with it.
 fn lifeline(c: &mut Command) {
     c.stdin(Stdio::piped()).env("NOCRY_LIFELINE", "1");
@@ -370,7 +370,7 @@ pub fn run(m: &Machine) -> Result<()> {
     result
 }
 
-/// The file that names the `nocry-vm run` a printer's run directory belongs to (its process
+/// The file that names the `scribbler run` a printer's run directory belongs to (its process
 /// number), from that run's start until it has tidied up. It lies beside the run directory,
 /// which a start makes anew.
 pub fn owner_file(dir: &Path) -> std::path::PathBuf {
@@ -602,7 +602,7 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
         add(&format!("tcg,tb-size={tb}"));
     }
     add("-name");
-    add(&format!("nocry-vm: {}", s.name.replace(',', " ")));
+    add(&format!("scribbler: {}", s.name.replace(',', " ")));
     add("-drive");
     if board.nand() {
         // the image is a flash chip's contents; beside it the board's SD card
@@ -980,7 +980,7 @@ mod tests {
                                                                 net_port: Some(8401), net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
         assert_eq!(machine, "nebula,rotate=90");
         assert_eq!(line(&args),
-                   "-M nebula,rotate=90 -accel tcg,tb-size=1024 -name nocry-vm: My KE  the first -drive file=/m/disk,,1.img,format=raw,if=sd,cache=writeback \
+                   "-M nebula,rotate=90 -accel tcg,tb-size=1024 -name scribbler: My KE  the first -drive file=/m/disk,,1.img,format=raw,if=sd,cache=writeback \
                     -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial unix:pad-mcu.sock -serial null -serial null \
                     -serial null -serial null -serial null -serial null -serial null \
                     -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off \
@@ -1001,7 +1001,7 @@ mod tests {
                                                             net_port: None, net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
         assert_eq!(machine, "k1");
         assert_eq!(line(&args),
-                   "-M k1 -accel tcg,tb-size=512 -name nocry-vm: K1 -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
+                   "-M k1 -accel tcg,tb-size=512 -name scribbler: K1 -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
                     -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial unix:pad-mcu.sock -serial unix:pad-nozzle.sock \
                     -serial unix:pad-bed.sock -serial null -serial null -serial null -serial null -serial unix:pad-spare.sock \
                     -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none");
@@ -1064,7 +1064,7 @@ mod tests {
         assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt");
         assert_eq!(line(&args),
                    "-M creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt \
-                    -bios /m/uboot -name nocry-vm: K3 -drive file=/m/disk.img,format=raw,if=mtd,cache=writeback -drive file=/m/sdcard.img,format=raw,if=sd,cache=writeback \
+                    -bios /m/uboot -name scribbler: K3 -drive file=/m/disk.img,format=raw,if=mtd,cache=writeback -drive file=/m/sdcard.img,format=raw,if=sd,cache=writeback \
                     -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial null -serial null -serial null \
                     -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none");
         assert!(k3.nand() && k3.networks() == ["wifi"] && k3.shell().is_none());
@@ -1101,7 +1101,7 @@ mod tests {
         assert_eq!(machine, "creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on,rotate=90");
         assert_eq!(line(&args),
                    "-M creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on,rotate=90 \
-                    -bios /m/uboot -m 256 -name nocry-vm: i7 -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
+                    -bios /m/uboot -m 256 -name scribbler: i7 -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
                     -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console \
                     -chardev socket,id=uart1,path=pad-mcu.sock,reconnect-ms=500 -serial chardev:uart1 \
                     -chardev socket,id=shell,path=shell.sock,server=on,wait=off,logfile=shell.log -serial chardev:shell \
@@ -1133,7 +1133,7 @@ mod tests {
                                                             net_port: None, net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
         assert_eq!(machine, "creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=2,touch-pin=PD19,eeprom-twi=3,chip-id=6000,ledc=on,can=0,\
                              g2d=on,storage=nand,wifi=none,sd=1,console-uart=3,rotate=90");
-        assert!(line(&args).ends_with("-bios /m/uboot -name nocry-vm: i8 -drive file=/m/disk.img,format=raw,if=mtd,cache=writeback \
+        assert!(line(&args).ends_with("-bios /m/uboot -name scribbler: i8 -drive file=/m/disk.img,format=raw,if=mtd,cache=writeback \
                     -drive file=/m/sdcard.img,format=raw,if=sd,cache=writeback \
                     -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console \
                     -chardev socket,id=uart0,path=pad-bed.sock,reconnect-ms=500 -serial chardev:uart0 \
@@ -1159,7 +1159,7 @@ mod tests {
                                                       net_port: Some(8401), net_more: &[], adb_port: Some(5555), chips: &chips, unwired: &[] }, &mut ends);
         // no -serial for ttyS5: the RS-485 line's far end is in the emulator
         assert_eq!(line(&args),
-                   "-M creality-hi,rs485-store=/m/drives.txt -bios /m/uboot -name nocry-vm: Hi -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
+                   "-M creality-hi,rs485-store=/m/drives.txt -bios /m/uboot -name scribbler: Hi -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
                     -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null \
                     -chardev socket,id=uart2,path=pad-mcu.sock,reconnect-ms=500 -serial chardev:uart2 \
                     -chardev socket,id=uart3,path=pad-nozzle.sock,reconnect-ms=500 -serial chardev:uart3 \
@@ -1187,7 +1187,7 @@ mod tests {
     fn sv08_command_line() {
         // a 64-bit board in another emulator: the maker's disk image alone (the machine reads its
         // loaders from it), no chips yet, Wi-Fi with the stick that tells the printer its network
-        let dir = std::env::temp_dir().join(format!("nocry-vm-sv08-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("scribbler-sv08-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut ends = Endpoints::new(Path::new("/run/x"));
         let sv08 = Board::of_model(&crate::machine::model("sovol-sv08").unwrap()).unwrap();
@@ -1203,7 +1203,7 @@ mod tests {
         let (machine, args) = start(r#"{"network": "wifi", "screen": "knob"}"#, &mut ends);
         assert_eq!(machine, "sovol-sv08");
         let d = dir.display();
-        assert_eq!(line(&args), format!("-M sovol-sv08 -accel tcg,tb-size=1024 -name nocry-vm: SV08 -drive file={d}/disk.img,format=raw,if=sd,cache=writeback \
+        assert_eq!(line(&args), format!("-M sovol-sv08 -accel tcg,tb-size=1024 -name scribbler: SV08 -drive file={d}/disk.img,format=raw,if=sd,cache=writeback \
                    -display none -vnc unix:pad-vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial null -serial null \
                    -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off \
                    -nic user,model=sv08-wifi,hostfwd=tcp:127.0.0.1:8401-:80,hostfwd=tcp:127.0.0.1:8402-:9999,hostfwd=tcp:127.0.0.1:8403-:4408,hostfwd=tcp:127.0.0.1:8404-:7125"));
@@ -1248,7 +1248,7 @@ mod tests {
 
     #[test]
     fn a_run_that_ends_leaves_a_newer_runs_sockets() {
-        let dir = std::env::temp_dir().join(format!("nocry-vm-owner-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("scribbler-owner-test-{}", std::process::id()));
         let run = dir.join("run");
         std::fs::create_dir_all(&run).unwrap();
         let sock = run.join("pad-qmp.sock");
@@ -1300,7 +1300,7 @@ mod tests {
                                                                 net_port: Some(8401), net_more: &[], adb_port: Some(5557), chips: &chips, unwired: &[] }, &mut ends);
         assert_eq!(machine, "nebula,rotate=90");
         assert_eq!(line(&args),
-                   "-M nebula,rotate=90 -accel tcg,tb-size=1024 -name nocry-vm: KE -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
+                   "-M nebula,rotate=90 -accel tcg,tb-size=1024 -name scribbler: KE -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
                     -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial unix:pad-mcu.sock -serial null -serial null \
                     -chardev socket,id=shell,path=shell.sock,server=on,wait=off,logfile=shell.log -serial chardev:shell -serial null -serial null -serial null -serial null \
                     -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off \

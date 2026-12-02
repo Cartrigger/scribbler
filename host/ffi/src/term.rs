@@ -1,8 +1,8 @@
-//! The terminals on a printer's serial ports, for the window: see include/nocry_vm.h.
+//! The terminals on a printer's serial ports, for the window: see include/scribbler.h.
 
 use super::{guarded, text};
-use nocry_vm_core::machine::Machine;
-use nocry_vm_core::term::{self, Cell, Session, View};
+use scribbler_core::machine::Machine;
+use scribbler_core::term::{self, Cell, Session, View};
 use serde_json::json;
 use std::ffi::{c_char, c_int};
 
@@ -128,9 +128,9 @@ pub unsafe extern "C" fn nvm_term_again(t: *const nvm_term) {
 
 // ---- the connection to a printer's adb service: one for each printer in this program
 
-pub(crate) fn adb_link(id: &str) -> std::sync::Arc<nocry_vm_core::adb::Link> {
-    static LINKS: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<nocry_vm_core::adb::Link>>>> = std::sync::Mutex::new(None);
-    LINKS.lock().unwrap().get_or_insert_with(Default::default).entry(id.to_string()).or_insert_with(|| nocry_vm_core::adb::Link::new(id)).clone()
+pub(crate) fn adb_link(id: &str) -> std::sync::Arc<scribbler_core::adb::Link> {
+    static LINKS: std::sync::Mutex<Option<std::collections::HashMap<String, std::sync::Arc<scribbler_core::adb::Link>>>> = std::sync::Mutex::new(None);
+    LINKS.lock().unwrap().get_or_insert_with(Default::default).entry(id.to_string()).or_insert_with(|| scribbler_core::adb::Link::new(id)).clone()
 }
 
 /// Connects (blocks for some seconds at most): {"ok":true} or the reason.

@@ -228,7 +228,7 @@ impl Snapshot {
             bail!("no such snapshot: {name}");
         }
         let dir = root().join(name);
-        let meta: Value = serde_json::from_slice(&std::fs::read(dir.join(META)).map_err(|_| anyhow!("no such snapshot: {name} (nocry-vm snapshots)"))?)?;
+        let meta: Value = serde_json::from_slice(&std::fs::read(dir.join(META)).map_err(|_| anyhow!("no such snapshot: {name} (scribbler snapshots)"))?)?;
         Ok(Snapshot { name: name.to_string(), dir, meta })
     }
 
@@ -270,7 +270,7 @@ pub struct Taking {
 /// Takes a snapshot of a printer, which must be off.
 pub fn take(m: &Machine, name: &str, t: &Taking, say: &dyn Fn(&str)) -> Result<Value> {
     if m.running() {
-        bail!("Switch the printer off first: a snapshot is taken of a printer that is off (nocry-vm stop {}).", m.id);
+        bail!("Switch the printer off first: a snapshot is taken of a printer that is off (scribbler stop {}).", m.id);
     }
     if !crate::runner::wait_gone(&m.dir, Duration::from_secs(10)) {
         bail!("The printer's run has not ended yet; try again in a moment.");
@@ -300,7 +300,7 @@ fn store(src: &Path, name: &str, t: &Taking, from: Value, say: &dyn Fn(&str)) ->
     }
     let dir = root().join(name);
     if dir.exists() {
-        bail!("there is a snapshot \"{name}\" already (nocry-vm snapshot-delete {name})");
+        bail!("there is a snapshot \"{name}\" already (scribbler snapshot-delete {name})");
     }
     let machine: Value = serde_json::from_slice(&std::fs::read(src.join("machine.json"))?).context("its machine.json")?;
     std::fs::create_dir_all(root())?;
@@ -369,7 +369,7 @@ fn fresh_meta(mut meta: Value) -> Value {
 }
 
 /// A new printer from a snapshot: its own id (from `name`), its own ports at its first start,
-/// the snapshot's state. `settings`: changed on it at once (as `nocry-vm set`). Its id.
+/// the snapshot's state. `settings`: changed on it at once (as `scribbler set`). Its id.
 pub fn create_from(name: &str, snapshot: &str, settings: &Value, say: &dyn Fn(&str)) -> Result<String> {
     let name = name.trim();
     if name.is_empty() {
@@ -378,7 +378,7 @@ pub fn create_from(name: &str, snapshot: &str, settings: &Value, say: &dyn Fn(&s
     let s = Snapshot::open(snapshot)?;
     let taken = s.machine()?;
     if machine::model(taken["model"].as_str().unwrap_or("")).is_none() {
-        bail!("the snapshot's model \"{}\" is not known to this nocry-vm", taken["model"].as_str().unwrap_or(""));
+        bail!("the snapshot's model \"{}\" is not known to this scribbler", taken["model"].as_str().unwrap_or(""));
     }
     std::fs::create_dir_all(paths::machines())?;
     let id = machine::slug(name);
@@ -419,11 +419,11 @@ pub fn restore(m: &Machine, snapshot: &str, say: &dyn Fn(&str)) -> Result<()> {
     let s = Snapshot::open(snapshot)?;
     let taken = s.machine()?;
     if taken["model"] != m.meta["model"] {
-        bail!("the snapshot is of another model ({}, the printer is a {}): make a new printer from it (nocry-vm create NAME from={snapshot})",
+        bail!("the snapshot is of another model ({}, the printer is a {}): make a new printer from it (scribbler create NAME from={snapshot})",
               taken["model"].as_str().unwrap_or("?"), m.meta["model"].as_str().unwrap_or("?"));
     }
     if m.running() {
-        bail!("Switch the printer off first (nocry-vm stop {}).", m.id);
+        bail!("Switch the printer off first (scribbler stop {}).", m.id);
     }
     if !crate::runner::wait_gone(&m.dir, Duration::from_secs(10)) {
         bail!("The printer's run has not ended yet; try again in a moment.");
@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn copies_and_meta() {
-        let t = std::env::temp_dir().join(format!("nocry-vm-snapshot-test-{}", std::process::id()));
+        let t = std::env::temp_dir().join(format!("scribbler-snapshot-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&t);
         let src = t.join("p");
         std::fs::create_dir_all(src.join("run")).unwrap();

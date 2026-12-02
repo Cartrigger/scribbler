@@ -1003,42 +1003,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nocry-vm"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "crossterm",
- "nocry-vm-core",
- "serde_json",
-]
-
-[[package]]
-name = "nocry-vm-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "backhand",
- "flate2",
- "indexmap",
- "libc",
- "nocry-core",
- "regex",
- "rust-lzo",
- "serde_json",
- "ureq",
- "vt100",
-]
-
-[[package]]
-name = "nocry-vm-ffi"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "nocry-vm-core",
- "serde_json",
-]
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1334,6 +1298,42 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "scribbler"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crossterm",
+ "scribbler-core",
+ "serde_json",
+]
+
+[[package]]
+name = "scribbler-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "backhand",
+ "flate2",
+ "indexmap",
+ "libc",
+ "nocry-core",
+ "regex",
+ "rust-lzo",
+ "serde_json",
+ "ureq",
+ "vt100",
+]
+
+[[package]]
+name = "scribbler-ffi"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "scribbler-core",
+ "serde_json",
+]
 
 [[package]]
 name = "sec1"

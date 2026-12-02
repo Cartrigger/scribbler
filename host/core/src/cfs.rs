@@ -15,7 +15,7 @@
 //! CAN bus: one at most; the emulator's creality_cfs.c has what is different). "tube": mm from
 //! the box to the tool head's filament switch.
 //!
-//! The printer's settings (`nocry-vm set ID ...`):
+//! The printer's settings (`scribbler set ID ...`):
 //! - cfs=on | off | 1..4       no box, or so many (on: one). From the next start.
 //! - cfs_slots=1A=pla/FF0000/80,1B=unknown,1C=none,...
 //!       what is in the slots, where it is not the default (four spools of Hyper PLA in four
@@ -23,7 +23,7 @@
 //!       below or the five digits of the printer's material database; colour and percent may
 //!       be left out), or "unknown" (a spool without a tag), or "none" (no spool).
 //!
-//! While the printer runs, `nocry-vm control ID cfs1a=out` and the like are the person at the
+//! While the printer runs, `scribbler control ID cfs1a=out` and the like are the person at the
 //! box (`control_words`), and `status` has the boxes under "cfs".
 
 use serde_json::{json, Value};

@@ -792,7 +792,7 @@ pub fn new_card(path: &Path, blank: bool) -> Result<()> {
 /// the network adapter's address - nothing in the firmware gives usb0 one; 10.0.2.15 is what
 /// QEMU's own network expects - and the adb daemon, from a copy off the stick.
 const AUTO_EXEC: &str = "#!/bin/sh
-# nocry-vm: development services (chosen when the printer was made). The printer's firmware
+# scribbler: development services (chosen when the printer was made). The printer's firmware
 # runs this file from a USB stick by itself (udisk_auto_exec.sh); nothing on the printer is changed.
 # The daemon (nocry-adbd) listens where it is told; android-tools' adbd of older sticks ignores it.
 cp /mnt/exUDISK/.test/nocry-adbd /tmp/nocry-adbd && chmod 755 /tmp/nocry-adbd || exit 1
@@ -1018,7 +1018,7 @@ mod tests {
         let at = (40 * 64 + 3) * RAW;
         assert_eq!(&img.raw[at..at + 2], [0xef, 0xcb]);
         assert_eq!(img.raw[at + PAGE + 1], 0x55);
-        let path = std::env::temp_dir().join(format!("nocry-vm-nand-test-{}.img", std::process::id()));
+        let path = std::env::temp_dir().join(format!("scribbler-nand-test-{}.img", std::process::id()));
         img.save(&path).unwrap();
         let back = Image::load(&GD5F2GM7, &path).unwrap();
         let _ = std::fs::remove_file(&path);
@@ -1161,7 +1161,7 @@ mod tests {
         let desc = b"software =\n{\n    version = \"4.0.3.3.17\";\n}";
         let a = allwinner::tests::update(&[("sw-description", desc), ("kernel", &kernel), ("rootfs", &rootfs), ("recovery", &recovery), ("uboot", &uboot)]);
         let dir = std::env::temp_dir();
-        let (update, image) = (dir.join(format!("nocry-vm-nand-test-{}.swu", std::process::id())), dir.join(format!("nocry-vm-nand-test-{}-whole.img", std::process::id())));
+        let (update, image) = (dir.join(format!("scribbler-nand-test-{}.swu", std::process::id())), dir.join(format!("scribbler-nand-test-{}-whole.img", std::process::id())));
         std::fs::write(&update, a).unwrap();
         let o = allwinner::Options { model: "F039".into(), board: "CR0CUF039C13".into(), ..Default::default() };
         let id = new_image(&image, &update, &o, &Layout::default(), &|_| {}).unwrap();
@@ -1253,7 +1253,7 @@ mod tests {
     fn write_into_a_real_printers_image() {
         let (Ok(image), Ok(out)) = (std::env::var("NOCRY_UBIFS_IMAGE"), std::env::var("NOCRY_UBIFS_OUT")) else { return };
         let image = Path::new(&image);
-        change_ubifs(image, "rootfs_data", &mut |t| t.write_file("/upper/etc/nocry-written-here", b"written by nocry-vm into the overlay\n", 0o644)).unwrap();
+        change_ubifs(image, "rootfs_data", &mut |t| t.write_file("/upper/etc/nocry-written-here", b"written by scribbler into the overlay\n", 0o644)).unwrap();
         change_ubifs(image, "UDISK", &mut |t| t.write_file("/printer_data/config/nocry_written_here.cfg", b"[gcode_macro NOCRY_WRITTEN]\ngcode:\n  M117 ok\n", 0o644)).unwrap();
         let t = if std::env::var("NOCRY_UBIFS_SMALL").is_ok() { crate::ubifs::tests::small() } else { crate::ubifs::tests::sample() };
         let mut img = Image::load(&GD5F2GM7, image).unwrap();
@@ -1283,7 +1283,7 @@ mod tests {
 
     #[test]
     fn sd_card() {
-        let path = std::env::temp_dir().join(format!("nocry-vm-card-test-{}.img", std::process::id()));
+        let path = std::env::temp_dir().join(format!("scribbler-card-test-{}.img", std::process::id()));
         new_card(&path, false).unwrap();
         let mut sb = [0u8; 1024];
         let mut f = std::fs::File::open(&path).unwrap();

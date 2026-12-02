@@ -235,7 +235,7 @@ impl Connection {
         })?;
         match hello.command {
             A_CNXN => {}
-            A_AUTH => bail!("the adb service asks for a key. The daemon nocry-vm puts on a printer never does; this is another one, and this client has no keys"),
+            A_AUTH => bail!("the adb service asks for a key. The daemon scribbler puts on a printer never does; this is another one, and this client has no keys"),
             _ => bail!("the printer's adb service answered with something else"),
         }
         // what both sides take: the lower version, the smaller payload

@@ -37,7 +37,7 @@ use std::path::Path;
 /// rather than with "&": a shell without job control starts "&" commands with Ctrl+C's and
 /// Ctrl+\'s signals ignored, and every program below would inherit that.
 pub(crate) const ADB_SERVICE: &str = "#!/bin/sh
-# nocry-vm: adb over the network for development (chosen when the printer was made). The
+# scribbler: adb over the network for development (chosen when the printer was made). The
 # daemon is one's own build (tools/hi/build-adbd.sh --mips: nocry-adbd, no authentication, its
 # shell /bin/sh); the firmware's /usr/bin/adbd is Android's for USB and is left alone. The
 # emulator forwards the printer's port 5555 to this computer on the printer's own network.
@@ -54,7 +54,7 @@ exit 0
 /// no name and starting /bin/sh in the place of login, so the shell has the UART as its
 /// terminal (job control, Ctrl+C); again when it ends.
 pub(crate) const SHELL_SERVICE: &str = "#!/bin/sh
-# nocry-vm: a root shell for development on the board's spare UART (chosen when the printer was
+# scribbler: a root shell for development on the board's spare UART (chosen when the printer was
 # made): no login, nothing asked. The emulator gives that UART to the launcher's Shell tab.
 case \"$1\" in
 start)
@@ -119,7 +119,7 @@ pub fn development(image: &Path, o: &Options, board: &Board, say: &dyn Fn(&str))
     if !fs.usable() {
         bail!("the development services need debugfs (from e2fsprogs) to be put on the printer, and it was not found");
     }
-    let tmp = std::env::temp_dir().join(format!("nocry-vm-ingenic-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("scribbler-ingenic-{}", std::process::id()));
     let put = |path: &str, data: &[u8]| -> Result<()> {
         std::fs::write(&tmp, data)?;
         let r = fs.write(path, &tmp);
@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn the_daemon_must_suit_the_board() {
-        let dir = std::env::temp_dir().join(format!("nocry-vm-adbd-check-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("scribbler-adbd-check-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("adbd");
         // nocry-adbd as tools/hi/build-adbd.sh --mips makes it: 0x70001405 (nan2008), and the ARM build
@@ -212,7 +212,7 @@ mod tests {
     #[ignore]
     fn services_in_a_new_image() {
         let (Ok(fw), Ok(adbd)) = (std::env::var("NOCRY_INGENIC_FIRMWARE"), std::env::var("NOCRY_INGENIC_ADBD")) else { return };
-        let out = std::env::temp_dir().join(format!("nocry-vm-ingenic-test-{}.img", std::process::id()));
+        let out = std::env::temp_dir().join(format!("scribbler-ingenic-test-{}.img", std::process::id()));
         crate::firmware::new_image(&out, Path::new(&fw), None, None, None, &|_| {}).unwrap();
         let board = Board::by_id("nebula").unwrap();
         let o = Options { shell: true, adb: Some(adbd.clone().into()), without: vec!["S99mdns".into()], ..Default::default() };

@@ -1,17 +1,22 @@
 [package]
-name = "nocry-vm"
-description = "nocry-vm from the command line; also what keeps a started printer's emulators together"
+name = "scribbler"
+description = "scribbler from the command line; also what keeps a started printer's emulators together"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [[bin]]
-name = "nocry-vm"
+name = "scribbler"
 path = "src/main.rs"
 
+# The project's old name, for a release or two: says so, and runs scribbler beside it.
+[[bin]]
+name = "nocry-vm"
+path = "src/old_name.rs"
+
 [dependencies]
-nocry-vm-core = { path = "../core" }
+scribbler-core = { path = "../core" }
 anyhow = "1"
 serde_json = "1"
 # `console`: the user's own terminal in raw mode and its keys, the same on Linux, macOS and Windows (MIT)

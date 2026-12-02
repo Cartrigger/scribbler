@@ -178,7 +178,7 @@ pub fn all() -> Vec<Recipe> {
             out.retain(|r| r.id != id);
             out.push(Recipe { id, v, source });
         }
-        Err(e) => eprintln!("nocry-vm: the recipe {source} is left out: {e:#}"),
+        Err(e) => eprintln!("scribbler: the recipe {source} is left out: {e:#}"),
     };
     for (name, text) in SHIPPED {
         add(text, format!("shipped ({name})"));
@@ -195,7 +195,7 @@ pub fn all() -> Vec<Recipe> {
 }
 
 pub fn find(id: &str) -> Result<Recipe> {
-    all().into_iter().find(|r| r.id == id).ok_or_else(|| anyhow!("no such recipe: {id} (nocry-vm recipe list)"))
+    all().into_iter().find(|r| r.id == id).ok_or_else(|| anyhow!("no such recipe: {id} (scribbler recipe list)"))
 }
 
 /// `*` in a pattern stands for any run of characters.
@@ -795,7 +795,7 @@ impl<'a> Run<'a> {
         }
         let limit = dur(&s["timeout"], 3600.0);
         let script = format!("/tmp/nocry-recipe-{}.sh", std::process::id());
-        self.push_text(&format!("#!/bin/sh\n# nocry-vm recipe {}: the command of one step, left running by itself\ncd /\n(\n{cmd}\n) > {log} 2>&1\necho \"NOCRY-RECIPE-EXIT=$?\" >> {log}\n", self.r.id), &script)?;
+        self.push_text(&format!("#!/bin/sh\n# scribbler recipe {}: the command of one step, left running by itself\ncd /\n(\n{cmd}\n) > {log} 2>&1\necho \"NOCRY-RECIPE-EXIT=$?\" >> {log}\n", self.r.id), &script)?;
         self.sh(&format!("rm -f {log}; nohup sh {script} > /dev/null 2>&1 & echo started"), Duration::from_secs(60), Duration::from_secs(60))?;
         let (deadline, mut at, mut tail): (Instant, u64, Vec<String>) = (Instant::now() + limit, 0, Vec::new());
         let mut said = Instant::now();
@@ -1027,7 +1027,7 @@ pub fn run_on(id: &str, r: &Recipe, o: &Options, say: &dyn Fn(&str)) -> Result<D
     let log = std::fs::File::create(&log_path).ok();
     let mut run = Run {
         id: id.to_string(), r, vars, cursors: HashMap::new(), began: Instant::now(), log, say,
-        o: o.clone(), shot: std::env::temp_dir().join(format!("nocry-vm-recipe-{}.ppm", std::process::id())),
+        o: o.clone(), shot: std::env::temp_dir().join(format!("scribbler-recipe-{}.ppm", std::process::id())),
     };
     run.line(&format!("recipe {} ({}) on {id}; its log: {}", r.id, r.title(), log_path.display()));
     run.first_cursors();
@@ -1078,7 +1078,7 @@ pub fn make(o: &Make, say: &dyn Fn(&str)) -> Result<Value> {
         bail!("{snap}: not a snapshot's name");
     }
     if snapshot::Snapshot::open(&snap).is_ok() && !o.replace {
-        bail!("there is a golden printer {snap} already (nocry-vm snapshots); --replace puts the new one in its place");
+        bail!("there is a golden printer {snap} already (scribbler snapshots); --replace puts the new one in its place");
     }
     let began = Instant::now();
     let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) % 0x10000);
@@ -1114,7 +1114,7 @@ pub fn make(o: &Make, say: &dyn Fn(&str)) -> Result<Value> {
                     first.keep = false;
                     make(&first, say)?;
                 }
-                Some(b) => bail!("it starts from the golden printer {base}, which is not there: nocry-vm golden make {b}{} first (or --with-base)",
+                Some(b) => bail!("it starts from the golden printer {base}, which is not there: scribbler golden make {b}{} first (or --with-base)",
                                  if r.models().len() > 1 { format!(" --model {model}") } else { String::new() }),
                 None => bail!("it starts from the snapshot {base}, which is not there"),
             }
@@ -1147,7 +1147,7 @@ pub fn make(o: &Make, say: &dyn Fn(&str)) -> Result<Value> {
         let mut vars = done.vars.clone();
         vars.insert("took".into(), snapshot::say_duration(done.took.as_secs_f64()));
         let note = subst(r.v["result"]["note"].as_str().unwrap_or(""), &vars)?;
-        let note = format!("{note} Made by recipe {} (nocry-vm golden make {}).", r.id, r.id);
+        let note = format!("{note} Made by recipe {} (scribbler golden make {}).", r.id, r.id);
         let speedups = match r.v["speedups"].as_object() {
             Some(s) if !s.is_empty() => s.iter().map(|(k, v)| format!("{k}={}", text(v))).collect::<Vec<_>>().join(", ") + " while it was made (off in it)",
             _ => "none".into(),
@@ -1176,7 +1176,7 @@ pub fn make(o: &Make, say: &dyn Fn(&str)) -> Result<Value> {
                     let _ = m.stop();
                 }
             }
-            Err(e.context(format!("the printer it was being made on is kept, switched off, to be looked at: {id} (nocry-vm delete {id})")))
+            Err(e.context(format!("the printer it was being made on is kept, switched off, to be looked at: {id} (scribbler delete {id})")))
         }
     }
 }

@@ -1,8 +1,8 @@
 //! `recipe` and `golden`: recipes, the scripted setup steps that make golden printers from the
-//! user's own firmware (`nocry_vm_core::recipe`).
+//! user's own firmware (`scribbler_core::recipe`).
 
 use anyhow::{bail, Result};
-use nocry_vm_core::recipe::{self, Make, Options};
+use scribbler_core::recipe::{self, Make, Options};
 use std::path::PathBuf;
 
 /// Words, --options (with a value where named in `with_value`) and name=value parameters.
@@ -78,7 +78,7 @@ pub fn recipe(args: &[String]) -> Result<()> {
             let r = recipe::find(id)?;
             let o = Options { params, show: opt(&opts, "hidden").is_none(), verbose: opt(&opts, "verbose").is_some() };
             let done = recipe::run_on(printer, &r, &o, &say)?;
-            println!("{} done on {printer} in {}", r.id, nocry_vm_core::snapshot::say_duration(done.took.as_secs_f64()));
+            println!("{} done on {printer} in {}", r.id, scribbler_core::snapshot::say_duration(done.took.as_secs_f64()));
         }
         w => bail!("recipe list | show ID | run PRINTER ID ... (not \"{w}\")"),
     }
@@ -94,7 +94,7 @@ pub fn golden(args: &[String]) -> Result<()> {
             for r in recipe::all() {
                 for m in r.models() {
                     let name = r.snapshot_name(&m);
-                    let state = match nocry_vm_core::snapshot::Snapshot::open(&name) {
+                    let state = match scribbler_core::snapshot::Snapshot::open(&name) {
                         Ok(s) => format!("made {}, took {}", s.meta["date"].as_str().unwrap_or(""), s.meta["took"].as_str().unwrap_or("?")),
                         Err(_) => "not made yet".into(),
                     };

@@ -1,12 +1,12 @@
-//! Files on a printer through its adb service, for the window: see include/nocry_vm.h. All on
+//! Files on a printer through its adb service, for the window: see include/scribbler.h. All on
 //! the connection the window keeps (nvm_adb_connect_json): nothing here connects by itself.
 
 use super::term::adb_link;
 use super::{guarded, text};
 use anyhow::{anyhow, bail};
-use nocry_vm_core::adb::Connection;
-use nocry_vm_core::adbfiles::{self, Answer, Conflict, Control};
-use nocry_vm_core::machine::Machine;
+use scribbler_core::adb::Connection;
+use scribbler_core::adbfiles::{self, Answer, Conflict, Control};
+use scribbler_core::machine::Machine;
 use serde_json::{json, Value};
 use std::ffi::{c_char, c_int};
 use std::path::PathBuf;
@@ -125,7 +125,7 @@ pub unsafe extern "C" fn nvm_copy_start(id: *const c_char, upload: c_int, source
                 adbfiles::pull(&c, &sources, std::path::Path::new(&dest), &decide, &me.ctl)
             }
         });
-        let r = std::panic::catch_unwind(work).unwrap_or_else(|_| Err(anyhow!("internal error (a bug in nocry-vm)")));
+        let r = std::panic::catch_unwind(work).unwrap_or_else(|_| Err(anyhow!("internal error (a bug in scribbler)")));
         if let Err(e) = r {
             *me.error.lock().unwrap() = format!("{e:#}");
         }

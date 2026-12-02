@@ -1,7 +1,7 @@
-//! C interface to nocry-vm-core for the Qt front end: see include/nocry_vm.h.
+//! C interface to scribbler-core for the Qt front end: see include/scribbler.h.
 
-use nocry_vm_core::machine::{self, Machine};
-use nocry_vm_core::{motion, paths, rfb};
+use scribbler_core::machine::{self, Machine};
+use scribbler_core::{motion, paths, rfb};
 use serde_json::{json, Value};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::Path;
@@ -29,7 +29,7 @@ fn answer(r: anyhow::Result<Value>) -> *mut c_char {
 
 /// Runs the work; a panic in it becomes an error instead of taking the window down.
 fn guarded(f: impl FnOnce() -> anyhow::Result<Value> + std::panic::UnwindSafe) -> *mut c_char {
-    answer(std::panic::catch_unwind(f).unwrap_or_else(|_| Err(anyhow::anyhow!("internal error (a bug in nocry-vm)"))))
+    answer(std::panic::catch_unwind(f).unwrap_or_else(|_| Err(anyhow::anyhow!("internal error (a bug in scribbler)"))))
 }
 
 unsafe fn text(p: *const c_char) -> String {
@@ -56,8 +56,8 @@ pub extern "C" fn nvm_about_json() -> *mut c_char {
 pub unsafe extern "C" fn nvm_set_web_ui_json(first: *const c_char) -> *mut c_char {
     let first = text(first);
     guarded(move || {
-        nocry_vm_core::services::set_web_first(&first)?;
-        Ok(json!({ "order": nocry_vm_core::services::web_order() }))
+        scribbler_core::services::set_web_first(&first)?;
+        Ok(json!({ "order": scribbler_core::services::web_order() }))
     })
 }
 
@@ -101,7 +101,7 @@ pub unsafe extern "C" fn nvm_create_json(name: *const c_char, model: *const c_ch
 }
 
 fn nocry_core_events(say: impl Fn(&str) + Send + Sync + 'static) {
-    nocry_vm_core::firmware::on_progress(say);
+    scribbler_core::firmware::on_progress(say);
 }
 
 #[no_mangle]
@@ -232,7 +232,7 @@ pub unsafe extern "C" fn nvm_gcode_messages_json(id: *const c_char, since: f64) 
 #[no_mangle]
 pub unsafe extern "C" fn nvm_klipper_messages_json(id: *const c_char, since: f64) -> *mut c_char {
     let id = text(id);
-    guarded(move || nocry_vm_core::tools::klipper_messages(&Machine::open(&id)?, since))
+    guarded(move || scribbler_core::tools::klipper_messages(&Machine::open(&id)?, since))
 }
 
 // ---- the screen

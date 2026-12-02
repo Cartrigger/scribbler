@@ -1,5 +1,5 @@
 //! The tweaks engine, step 1: settings a user changes in the printer window's Tweaks tab (or
-//! `nocry-vm tweak ID NAME=VALUE`, `nocry-vm set`), saved per printer with its settings and
+//! `scribbler tweak ID NAME=VALUE`, `scribbler set`), saved per printer with its settings and
 //! applied by us. The catalogue is data (tweaks.json, shaped like mods.json): each tweak's
 //! label, which firmware it is for, its layer, its value, how its state is read, how it is
 //! applied and undone, and what it needs afterwards. Layers so far:
@@ -9,7 +9,7 @@
 //! - `live`: Klipper's own commands over Moonraker while the printer runs (SimpleAF's heat soak,
 //!   SET_PIN; storing a flat bed mesh, BED_MESH_PROFILE SAVE + SAVE_CONFIG). A live setting is
 //!   applied when it is changed and again each time Klipper becomes ready (`keep_applied`, run
-//!   by the printer's own `nocry-vm run`): SimpleAF's configuration sets the pin back at every
+//!   by the printer's own `scribbler run`): SimpleAF's configuration sets the pin back at every
 //!   Klipper start.
 //!
 //! A tweak that changes Klipper's configuration restarts nothing by itself: it is staged, and
@@ -477,7 +477,7 @@ pub fn set(m: &mut Machine, id: &str, value: &Value) -> Result<Value> {
         let notes = set_dial(m, dial, &p)?;
         return Ok(json!({"notes": notes, "applied": false}));
     }
-    let t = by_id(id).ok_or_else(|| anyhow!("no such tweak \"{id}\" (nocry-vm tweaks ID lists them)"))?;
+    let t = by_id(id).ok_or_else(|| anyhow!("no such tweak \"{id}\" (scribbler tweaks ID lists them)"))?;
     let value = if value.is_null() || value.as_str() == Some("default") { Value::Null } else { value.clone() };
     m.set_settings(&json!({ id: value }))?;
     let mut notes = Vec::new();
@@ -609,7 +609,7 @@ pub fn restart(m: &Machine) -> Result<Value> {
     Ok(v)
 }
 
-/// Keeps a running printer's saved live tweaks applied (in the printer's own `nocry-vm run`):
+/// Keeps a running printer's saved live tweaks applied (in the printer's own `scribbler run`):
 /// each time Klipper becomes ready, and when a saved setting changes, the setting is applied
 /// where Klipper's state differs. Asks Moonraker every 3 s, and only while such a setting is
 /// saved; says nothing to Klipper while it is not ready. Ends with the program.

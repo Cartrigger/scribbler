@@ -14,9 +14,9 @@ if(APPLE AND TARGET WrapOpenGL::WrapOpenGL)
   endif()
 endif()
 
-# nocry-vm-core through its C interface (host/ffi); built by cargo beforehand, not from here
+# scribbler-core through its C interface (host/ffi); built by cargo beforehand, not from here
 set(NVM_HOST ${CMAKE_SOURCE_DIR}/../../host)
-set(NVM_FFI_LIB ${NVM_HOST}/target/release/${CMAKE_STATIC_LIBRARY_PREFIX}nocry_vm_ffi${CMAKE_STATIC_LIBRARY_SUFFIX})
+set(NVM_FFI_LIB ${NVM_HOST}/target/release/${CMAKE_STATIC_LIBRARY_PREFIX}scribbler_ffi${CMAKE_STATIC_LIBRARY_SUFFIX})
 
 qt_add_executable(view3d-test ../view3d_test.cpp ../view3d.h)
 target_include_directories(view3d-test PRIVATE ${NVM_HOST}/ffi/include ${CMAKE_SOURCE_DIR}/..)

@@ -1,4 +1,4 @@
-//! `nocry-vm console ID [shell]`: a serial port of a running printer's board in the user's own
+//! `scribbler console ID [shell]`: a serial port of a running printer's board in the user's own
 //! terminal - its Linux console, or our shell on the board's spare UART where the printer has it.
 //!
 //! The user's terminal is put into raw mode and is the terminal: what the port says is written
@@ -8,8 +8,8 @@
 
 use anyhow::{bail, Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use nocry_vm_core::machine::Machine;
-use nocry_vm_core::term::{self, Attach, Engine};
+use scribbler_core::machine::Machine;
+use scribbler_core::term::{self, Attach, Engine};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -67,15 +67,15 @@ pub fn run(m: &Machine, which: &str) -> Result<()> {
     let through_adb = *which == "adb";
     let attached = if through_adb {
         // (in the shell protocol where the daemon has it: this terminal's size is told, the end is an exit status)
-        let s = nocry_vm_core::adb::Connection::to(m).and_then(|c| c.shell())?;
+        let s = scribbler_core::adb::Connection::to(m).and_then(|c| c.shell())?;
         Attach::Open(s, None)
     } else {
-        term::attach(m, which, &format!("nocry-vm console in a terminal (process {})", std::process::id()))
+        term::attach(m, which, &format!("scribbler console in a terminal (process {})", std::process::id()))
     };
     let port = match attached {
         Attach::Open(s, hold) => (s, hold),
         Attach::Held(who) => bail!("the {which} of \"{name}\" is in use by {who}: the emulator serves one terminal at a time on a port"),
-        Attach::Off => bail!("\"{name}\" is not running - or it was started by a nocry-vm from before its serial ports could be attached to: switch it off and on"),
+        Attach::Off => bail!("\"{name}\" is not running - or it was started by a scribbler from before its serial ports could be attached to: switch it off and on"),
     };
     let (cols, rows) = crossterm::terminal::size().context("this is not a terminal")?;
     port.0.window(rows, cols);

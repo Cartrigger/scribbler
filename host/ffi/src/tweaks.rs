@@ -1,9 +1,9 @@
 //! The tweaks engine for the window (core: tweaks): the printer's Tweaks tab and the create
-//! dialog's preset dials. See include/nocry_vm.h.
+//! dialog's preset dials. See include/scribbler.h.
 
 use crate::{guarded, text};
-use nocry_vm_core::machine::{self, Machine};
-use nocry_vm_core::tweaks;
+use scribbler_core::machine::{self, Machine};
+use scribbler_core::tweaks;
 use serde_json::{json, Value};
 use std::ffi::c_char;
 

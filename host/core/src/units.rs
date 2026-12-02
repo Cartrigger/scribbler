@@ -5,7 +5,7 @@
 //! behind a boot loader of ours (firmware/unit-boot), running the program the printer's own
 //! firmware package ships for it - never one of ours.
 //!
-//! The printer's settings (`nocry-vm set ID ...`, from the next start):
+//! The printer's settings (`scribbler set ID ...`, from the next start):
 //! - cfs_emulation=model | firmware
 //!       how the printer's filament box is emulated where it has one (`cfs=on`). "model" (the
 //!       default): the box in the board's emulator that answers the bus as its program would

@@ -1,5 +1,5 @@
 {
-  "about": "The tweaks engine's catalogue (tweaks.rs): settings a user changes in the printer window's Tweaks tab, with `nocry-vm tweak ID NAME=VALUE` or `nocry-vm set`, saved per printer (machine.json's settings, kept across restarts and snapshots). Layers: emulator (our own code, from the printer's next start), live (Klipper's own commands over Moonraker while the printer runs), agent (a small program on the printer that edits its files the firmware's own way: step 2, not built). Each tweak says which firmware it applies to (stock, simpleaf - SimpleAF with Kalico, found by asking Klipper for SimpleAF's macros, else by its files in printer_data/config), its value, how its state is read, how it is applied and undone, and what it needs afterwards (nothing, next-start, klipper-restart).",
+  "about": "The tweaks engine's catalogue (tweaks.rs): settings a user changes in the printer window's Tweaks tab, with `scribbler tweak ID NAME=VALUE` or `scribbler set`, saved per printer (machine.json's settings, kept across restarts and snapshots). Layers: emulator (our own code, from the printer's next start), live (Klipper's own commands over Moonraker while the printer runs), agent (a small program on the printer that edits its files the firmware's own way: step 2, not built). Each tweak says which firmware it applies to (stock, simpleaf - SimpleAF with Kalico, found by asking Klipper for SimpleAF's macros, else by its files in printer_data/config), its value, how its state is read, how it is applied and undone, and what it needs afterwards (nothing, next-start, klipper-restart).",
   "tweaks": [
     {
       "id": "fast_heat",
@@ -42,7 +42,7 @@
       "undo": {"gcode": "SET_PIN PIN=Bed_Warp_Stabilisation VALUE=1"},
       "after": "nothing",
       "reapply": "klipper-ready",
-      "reapply_why": "SimpleAF's configuration sets the pin to 1 at every Klipper start: the saved setting is applied again each time Klipper becomes ready (by the printer's own run, `nocry-vm run`).",
+      "reapply_why": "SimpleAF's configuration sets the pin to 1 at every Klipper start: the saved setting is applied again each time Klipper becomes ready (by the printer's own run, `scribbler run`).",
       "speedup": true
     },
     {
@@ -56,7 +56,7 @@
       "prepare": {"label": "Store the flat profile", "home_first": true, "gcode": ["BED_MESH_CALIBRATE", "BED_MESH_PROFILE SAVE=flat"],
                   "after": "klipper-restart", "restart_gcode": "SAVE_CONFIG", "staged": "the flat bed mesh profile, saved into printer.cfg by SAVE_CONFIG"},
       "apply": null,
-      "needs_agent": "Using the profile at every print start needs the printer agent (step 2): SimpleAF's START_PRINT loads a profile only when the slicer's start line says BED_MESH_PROFILE=flat, and no Klipper command changes that while it runs. Until then: nocry-vm run-test ID FILE --start \"START_PRINT ... BED_MESH_PROFILE=flat\".",
+      "needs_agent": "Using the profile at every print start needs the printer agent (step 2): SimpleAF's START_PRINT loads a profile only when the slicer's start line says BED_MESH_PROFILE=flat, and no Klipper command changes that while it runs. Until then: scribbler run-test ID FILE --start \"START_PRINT ... BED_MESH_PROFILE=flat\".",
       "undo": {"gcode": "BED_MESH_PROFILE REMOVE=flat", "after": "klipper-restart"},
       "after": "klipper-restart",
       "speedup": true

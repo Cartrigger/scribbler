@@ -1,6 +1,6 @@
 [package]
-name = "nocry-vm-core"
-description = "nocry-vm library: emulated printers, their parts and mods, starting and talking to their emulators"
+name = "scribbler-core"
+description = "scribbler library: emulated printers, their parts and mods, starting and talking to their emulators"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

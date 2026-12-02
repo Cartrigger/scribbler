@@ -2571,8 +2571,8 @@ int main(int argc, char **argv)
     QApplication::setApplicationName("nocry-vm");
     QApplication::setOrganizationName("nocry");
     QApplication::setApplicationVersion(QStringLiteral(NOCRY_VM_VERSION));
-    QApplication::setWindowIcon(QIcon(QStringLiteral(":/nocry-vm.png")));
-    QApplication::setDesktopFileName(QStringLiteral("nocry-vm"));
+    QApplication::setWindowIcon(QIcon(QStringLiteral(":/scribbler.png")));
+    QApplication::setDesktopFileName(QStringLiteral("scribbler"));
     QApplication::setQuitOnLastWindowClosed(false);
     applyWebUiFirst();      // the launcher's preference, for the core's choice of a printer's web page
     // One launcher for a place of printers.  A second start (a shortcut clicked again, or

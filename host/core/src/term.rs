@@ -10,7 +10,7 @@
 //! the `vt100` crate's; `Engine` wraps it (cells with resolved colours, answers to the
 //! questions a program asks its terminal, keys as a terminal sends them). `Session` keeps one
 //! `Engine` on one port from a thread of its own, across the printer's restarts; the window
-//! paints its cells and sends keys (host/ffi), `nocry-vm console` uses the same pieces in the
+//! paints its cells and sends keys (host/ffi), `scribbler console` uses the same pieces in the
 //! user's own terminal.
 
 use crate::machine::Machine;
@@ -457,7 +457,7 @@ impl Hold {
                 let _ = std::fs::write(&note, who);
                 Ok(Hold { _lock: lock, note })
             }
-            Err(_) => Err(std::fs::read_to_string(&note).ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "another nocry-vm program".into())),
+            Err(_) => Err(std::fs::read_to_string(&note).ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "another scribbler program".into())),
         }
     }
 }
@@ -469,7 +469,7 @@ impl Drop for Hold {
 }
 
 pub enum Attach {
-    /// the printer is off (or was started by a nocry-vm from before its ports were sockets)
+    /// the printer is off (or was started by a scribbler from before its ports were sockets)
     Off,
     /// somebody else has the port: who
     Held(String),
@@ -526,7 +526,7 @@ pub fn attach(m: &Machine, which: &str, who: &str) -> Attach {
     if let Some(Ok(devices)) = ends.find("pad-qmp").map(|pad| crate::qmp::ask(&pad, "query-chardev", serde_json::Value::Null)) {
         let free = devices.as_array().into_iter().flatten().find(|d| d["label"] == which).map(|d| d["filename"].as_str().unwrap_or("").starts_with("disconnected:"));
         if free == Some(false) {
-            return Attach::Held("another program (not nocry-vm)".into());
+            return Attach::Held("another program (not scribbler)".into());
         }
     }
     match end.connect() {
@@ -1000,7 +1000,7 @@ mod tests {
         assert_eq!(overlap(b"abc", b"xyz"), 0);
         assert_eq!(overlap(b"", b"xyz"), 0);
         assert_eq!(overlap(b"abc", b"abc"), 3);
-        let f = std::env::temp_dir().join(format!("nocry-vm-term-tail-{}", std::process::id()));
+        let f = std::env::temp_dir().join(format!("scribbler-term-tail-{}", std::process::id()));
         std::fs::write(&f, b"first line\nsecond line\nthird").unwrap();
         assert_eq!(tail(&f, 1000), b"first line\nsecond line\nthird");
         assert_eq!(tail(&f, 14), b"second line\nthird".to_vec().split_off(12));
@@ -1010,7 +1010,7 @@ mod tests {
 
     #[test]
     fn one_holder_of_a_port() {
-        let dir = std::env::temp_dir().join(format!("nocry-vm-term-hold-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("scribbler-term-hold-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let first = Hold::take(&dir, "console", "the first window").ok().expect("free");
         assert_eq!(Hold::take(&dir, "console", "a second").err().as_deref(), Some("the first window"));
@@ -1043,7 +1043,7 @@ mod tests {
     /// questions, sends keys, and takes the port up again after it went away.
     #[test]
     fn a_session_on_a_socket() {
-        let dir = std::env::temp_dir().join(format!("nocry-vm-term-session-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("scribbler-term-session-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("console.log");
         std::fs::write(&log, b"U-Boot\r\nStarting kernel\r\n").unwrap();
@@ -1053,7 +1053,7 @@ mod tests {
         let (up2, held2) = (up.clone(), held.clone());
         let s = Session::open(move || {
             if held2.load(Ordering::SeqCst) {
-                return Attach::Held("nocry-vm console (another terminal)".into());
+                return Attach::Held("scribbler console (another terminal)".into());
             }
             if !up2.load(Ordering::SeqCst) {
                 return Attach::Off;
@@ -1071,7 +1071,7 @@ mod tests {
         // held by another: said so, the log still shown
         held.store(true, Ordering::SeqCst);
         until("held", || s.state().0 == STATE_HELD);
-        assert_eq!(s.state().1, "nocry-vm console (another terminal)");
+        assert_eq!(s.state().1, "scribbler console (another terminal)");
         held.store(false, Ordering::SeqCst);
         // the printer comes up: the log so far, then the line; what is in both is shown once
         std::fs::write(&log, b"U-Boot\r\nStarting kernel\r\nlogin: ").unwrap();

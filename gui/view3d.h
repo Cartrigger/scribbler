@@ -13,7 +13,7 @@
 #include <cmath>
 #include <functional>
 #include <vector>
-#include "nocry_vm.h"
+#include "scribbler.h"
 
 class Machine3D : public QOpenGLWidget, protected QOpenGLExtraFunctions
 {

@@ -70,7 +70,7 @@ pub fn web_order() -> Vec<&'static str> {
     let given = *FIRST.lock().unwrap_or_else(|e| e.into_inner());
     match given {
         Some(f) => order_with_first(f),
-        None => order_with_first(&crate::paths::env("SCRIBBLER_WEB_UI", "NOCRY_VM_WEB_UI").unwrap_or_default()),
+        None => order_with_first(&std::env::var("SCRIBBLER_WEB_UI").unwrap_or_default()),
     }
 }
 

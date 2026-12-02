@@ -305,7 +305,7 @@ fn wait_for(what: &str, secs: u64, child: &mut Child, mut ready: impl FnMut() ->
 /// becomes of me. The pipe's end without that letter means the program crashed or was
 /// killed: the printer is switched off, so that no emulators are left behind unasked.
 fn tied() {
-    if crate::paths::env_os("SCRIBBLER_TIED", "NOCRY_VM_TIED").is_none() {
+    if std::env::var_os("SCRIBBLER_TIED").is_none() {
         return;
     }
     std::thread::spawn(|| {
@@ -368,20 +368,6 @@ pub fn run(m: &Machine) -> Result<()> {
     }
     tidy(&m.dir, &run, &mine);
     result
-}
-
-/// The emulated Wi-Fi networks a printer finds: "scribbler" (password "scribbler") and the open
-/// "scribbler-open". A printer made before the project's rename (its machine.json has no
-/// "wifi_names", as one made from a snapshot of then) may have joined "nocry-vm" or
-/// "nocry-vm-pass" then, and keeps them in its settings: for it those two are on the air as well
-/// (SCRIBBLER_WIFI_OLD_NAMES=1, scribbler_wifi_ap.c), for a release or two, so that it stays on
-/// its network. A compatibility shim of the rename (HANDOFF, "The rename").
-pub fn board_wifi_env(meta: &serde_json::Value) -> Vec<(&'static str, &'static str)> {
-    if meta.get("wifi_names").is_some() {
-        vec![]
-    } else {
-        vec![("SCRIBBLER_WIFI_OLD_NAMES", "1")]
-    }
 }
 
 /// The file that names the `scribbler run` a printer's run directory belongs to (its process
@@ -919,7 +905,6 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     cmd.args(args);
     cmd.envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
         .env("SCRIBBLER_CLOCK_FILE", run.join("clock"))
-        .envs(board_wifi_env(&m.meta))
         .stdout(Stdio::null())
         .stderr(File::create(run.join("pad.err"))?);
     ends.save()?;

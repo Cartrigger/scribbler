@@ -57,8 +57,7 @@ jobs:
           V=${GITHUB_REF_NAME#v}; [[ "$GITHUB_REF" == refs/tags/* ]] || V=dev
           A=AppDir
           mkdir -p $A/usr/bin/qemu $A/usr/bin/tools $A/usr/share/applications $A/usr/share/icons/hicolor/256x256/apps $A/usr/share/scribbler
-          # nocry-vm: the old name of the command line tool, which says so and runs scribbler (for a release or two)
-          cp gui/build/scribbler-gui host/target/release/scribbler host/target/release/nocry-vm $A/usr/bin/
+          cp gui/build/scribbler-gui host/target/release/scribbler $A/usr/bin/
           cp work/build/qemu-system-mipsel work/build/qemu-system-arm work/build/qemu-system-aarch64 work/build/qemu-system-riscv64 $A/usr/bin/qemu/
           cp "$(command -v debugfs || echo /usr/sbin/debugfs)" $A/usr/bin/tools/
           # QEMU's keyboard maps, where the emulators look for them (every VNC screen loads en-us)
@@ -152,8 +151,7 @@ jobs:
           $v = if ($env:GITHUB_REF -like 'refs/tags/*') { $env:GITHUB_REF_NAME.TrimStart('v') } else { 'dev' }
           $d = "scribbler-$v-windows-x64"
           New-Item -ItemType Directory $d | Out-Null
-          # nocry-vm.exe: the old name of the command line tool, which says so and runs scribbler.exe (for a release or two)
-          Copy-Item gui/build/scribbler-gui.exe, host/target/release/scribbler.exe, host/target/release/nocry-vm.exe, LICENSE $d/
+          Copy-Item gui/build/scribbler-gui.exe, host/target/release/scribbler.exe, LICENSE $d/
           Copy-Item -Recurse qemu-stage/* $d/
           windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw $d/scribbler-gui.exe
           # app-local C++ runtime: no separate (administrator) redistributable install

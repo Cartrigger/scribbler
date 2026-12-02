@@ -256,13 +256,7 @@ impl Machine {
             return own;
         }
         let user = std::env::var("USER").unwrap_or_default();
-        let now = std::env::temp_dir().join(format!("scribbler-{user}")).join(&self.id);
-        // a printer started before the rename (nocry-vm) runs on where it began; until a release or two on
-        let old = std::env::temp_dir().join(format!("nocry-vm-{user}")).join(&self.id);
-        if !now.is_dir() && old.join("endpoints.json").is_file() {
-            return old;
-        }
-        now
+        std::env::temp_dir().join(format!("scribbler-{user}")).join(&self.id)
     }
 
     pub fn endpoints(&self) -> Endpoints {
@@ -680,9 +674,9 @@ impl Machine {
         cmd.arg("run").arg(&self.id).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).current_dir(&self.dir);
         if tied {
             // the tie: `scribbler run`'s standard input is a pipe whose other end this program holds (runner::tied)
-            cmd.stdin(Stdio::piped()).env("SCRIBBLER_TIED", "1").env_remove("NOCRY_VM_TIED");
+            cmd.stdin(Stdio::piped()).env("SCRIBBLER_TIED", "1");
         } else {
-            cmd.env_remove("SCRIBBLER_TIED").env_remove("NOCRY_VM_TIED");
+            cmd.env_remove("SCRIBBLER_TIED");
         }
         #[cfg(unix)]
         {
@@ -1583,9 +1577,8 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             // what the emulator loads in boot0's place: the update's boot package
             std::fs::write(dir.join(bios), allwinner::member(&os, bios)?)?;
         }
-        // wifi_names: made since the rename, it knows only the emulated Wi-Fi networks of now (runner::board_wifi_env)
         let mut meta = json!({"name": name, "model": model_id, "created": now(), "firmware": os.file_name().unwrap_or_default().to_string_lossy(),
-                              "mods": {}, "settings": {"network": m["network"].as_str().unwrap_or("none")}, "wifi_names": "scribbler"});
+                              "mods": {}, "settings": {"network": m["network"].as_str().unwrap_or("none")}});
         if whole {
             meta["settings"]["screen"] = json!(crate::sovol::SCREENS[0]);
         }

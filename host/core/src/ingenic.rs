@@ -211,7 +211,7 @@ mod tests {
     #[test]
     #[ignore]
     fn services_in_a_new_image() {
-        let (Ok(fw), Ok(adbd)) = (crate::paths::env("SCRIBBLER_INGENIC_FIRMWARE", "NOCRY_INGENIC_FIRMWARE").ok_or(()), crate::paths::env("SCRIBBLER_INGENIC_ADBD", "NOCRY_INGENIC_ADBD").ok_or(())) else { return };
+        let (Ok(fw), Ok(adbd)) = (std::env::var("SCRIBBLER_INGENIC_FIRMWARE"), std::env::var("SCRIBBLER_INGENIC_ADBD")) else { return };
         let out = std::env::temp_dir().join(format!("scribbler-ingenic-test-{}.img", std::process::id()));
         crate::firmware::new_image(&out, Path::new(&fw), None, None, None, &|_| {}).unwrap();
         let board = Board::by_id("nebula").unwrap();

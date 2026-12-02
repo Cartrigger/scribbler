@@ -231,9 +231,6 @@ fn go(args: &[String]) -> Result<()> {
         }
         "where" => {
             println!("{}", scribbler_core::paths::work().display());
-            if let Some(to) = scribbler_core::paths::work_renamed() {
-                eprintln!("(the folder of before the rename, which is used while there is no {}; it can be moved there while no printer runs)", to.display());
-            }
         }
         "create" if args.iter().skip(2).any(|a| a.starts_with("from=")) => jobs::create_from(args, pairs)?,
         "create" => {

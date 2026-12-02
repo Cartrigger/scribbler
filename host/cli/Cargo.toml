@@ -10,11 +10,6 @@ publish = false
 name = "scribbler"
 path = "src/main.rs"
 
-# The project's old name, for a release or two: says so, and runs scribbler beside it.
-[[bin]]
-name = "nocry-vm"
-path = "src/old_name.rs"
-
 [dependencies]
 scribbler-core = { path = "../core" }
 anyhow = "1"

@@ -2566,22 +2566,6 @@ private:
 
 // ---------------------------------------------------------------------------------------------
 
-// The window's settings (preferences, window places, the new-printer dials) were kept under the
-// project's name of before the rename, organisation "nocry", application "nocry-vm": taken
-// over once into the new place while that is still empty. A compatibility shim of the rename
-// (HANDOFF, "The rename"); the old place is left as it was.
-static void takeOverOldSettings()
-{
-    QSettings now;
-    if (!now.allKeys().isEmpty())
-        return;
-    QSettings old(QStringLiteral("nocry"), QStringLiteral("nocry-vm"));
-    const QStringList keys = old.allKeys();
-    for (const QString &k : keys)
-        now.setValue(k, old.value(k));
-    now.setValue("settings/taken-over-from-nocry-vm", keys.size());
-}
-
 int main(int argc, char **argv)
 {
     Machine3D::setDefaultFormat();
@@ -2592,7 +2576,6 @@ int main(int argc, char **argv)
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/scribbler.png")));
     QApplication::setDesktopFileName(QStringLiteral("scribbler"));
     QApplication::setQuitOnLastWindowClosed(false);
-    takeOverOldSettings();
     applyWebUiFirst();      // the launcher's preference, for the core's choice of a printer's web page
     // One launcher for a place of printers.  A second start (a shortcut clicked again, or
     // "--show ID" / "--start ID" from a script) hands its request to the one that is open and

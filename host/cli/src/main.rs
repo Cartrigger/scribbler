@@ -39,6 +39,16 @@ const USAGE: &str = "usage: nocry-vm <command>
                                      this many times, 20; 1: never), slow, busy_slow, probe_slow (floors for a slow computer: throughout,
                                      while an accelerometer measures, while probing on another chip; none unless set),
                                      wifi (the Wi-Fi chip, on boards with a choice: aic8800dc|rtl8189fs|none)
+                                     fast_heat (on|off, or 2..100: while Klipper holds a heater - nozzles, bed - at full
+                                     power, heating from cold, it heats 20 times faster, or that many; once Klipper backs
+                                     the power off near its target the heater is real again, so the approach, the holding
+                                     and the PID are as on the printer; cooling is real. PID_CALIBRATE: only its first
+                                     heat-up is faster, which Klipper does not use - the result is the real one)
+                                     heat_scale (1..10: every heater heats AND cools that many times faster at every power.
+                                     Klipper's PID was tuned for the real heater: from about 5 it overshoots and swings (at
+                                     10 a K1's nozzle swings 211..227 C around 220), and PID_CALIBRATE gives values for the
+                                     faster heater - leave it at 1 when calibrating).
+                                     Both from the next start
                                      hardware (stock: the machine is described from the stock configuration the printer
                                      was made with and its mods, for another firmware that writes its own printer.cfg
                                      such as SimpleAF; config: from the printer's own printer.cfg, the default)

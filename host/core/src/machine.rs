@@ -96,6 +96,42 @@ fn last_lines(text: &str, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
+/// Fast heating's default: a heater at full power heats this many times faster.
+pub const FAST_HEAT: f64 = 20.0;
+
+/// The settings of the simulated heaters, checked: fast_heat (on|off, or how many times faster
+/// a heater heats while Klipper holds it at full power, 2..100; on: FAST_HEAT) and heat_scale
+/// (1..10: the whole heating and cooling curve that many times faster).
+pub fn check_heat_setting(k: &str, v: &Value) -> Result<Value> {
+    let n = v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()));
+    if k == "fast_heat" {
+        match (v.as_str().map(str::trim), v.as_bool(), n) {
+            (Some("on"), ..) | (_, Some(true), _) => Ok(json!("on")),
+            (Some("off"), ..) | (_, Some(false), _) => Ok(json!("off")),
+            (_, _, Some(n)) if n == 1.0 => Ok(json!("off")),
+            (_, _, Some(n)) if (2.0..=100.0).contains(&n) => Ok(json!(n)),
+            _ => bail!("fast_heat: on (a heater at full power heats {FAST_HEAT} times faster, until Klipper backs it off near its target), off, or 2..100 (that many times)"),
+        }
+    } else {
+        match n {
+            Some(n) if (1.0..=10.0).contains(&n) => Ok(json!(n)),
+            _ => bail!("heat_scale: 1..10 (every heater heats and cools that many times faster, at every power: its PID was not tuned for that; 1: real)"),
+        }
+    }
+}
+
+/// The description's "heat" from the settings (check_heat_setting), for the simulator's heaters
+/// (printer_boards.c, heat_advance); none while both are as real.
+pub fn heat_description(settings: &Value) -> Option<Value> {
+    let fast = check_heat_setting("fast_heat", &settings["fast_heat"]).ok().map(|v| match v.as_str() {
+        Some("on") => FAST_HEAT,
+        Some(_) => 1.0,
+        None => v.as_f64().unwrap_or(1.0),
+    }).unwrap_or(1.0);
+    let scale = check_heat_setting("heat_scale", &settings["heat_scale"]).ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
+    (fast > 1.0 || scale > 1.0).then(|| json!({"fast": fast, "scale": scale}))
+}
+
 pub struct Machine {
     pub id: String,
     pub dir: PathBuf,
@@ -538,6 +574,9 @@ impl Machine {
             d["box"] = b;
         }
         d["guesses"] = json!(guesses);
+        if let Some(h) = heat_description(&self.meta["settings"]) {
+            d["heat"] = h;
+        }
         std::fs::write(self.dir.join("printer.json"), serde_json::to_vec_pretty(&d)?)?;
         Ok(note)
     }
@@ -927,6 +966,7 @@ impl Machine {
     }
 
     /// Changes settings ("name", "network", "slow", "busy_slow", "probe_slow", "lag_slow", "rotate",
+    /// "fast_heat", "heat_scale",
     /// "wifi": the Wi-Fi chip, one of the board's `wifi_chips`); null removes one.
     pub fn set_settings(&mut self, update: &Value) -> Result<()> {
         if !self.meta["settings"].is_object() {
@@ -1019,6 +1059,9 @@ impl Machine {
                     bail!("hardware: stock (the stock configuration the printer was made with, and its mods: for another firmware that writes its own printer.cfg, such as SimpleAF) or config (the printer's own printer.cfg at each start, the default)");
                 }
                 self.meta["settings"][k] = v.clone();
+            } else if k == "fast_heat" || k == "heat_scale" {
+                // the simulated heaters (heat_description): from the next start
+                self.meta["settings"][k] = check_heat_setting(k, v)?;
             } else if k == "wifi" {
                 let chips = self.board().map(|b| b.wifi_chips()).unwrap_or_default();
                 if !chips.iter().any(|c| Some(c.as_str()) == v.as_str()) {
@@ -1559,4 +1602,22 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
 /// Whole eMMC images in the work directory's "images", to make printers from.
 pub fn images() -> Vec<PathBuf> {
     cfg::matching(&paths::images(), "*.img")
+}
+
+#[cfg(test)]
+mod heat_tests {
+    use super::*;
+
+    #[test]
+    fn fast_heat_settings() {
+        assert_eq!(check_heat_setting("fast_heat", &json!("on")).unwrap(), json!("on"));
+        assert_eq!(check_heat_setting("fast_heat", &json!(1)).unwrap(), json!("off"));
+        assert_eq!(check_heat_setting("fast_heat", &json!(30)).unwrap(), json!(30.0));
+        assert!(check_heat_setting("fast_heat", &json!("fast")).is_err() && check_heat_setting("fast_heat", &json!(500)).is_err());
+        assert!(check_heat_setting("heat_scale", &json!(0.5)).is_err() && check_heat_setting("heat_scale", &json!(11)).is_err());
+        assert_eq!(heat_description(&json!({})), None);
+        assert_eq!(heat_description(&json!({"fast_heat": "off", "heat_scale": 1})), None);
+        assert_eq!(heat_description(&json!({"fast_heat": "on"})), Some(json!({"fast": FAST_HEAT, "scale": 1.0})));
+        assert_eq!(heat_description(&json!({"heat_scale": 10})), Some(json!({"fast": 1.0, "scale": 10.0})));
+    }
 }

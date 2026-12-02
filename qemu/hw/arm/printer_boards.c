@@ -829,6 +829,172 @@ static int tmc_take(TmcLine *l, uint64_t now, uint64_t min_bt, uint64_t max_bt, 
     }
 }
 
+/*
+ * ---- fast heating: the printer's settings fast_heat and heat_scale ----
+ *
+ * A heater is a lump that goes toward room + watts * k_per_watt while it is on and toward the
+ * room while it is off, with the time constant k_per_watt * joule_per_k.  Fast heating lets
+ * that time pass 'boost' times faster while Klipper holds the heater at full power - heating
+ * from cold - and at the real rate again as soon as Klipper backs the duty off near its
+ * target: the end of the approach and the holding are as on the real printer, so its PID,
+ * tuned for the real heater, does there what it does on the printer.  Cooling is real.  A
+ * boosted heater still never gets hotter than its full power would hold it at.
+ * 'scale' speeds the whole curve, heating and cooling at every duty: a faster heater than the
+ * one the PID was tuned for (with both, full power heats at the larger of the two).
+ *
+ * Full power: the pin on without a break for longer than a heater's PWM cycle can be (Klipper's
+ * soft PWM leaves the pin on at 100 %; pwm_cycle_time is at most the sensor's report time, as a
+ * rule 0.3 s), or - a heater with max_power below 1 (the K3's bed: 0.5) - cycling, at least 30 % on, at the
+ * highest duty it has had yet.  Once a heat-up's full power has ended, its boost is
+ * spent: Klipper's watermark control and its PID_CALIBRATE also go from full power to off and
+ * back, near the target, and that must be at the real rate (PID_CALIBRATE's first heat-up is
+ * boosted; Klipper's calculation does not use its first peaks).
+ *
+ * The boost comes back: from the start when the heater has cooled a third of the way to the room
+ * (HEAT_REARM_DOWN) from the hottest it has been since, short of full power - switched off, set
+ * lower (the K1's G28 takes the nozzle from 240 to 140 C for its probing and back), not just
+ * cooling from a boosted heat-up's overshoot (PID_CALIBRATE from cold: 18 C).  And within the
+ * heat-up - no steeper than HEAT_RESUME_RATE, as it may be near the target now - when full
+ * power comes back within HEAT_RESUME_NS hardly cooler (HEAT_RESUME_DROP), or the heater climbs
+ * at full power HEAT_REARM_UP above that hottest (a higher target).  A PID cuts a boosted
+ * heat-up early, far below its target: its derivative term sees the steep climb (a bed's,
+ * with a large pid_Kd, at once); then it goes back to full power, and the heat-up is boosted
+ * in steps (within 3 s in the test below).  Watermark and PID_CALIBRATE cool by some degrees
+ * (2 * max_delta, 5 C) before full power comes back, Creality's watermark (the K1 family's
+ * bed: a band of 0.3 C) from the first heat-up's overshoot, which takes longer; a PID holding
+ * its target, upset by a fan, goes to full power long after.
+ * The constants are from the stand-alone test below: the K1's and the SV08's PIDs reach their
+ * target 4 to 6 times sooner and overshoot by no more than 1 C more than real.
+ */
+#define HEAT_FULL_NS    350000000LL
+#define HEAT_REARM_UP   10.0
+#define HEAT_REARM_DOWN (1 / 3.0)
+#define HEAT_RESUME_NS  (4 * 1000000000LL)
+#define HEAT_RESUME_DROP 1.0
+#define HEAT_RESUME_RATE 8.0            /* C/s */
+
+typedef struct HeatRun {
+    double boost, scale;        /* how much faster: at full power, and the whole curve; 1: real */
+    int64_t rise_at, fall_at;   /* the pin's last rise and fall, virtual ns; -1: not yet */
+    int64_t cycle;              /* the last PWM cycle's length (rise to rise), ns; 0: none */
+    bool on;                    /* the pin, as last told */
+    bool full;                  /* at full power */
+    double run_max;             /* the highest duty of a cycle yet; 1: on without a break (kept: a PID coming
+                                   down to a lower target cycles below it, and is not at full power) */
+    bool spent;                 /* this heat-up's boost is over ... */
+    double spent_at;            /* ... since it was this hot */
+    int64_t spent_since;        /* ... since then */
+    bool resumed;               /* the boost is back within one heat-up (not from cooled down) */
+    bool boosting;              /* the last stretch of time was boosted */
+} HeatRun;
+
+static void heat_run_init(HeatRun *r, double boost, double scale)
+{
+    *r = (HeatRun){ .boost = boost >= 1 ? boost : 1, .scale = scale >= 1 ? scale : 1, .rise_at = -1, .fall_at = -1 };
+}
+
+static void heat_full(HeatRun *r, bool full, int64_t t, double temp)
+{
+    if (r->full && !full && !r->spent) {
+        r->spent = true;
+        r->spent_at = temp;
+        r->spent_since = t;
+    } else if (!r->full && full && r->spent && t - r->spent_since <= HEAT_RESUME_NS && temp > r->spent_at - HEAT_RESUME_DROP) {
+        r->spent = false;
+        r->resumed = true;              /* full power again soon, hardly cooler: a PID's derivative cut it (see above) */
+    }
+    r->full = full;
+}
+
+static void heat_rearm(HeatRun *r, double temp, double room)
+{
+    bool full = r->full;        /* (a cycling heater's off parts too) */
+
+    if (!r->spent) {
+        return;
+    }
+    if (temp <= room + (r->spent_at - room) * (1 - HEAT_REARM_DOWN)) {
+        r->spent = r->resumed = false;          /* a heat-up anew */
+    } else if (full && temp >= r->spent_at + HEAT_REARM_UP) {
+        r->spent = false;
+        r->resumed = true;
+    } else if (!full) {
+        r->spent_at = MAX(r->spent_at, temp);   /* held, or coasting on: as hot as it has been since, short of full power */
+    }
+}
+
+/*
+ * The temperature at 'to' of a heater that was 'temp' at 'from', the pin as last told all the
+ * while; 'settle' is where it would end up so (the room when it is off or does not heat), 'tau'
+ * its time constant in seconds.
+ */
+static double heat_advance(HeatRun *r, double temp, double room, double settle, double tau, int64_t from, int64_t to)
+{
+    for (;;) {
+        /* the moment it comes to full power (on long enough), or stops being there (off long enough) */
+        int64_t turn = r->on && !r->full && r->rise_at >= 0 ? r->rise_at + HEAT_FULL_NS :
+                       !r->on && r->full && r->fall_at >= 0 ? r->fall_at + HEAT_FULL_NS : INT64_MAX;
+        int64_t until = MIN(turn, to);
+
+        if (until > from) {
+            double rate = r->scale;
+
+            r->boosting = r->on && r->full && !r->spent && r->boost > r->scale;
+            if (r->boosting) {
+                rate = r->boost;
+                if (r->resumed && settle > temp) {
+                    /* not the first stretch: no steeper than HEAT_RESUME_RATE, it may be near the target */
+                    rate = MAX(r->scale, MIN(rate, HEAT_RESUME_RATE * tau / (settle - temp)));
+                }
+            }
+            temp = settle + (temp - settle) * exp(-(until - from) / 1e9 * rate / tau);
+            from = until;
+        }
+        heat_rearm(r, temp, room);
+        if (turn > to) {
+            return temp;
+        }
+        if (r->on) {
+            r->run_max = 1;
+            heat_full(r, true, until, temp);
+        } else {
+            r->cycle = 0;
+            heat_full(r, false, until, temp);
+        }
+    }
+}
+
+/* the pin goes on or off at 't', the heater 'temp' then (heat_advance'd to 't' first) */
+static void heat_edge(HeatRun *r, bool on, int64_t t, double temp)
+{
+    if (on == r->on) {
+        return;
+    }
+    if (on) {
+        if (r->rise_at >= 0 && r->fall_at > r->rise_at && t - r->rise_at <= HEAT_FULL_NS) {
+            /* a PWM cycle: judged only when as long as the one before (Klipper starts one anew where it changes the duty) */
+            int64_t cycle = t - r->rise_at;
+
+            if (r->cycle && llabs(cycle - r->cycle) * 10 <= r->cycle) {
+                double duty = (double)(r->fall_at - r->rise_at) / cycle;
+
+                r->run_max = MAX(r->run_max, duty);
+                heat_full(r, duty >= 0.3 && duty >= r->run_max - 0.02, t, temp);
+            }
+            r->cycle = cycle;
+        } else {
+            r->cycle = 0;
+        }
+        r->rise_at = t;
+    } else {
+        if (r->rise_at >= 0 && t - r->rise_at >= HEAT_FULL_NS) {
+            heat_full(r, false, t, temp);       /* on without a break: that ends here */
+        }
+        r->fall_at = t;
+    }
+    r->on = on;
+}
+
 #ifdef PRINTER_BOARDS_TEST
 
 static int checks, failed;
@@ -978,6 +1144,217 @@ static int tmc_take_all(TmcLine *l, uint64_t now, uint8_t got[4][8], int lens[4]
         lens[k++] = len;
     }
     return k;
+}
+
+/*
+ * Fast heating under Klipper's own controls - heaters.py's ControlPID and ControlBangBang
+ * (watermark), pid_calibrate.py's ControlAutoTune - driving a soft PWM pin (0.1 s cycles, a
+ * duty taken 0.3 s after the reading it is from, small changes held back as set_pwm does) on
+ * the simulator's model of a heater.
+ */
+enum { KH_PID, KH_WATERMARK, KH_AUTOTUNE, KH_CREALITY };
+typedef struct KHeat {
+    HeatRun r;
+    double temp, room, settle_on, tau;
+    int64_t at;
+    int control;
+    double kp, ki, kd, max_power, target;
+    double prev_temp, prev_time, prev_deriv, prev_integ;
+    double last_pwm, next_pwm_time;
+    double pwm, pwm_next;
+    int64_t pwm_from, pwm_next_at;
+    bool heating;
+    double peak, peak_time, peaks[64][2], cal_temp;
+    int npeaks, boosts;
+    bool long_temp;             /* Creality's watermark (its heaters.py ControlBangBang, the K1 family's bed) */
+    double old_temp, prev_cr, coff;
+    int cnt_temp;
+    double hottest, reached;    /* the highest temperature; when it first came within 2 C of the target */
+} KHeat;
+
+static void kh_init(KHeat *k, int control, double watts, double k_per_watt, double joule_per_k, double boost, double scale)
+{
+    memset(k, 0, sizeof(*k));
+    heat_run_init(&k->r, boost, scale);
+    k->room = k->temp = k->prev_temp = 24;
+    k->settle_on = k->room + watts * k_per_watt;
+    k->tau = k_per_watt * joule_per_k;
+    k->control = control;
+    k->max_power = 1;
+    k->pwm_next_at = INT64_MAX;
+    k->reached = -1;
+    k->coff = 1;
+}
+
+static void kh_set_pwm(KHeat *k, double read_time, double value)
+{
+    if ((read_time < k->next_pwm_time || !k->last_pwm) && fabs(value - k->last_pwm) < 0.05) {
+        return;
+    }
+    k->next_pwm_time = read_time + 0.3 + 0.75 * 5.0;
+    k->last_pwm = value;
+    k->pwm_next = value;
+    k->pwm_next_at = (int64_t)((read_time + 0.3) * 1e9);
+}
+
+static void kh_autotune_peaks(KHeat *k)
+{
+    if (k->npeaks < 64) {
+        k->peaks[k->npeaks][0] = k->peak;
+        k->peaks[k->npeaks++][1] = k->peak_time;
+    }
+    k->peak = k->heating ? 9999999. : -9999999.;
+}
+
+static void kh_control(KHeat *k, double t, double temp)
+{
+    if (k->control == KH_PID) {
+        double dt = t - k->prev_time, deriv, integ, co, bounded;
+
+        deriv = dt >= 1.0 ? (temp - k->prev_temp) / dt : (k->prev_deriv * (1.0 - dt) + temp - k->prev_temp) / 1.0;
+        integ = MAX(0., MIN(k->max_power / (k->ki / 255), k->prev_integ + (k->target - temp) * dt));
+        co = k->kp / 255 * (k->target - temp) + k->ki / 255 * integ - k->kd / 255 * deriv;
+        bounded = MAX(0., MIN(k->max_power, co));
+        kh_set_pwm(k, t, bounded);
+        k->prev_temp = temp;
+        k->prev_time = t;
+        k->prev_deriv = deriv;
+        if (co == bounded) {
+            k->prev_integ = integ;
+        }
+    } else if (k->control == KH_CREALITY) {
+        double a, b, tg = k->target;
+
+        if (temp + 5.0 < tg) {
+            k->long_temp = true, k->old_temp = 0, k->cnt_temp = 0;
+        }
+        if (temp + 0.7 > tg) {
+            k->long_temp = false;
+        }
+        if (k->long_temp && (k->old_temp <= 0.01 || k->old_temp < temp)) {
+            k->old_temp = temp, k->cnt_temp = 0;
+        } else if (k->long_temp && k->old_temp > temp && ++k->cnt_temp > 10) {
+            k->long_temp = false;
+        }
+        a = k->long_temp ? 16.1 + 1.029 * (tg - 20) : 19.1 + 1.006 * (tg - 20);
+        b = k->long_temp ? 16.3 + 1.032 * (tg - 20) : 19.3 + 1.009 * (tg - 20);
+        if (k->heating && temp >= b) {
+            k->heating = false;
+        } else if (!k->heating && temp <= a) {
+            k->heating = true;
+        }
+        if (k->heating) {
+            if (k->prev_cr > 0.1) {
+                k->coff *= k->prev_cr - tg > 3 ? 0.3 : k->prev_cr - tg > 2 ? 0.5 : k->prev_cr - tg > 1.5 ? 0.65 :
+                           k->prev_cr - tg > 1 ? 0.8 : k->prev_cr < tg ? 1.5 : 1;
+            }
+            if (temp + 1.5 < tg) {
+                k->coff = 1;
+            }
+            k->coff = MAX(0.3, MIN(1, k->coff));
+            k->prev_cr = 0;
+            kh_set_pwm(k, t, k->max_power * k->coff);
+        } else {
+            kh_set_pwm(k, t, 0);
+            k->prev_cr = MAX(k->prev_cr, temp);
+        }
+    } else if (k->control == KH_WATERMARK) {
+        if (k->heating && temp >= k->target + 2) {
+            k->heating = false;
+        } else if (!k->heating && temp <= k->target - 2) {
+            k->heating = true;
+        }
+        kh_set_pwm(k, t, k->heating ? k->max_power : 0);
+    } else {
+        if (k->heating && temp >= k->target) {
+            k->heating = false;
+            kh_autotune_peaks(k);
+            k->target = k->cal_temp - 5;
+        } else if (!k->heating && temp <= k->target) {
+            k->heating = true;
+            kh_autotune_peaks(k);
+            k->target = k->cal_temp;
+        }
+        if (k->heating) {
+            kh_set_pwm(k, t, k->max_power);
+            if (temp < k->peak) {
+                k->peak = temp;
+                k->peak_time = t;
+            }
+        } else {
+            kh_set_pwm(k, t, 0);
+            if (temp > k->peak) {
+                k->peak = temp;
+                k->peak_time = t;
+            }
+        }
+    }
+}
+
+/* Klipper's final Kp, Ki, Kd from the peaks (calc_final_pid) */
+static void kh_autotune_result(KHeat *k, double pid[3])
+{
+    double cycles[64][2], tmp[2];
+    int n = 0, i, j, pos;
+
+    for (i = 4; i < k->npeaks; i++, n++) {
+        cycles[n][0] = k->peaks[i][1] - k->peaks[i - 2][1];
+        cycles[n][1] = i;
+    }
+    for (i = 0; i < n; i++) {
+        for (j = i + 1; j < n; j++) {
+            if (cycles[j][0] < cycles[i][0]) {
+                memcpy(tmp, cycles[i], sizeof(tmp));
+                memcpy(cycles[i], cycles[j], sizeof(tmp));
+                memcpy(cycles[j], tmp, sizeof(tmp));
+            }
+        }
+    }
+    pos = n ? (int)cycles[n / 2][1] : 0;
+    if (pos < 2) {
+        pid[0] = pid[1] = pid[2] = 0;
+        return;
+    }
+    {
+        double amplitude = .5 * fabs(k->peaks[pos][0] - k->peaks[pos - 1][0]);
+        double tu = k->peaks[pos][1] - k->peaks[pos - 2][1];
+        double ku = 4. * k->max_power / (M_PI * amplitude);
+
+        pid[0] = 0.6 * ku * 255;
+        pid[1] = pid[0] / (0.5 * tu);
+        pid[2] = pid[0] * 0.125 * tu;
+    }
+}
+
+/* run it to 'until' seconds: the pin's edges to the model, a reading each 0.3 s */
+static void kh_run(KHeat *k, double until)
+{
+    const int64_t step = 1000000, cycle = 100000000;
+    int64_t end = (int64_t)(until * 1e9), t;
+
+    for (t = k->at + step; t <= end; t += step) {
+        bool on, was = k->r.boosting;
+
+        if (t >= k->pwm_next_at) {
+            k->pwm = k->pwm_next;
+            k->pwm_from = k->pwm_next_at;
+            k->pwm_next_at = INT64_MAX;
+        }
+        on = k->pwm >= 1 || (k->pwm > 0 && (t - k->pwm_from) % cycle < (int64_t)(k->pwm * cycle + 0.5));
+        if (on != k->r.on || t % 300000000 == 0) {
+            k->temp = heat_advance(&k->r, k->temp, k->room, k->r.on ? k->settle_on : k->room, k->tau, k->at, t);
+            k->at = t;
+            heat_edge(&k->r, on, t, k->temp);
+            k->boosts += k->r.boosting && !was;
+        }
+        if (t % 300000000 == 0) {
+            k->hottest = MAX(k->hottest, k->temp);
+            if (k->reached < 0 && k->target > 0 && k->temp >= (k->control == KH_AUTOTUNE ? k->cal_temp : k->target) - 2) {
+                k->reached = t / 1e9;
+            }
+            kh_control(k, t / 1e9, k->temp);
+        }
+    }
 }
 
 int main(void)
@@ -1385,6 +1762,153 @@ int main(void)
         n = tmc_take_all(&l, 6400000, got, lens);
         CHECK(n == 0 && !l.n, "TMC line: changes that are no datagram are dropped by the time a sync nibble would have been whole");
     }
+
+    /* fast heating: the K1's hot end PID on the default hot end, real and boosted 20 times */
+    {
+        KHeat real, fast, w_real, w_fast, m_real, m_fast, c_real, c_fast;
+        double pid_real[3], pid_fast[3], lo, hi;
+        int i;
+
+        kh_init(&real, KH_PID, 60, 6.3, 18, 1, 1);
+        kh_init(&fast, KH_PID, 60, 6.3, 18, 20, 1);
+        for (i = 0; i < 2; i++) {
+            KHeat *k = i ? &fast : &real;
+
+            k->kp = 25.013, k->ki = 2.566, k->kd = 60.966, k->target = 220;
+            kh_run(k, 300);
+            lo = 999, hi = 0;
+            while (k->at < 600e9) {
+                kh_run(k, k->at / 1e9 + 1);
+                lo = MIN(lo, k->temp), hi = MAX(hi, k->temp);
+            }
+            printf("       hot end PID to 220 C, %s: within 2 C after %.1f s, hottest %.1f, held at %.1f..%.1f, %d boosted stretches\n",
+                   i ? "fast_heat" : "real", k->reached, k->hottest, lo, hi, k->boosts);
+            CHECK(lo > 218.5 && hi < 221.5, "fast heating: the PID holds the hot end at 220 (%s)", i ? "boosted" : "real");
+        }
+        CHECK(fast.reached > 0 && fast.reached < real.reached / 3, "fast heating: the hot end gets there more than 3 times sooner (%.1f s, %.1f s)",
+              fast.reached, real.reached);
+        CHECK(fast.hottest <= MAX(real.hottest, 220) + 3, "fast heating: no more than 3 C over what the real heat-up reaches (%.1f, %.1f)",
+              fast.hottest, real.hottest);
+
+        /* the K1's G28 in a print: the nozzle from 240 to 140 C for the probing, then back: boosted again */
+        {
+            double back[2], hottest[2];
+            int boosted = 0;
+
+            for (i = 0; i < 2; i++) {
+                KHeat *k = i ? &fast : &real;
+                int before;
+                double was;
+
+                kh_init(k, KH_PID, 60, 6.3, 18, i ? 20 : 1, 1);
+                k->kp = 25.013, k->ki = 2.566, k->kd = 60.966, k->target = 240;
+                kh_run(k, 200);
+                k->target = 140;
+                kh_run(k, 400);
+                before = k->boosts, was = k->at / 1e9, k->target = 240, k->reached = -1, k->hottest = 0;
+                kh_run(k, 600);
+                back[i] = k->reached - was, hottest[i] = k->hottest, boosted = k->boosts - before;
+            }
+            printf("       hot end 240 -> 140 -> 240 C: back in %.1f s real (hottest %.1f), %.1f s fast_heat (hottest %.1f, %d boosted stretches)\n",
+                   back[0], hottest[0], back[1], hottest[1], boosted);
+            CHECK(boosted && back[1] < back[0] / 2 && hottest[1] <= hottest[0] + 1,
+                  "fast heating: a nozzle set lower by 100 C and back is boosted back");
+        }
+
+        /* a bed PID with a strong derivative term (the SV08's): it cuts the boost at once, and resumes it */
+        kh_init(&w_real, KH_PID, 300, 0.45, 550, 1, 1);
+        kh_init(&w_fast, KH_PID, 300, 0.45, 550, 20, 1);
+        for (i = 0; i < 2; i++) {
+            KHeat *k = i ? &w_fast : &w_real;
+
+            k->kp = 73.571, k->ki = 1.820, k->kd = 783.849, k->target = 100;
+            kh_run(k, 900);
+        }
+        printf("       bed PID to 100 C: real %.1f s (hottest %.1f), fast_heat %.1f s (hottest %.1f, %d boosted stretches)\n",
+               w_real.reached, w_real.hottest, w_fast.reached, w_fast.hottest, w_fast.boosts);
+        CHECK(w_fast.reached > 0 && w_fast.reached < w_real.reached / 4 && w_fast.hottest <= w_real.hottest + 2,
+              "fast heating: a bed PID with a strong derivative term gets there 4 times sooner, no more than 2 C hotter");
+
+        /* the K1 family's bed: Creality's own watermark, which holds within 0.3 C */
+        for (i = 0; i < 2; i++) {
+            double target = i ? 100 : 60;
+
+            kh_init(&w_real, KH_CREALITY, 300, 0.45, 550, 1, 1);
+            kh_init(&w_fast, KH_CREALITY, 300, 0.45, 550, 20, 1);
+            w_real.target = w_fast.target = target;
+            kh_run(&w_real, 600);
+            kh_run(&w_fast, 600);
+            lo = 999, hi = 0;
+            while (w_fast.at < 900e9) {
+                kh_run(&w_fast, w_fast.at / 1e9 + 1);
+                lo = MIN(lo, w_fast.temp), hi = MAX(hi, w_fast.temp);
+            }
+            printf("       bed, Creality's watermark, to %g C: real %.1f s (hottest %.1f), fast_heat %.1f s (hottest %.1f, %d boosted stretches, "
+                   "held at %.1f..%.1f)\n", target, w_real.reached, w_real.hottest, w_fast.reached, w_fast.hottest, w_fast.boosts, lo, hi);
+            CHECK(w_fast.reached > 0 && w_fast.reached < w_real.reached / 5 && w_fast.hottest <= MAX(w_real.hottest, target) + 3 &&
+                  hi - lo < 1, "fast heating: Creality's watermark to %g C: 5 times sooner, no more than 3 C over, held as real", target);
+        }
+
+        /* the bed under watermark control (Klipper's): its heat-up boosted, its holding not */
+        kh_init(&w_real, KH_WATERMARK, 300, 0.45, 550, 1, 1);
+        kh_init(&w_fast, KH_WATERMARK, 300, 0.45, 550, 20, 1);
+        w_real.target = w_fast.target = 60;
+        kh_run(&w_real, 900);
+        kh_run(&w_fast, 900);
+        printf("       bed watermark to 60 C: real %.1f s (hottest %.1f), fast_heat %.1f s (hottest %.1f, %d boosted stretches)\n",
+               w_real.reached, w_real.hottest, w_fast.reached, w_fast.hottest, w_fast.boosts);
+        CHECK(w_fast.reached < w_real.reached / 5 && w_fast.boosts == 1 && w_fast.hottest < 66,
+              "fast heating: a watermark bed is boosted in its heat-up only (%d), not while it holds", w_fast.boosts);
+
+        /* max_power 0.8: full power is cycling at the highest duty */
+        kh_init(&m_real, KH_PID, 60, 6.3, 18, 1, 1);
+        kh_init(&m_fast, KH_PID, 60, 6.3, 18, 20, 1);
+        for (i = 0; i < 2; i++) {
+            KHeat *k = i ? &m_fast : &m_real;
+
+            k->kp = 25.013, k->ki = 2.566, k->kd = 60.966, k->target = 220, k->max_power = 0.8;
+            kh_run(k, 600);
+        }
+        printf("       hot end PID, max_power 0.8: real %.1f s, fast_heat %.1f s (hottest %.1f, %.1f)\n",
+               m_real.reached, m_fast.reached, m_real.hottest, m_fast.hottest);
+        CHECK(m_fast.reached > 0 && m_fast.reached < m_real.reached / 3 && m_fast.hottest <= MAX(m_real.hottest, 220) + 3,
+              "fast heating: a heater with max_power 0.8 is boosted too");
+
+        /* PID_CALIBRATE at 220: the same result with the boost as without */
+        /*
+         * The 0.3 s readings alone move the result by some 8 % (a real one from a room 1.4 C
+         * warmer differs so): what fast heating gives must be among what real heat-ups from
+         * rooms of 22 to 25 C give.
+         */
+        lo = 1e9, hi = 0;
+        {
+            double range[3][2] = { { 1e9, 0 }, { 1e9, 0 }, { 1e9, 0 } };
+            bool inside = true;
+            int j;
+
+            for (i = 0; i < 5; i++) {
+                KHeat *k = i < 4 ? &c_real : &c_fast;
+
+                kh_init(k, KH_AUTOTUNE, 60, 6.3, 18, i < 4 ? 1 : 20, 1);
+                k->room = k->temp = i < 4 ? 22 + i : 24;
+                k->cal_temp = k->target = 220;
+                while (k->npeaks < 14 && k->at < 3600e9) {
+                    kh_run(k, k->at / 1e9 + 1);
+                }
+                kh_autotune_result(k, i < 4 ? pid_real : pid_fast);
+                for (j = 0; j < 3 && i < 4; j++) {
+                    range[j][0] = MIN(range[j][0], pid_real[j]), range[j][1] = MAX(range[j][1], pid_real[j]);
+                }
+            }
+            for (j = 0; j < 3; j++) {
+                inside &= pid_fast[j] >= range[j][0] * 0.98 && pid_fast[j] <= range[j][1] * 1.02;
+            }
+            printf("       PID_CALIBRATE 220: real Kp %.1f..%.1f Ki %.2f..%.2f Kd %.1f..%.1f (%.0f s), fast_heat Kp %.1f Ki %.2f Kd %.1f (%.0f s, %d boosted)\n",
+                   range[0][0], range[0][1], range[1][0], range[1][1], range[2][0], range[2][1], c_real.at / 1e9,
+                   pid_fast[0], pid_fast[1], pid_fast[2], c_fast.at / 1e9, c_fast.boosts);
+            CHECK(inside && c_fast.boosts == 1, "fast heating: PID_CALIBRATE comes to the real values (only its first heat-up boosted)");
+        }
+    }
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }
@@ -1443,6 +1967,8 @@ typedef struct Heater {
     /* its thermistor, where the description gives one ("thermistor_tables"): Steinhart-Hart
        coefficients and the pull-up it is read against; pullup 0: the built-in one, thermistor_adc() */
     double table[3], pullup;
+    HeatRun run;                    /* fast heating (in the emulator whose pin it is) */
+    bool told;                      /* ... its heat-up's boost said in the log */
 } Heater;
 
 typedef struct AccelDesc {          /* an accelerometer on four pins of a chip, or cs NOPIN */
@@ -1495,6 +2021,7 @@ typedef struct BoardDesc {
     Heater hotend, bed;
     Heater hotend_more[NHOTEND_MORE];   /* further hot ends, each with a heater and a thermistor of its own */
     int nhotend_more;
+    double heat_boost, heat_scale;      /* fast heating ("heat": {"fast", "scale"}; see heat_advance): 1, 1 real */
     int chamber_mcu, chamber_channel;   /* a third thermistor, or -1 */
     int touch_control, touch_signal;    /* CR-Touch, or NOPIN */
     int ngauge;
@@ -2142,7 +2669,22 @@ static void heater_advance(BoardState *s, Heater *h)
         h->temp = *shared;                      /* another emulator's: as it last said */
         return;
     }
-    h->temp = settle + (h->temp - settle) * exp(-dt / (h->k_per_watt * h->joule_per_k));
+    if (h->run.boost > 1 || h->run.scale > 1) {
+        /* fast heating (see heat_advance) */
+        double from = h->temp;
+
+        h->temp = heat_advance(&h->run, h->temp, s->room, settle, h->k_per_watt * h->joule_per_k, h->since, now);
+        if (!h->run.spent && !h->run.resumed && !h->run.full) {
+            h->told = false;                    /* before a heat-up */
+        } else if (h->run.boosting && !h->told) {
+            /* once a heat-up (not each stretch of it, not each PWM cycle) */
+            fprintf(stderr, "fast heating: heater %d at full power, %.1f C at %.3f s: %g times faster until it is backed off\n",
+                    slot, from, h->since / 1e9, MAX(h->run.boost, h->run.scale));
+            h->told = true;
+        }
+    } else {
+        h->temp = settle + (h->temp - settle) * exp(-dt / (h->k_per_watt * h->joule_per_k));
+    }
     h->since = now;
     *shared = h->temp;
 }
@@ -4750,6 +5292,7 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
         }
         heater_advance(s, h);
         h->on = (level > 0) != h->low;
+        heat_edge(&h->run, h->on, h->since, h->temp);
         if (h->on) {
             qatomic_or(&s->w->heat_on, 1 << i);
         } else {
@@ -5083,6 +5626,9 @@ static void board_init(BoardState *s)
         s->hotend_more[i].temp = s->room;
         s->hotend_more[i].since = now;
     }
+    for (i = 0; i < 2 + d->nhotend_more; i++) {
+        heat_run_init(&heater_at(s, i)->run, d->heat_boost, d->heat_scale);
+    }
     for (i = 0; i < NI2C; i++) {
         I2cDev *dev = &s->i2c[i];
 
@@ -5330,6 +5876,9 @@ static char *boards_get_description(Object *obj, Error **errp)
     g_string_append(o, "], ");
     desc_put_heater(o, "hotend", &d->hotend);
     desc_put_heater(o, "bed", &d->bed);
+    if (d->heat_boost > 1 || d->heat_scale > 1) {
+        g_string_append_printf(o, "\"heat\": {\"fast\": %g, \"scale\": %g}, ", d->heat_boost, d->heat_scale);
+    }
     if (d->nhotend_more) {
         g_string_append(o, "\"hotends\": [");
         for (i = 0; i < d->nhotend_more; i++) {
@@ -5659,6 +6208,9 @@ static const BoardDesc *desc_load(const char *path)
     }
     desc_heater(qdict_get_qdict(o, "hotend"), &d->hotend, &hotend_default);
     desc_heater(qdict_get_qdict(o, "bed"), &d->bed, &bed_default);
+    /* fast heating, from the printer's settings fast_heat and heat_scale (the launcher puts it in) */
+    d->heat_boost = MAX(1, MIN(100, desc_num(qdict_get_qdict(o, "heat"), "fast", 1)));
+    d->heat_scale = MAX(1, MIN(10, desc_num(qdict_get_qdict(o, "heat"), "scale", 1)));
     l = qdict_get_qlist(o, "hotends");
     if (l) {
         QLIST_FOREACH_ENTRY(l, e) {
@@ -6311,6 +6863,10 @@ static char *boards_get_status(Object *obj, Error **errp)
                            w->therm_open & 1 ? "true" : "false", w->therm_open & 2 ? "true" : "false",
                            w->heater_dead & 1 ? "true" : "false", w->heater_dead & 2 ? "true" : "false",
                            w->bed_tilt[0], w->bed_tilt[1], w->bed_bow);
+    if (d->heat_boost > 1 || d->heat_scale > 1) {
+        /* fast heating: as the printer was started with (the heaters' own state is in each one's emulator) */
+        g_string_append_printf(o, ", \"heat\": {\"fast\": %g, \"scale\": %g}", d->heat_boost, d->heat_scale);
+    }
     if (kit_lever(d) || d->kit.nregion) {
         /* the K1 CFS kit's head: counted by the chip that steps X (the status is asked of the first) */
         g_string_append_printf(o, ", \"kit\": {\"lever\": {\"touched\": %s, \"home\": %s, \"strikes\": %d, \"cuts\": %d, \"past_end\": %d}, \"regions\": [",

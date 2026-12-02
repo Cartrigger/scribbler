@@ -7,6 +7,7 @@ use std::path::Path;
 
 mod console;
 mod files;
+mod jobs;
 
 const USAGE: &str = "usage: nocry-vm <command>
   list                               the printers
@@ -81,7 +82,40 @@ const USAGE: &str = "usage: nocry-vm <command>
   mv ID FROM TO                      file, links to folders are not followed. rm removes folders with all in them, without asking
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
   gcode ID COMMAND                   a G-code command to the running printer's Klipper (over its network), and its answer
-  messages ID                        what Klipper said and was told lately, as a console shows it (through Moonraker)
+  messages ID [--follow]             what Klipper said and was told lately, as a console shows it (through Moonraker);
+                                     --follow: then what comes, until the printer is off
+For scripts and test jobs (exit status: 0 reached/passed, 1 timed out, 2 an error state, 3 could not be done):
+  wait ID STATE [--timeout S] [--grace S] [--quiet]
+                                     until the printer is: running | ready (Klipper ready) | idle (ready, not printing, no
+                                     commands running) | printing | print-done (complete, cancelled or failed; also one that
+                                     ended before) | off. Asks Moonraker about once a second; without it (stock K1 family),
+                                     Klipper's own socket through our adb every 5 s; else Creality's LAN service.
+                                     An error state - Klipper shut down or in error, the printer off - counts once it has
+                                     lasted --grace (30 s; Klipper restarts itself at times while starting). Timeout 1 h;
+                                     durations as 90, 90s, 40m, 1h30m. States as they change go to the error output
+  run-test ID FILE.gcode [--timeout S] [--logs DIR] [--start \"START_PRINT ...\"] [--gcode CMD]...
+                                     waits for Klipper idle, runs the --gcode commands (SET_PIN PIN=Bed_Warp_Stabilisation
+                                     VALUE=0), uploads the file - with --start in place of its own START_PRINT/PRINT_START line,
+                                     or first - starts it, waits until it has ended, collects the logs into DIR (as `logs`,
+                                     plus result.json), and prints the result: state (complete, cancelled, error,
+                                     klipper-error, off, timeout, not-ready, refused), seconds, print_seconds, errors seen
+                                     (Klipper's error messages, its shutdown reason), the speed-up settings that were on
+  logs ID DIR                        klippy.log and moonraker.log (from the printer, else from its storage), the serial
+                                     console, every emulator's errors (*.err), motion.log, the start's log, the settings,
+                                     the status and Klipper's messages, into DIR, with manifest.json; running or off
+Snapshots, \"golden printers\" (kept in the work directory's snapshots; copy-on-write where the file system can):
+  snapshot ID NAME [--note TEXT] [--took DURATION] [--speedups TEXT]
+                                     keep the switched-off printer as it is: storage, chips' and units' flash and state,
+                                     configuration, firmware copies, settings; with the date, the model, a note, how long it
+                                     took to get the printer there (what each printer made from it saves) and the speed-ups on
+  snapshots [--json]                 the snapshots
+  create NAME from=SNAPSHOT [key=value ...]
+                                     a new printer from a snapshot: its own id and, at its first start, its own ports;
+                                     key=value: settings, as `set`
+  restore ID SNAPSHOT --yes          put a switched-off printer back as the snapshot (of its model); its name and ports stay
+  snapshot-import FOLDER NAME [--note TEXT] [--took DURATION]
+                                     a copy of a switched-off printer's folder made by hand, into the snapshots (only read)
+  snapshot-delete NAME
   lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N
                                      ask the running printer over its network: through Moonraker where it has it
                                      (as Mainsail would), else Creality's service (as Creality Print would); which
@@ -150,6 +184,7 @@ fn go(args: &[String]) -> Result<()> {
             }
         }
         "where" => println!("{}", nocry_vm_core::paths::work().display()),
+        "create" if args.iter().skip(2).any(|a| a.starts_with("from=")) => jobs::create_from(args, pairs)?,
         "create" => {
             let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE] [shell=on] [adb=ADBD] [without=LINK,LINK...]") };
             let (options, image): (Vec<String>, Vec<String>) = args[3..].iter().cloned().partition(|a| a.contains('=') && !Path::new(a).exists());
@@ -192,14 +227,7 @@ fn go(args: &[String]) -> Result<()> {
             if args.len() < 3 { bail!("gcode ID COMMAND") }
             show(&id()?.gcode(&args[2..].join(" "))?);
         }
-        "messages" => {
-            // Klipper's console: what it said and was told (Moonraker's store), oldest first
-            let v = id()?.gcode_messages(0.0)?;
-            for m in v["messages"].as_array().into_iter().flatten() {
-                let mark = if m["type"] == "command" { "> " } else if m["error"] == true { "!! " } else { "" };
-                println!("{mark}{}", m["message"].as_str().unwrap_or(""));
-            }
-        }
+        "messages" => jobs::messages(&id()?.id, args.iter().any(|a| a == "--follow"))?,
         "lan" => {
             let Some(action) = args.get(2) else { bail!("lan ID status|send FILE|upload FILE|print NAME|pause|resume|stop|gcode CMD|nozzle N|bed N") };
             show(&id()?.lan(action, &args[3.min(args.len())..].join(" "))?);
@@ -240,6 +268,14 @@ fn go(args: &[String]) -> Result<()> {
         "mv" => files::mv(&id()?, &args[2.min(args.len())..])?,
         "mkdir" => files::mkdir(&id()?, &args[2.min(args.len())..])?,
         "delete" => id()?.delete()?,
+        "wait" => jobs::wait(args)?,
+        "run-test" => jobs::run_test(args)?,
+        "logs" => jobs::logs(args)?,
+        "snapshot" => jobs::snapshot(args)?,
+        "snapshots" => jobs::snapshots(args)?,
+        "snapshot-import" => jobs::snapshot_import(args)?,
+        "snapshot-delete" => jobs::snapshot_delete(args)?,
+        "restore" => jobs::restore(args)?,
         "run" => nocry_vm_core::runner::run(&id()?)?,
         _ => {
             println!("{USAGE}");

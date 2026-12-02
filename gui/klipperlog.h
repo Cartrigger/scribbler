@@ -1,8 +1,9 @@
 // Klipper's console in the printer's window, as Mainsail's shows it: what Klipper said (echo and
 // "//" lines, RESPOND output, "!!" errors in red) and what it was told, from Moonraker's
-// gcode_store (nvm_gcode_messages_json), and a line to give it a command. A printer without
-// Moonraker (Creality's own LAN protocol only) has no store: there only the commands sent from
-// this window and their answers show.
+// gcode_store, and a line to give it a command (nvm_klipper_messages_json). A printer without
+// Moonraker (Creality's own LAN protocol only: the stock K1 family) has no store: there Klipper's
+// output comes live from its own socket through our adb (a printer made with adb=), or from its
+// log, and the commands sent from this window are shown here as they go.
 #pragma once
 #include "widgets.h"
 
@@ -94,7 +95,7 @@ private:
         asking = true;
         QByteArray i = id.toUtf8();
         const double since = last;
-        async(this, [i, since] { return take(nvm_gcode_messages_json(i.constData(), since)); }, [this](const QJsonObject &r) {
+        async(this, [i, since] { return take(nvm_klipper_messages_json(i.constData(), since)); }, [this](const QJsonObject &r) {
             asking = false;
             if (!r["ok"].toBool()) {
                 fromStore = false;
@@ -102,9 +103,16 @@ private:
                 timer->setInterval(5000);       // (not up yet, or never: ask seldom)
                 return;
             }
-            if (!fromStore)
-                note->setText(tr("From Moonraker's store of Klipper's console"));
-            fromStore = true;
+            const QString v = r["via"].toString();
+            if (v != via) {
+                // another way, another clock: from its start
+                via = v;
+                last = 0;
+                note->setText(v == "moonraker" ? tr("From Moonraker's store of Klipper's console")
+                              : v == "adb" ? tr("Live from Klipper's own socket, through adb (this printer has no Moonraker)")
+                                           : tr("Klipper's log, followed through adb"));
+            }
+            fromStore = v == "moonraker";
             timer->setInterval(1500);
             for (const auto &v : r["messages"].toArray()) {
                 const QJsonObject m = v.toObject();
@@ -142,5 +150,6 @@ private:
     QLabel *note;
     QTimer *timer;
     bool active = true, asking = false, fromStore = false;
-    double last = 0;        // Moonraker's time of the last message shown
+    double last = 0;        // the time of the last message shown (Moonraker's, or this computer's on the adb way)
+    QString via;            // which way they come: moonraker, adb, log
 };

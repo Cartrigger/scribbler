@@ -228,6 +228,12 @@ pub unsafe extern "C" fn nvm_gcode_messages_json(id: *const c_char, since: f64) 
     guarded(move || Machine::open(&id)?.gcode_messages(since))
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn nvm_klipper_messages_json(id: *const c_char, since: f64) -> *mut c_char {
+    let id = text(id);
+    guarded(move || nocry_vm_core::tools::klipper_messages(&Machine::open(&id)?, since))
+}
+
 // ---- the screen
 
 #[allow(non_camel_case_types)]

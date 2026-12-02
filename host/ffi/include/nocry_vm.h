@@ -94,6 +94,12 @@ char *nvm_gcode_json(const char *id, const char *script);
  * through Moonraker's gcode_store: {"ok":true,"via":"moonraker","messages":[{"time":T,"type":
  * "command"|"response","message":TEXT,"error":BOOL},...]}, oldest first; an error where Moonraker does not answer. */
 char *nvm_gcode_messages_json(const char *id, double since);
+/* Klipper's output after `since` (the last message's "time"; 0 for all there is), the same shape:
+   from Moonraker's store where the printer has Moonraker ("via": "moonraker"); else live from
+   Klipper's own socket through our adb ("via": "adb", from the first call on, this computer's
+   time; also "note" messages); else Klipper's log followed ("via": "log"). Poll it every second
+   or two; the link to the printer ends a minute after the last call. */
+char *nvm_klipper_messages_json(const char *id, double since);
 
 /* The printer's screen, live. A screen keeps trying to reach its printer until closed. */
 typedef struct nvm_screen nvm_screen;

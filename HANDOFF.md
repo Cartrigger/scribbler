@@ -5056,3 +5056,23 @@ which the recipes avoid) - not done.
 the committed ones) stay until host/target/release/scribbler is rebuilt with them; the old
 pre-rename snapshots were not deleted by this job (refused by the session's permission check) -
 see the hand-back for the list.
+
+## K1 Max Ethernet on the CFS-C firmware (2026-12-02)
+
+- Model `k1max-cfsc` (untested beyond this job): the K1 Max on Creality's CFS-C line, on Ethernet.
+  Its PHY is now modelled as the board's Realtek RTL8201F (`qemu/hw/mips/x2000_eth.c`, behind
+  QEMU's NPCM GMAC through small hooks in our QEMU patch): ID 001cc816 at MDIO address 0, pages
+  (reg 31; page 7 RMSR), latched-low link bit, software reset / power down / isolate, reset line on
+  PC05 with a pull-up.
+- `set ID eth_trace=on`: pin functions and levels, CPM writes, MDIO and PHY events with the virtual
+  time, into the printer's folder (`eth-trace.log`; kernel time is about virtual - 4 s).
+- `set ID eth_fault=pb28_phy_wedge`: the reported failure as a what-if - check_fw.py's MCU power
+  pin PB28 (cycled at every Klipper start) also feeds the PHY, which comes back with PC05 high and
+  answers 0 on MDIO: "Link is Down" for good, ip down/up useless; a PC05 pulse or a driver rebind
+  recovers. SEEN on 20260703 (down at 26.8 s) and 20260428 (18.6 s). Not known wiring of any board.
+- Not yet installed into `<work>/build`: built and run from a private build only (the QEMU tree's
+  meson line and npcm_gmac changes are in the patch; the arm emulator was not rebuilt here).
+- To-do (bugs seen): the launcher keeps printers' console connections open (also after its window
+  closes; it grabs a restarted printer's console within seconds), which locks out `scribbler console`
+  and scripts; a guest `reboot` on the CFS-C line hangs in the rtos stage ("vendor init...") - only
+  stop/start works.

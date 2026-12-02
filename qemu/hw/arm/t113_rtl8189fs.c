@@ -24,7 +24,7 @@
  * The chip is a "soft MAC" one: the driver itself asks who is there, authenticates,
  * associates and wraps network packets into 802.11 data frames.  So this file is also the
  * air: on the channel the radio is tuned to, the access points of ../misc/scribbler_wifi_ap.c
- * ("nocry-vm", open, and "nocry-vm-pass" with a password) send their beacons and answer;
+ * ("scribbler" with a password, and "scribbler-open", open) send their beacons and answer;
  * after joining, packets go to and from the emulator's network backend.
  *
  * Encryption is the chip's work by default: the driver gives it the keys and expects
@@ -973,7 +973,7 @@ static void card_class_init(ObjectClass *klass, const void *data)
     DeviceClass *dc = DEVICE_CLASS(klass);
     SDCardClass *sc = (SDCardClass *)klass;
 
-    dc->desc = "RTL8189FS Wi-Fi (SDIO), and the air around it: nocry-vm, and nocry-vm-pass with a password";
+    dc->desc = "RTL8189FS Wi-Fi (SDIO), and the air around it: scribbler with a password, and scribbler-open";
     dc->realize = card_realize;
     dc->vmsd = NULL;
     device_class_set_legacy_reset(dc, card_reset);

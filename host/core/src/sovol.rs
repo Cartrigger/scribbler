@@ -40,10 +40,10 @@ const WANTS: &str = "/etc/systemd/system/multi-user.target.wants";
 const SHELL_UNIT: &str = "nocry-shell.service";
 const SHELL_UART: &str = "ttyS3";
 
-/// The emulator's own Wi-Fi network with a password (qemu/hw/misc/nocry_wifi_ap.c): Sovol's
+/// The emulator's own Wi-Fi network with a password (qemu/hw/misc/scribbler_wifi_ap.c): Sovol's
 /// script for the stick always gives a password, so the open one cannot be used.
-pub const WIFI_SSID: &str = "nocry-vm-pass";
-pub const WIFI_PASSWORD: &str = "nocry111";
+pub const WIFI_SSID: &str = "scribbler";
+pub const WIFI_PASSWORD: &str = "scribbler";
 
 /// Whether the file is such a disk image: an MBR, and the SPL's mark at 8 KiB.
 pub fn is_image(path: &Path) -> bool {

@@ -1322,7 +1322,7 @@ impl Machine {
             m.gcode(script, Duration::from_secs(900))?;
             return Ok(json!({"via": "moonraker", "answer": "ok"}));
         }
-        let r = self.lan("gcode", script).context("The printer does not answer on its network. Has it joined it? (Its Wi-Fi page: nocry-vm.)")?;
+        let r = self.lan("gcode", script).context("The printer does not answer on its network. Has it joined it? (Its Wi-Fi page: \"scribbler-open\", or \"scribbler\" with the password scribbler.)")?;
         Ok(json!({"via": "lan", "answer": r["answers"]}))
     }
 
@@ -1583,8 +1583,9 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             // what the emulator loads in boot0's place: the update's boot package
             std::fs::write(dir.join(bios), allwinner::member(&os, bios)?)?;
         }
+        // wifi_names: made since the rename, it knows only the emulated Wi-Fi networks of now (runner::board_wifi_env)
         let mut meta = json!({"name": name, "model": model_id, "created": now(), "firmware": os.file_name().unwrap_or_default().to_string_lossy(),
-                              "mods": {}, "settings": {"network": m["network"].as_str().unwrap_or("none")}});
+                              "mods": {}, "settings": {"network": m["network"].as_str().unwrap_or("none")}, "wifi_names": "scribbler"});
         if whole {
             meta["settings"]["screen"] = json!(crate::sovol::SCREENS[0]);
         }

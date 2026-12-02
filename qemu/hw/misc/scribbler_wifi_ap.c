@@ -1,11 +1,13 @@
 /*
  * The access points the emulated Wi-Fi chips find.
  *
- * Two networks: "nocry-vm", open, and "nocry-vm-pass" with the password "nocry111" (WPA2 with
- * AES: RSN, pairwise and group cipher CCMP, key management PSK).  Most chips modelled here do
- * the radio's work themselves and hand the system plain network packets, so nothing is
- * encrypted; but the key agreement runs between the printer's wpa_supplicant and the access
- * point, as EAPOL packets, and a program that asks for a Wi-Fi password gets a true answer:
+ * Two networks: "scribbler" with the password "scribbler" (WPA2 with AES: RSN, pairwise and
+ * group cipher CCMP, key management PSK), and "scribbler-open", open.  For a printer made before
+ * the project's rename also the two of then, "nocry-vm" (open) and "nocry-vm-pass" (password
+ * "nocry111"), with a weaker signal (SCRIBBLER_WIFI_OLD_NAMES=1; see scribbler_wifi_ap.h).
+ * Most chips modelled here do the radio's work themselves and hand the system plain network
+ * packets, so nothing is encrypted; but the key agreement runs between the printer's
+ * wpa_supplicant and the access point, as EAPOL packets, and a program that asks for a Wi-Fi password gets a true answer:
  * the right one joins, a wrong one fails in the second message's check sum and the access
  * point lets the client go, as a real one does.  For a chip that leaves the 802.11 frames to
  * the system (the RTL8189FS) the end of this file has the access point's frames, and CCMP.
@@ -22,12 +24,26 @@
 #include "crypto/aes.h"
 #include "scribbler_wifi_ap.h"
 
-static ScribblerAP aps[SCRIBBLER_AP_COUNT] = {
-    { .ssid = "nocry-vm", .bssid = { 0x02, 0x6e, 0x6f, 0x63, 0x72, 0x79 }, .channel = 6, .rssi = -40 },
+static ScribblerAP aps[SCRIBBLER_AP_MAX] = {
+    /* BSSIDs: locally administered, then "scrib" / "scric" */
+    { .ssid = "scribbler-open", .bssid = { 0x02, 0x73, 0x63, 0x72, 0x69, 0x62 }, .channel = 6, .rssi = -40 },
+    { .ssid = "scribbler", .password = "scribbler",
+      .bssid = { 0x02, 0x73, 0x63, 0x72, 0x69, 0x63 }, .channel = 11, .rssi = -48 },
+    /* before the rename (SCRIBBLER_WIFI_OLD_NAMES=1) */
+    { .ssid = "nocry-vm", .bssid = { 0x02, 0x6e, 0x6f, 0x63, 0x72, 0x79 }, .channel = 6, .rssi = -70 },
     { .ssid = "nocry-vm-pass", .password = "nocry111",
-      .bssid = { 0x02, 0x6e, 0x6f, 0x63, 0x72, 0x7a }, .channel = 11, .rssi = -48 },
+      .bssid = { 0x02, 0x6e, 0x6f, 0x63, 0x72, 0x7a }, .channel = 11, .rssi = -72 },
 };
 static bool aps_ready;
+static int aps_count;
+
+int scribbler_ap_count(void)
+{
+    if (!aps_count) {
+        aps_count = g_strcmp0(scribbler_getenv("WIFI_OLD_NAMES"), "1") == 0 ? SCRIBBLER_AP_MAX : 2;
+    }
+    return aps_count;
+}
 
 static const uint8_t rsn_ie[] = { 0x30, 0x14, 0x01, 0x00,
                                   0x00, 0x0f, 0xac, 0x04,               /* group: CCMP */

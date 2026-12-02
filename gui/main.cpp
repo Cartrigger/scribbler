@@ -1029,7 +1029,7 @@ private:
             } else {
                 network->addAction(tr("Connected by %1").arg(networkName(net)))->setEnabled(false);
                 if (net == "wifi" && webUi.isEmpty() && jobService.isEmpty())   // the emulated chip finds one network; joining it is the printer's business
-                    network->addAction(tr("Join the network \"nocry-vm\" on the printer's own screen first"))->setEnabled(false);
+                    network->addAction(tr("Join the network \"scribbler-open\" (or \"scribbler\", password scribbler) on the printer's own screen first"))->setEnabled(false);
                 network->addSeparator();
                 auto openAt = [this](const QString &label, int at) {
                     const QUrl url(QStringLiteral("http://127.0.0.1:%1/").arg(at));
@@ -2405,7 +2405,7 @@ private:
         connect(setNet, &QComboBox::currentIndexChanged, this, [this] {
             QString n = setNet->currentData().toString();
             setNetHint->setText(n == "ethernet" ? tr("A cable into the emulator's own little network: the printer gets an address by itself, and its web page and Creality's LAN protocol are reachable on this computer.")
-                                : n == "wifi" ? tr("The emulated Wi-Fi chip. The printer finds a network called \"nocry-vm\" to join from its own screen.")
+                                : n == "wifi" ? tr("The emulated Wi-Fi chip. The printer finds the networks \"scribbler\" (password \"scribbler\") and \"scribbler-open\" to join from its own screen.")
                                 : tr("Nothing plugged in."));
         });
         tabs->addTab(page, tr("Settings"));

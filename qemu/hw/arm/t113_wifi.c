@@ -22,7 +22,7 @@
  * of the chip's variants the printer has, its firmware says: the driver looks for its files
  * in /lib/firmware/aic8800dc only.)  The chip
  * is a "full MAC" one: it scans and associates by itself and hands the system network packets.
- * A scan finds the networks of ../misc/scribbler_wifi_ap.c: "nocry-vm", open, and "nocry-vm-pass"
+ * A scan finds the networks of ../misc/scribbler_wifi_ap.c: "scribbler-open", open, and "scribbler"
  * with a password, whose key agreement the printer's wpa_supplicant does with that file's
  * access point, in packets through here.  After joining, packets go to and from the
  * emulator's network backend.
@@ -773,7 +773,7 @@ static void wifi_class_init(ObjectClass *klass, const void *data)
     DeviceClass *dc = DEVICE_CLASS(klass);
     SDCardClass *sc = (SDCardClass *)klass;
 
-    dc->desc = "AIC8800DC Wi-Fi (SDIO), as two networks: nocry-vm, and nocry-vm-pass with a password";
+    dc->desc = "AIC8800DC Wi-Fi (SDIO), as two networks: scribbler with a password, and scribbler-open";
     dc->realize = wifi_realize;
     dc->vmsd = NULL;
     device_class_set_legacy_reset(dc, wifi_reset);

@@ -310,7 +310,7 @@ impl Connection {
                 bail!("this printer's adb goes over its network, and it has none (set ID network=wifi, or ethernet where the model has it; then switch it off and on)");
             }
             if network == "wifi" {
-                return Connection::connect(p).map_err(|e| anyhow!("{e:#} - its adb goes over its Wi-Fi: has the printer joined the network \"nocry-vm\" (on its screen)?"));
+                return Connection::connect(p).map_err(|e| anyhow!("{e:#} - its adb goes over its Wi-Fi: has the printer joined the network \"scribbler-open\" or \"scribbler\" (password scribbler) on its screen?"));
             }
         }
         Connection::connect(p)

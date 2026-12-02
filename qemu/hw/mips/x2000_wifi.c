@@ -11,8 +11,8 @@
  *                  commands and their answers, events, and network packets
  *
  * The firmware the driver downloads is stored and never run; this file plays its part.  A scan
- * finds the networks of ../misc/scribbler_wifi_ap.c: "nocry-vm", open, and "nocry-vm-pass" with the
- * password "nocry111" (WPA2, AES).  The key agreement for that one is between the system's
+ * finds the networks of ../misc/scribbler_wifi_ap.c: "scribbler-open", open, and "scribbler" with the
+ * password "scribbler" (WPA2, AES).  The key agreement for that one is between the system's
  * wpa_supplicant and that file's access point, in packets through here (the driver is told
  * that the chip does not do it by itself: "sup_wpa" reads 0); a wrong password ends as on a
  * real network, with the access point letting the client go.  After joining, network packets

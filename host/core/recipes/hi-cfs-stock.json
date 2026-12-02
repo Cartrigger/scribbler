@@ -1,7 +1,7 @@
 {
   "id": "hi-cfs-stock",
   "title": "Stock Hi with a CFS: first-start pages and self-check",
-  "about": "A new Hi from Creality's firmware with one CFS box (the model), taken through its first-start pages on the screen (English, the build volume clear, the privacy policy, the Wi-Fi network 'nocry-vm' joined, time zone and Creality Cloud skipped) and its whole self-check (Z motors, Z limit, heating, fans, camera, cutter, input shaping, 81-point auto leveling), to the home screen with Klipper ready and Moonraker on Wi-Fi. The camera item fails: no camera is emulated; its box is answered Ok. Taps are checked against the screen app's own log (display-server.log).",
+  "about": "A new Hi from Creality's firmware with one CFS box (the model), taken through its first-start pages on the screen (English, the build volume clear, the privacy policy, the Wi-Fi network 'scribbler-open' joined, time zone and Creality Cloud skipped) and its whole self-check (Z motors, Z limit, heating, fans, camera, cutter, input shaping, 81-point auto leveling), to the home screen with Klipper ready and Moonraker on Wi-Fi. The camera item fails: no camera is emulated; its box is answered Ok. Taps are checked against the screen app's own log (display-server.log).",
   "models": ["hi"],
   "firmware": ["CR4NU200360C20_*1.1.0.79*"],
   "from": {"new": {"adb": true, "shell": true}},
@@ -20,7 +20,7 @@
     {"sleep": "3s", "say": "the privacy policy page (its 'I have read and agree' is ticked already: a touch would untick it)"},
     {"tap": [281, 20], "say": "privacy policy: OK", "expect": {"log": "screen", "match": "\\) agree the PrivacyPolicy"}},
     {"sleep": "8s", "say": "the network page scans"},
-    {"tap": [67, 112], "say": "network: 'nocry-vm' (the open one, second in the list)", "expect": {"log": "screen", "match": "connect ctemp : 0\\s+nocry-vm\\s"}, "within": "15s", "tries": 3},
+    {"tap": [67, 112], "say": "network: 'scribbler-open' (the open one, second in the list)", "expect": {"log": "screen", "match": "connect ctemp : 0\\s+scribbler-open\\s"}, "within": "15s", "tries": 3},
     {"wait_log": "screen", "match": "wifi connect success", "timeout": "3m", "say": "Wi-Fi joined"},
     {"tap": [281, 20], "say": "network: OK", "expect": {"log": "screen", "match": "load the TimezoneSettings"}, "within": "15s"},
     {"tap": [281, 20], "say": "time zone: Skip", "expect": {"log": "screen", "match": "BtnTimezonePageConfirm"}},
@@ -45,6 +45,6 @@
   ],
   "result": {
     "snapshot": "hi-cfs-stock",
-    "note": "Stock Hi (firmware ${firmware}) with one CFS box (cfs=on, the model) after the first-start pages (English, cube, privacy, Wi-Fi 'nocry-vm' joined, time zone and Creality Cloud skipped) and the whole self-check (results 1 = passed: nozzle ${nozzle}, bed ${bed}, camera ${camera} - none emulated, cutter ${cutter}, input shaping ${shaping}, auto leveling ${leveling}). Home screen, Klipper ready, Moonraker on Wi-Fi. adb (nocry-adbd over USB), shell=on. Fast heating was on while the self-check ran (off in the snapshot). Took ${took} by the recipe."
+    "note": "Stock Hi (firmware ${firmware}) with one CFS box (cfs=on, the model) after the first-start pages (English, cube, privacy, Wi-Fi 'scribbler-open' joined, time zone and Creality Cloud skipped) and the whole self-check (results 1 = passed: nozzle ${nozzle}, bed ${bed}, camera ${camera} - none emulated, cutter ${cutter}, input shaping ${shaping}, auto leveling ${leveling}). Home screen, Klipper ready, Moonraker on Wi-Fi. adb (nocry-adbd over USB), shell=on. Fast heating was on while the self-check ran (off in the snapshot). Took ${took} by the recipe."
   }
 }

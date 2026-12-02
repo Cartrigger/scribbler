@@ -585,7 +585,7 @@ protected:
         const Anchor on = anchors.value(p["on"].toString(), dflt);
         const Anchor toOn = anchors.value(p["to_on"].toString(), on);
         const QString name = p["col"].toString("frame");
-        const QColor col = pal.contains(name) ? pal[name] : QColor::isValidColorName(name) ? QColor(name) : QColor(110, 115, 125);
+        const QColor col = pal.contains(name) ? pal[name] : QColor(name).isValid() ? QColor(name) : QColor(110, 115, 125);
         const size_t first = out.size();
         const QString kind = p["kind"].toString("box");
         // a round thing: a cylinder r in radius, t thick, about the axis through c

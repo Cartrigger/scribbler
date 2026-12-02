@@ -952,7 +952,7 @@ struct T113Rs485 {
         int rec_have;
         uint32_t can_id;                /* the identifier the unit's frame in `in` comes on */
         bool told;                      /* a foreign identifier has been reported */
-    } far[RS485_FARS];
+    } far_units[RS485_FARS];
     int nfar;
     T113Can *can;                       /* not a UART's line but this CAN controller's bus */
     int64_t in_at;                      /* CAN: when the last piece came from the printer */
@@ -1036,8 +1036,8 @@ static void rs485_far_write(T113Rs485 *s, struct Rs485Far *except, const uint8_t
     int i;
 
     for (i = 0; i < s->nfar; i++) {
-        if (&s->far[i] != except && !s->far[i].can) {
-            qemu_chr_fe_write(&s->far[i].be, f, len);
+        if (&s->far_units[i] != except && !s->far_units[i].can) {
+            qemu_chr_fe_write(&s->far_units[i].be, f, len);
         }
     }
 }
@@ -1052,8 +1052,8 @@ static void rs485_far_can_write(T113Rs485 *s, struct Rs485Far *except, const T11
     memcpy(b.data, f->data, sizeof(b.data));
     bxcan_pack(&b, rec);
     for (i = 0; i < s->nfar; i++) {
-        if (&s->far[i] != except && s->far[i].can) {
-            qemu_chr_fe_write(&s->far[i].be, rec, sizeof(rec));
+        if (&s->far_units[i] != except && s->far_units[i].can) {
+            qemu_chr_fe_write(&s->far_units[i].be, rec, sizeof(rec));
         }
     }
 }
@@ -1441,7 +1441,7 @@ void t113_rs485_far(Chardev *chr, Chardev *unit)
         error_report("rs485-unit: at most %d units", RS485_FARS);
         exit(1);
     }
-    e = &s->far[s->nfar++];
+    e = &s->far_units[s->nfar++];
     e->line = s;
     e->can = s->can != NULL;
     qemu_chr_fe_init(&e->be, unit, &error_fatal);

@@ -4129,3 +4129,62 @@ colour from its card, so the Hi shows them instead of "?". Notes:
   - describe-all byte-identical (all 12);
   - the arm emulator built in this job's own directory. Not yet installed into
     ~/nocry-work/vm/build.
+
+## The K1 CFS Upgrade Kit under SimpleAF + AFC: tool head, CH340 cable, boxes; milestone B on the K1C (2026-12-01)
+
+Notes: ~/nocry-work/src/k1-cfs-kit-bringup.md (every SimpleAF and AFC change with why, the test
+results, what only real hardware can confirm). Scratch: ~/nocry-work/src/k1-cfs-kit-work/ (private
+QEMU tree ~/nocry-work/vm/qemu-cfskit and build build-qemu/, private CLI target/, scripts/, tools/:
+ptydrive.py drives an interactive program in a pseudo-terminal as a person would, square2.py a
+two-colour test print, spoolman_standin.py a stand-in for Spoolman's REST API).
+Commits: c98c5b0, 665b823 (nocry-vm); SimpleAF fork ~/my-projects/simpleaf branch cfs-afc (4
+commits on upstream 25c9fc3, not pushed); AFC ~/my-projects/afc branch
+installer-keep-checked-out-branch (one fix).
+
+- **The seed of the printer-mods framework**: `host/core/src/mods.json` (file name and fields of the
+  design in k1-cfs-kit-simpleaf.md 7.2: applies, excludes, when, settings, head, per_model, devices,
+  buses with units, controls, status, config, plus "values" saying what is measured, assumed or
+  chosen) read by `hardware_mods.rs`. One entry, `k1-cfs-kit`, fitted by `cfs_kit=on`
+  (`fit_setting`, to become an alias of `create ... mod=`). `Machine::model()` is now the
+  models.json entry plus what fitted mods add (the kit adds "cfs", so cfs.rs / units.rs / the
+  window's box block serve the K1 as the Hi). Toward "Printers made of parts" (to-do): head
+  geometry, pins, devices and buses are already data; the next step is to move the existing pin
+  mods (mods.rs) and the Hi's / i7's / K3's units into the same file and let the runner compose
+  from `devices` / `buses` instead of the kit-specific `cfs-usb=ch341` option.
+- **Machine** (`printer_boards.c`, "kit" in printer.json): the Y-struck lever (switch PA8 high from
+  `home`, a cut counted there), the back edge's regions checked on every step (chute entered or left
+  along X, or with the nozzle under min_z - 0.5 mm; cutter pin from the side), said on
+  run/mcu.err ("kit: ...") and in `status` -> printer.kit. Head sensor PA10 = a held-low switch,
+  coupled to the boxes through CfsLink.
+- **Board**: `x2000_ch341.c` - CH340 1a86:7523 on the X2000E's DWC2 with the T113 boards' RS-485
+  line behind it (`t113_rs485.c`, `creality_nano.c`, `t113_can.c` now also built into
+  qemu-system-mipsel: patch file's mips meson line, and the shared tree's meson.build). First run of
+  the DWC2 under the K1's 4.4.94 kernel: fine (QEMU puts its own hub in front: device 1-1.1).
+- **Box model**: `selfstart` description line (creality_cfs.c) - the program starts by itself 5 s
+  after power-on unless a tool sends f0; `cfs_slots` takes `tag:<40 characters>[/PERCENT]`.
+- **SEEN** on "SAF K1C" (SimpleAF 25c9fc3 + Kalico, AFC DEV 3ea4343, model box): ttyUSB0 and
+  /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0; AFC's installer driven as a user (answers in the
+  notes); AFC_CUT / AFC_PARK / AFC_POOP / AFC_BRUSH / the leave-chute macro without a box (no
+  collision), PA8 read by AFC between Y 223.5 and 224.2; negative tests (bed low, side entry)
+  reported; "CFS Ready"; T0 load 55 s; TOOL_UNLOAD with the kit's cut 27 s; a two-colour print
+  (T0 -> T1 -> T0 with START_PRINT INITIAL_TOOL=0) to "complete"; run-out (cfs1a=empty mid-print)
+  -> AFC "Runout triggered for lane lane1", print paused; SimpleAF's --update --cfs and --reinstall
+  from the fork keep AFC and the kit's values (--reinstall first left Kalico without AFC's extras:
+  fixed in the fork; afterwards one FIRMWARE_RESTART for a nozzle chip shut down by the restarts);
+  a tag with Spoolman spool 42 in its reserve (cfs_slots 1B=tag:...000042) -> AFC "Spoolman spool
+  42", lane2 PETG #00AA55 800 g from a Spoolman stand-in on the host (tools/spoolman_standin.py,
+  our own few lines: Spoolman itself is a download and is not run here; Moonraker on the printer
+  reaches it at 10.0.2.2:7912 through SimpleAF's spoolman.conf).
+- **Found**: SimpleAF's K1C load-cell nozzle wipe looks for the stock brush at the back edge at
+  Z ~8 and touched the (chosen) chute window at X 153 - real hardware must say whether the wipe and
+  the chute clash; a Moonraker "Requesting job pause" during the line purge of the first two-colour
+  print, requester not logged (resumed, then complete; not seen again).
+- **Not done**: K1 Max and K1 SE runs; two boxes; `cfs_emulation=firmware` on the K1 (built: the
+  program comes from a Hi or K2 package in the cache; not run); the Spoolman tag test with the
+  firmware box (done with the model box only; the firmware box's real tag cards are another job's); a CH340
+  cable-pull control in the launcher (QOM property exists). Snapshot of the kit + AFC state:
+  ~/nocry-work/src/k1-cfs-kit-work/snapshots/saf-k1c-cfs-afc (the "installed" one untouched).
+- Regression: cargo test 83 (82 + hardware_mods) passed; stand-alone printer_boards 50 checks,
+  RS-485 all passed; describe-all byte-identical (cfg.rs untouched); both emulators built from my
+  private tree and from the shared tree in a private build dir. chip-check not run (no chip code
+  changed; the kit block is inactive without "kit"). Nothing installed into ~/nocry-work/vm/build.

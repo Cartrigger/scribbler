@@ -150,6 +150,19 @@ pub fn box_coupling(d: &Value, model: &Value, settings: &Value) -> Option<Value>
     Some(json!({"filament": index, "cut_switch": switch}))
 }
 
+/// A firmware package unpacked in the cache whose usr/share/klipper/fw/`dir` has a program for
+/// `hardware` (the kit's boxes run the box program of a Hi's or a K2's package - the K1's has
+/// none): its root. The Hi's and the K2's packages first, then any other.
+pub fn program_root(dir: &str, hardware: &str) -> Option<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = std::fs::read_dir(crate::paths::cache()).ok()?
+        .filter_map(|e| e.ok().map(|e| e.path().join("root")))
+        .filter(|r| crate::units::program_in(&r.join("usr/share/klipper/fw").join(dir), hardware).is_some())
+        .collect();
+    let rank = |r: &std::path::PathBuf| { let n = r.to_string_lossy(); if n.contains("CR4NU200360C20") { 0 } else if n.contains("F021") { 1 } else { 2 } };
+    roots.sort_by_key(|r| (rank(r), r.clone()));
+    roots.into_iter().next()
+}
+
 /// The board's machine options for the fitted devices: the kit's CH340 on the X2000E's USB.
 pub fn machine_options(model: &Value, settings: &Value) -> String {
     let Some(k) = cfs_kit(model, settings) else { return String::new() };

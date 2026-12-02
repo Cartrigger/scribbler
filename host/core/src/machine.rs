@@ -427,6 +427,13 @@ impl Machine {
                 root = firmware::unpacked(&file, &|_| {})?;
             }
         }
+        if crate::units::program_in(&root.join("usr/share/klipper/fw").join(u.package_dir), u.hardware).is_none()
+            && crate::hardware_mods::cfs_kit(&self.model(), &self.meta["settings"]).is_some() {
+            // the K1 CFS kit: the K1's package has no box program - one of a Hi's or a K2's package unpacked here
+            if let Some(other) = crate::hardware_mods::program_root(u.package_dir, u.hardware) {
+                root = other;
+            }
+        }
         crate::units::program(u, &self.dir, Some(&root))
     }
 

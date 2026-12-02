@@ -437,6 +437,22 @@ Seen in runs through the launcher (2026-11-30):
   spools show as without a tag ("?": set the filament on the screen before loading). Not yet:
   the CFS Pro, the tag boards.
 
+- **The K1 Series CFS Upgrade Kit, a fitted part** (`nocry-vm set ID cfs_kit=on` on a K1, K1C,
+  K1 Max or K1 SE, then `cfs=1..4`, `cfs_slots`, `cfs_emulation=model|firmware` as on the Hi). It
+  is for SimpleAF with the AFC add-on (Creality's own kit firmware is not emulated), so the printer
+  should be made with `hardware=stock`. What it fits: the kit's tool head in the simulated machine
+  (the filament sensor on the nozzle chip's PA10; the cutter lever, struck along +Y against the
+  frame's pin, whose switch on PA8 closes near the end of its travel; the purge chute and wiper
+  strip at the back edge, with a check that says - `status` under `printer.kit`, and the chip's
+  error log - when the head goes into the chute from the side or with the bed too high), and its
+  USB cable: a CH340 on the board's USB port that the K1's kernel names
+  `/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0`, with the boxes on the RS-485 line behind it
+  (the model, or `cfs_emulation=firmware`: the box's own program from a Hi's or K2's package).
+  The kit's positions are data (`host/core/src/mods.json`): measured for the K1 and K1 Max,
+  assumed to be the K1's for the K1C and K1 SE. Seen on a K1C with SimpleAF and AFC: the cable
+  found, AFC finds the box, a load, an unload with the kit's cut, AFC's park, poop and brush in
+  the chute without a collision.
+
 - A print with nozzle changes: Creality's "4-Color Benchy_PLA.gcode" from the K3's SD card,
   started from the screen, ran to "Print completed" (42 minutes of the printer's time). The
   printer loaded all four filaments itself before it began, changed nozzle three times in the

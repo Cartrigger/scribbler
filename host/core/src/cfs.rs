@@ -88,6 +88,15 @@ pub fn tag(material: &str, colour: &str, number: usize) -> String {
 /// words after "slot BOX LETTER".
 pub(crate) fn slot_words(spec: &str, number: usize) -> Result<String, String> {
     let spec = spec.trim();
+    // a tag's 40 characters as they are ("tag:" and the record; e.g. a Spoolman spool's number in its reserve, 34..40)
+    if let Some(raw) = spec.strip_prefix("tag:") {
+        let (record, left) = raw.split_once('/').unwrap_or((raw, "100"));
+        if record.len() != 40 || !record.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(format!("\"{spec}\": a tag is 40 letters and digits"));
+        }
+        let left = left.trim_end_matches('%').parse::<u32>().ok().filter(|p| *p <= 100).ok_or(format!("\"{spec}\": how much is left is 0 to 100"))?;
+        return Ok(format!("{record} {left}"));
+    }
     if spec == "none" || spec == "empty" || spec == "unknown" {
         return Ok(if spec == "unknown" { "unknown".into() } else { "none".into() });
     }
@@ -237,6 +246,8 @@ mod tests {
         assert!(check_setting(&hi, "cfs_slots", &json!("5A=pla")).is_err());
         assert!(check_setting(&hi, "cfs_slots", &json!("1A=pla/zzzzzz")).is_err());
         assert!(check_setting(&hi, "cfs_slots", &json!("1A=00003/112233/7")).is_ok());
+        assert_eq!(slot_words("tag:AB1240276A21010010E539350330000001000042/50", 1).unwrap(), "AB1240276A21010010E539350330000001000042 50");
+        assert!(slot_words("tag:short", 1).is_err());
         assert!(check_setting(&none, "cfs", &json!("on")).is_err());
     }
 

@@ -5009,3 +5009,54 @@ the coils beyond the newest 32 of a pile; the coil's shape does not depend on th
 Regression: cargo test (host, own target dir) all pass, motion 5 (1 new); no emulator, QEMU or
 description code touched (describe-all, stand-alone tests, chip-check not run). Builds in my own
 dirs (NVM_CARGO_TARGET); gui/build/scribbler-gui and host/target were not rebuilt.
+
+## Golden printers made again after the rename; recipe k3-stock; the K1 SE (2026-12-02)
+
+All golden printers were made again with `golden make` on the renamed build (shared emulator
+build, no fixed slow-down; host shared with a second printer of this job most of the time). Each
+was proven by `create ... from=` + `wait ready` (and the Wi-Fi network shown joined: `iw dev
+wlan0 link` -> SSID scribbler-open on the Hi and the K3). Logs: <work>/recipe-logs/, run outputs
+in ~/scribbler-work/src/golden-remake/.
+
+| Golden printer | Recipe | Took (from a new printer) | Speed-ups while made |
+| --- | --- | --- | --- |
+| k1c-stock | k1c-stock --model k1c | 7m 47s | none (the K1C's heating checks take seconds) |
+| k1c-simpleaf | k1-simpleaf --model k1c | 20m 15s | none |
+| k1c-simpleaf-cfs-afc | k1c-simpleaf-cfs-afc | 23m 17s (AFC DEV 3ea4343 through afc-bridge.py, SimpleAF fork cfs-afc e27364b; recipe unchanged) | none |
+| hi-cfs-stock | hi-cfs-stock | 48m 33s (81-point leveling 28 min) | fast_heat |
+| k1-se-stock | k1c-stock --model k1-se | 8m 50s | none |
+| k1-se-simpleaf | k1-simpleaf --model k1-se | 20m 13s (counts_per_gram 79.9995) | none |
+| k3-stock | k3-stock (new) | 2h 14m (hand-made 85 min alone; offsets 1h 02m beside other runs) | fast_heat |
+
+**k3-stock** (host/core/recipes/k3-stock.json, in SHIPPED): the K3's screen program is 22_AppUi
+(LVGL), log `/mnt/SDCARD/cxsw/creality/userdata/log/22_AppUi.log` (on the SD card; the config's
+`printer_data/logs` path is not the one it writes). It logs no page loads of the first-start
+pages: "has create LanguageSelection page" at the start, "[CNetworkPage] SCAN ssid=..." and
+"CONNECT ssid=...", "wifi connect success", "[GuideBindCloud] update display", "CPanelVersionCheck",
+"Click to start the device self-test", per self-check item "stepIndex=N, stepid=S, percent=100,
+result=R" (all finished items are logged again at each refresh, in order), "Click the guide
+button" (Get Started), "goto close m_pFeedingGuide" (tutorial skipped). Other taps are checked by
+the screen changing. Taps in the 800 x 480 picture as shown (rotate=270 is QEMU's): Next/Skip/Start
+(754, 34), English (310, 114), the privacy tick (184, 444), the second network (100, 188) and its
+Connect (190, 221), Get Started (400, 446) - the screen is dark by then: the first touch only wakes
+it. The list shows "scribbler" (WPA2) first, "scribbler-open" second. self_test_sw in
+/mnt/UDISK/creality/userdata/config/system_config.json is 0 afterwards.
+
+**k1c-stock / k1-simpleaf for the K1 SE** (`--model k1-se`; both recipes now list k1c and k1-se,
+so `golden make k1c-stock` needs `--model`): the K1 SE's screen app has the K1C's pages in the
+same places and the same key:2000 at input shaping. The notes take the model and firmware from
+the printer (get_sn_mac.sh model, system_version.json). Fixed on the way: Start detecting is
+checked by the screen changing and then "start checkself all" - a touch on Creality Cloud's Next
+(same place) was once taken by the self-check page too, which started the self-check before the
+tap step (a tap only reads the log from the touch on).
+
+**The K1 Max: no recipe.** Its input shaping passes (no key:2000), auto leveling follows ("check
+the autolevel completed"; the log has no "autolevel test is completed,result"), then an "AI" item
+(camera) waits for ever - no camera is emulated. Four attempts, failed printers deleted. A K1 Max
+SimpleAF golden printer would need that item answered (or the stock self-check skipped by its flags,
+which the recipes avoid) - not done.
+
+**Not done:** the `<work>/recipes/` copies of k1c-stock, k1-simpleaf and k3-stock (identical to
+the committed ones) stay until host/target/release/scribbler is rebuilt with them; the old
+pre-rename snapshots were not deleted by this job (refused by the session's permission check) -
+see the hand-back for the list.

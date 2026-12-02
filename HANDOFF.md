@@ -31,8 +31,8 @@ it was. Commits "Rename, step 1" to "step 7".
   the recipe step files, the mods' marks in printer.cfg ("# >>> scribbler mod: ID")
 - /tmp names of the scripts (/tmp/scribbler-hi, ...), notes' paths (~/scribbler-work/src/...)
 - `tools/link-qemu-tree.sh [QEMU_TREE] [REPO]` (re)makes the tree's links into this repository
-  (relative where ln can), removes stale ones, renames old file names in the tree's
-  meson.build/Kconfig; build.sh uses it. Run it after moving either folder.
+  (relative where ln can) and removes stale ones; build.sh uses it. Run it after moving either
+  folder.
 
 **What kept the nocry name, and why** - it is nocry's, not this project's:
 - nocry-adbd, the adb daemon built from the nocry repository (`tools/adbd` there;
@@ -45,36 +45,32 @@ it was. Commits "Rename, step 1" to "step 7".
 - the serial numbers of the emulated filament boxes, NOCRYVMCFS000000001 and
   NOCRYVMLITE00000001: a part's identity the printers' firmware has seen and may keep; cfs.txt
   is written at every start, so a new number would show existing printers "new" boxes
-- the old names in the compatibility shims below
+- history: the About box's "called nocry-vm until December 2026" and README's sentence on it
 
-**Compatibility shims** - remove them two releases after the rename (or by 2027-03, whichever
-comes first); each says "a release or two" and points here:
-- `nocry-vm`: a second program of the cli crate (host/cli/src/old_name.rs) that says the
-  name changed and runs `scribbler` beside it (exec on Unix; a child with its exit status on
-  Windows). Built by cargo with the rest; the Linux AppImage and the Windows zip carry it
-  beside scribbler; on macOS the bundle's tool is scribbler-cli and has no alias.
-- environment: NOCRY_VM_X / NOCRY_X still read after SCRIBBLER_X - `paths::env(_os)` in the
-  host, gui/env.h in the window, `scribbler_getenv()` in QEMU, `${SCRIBBLER_X:-${NOCRY_VM_X:-...}}`
-  in the scripts
-- the work folder: ~/nocry-work/vm, or the data folder .../nocry-vm, is used while there is
-  no scribbler one (`paths::work`); `scribbler where` says so and where to move it
-- a running printer's run directory under $TMPDIR/nocry-vm-USER (deep paths only) is found
-- the window's settings: copied once from nocry/nocry-vm into scribbler/scribbler while the new
-  place is empty (`takeOverOldSettings`, settings/taken-over-from-nocry-vm = keys copied)
-- the old Wi-Fi networks: a printer made before the rename (machine.json without
-  "wifi_names"; also one made from a snapshot of then) gets SCRIBBLER_WIFI_OLD_NAMES=1 on its
-  board's emulator and finds "nocry-vm" and "nocry-vm-pass" too (weaker signal), so it stays
-  on the network it joined; printers made since see only the two new ones
-- QEMU: the device name "nocry-usb-chip" (a subclass of scribbler-usb-chip)
-- mods: "# >>> nocry-vm mod:" / "#nocry-vm:ID:" marks are listed and removed like the new ones
-- build.sh stops with a word on a QEMU tree that has the patch of before the rename
+**No compatibility shims: a clean break** (the owner's decision, 2026-12-02 - the project was
+too new for anyone to depend on the old names, and better to break now than let people come to
+rely on them). The shims the rename first added were all removed the same day: the `nocry-vm`
+alias program (and its copies in the AppImage and the Windows zip); the NOCRY_VM_* / NOCRY_*
+environment names read after SCRIBBLER_* (host, window, QEMU's `scribbler_getenv()`, the
+scripts); the work folder ~/nocry-work/vm and the data folder .../nocry-vm, and `scribbler
+where`'s word on them; the run directory $TMPDIR/nocry-vm-USER; the window's one-time takeover
+of the nocry/nocry-vm settings; the old Wi-Fi networks "nocry-vm" / "nocry-vm-pass"
+(SCRIBBLER_WIFI_OLD_NAMES, machine.json's "wifi_names" marker - printers made before still have
+it, nothing reads it); QEMU's device name "nocry-usb-chip"; the old mod marks "# >>> nocry-vm
+mod:" / "#nocry-vm:ID:"; build.sh's stop on a QEMU tree with the pre-rename patch, and
+link-qemu-tree.sh's renaming of old file names in the tree's meson.build/Kconfig. Nothing
+reads, accepts or offers the old names now. A printer, snapshot, script or QEMU tree from
+before the rename has to be made again (or edited by hand); the owner's printers and the golden
+printers were made again on the new names. The release v0.1.1 (old names) goes after v0.1.2.
+Left on purpose, as data inside printers: the CFS serials above and the SV08 STM32's unique
+number, the bytes "nocry-vm" (stm32_usbfs.c; Klipper's serial path in printer.cfg is made of it).
 
-Seen with the new build (2026-12-02, my own QEMU build, no speed-ups): a K1C from
-k1c-stock-selfchecked to Klipper ready, adb on it; a copy of the owner's SAF K1C (made before
-the rename; CFS kit) to Klipper ready, adb on it; a new Hi through its first-start pages by
-recipe steps onto "scribbler-open", then onto "scribbler" with its password typed on its
-screen, adb (Allwinner) on it; a Hi from the snapshot hi-cfs-stock (old) back on "nocry-vm"
-through the shim, Klipper ready over Wi-Fi.
+Seen after the clean break (2026-12-02, this job's own QEMU, CLI and window builds, no
+speed-ups): a K1C from k1c-stock to Klipper ready; a Hi from hi-cfs-stock on "scribbler-open"
+(`iw dev wlan0 link`) and Klipper ready over Wi-Fi; a K1 Max from saf-k1-max (made before the
+rename, Ethernet) to Klipper ready; `NOCRY_VM_WORK=/nonexistent scribbler where` gives the
+default folder. describe-all byte-identical; cargo test, the stand-alone tests and chip-check
+basics (K1C GD32F303 0.9979, SV08 STM32F103 1.0000) pass.
 
 ## What this is
 

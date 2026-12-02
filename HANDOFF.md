@@ -4480,3 +4480,57 @@ fewer cylinder sides did not change it). Memory: one u32 per strand more, purges
 private build does not replace host/target's programs. gui/build/nocry-vm-gui was NOT rebuilt;
 the owner's launcher shows all this from its next build. The CLI that writes tool lines is the
 one a printer is started with (host/target/release/nocry-vm after the next cargo build).
+
+## Fast heating: fast_heat and heat_scale, the first emulator tweak (2026-12-02)
+
+Notes: ~/nocry-work/src/fast-heating.md (design, numbers, limits); scratch and logs in
+~/nocry-work/src/fast-heating-work/.
+
+- **Settings** (per printer, from the next start; shown in status's settings and, while it
+  runs, as `"heat"` in the printer's status JSON): `nocry-vm set ID fast_heat=on|off|2..100`
+  (default off, on = 20x) and `heat_scale=1..10` (default 1). machine.rs `check_heat_setting`,
+  `heat_description` -> printer.json's top-level `"heat": {"fast": 20, "scale": 1}` (absent while
+  both are real, so describe-all and every existing printer.json are unchanged). No GUI change.
+- **Simulator** (printer_boards.c; the World layout is unchanged, the option comes in the
+  description): `HeatRun` + `heat_advance` / `heat_edge` in the shared part before the
+  stand-alone test. A heater at full power (pin on > 0.35 s without a break; or, max_power < 1,
+  cycling at >= 30 % at its highest duty yet) heats 20x (time passes 20x for its exponential, so
+  it never passes what full power would hold); once Klipper backs off, the boost is spent and the
+  approach, holding and cooling are real. It comes back after cooling a third of the way to the
+  room (switched off / set lower: the K1's G28 dips the nozzle to 140 C), within a heat-up when
+  full power returns within 4 s hardly cooler (a PID's derivative cut the boosted climb early;
+  capped at 8 C/s near the target), or after a 10 C climb at full power (a higher target).
+  Every heater: nozzle(s) - all four on the K3 - and bed; the simulator has no chamber heater.
+  heat_scale speeds the whole curve. Each emulator logs a heat-up's boost once to its .err.
+- **SEEN on a stock K1** ("heat K1", private builds): M109 S220 + M190 S60 from 24 C, both waits
+  done in 27 s instead of ~90 s (nozzle 84 -> 22 s, hottest 220.2 -> 221.2; bed 77 -> 4 s,
+  hottest 59.8 -> 60.1); held 350 s at 219.9..220.4 / 59.3..59.9 (Creality's watermark band);
+  PID_CALIBRATE while hot gave the real values (60.137 / 15.420 / 58.634 vs 60.137 / 15.419 /
+  58.636), from a cooled nozzle 62.0 / 15.9 / 60.5 (only the first heat-up boosted, a peak
+  Klipper does not use); a short print by SDCARD_PRINT_FILE to "Finished SD card print" (the
+  G28's 140 C hold not boosted, 140 -> 240 C back in 15 s). No heater error from Klipper.
+  heat_scale=10: both waits in 19 s, but the nozzle PID swings 211..227 C around 220 (bed
+  58.6..61.2), and PID_CALIBRATE gives 19.9 / 16.6 / 6.0 - documented in the help.
+- **SEEN on SimpleAF/Kalico** (a reflink copy of "SAF K1C", fast_heat on): nozzle as on the stock
+  K1 (22 s, hottest 221.3, held 219.9..220.3); Kalico's watermark bed 4 s to 60 C, hottest 64.8
+  (cut at 62 + Klipper's reaction time at the boosted rate; the stand-alone test says 64.9), then
+  its own real band 57.9..62.1. No heater error. Copy deleted.
+- **Not good at**: a slow PI bed (the Hi's Kp 20 Ki 0.1 Kd 0.06) leaves full power ~12 C below
+  target and creeps the rest at the real rate (stand-alone: 60 C 117 -> 89 s); the K3's bed
+  (max_power 0.5) 179 -> 108 s. The K1's print start is dominated by the G28's real cooling of
+  the nozzle to 140 C (75 s) - cooling stays real by design.
+- **Stand-alone test**: Klipper's ControlPID, watermark, Creality's watermark and ControlAutoTune
+  ported onto the model (61 checks with the rest).
+- **Regression**: all four emulators build in the private directory (the
+  only failure of a plain `ninja` there is QEMU's own unit test test-timed-average, a duplicate
+  cpu_get_clock - not ours, not an emulator); cargo test 96 passed (+1: the settings); the
+  stand-alone tests all passed (printer_boards 61, RS-485, unit_bus, bxcan); chip-check basics
+  PASS on the K1's GD32F303 (0.9983) and the SV08's STM32F103; describe-all byte-identical
+  (this CLI against the installed one, which lacks the change). With both settings off the heater runs the old formula.
+- **Windows**: the K1's first run had one `--view` window of a private GUI copy; it closed when
+  the printer was switched off for the next setting and was not reopened for the later K1 runs
+  (they ran without a window - a slip); the SAF copy had its own window.
+- **Builds**: QEMU in ~/nocry-work/vm/build-fastheat (all four emulators built),
+  CLI in ~/nocry-work/vm/target-fastheat. Not installed: ~/nocry-work/vm/build and host/target
+  are as they were; the shared emulators get fast heating at the next install, the CLI at the
+  next host build. Printers deleted.

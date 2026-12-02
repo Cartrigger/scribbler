@@ -31,7 +31,7 @@ inline QString parentOf(const QString &path)
 }
 
 // what a drag from the printer's side carries: {"printer": id, "paths": [...]}
-static const char *const remoteMime = "application/x-nocry-vm-printer-files";
+static const char *const remoteMime = "application/x-scribbler-printer-files";
 
 struct Row {
     QString name, kind, modeText, target;

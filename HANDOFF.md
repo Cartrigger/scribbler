@@ -1405,6 +1405,32 @@ Open items that have a cause to find or a piece to build; the sections above hav
     heating, heat soak off, a saved flat mesh, fast-forward while idle - and showing in the
     window that it's on. Until then, jobs follow "Speed tweaks for test runs" in
     ~/nocry-work/src/agent-rules.md and say which were on.
+  - **Every tweak is a saved, per-printer setting** (the owner: "options in the UI that save
+    so users can tweak them too"): stored with the printer's settings (machine.json), shown
+    and changed in the tweaks panel, settable with `nocry-vm set`, kept across restarts and
+    snapshots. The `speed` preset is just a named set of them that the user can also edit.
+  - **More speed-ups (2026-12-01), by payoff:**
+    1. **Resume a printer at "Klipper ready"** from a whole-printer snapshot: every
+       emulator's state and the shared clock saved and restored in step. Boot, first start
+       and self-check (10-40 min for some printers) become seconds. Hard; its own project.
+       In the UI: snapshots of a running printer, and "start from snapshot".
+    2. **Golden printers:** a shared catalogue of ready-made disk snapshots (stock K1C after
+       the self-check, K1C with SimpleAF, K3 after the self-check, Hi with a CFS). In the UI:
+       "start from" in the create dialog; on the command line, `create ... from=NAME`.
+    3. **Skip first-start pages and self-check** by setting the printer's own "set up"
+       flags. A persistent printer tweak.
+    4. **Quiet boot:** stop services that cost CPU and nothing else (Creality's cloud
+       connector, the webcam streamer, Wi-Fi scanning on Ethernet), mostly for the slow
+       Ingenic boards. A printer tweak.
+    5. **Shorter CFS work:** minimal flush lengths for colour changes; units keeping their
+       pre-load state across power cycles. Emulator and printer tweaks.
+    6. **Simulated controller chips** for tests that don't need the real firmware (the
+       simulation-or-emulation item above). A per-part setting in the tweaks panel.
+    7. **Job tooling, command line only:** `nocry-vm wait ID ready|idle|print-done`,
+       `nocry-vm run-test ID file.gcode` collecting the logs. Not a UI setting: it's for
+       scripts and jobs. Cheap, and helps every job; do it first, with #2.
+    8. **Skip input shaping in the self-check.** A printer tweak.
+    Not worth it: speeding up print moves (the chips then need more host and get slowed).
 
 ## Creality's Allwinner printers (surveyed 2026-11-29)
 

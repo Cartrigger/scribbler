@@ -1374,7 +1374,31 @@ Open items that have a cause to find or a piece to build; the sections above hav
     config overrides), with apply, revert and current state.
 
   Tweaks are a data catalogue, like mods.json: name, description, which printers and
-  firmware, layer, how to read the state, how to apply and how to undo.
+  firmware, layer, how to read the state, how to apply and how to undo, and what it needs
+  afterwards (nothing, a Klipper restart, a service restart).
+
+  - **Restarts in the panel** (the owner): a tweak that changes printer.cfg or other config
+    does not restart anything by itself. It is applied and staged, and the panel says
+    "needs restart (Klipper)", or which service, with a **Restart now** button. Several
+    staged tweaks share one restart. The button is disabled while printing ("pending until
+    idle"). After the restart the panel shows whether Klipper came back ready.
+  - **The agent's rules**, in order of preference:
+    1. Klipper's own commands over Moonraker where a tweak can be live (SET_PIN,
+       BED_MESH_PROFILE SAVE + SAVE_CONFIG, which writes the `#*#` block properly);
+    2. the firmware's own tools for anything persistent (SimpleAF's config-helper.py and
+       its overrides, so changes survive SimpleAF updates, as pellcorp wants);
+    3. direct file edits last: never inside Klipper's `#*#` block, marked, idempotent,
+       backed up, and checked again after restarts (Creality's screen and updates may
+       rewrite their configs).
+    It knows the model, the firmware flavour (stock, SimpleAF/Kalico), the config paths
+    and which macros/variables exist; reports each tweak's state as read from the printer;
+    reverts automatically if Klipper does not come back ready; and touches nothing outside
+    the catalogue.
+  - **First printer tweaks:** skip the bed mesh by loading a saved flat profile (SimpleAF's
+    START_PRINT already takes `BED_MESH_PROFILE=name`; suggest to pellcorp a
+    `variable_bed_mesh_profile` in `_START_END_PARAMS` so the tweak is one variable); skip
+    SimpleAF's load-cell nozzle wipe (`_SAF_NOZZLE_WIPE`); SimpleAF's heat soak off.
+    First emulator tweaks: fast heating (being built, `fast_heat`), fast-forward while idle.
 
 ## Creality's Allwinner printers (surveyed 2026-11-29)
 

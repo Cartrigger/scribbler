@@ -7,6 +7,7 @@
 #include <QOpenGLShaderProgram>
 #include <QSurfaceFormat>
 #include <QMatrix4x4>
+#include <QVector2D>
 #include <QVector3D>
 #include <algorithm>
 #include <cmath>
@@ -35,6 +36,7 @@ public:
     explicit Machine3D(const QString &id, QWidget *parent = nullptr) : QOpenGLWidget(parent)
     {
         motion = nvm_motion_open(id.toUtf8().constData());
+        purgeClock.start();
         setMinimumSize(180, 180);
         setCursor(Qt::OpenHandCursor);
         setContextMenuPolicy(Qt::PreventContextMenu);       // the right button moves the picture
@@ -92,10 +94,14 @@ public:
         const QJsonValue u = settings["feed_unit"];
         const int unit = u.isBool() ? u.toBool() : u.isString() ? QStringList{"on", "true", "yes", "1"}.contains(u.toString())
                        : u.isDouble() ? u.toInt() == 1 : -1;     // -1: as the model has it (the K3: fitted)
-        if (boxes == cfsBoxes && unit == unitSetting)
+        // the K1 Series CFS Upgrade Kit (its chute and wiper at the back): "cfs_kit": on
+        const QJsonValue k = settings["cfs_kit"];
+        const bool kit = k.isBool() ? k.toBool() : k.isString() ? QStringList{"on", "true", "yes", "1"}.contains(k.toString()) : k.toInt() == 1;
+        if (boxes == cfsBoxes && unit == unitSetting && kit == kitFitted)
             return;
         cfsBoxes = boxes;
         unitSetting = unit;
+        kitFitted = kit;
         reshape();
     }
     // A filament selector on the tool head (the SPARKX i8): the angle its disc stands at, degrees.
@@ -227,12 +233,21 @@ public:
 protected:
     static constexpr int STRIDE = 12;       // floats for one box: a, b, width and height, colour and layer
 
+    // The shapes a box can be drawn as: a box; a cylinder; a purge's coil of filament, finely,
+    // plainly or coarsely made (the unit coil: about 1 across in x and y, standing on z 0, about
+    // 0.8 high; the coarse one for coils seen from far, where a fine one's many small triangles
+    // cost the software renderer much and show nothing more).
+    enum Mesh : quint8 { Cube, Cylinder, CoilFine, CoilPlain, CoilTiny, MESHES };
     // A growing list of boxes, and its copy on the graphics card. Round ones are drawn as
     // cylinders along a-b, as wide and as high as a box would be (a disc, a spool, a rod).
+    // Coils: a to b is the coil's x (b - a turns it about Z), w its y, h its height; a is the
+    // middle of its foot.
     struct Boxes {
-        explicit Boxes(bool roundOnes = false) : round(roundOnes) {}
+        explicit Boxes(bool roundOnes = false) : round(roundOnes), mesh(roundOnes ? Cylinder : Cube) {}
+        explicit Boxes(Mesh m) : round(m != Cube), mesh(m) {}
         std::vector<float> data;
         bool round;
+        Mesh mesh;
         GLuint buf = 0, vao = 0;
         size_t cap = 0, sent = 0;           // boxes the card's buffer has room for; boxes it has
         size_t count() const { return data.size() / STRIDE; }
@@ -263,6 +278,10 @@ protected:
             plastic.clear();
             strandFeed.clear();
             nPurges = 0;
+            purgeAt.clear();
+            purgeFeed.clear();
+            purgeEnded.clear();
+            placed = 0;
             layers.clear();
             lifted = false;
             nseg = 0;
@@ -284,13 +303,28 @@ protected:
         }
         tailFeed = nvm_motion_feed_now(motion);
         const quint64 np = nvm_motion_purge_count(motion);
-        if (np != nPurges) {
-            purgeAt.resize(size_t(np) * 4);
-            purgeFeed.resize(size_t(np));
-            nvm_motion_purges(motion, 0, np, purgeAt.data(), purgeFeed.data());
+        if (np > nPurges) {
+            // purges that ended since: they come off the nozzle and fall now - unless many came
+            // at once (a window opened on a printer that has purged, a replay): those lie already
+            const size_t from = size_t(nPurges), n = size_t(np - nPurges);
+            purgeAt.resize((from + n) * 4);
+            purgeFeed.resize(from + n);
+            nvm_motion_purges(motion, from, n, purgeAt.data() + from * 4, purgeFeed.data() + from);
+            const qint64 now = purgesSeen && n <= 8 ? purgeClock.elapsed() : -1;
+            purgeEnded.resize(from + n, now);
             nPurges = np;
             changed = true;
         }
+        purgesSeen = true;
+        // the purge going on now, hanging from the nozzle
+        float lp[4] = {};
+        const bool lv = nvm_motion_purge_now(motion, lp) != 0;
+        if (lv != live || (lv && memcmp(lp, liveAt, sizeof lp) != 0))
+            changed = true;
+        live = lv;
+        memcpy(liveAt, lp, sizeof lp);
+        if (falling)
+            changed = true;
         if (layers.size() != before && layersChanged)
             layersChanged(int(layers.size()));
         if (changed || stats.on)
@@ -401,6 +435,13 @@ protected:
         double rackY = 0;
         std::vector<Bar> moving;    // the parts on the bed, the gantry and the head
         bool ownHead = false;       // the look draws the head (else: the plain block)
+        // the chutes purges go into: where the nozzle stands over each (the firmware's X and Y),
+        // the middle of the pile's foot under it (the world's); how wide a pile spreads; whether
+        // the waste shows (false: it goes where it cannot be seen)
+        struct Chute { QVector2D at; QVector3D pile; };
+        QVector<Chute> chutes;
+        float spread = 12;
+        bool pileShown = true;
         QVector3D lo, hi;           // what the frame takes up, for the camera
     } look;
     QHash<QString, float> vars;     // W, D, H, BX, BY, BZ ... while a look is read
@@ -565,6 +606,16 @@ protected:
                 const QVector3D upAxis(-st * std::sin(tilt), ct * std::sin(tilt), std::cos(tilt));
                 out.push_back(centred(c, upAxis, s.z(), s.x(), s.y()));
             }
+        } else if (kind == "tray") {
+            // a box open at the top (a waste bin; without its floor, a chute's mouth): walls t thick
+            const QVector3D c = vec(p["c"]), s = vec(p["s"]);
+            const float t = num(p["t"], 2);
+            if (p["floor"].toBool(true))
+                out.push_back(centred({c.x(), c.y(), c.z() - s.z() / 2 + t / 2}, {1, 0, 0}, s.x(), s.y(), t));
+            for (float sgn : {-1.f, 1.f}) {
+                out.push_back(centred({c.x(), c.y() + sgn * (s.y() - t) / 2, c.z()}, {1, 0, 0}, s.x(), t, s.z()));
+                out.push_back(centred({c.x() + sgn * (s.x() - t) / 2, c.y(), c.z()}, {0, 1, 0}, s.y() - 2 * t, t, s.z()));
+            }
         } else if (kind == "bar") {
             out.push_back({vec(p["from"]), vec(p["to"]), num(p["w"], 10), num(p["h"], 10), {}, 0, 0});
         } else if (kind == "edges") {
@@ -645,6 +696,7 @@ protected:
     void reshape()
     {
         look = Look();
+        placed = 0;         // purges go where this look has its chutes
         for (Still *s : {&frameStill, &faintStill, &bedStill, &headStill})
             s->clear();
         const QJsonObject all = lookFile();
@@ -692,6 +744,12 @@ protected:
 
         std::vector<Bar> bars, above, onBed;
         const QJsonObject heads = all["heads"].toObject();
+        // "cfs", "!cfs", "unit", "!unit", "kit", "!kit": as fitted (filament boxes, a feed unit, the K1's CFS kit)
+        auto fits = [&](const QString &when) {
+            const bool neg = when.startsWith('!');
+            const QString what = neg ? when.mid(1) : when;
+            return what.isEmpty() || (what == "cfs" ? cfsBoxes > 0 : what == "unit" ? unit : what == "kit" ? kitFitted : true) != neg;
+        };
         std::function<void(const QJsonArray &, Anchor, int)> take = [&](const QJsonArray &parts, Anchor dflt, int depth) {
             for (const auto &v : parts) {
                 const QJsonObject p = v.toObject();
@@ -700,14 +758,27 @@ protected:
                         take(heads[p["use"].toString()].toArray(), dflt, depth + 1);
                     continue;
                 }
-                const QString when = p["when"].toString();      // "cfs", "!cfs", "unit", "!unit": as fitted
-                const bool neg = when.startsWith('!');
-                const QString what = neg ? when.mid(1) : when;
-                if (!what.isEmpty() && ((what == "cfs" ? cfsBoxes > 0 : what == "unit" ? unit : true) == neg))
+                if (!fits(p["when"].toString()))
                     continue;
                 addPart(p, dflt, pal, bars);
             }
         };
+        // where purges go: the chutes the nozzle purges over (the firmware's coordinates) and the
+        // pile under each, in the frame's (see looks.json's head)
+        const QJsonObject waste = L["waste"].toObject();
+        if (!waste.isEmpty() && fits(waste["when"].toString())) {
+            const QJsonArray cs = waste["chutes"].toArray(), piles = waste["pile"].toArray();
+            const bool onePile = !piles.isEmpty() && !piles.at(0).isArray();
+            vars["CX"] = num(cs.at(0).toArray().at(0));     // the first chute, for the parts
+            vars["CY"] = num(cs.at(0).toArray().at(1));
+            for (int i = 0; i < cs.size(); i++) {
+                const QJsonArray c = cs.at(i).toArray();
+                const QVector3D pile = vec(onePile ? QJsonValue(piles) : piles.at(qMin(i, int(piles.size()) - 1))) + look.origin;
+                look.chutes.append({QVector2D(num(c.at(0)), num(c.at(1))), pile});
+            }
+            look.spread = num(waste["spread"], 12);
+            look.pileShown = waste["shown"].toBool(true);
+        }
         take(L["parts"].toArray(), OnFrame, 0);
         const QJsonValue hd = L["head"];
         const QJsonArray headParts = hd.isString() ? heads[hd.toString()].toArray() : hd.toArray();
@@ -778,6 +849,8 @@ protected:
         Boxes &m = machine;
         m.clear();
         machineRound.clear();
+        machineFaint.clear();
+        machineFaintRound.clear();
         const float BX = float(bedX), BY = float(bedY), TOP = float(tall), YF = BY / 2;    // YF: the nozzle's line on a KE
         const float x = head().x(), y = head().y(), z = head().z();
         const QVector3D off = bedShift();
@@ -803,7 +876,8 @@ protected:
             const bool onHead = b.on == OnHead || b.on == OnSelector;
             if ((!showMachine && !onHead) || (changer && onHead))
                 continue;
-            (b.round ? machineRound : m).add(where(b.on, b.a), where(b.toOn, b.b), b.w, b.h, b.rgb, -1);
+            Boxes &to = b.faint ? (b.round ? machineFaintRound : machineFaint) : (b.round ? machineRound : m);    // (a cosmetic part that moves: the Hi's chute)
+            to.add(where(b.on, b.a), where(b.toOn, b.b), b.w, b.h, b.rgb, -1);
         }
         if (showMachine && flying()) {
             // The gantry at its height: a rail along each side between its two corners, the
@@ -923,25 +997,233 @@ protected:
             hotend(nx, ny, nz, {0.62f, 0.45f, 0.25f});
     }
 
-    // The purges (filament pushed out with the nozzle standing, as into a box's chute): each a
-    // little heap of its filament's colour and of its volume, where the nozzle stood - in the
-    // machine, not on the bed; those at one place one under the other, as they fall.
+    // ---- purges: where they go ----
+    // A purge is filament pushed out with the nozzle standing (nvm_motion_purges). Over a chute
+    // (looks.json "waste": the nozzle off the bed where the look has chutes) it hangs from the
+    // nozzle as a coil while it comes out, comes off when the head moves on (a cut, a wipe) and
+    // falls into the chute, onto the pile under it, in its filament's colour - a multi-colour
+    // print's waste shows its colours. Elsewhere (a printer without a chute, or a purge over the
+    // bed) it comes out onto the bed and stays there, flattened when the nozzle was low over it.
+    static constexpr float COIL_MM = 40;        // the filament (mm) in a whole unit coil ...
+    static constexpr float COIL_SIZE = 9;       // ... which is then this wide (mm)
+    static constexpr float HANG = 1.5f;         // the strand between the nozzle and a hanging coil, mm
+    static constexpr size_t PILED = 32;         // the newest purges drawn on each pile and on the bed
+    struct Blob {
+        QVector3D from, to;     // its foot where it came off the nozzle and where it lies: the world's; on the bed the bed's
+        float size, flat, widen, turn;  // how wide (mm), how squashed (1: not), how much wider for it, turned about Z
+        float rgb[3];
+        int pile;               // the pile it lies on (a chute's), -1: on the bed
+        qint64 ended;           // when it came off (purgeClock, ms); -1: before the window looked
+    };
+    struct Lump { QVector2D at; float r, top; };    // a coil lying on a pile: what the next one lands on
+    // the unit coil's strand end after each of the fine coil's pieces, and how high it is by then
+    static const std::vector<QVector3D> &coilPath()
+    {
+        static const std::vector<QVector3D> path = [] {
+            std::vector<QVector3D> v;
+            for (int i = 1; i <= COIL_LOOPS * COIL_SEGMENTS + COIL_SEGMENTS / 2; i++)
+                v.push_back(coilAt(float(i) / float(COIL_SEGMENTS)));
+            return v;
+        }();
+        return path;
+    }
+    static const std::vector<float> &coilTops()
+    {
+        static const std::vector<float> tops = [] {
+            std::vector<float> t;
+            float m = 0;
+            for (const QVector3D &p : coilPath())
+                t.push_back(m = qMax(m, p.z() + COIL_TUBE));
+            return t;
+        }();
+        return tops;
+    }
+    // a coil of `mm` of filament: how wide, and how many of the fine coil's pieces are laid
+    static void coilOf(float mm, float &size, size_t &pieces)
+    {
+        const size_t n = coilPath().size();
+        pieces = qBound(size_t(1), size_t(std::ceil(double(mm / COIL_MM) * double(n))), n);
+        size = COIL_SIZE * (mm <= COIL_MM ? 1.f : qMin(std::cbrt(mm / COIL_MM), 2.4f));
+    }
+    // a point of the unit coil, as a coil of this size, squash and turn has it, from its foot
+    static QVector3D coilPoint(const QVector3D &u, float size, float flat, float widen, float turn)
+    {
+        const float c = std::cos(turn), s = std::sin(turn), w = size * widen;
+        return {(c * u.x() - s * u.y()) * w, (s * u.x() + c * u.y()) * w, u.z() * size * flat};
+    }
+    static void addCoil(Boxes &to, const QVector3D &foot, float size, float flat, float widen, float turn, const float *rgb)
+    {
+        const float w = size * widen;
+        to.add(foot, foot + QVector3D(std::cos(turn), std::sin(turn), 0) * w, w, size * flat, rgb, -1);
+    }
+    // where the nozzle's tip is drawn for the firmware's x, y, z (as buildMachine has it)
+    QVector3D tipOf(float x, float y, float z) const
+    {
+        return {x, !box && !flying() ? float(bedY) / 2 : y, box && !flying() ? float(tall) : z};
+    }
+    bool overBed(float x, float y) const { return x >= -1 && x <= float(bedX) + 1 && y >= -1 && y <= float(bedY) + 1; }
+    // the chute a purge with the nozzle at the firmware's (x, y) goes into: the nearest, if the
+    // nozzle is off the bed and the look has chutes; -1: none
+    int chuteOf(float x, float y) const
+    {
+        if (look.chutes.isEmpty() || overBed(x, y))
+            return -1;
+        int best = 0;
+        float d = 1e30f;
+        for (int i = 0; i < look.chutes.size(); i++) {
+            const float e = (look.chutes[i].at - QVector2D(x, y)).lengthSquared();
+            if (e < d)
+                d = e, best = i;
+        }
+        return best;
+    }
+    // Where each purge came off and where it lies: worked out once for each, in turn, each
+    // landing on those before it (only the newest PILED of a pile count).
+    void placePurges()
+    {
+        if (placed > size_t(nPurges) || placed == 0) {
+            placed = 0;
+            blobs.clear();
+            lumps.clear();
+            pileCount.clear();
+            restSig = size_t(-1);
+        }
+        for (size_t i = placed; i < size_t(nPurges); i++) {
+            const float *q = &purgeAt[i * 4];
+            Blob b{};
+            size_t pieces;
+            coilOf(q[3], b.size, pieces);
+            const float high = coilTops().back() * b.size;      // a whole coil's height
+            feedColour(purgeFeed[i], b.rgb);
+            b.ended = purgeEnded[i];
+            b.turn = float(i) * 2.1f;
+            b.flat = b.widen = 1;
+            QVector3D middle;
+            float cap;
+            const int c = chuteOf(q[0], q[1]);
+            if (c >= 0) {
+                b.pile = c;
+                for (int j = 0; j < c; j++)         // chutes over one pile share it
+                    if (look.chutes[j].pile == look.chutes[c].pile) {
+                        b.pile = j;
+                        break;
+                    }
+                b.from = tipOf(q[0], q[1], q[2]) - QVector3D(0, 0, HANG + high);
+                b.flat = 0.85f;                     // (a coil that fell sags a little)
+                middle = look.chutes[c].pile;
+                cap = look.spread * 1.2f;
+            } else {
+                // onto the bed under the nozzle (at its edge, if the nozzle was off it), squashed
+                // by a nozzle lower over it than the coil is high
+                b.pile = -1;
+                const float gap = q[2];
+                b.flat = qBound(0.3f, (gap - 0.2f) / high, 1.f);
+                b.widen = qMin(1 / std::sqrt(b.flat), 1.7f);
+                middle = QVector3D(qBound(0.f, q[0], float(bedX)), qBound(0.f, q[1], float(bedY)), 0);
+                b.from = middle + QVector3D(0, 0, qMax(0.f, gap - high * b.flat));
+                cap = 12;
+            }
+            // where on the pile: around its middle, a little further out each time (and on the
+            // bed just where it came out), on top of what lies there already
+            QVector2D at(middle.x(), middle.y());
+            const int n = pileCount[b.pile]++;
+            if (b.pile >= 0) {
+                const float ang = float(n) * 2.39996f + float(b.pile), r = look.spread * std::sqrt((float((n * 7) % 19) + 0.5f) / 19);
+                at += QVector2D(std::cos(ang), std::sin(ang)) * r;
+            }
+            const float radius = 0.42f * b.size * b.widen, height = high * b.flat;
+            float z = middle.z();
+            std::vector<Lump> &ls = lumps[b.pile];
+            for (const Lump &l : ls)
+                if ((l.at - at).length() < (l.r + radius) * 0.8f)
+                    z = qMax(z, l.top - 0.35f * height);
+            z = qMin(z, middle.z() + cap);
+            ls.push_back({at, radius, z + height});
+            if (ls.size() > PILED)
+                ls.erase(ls.begin());
+            b.to = QVector3D(at.x(), at.y(), z);
+            blobs.push_back(b);
+        }
+        placed = size_t(nPurges);
+    }
+    // how long a coil takes from the nozzle to where it lies, s: down a chute, sliding
+    static float fallTime(const Blob &b) { return qBound(0.35f, std::sqrt(2 * std::fabs(b.from.z() - b.to.z()) / 1500.f), 1.2f); }
+
+    // The purges for this picture: the one coming out, those falling, those lying.
     void buildPurges()
     {
+        placePurges();
+        purgeLive.clear();
+        purgeFall.clear();
         purgeRound.clear();
-        const float BY = float(bedY), TOP = float(tall);
-        QHash<QPair<int, int>, float> below;        // how far down the heap at a place goes
-        for (size_t i = 0; i < size_t(nPurges); i++) {
-            const float *q = &purgeAt[i * 4];
-            const float x = q[0], y = !box ? BY / 2 : q[1], z = box && !flying() ? TOP : q[2];
-            const QPair<int, int> cell(int(std::floor(x / 20)), int(std::floor(y / 20)));
-            const float d = 7, h = qBound(1.5f, q[3] * 2.405f / (3.14159f * 3.5f * 3.5f), 12.f);
-            const float top = z - 2 - below.value(cell);
-            below[cell] = qMin(below.value(cell) + h, 160.f);
-            float rgb[3];
-            feedColour(purgeFeed[i], rgb);
-            purgeRound.add({x, y + d / 2, top}, {x, y + d / 2, top - h}, d, d, rgb, -1);
+        liveVerts = 0;
+        const qint64 now = purgeClock.elapsed();
+        const QVector3D onBed = bedShift();
+        size_t lying = 0;
+        bool anyFalling = false;
+        for (const Blob &b : blobs) {
+            const float t = b.ended < 0 ? 1e9f : float(now - b.ended) / 1000, T = fallTime(b);
+            if (t >= T) {
+                lying++;
+                continue;
+            }
+            anyFalling = true;
+            const float u = t / T, sm = u * u * (3 - 2 * u);
+            QVector3D p(b.from.x() + (b.to.x() - b.from.x()) * sm, b.from.y() + (b.to.y() - b.from.y()) * sm, b.from.z() + (b.to.z() - b.from.z()) * u * u);
+            if (b.pile < 0)
+                p += onBed;
+            if (b.pile >= 0 || showMachine)
+                addCoil(purgeFall, p, b.size, b.pile >= 0 ? 1 + (b.flat - 1) * u : b.flat, b.widen, b.turn + 4 * u * (b.pile >= 0), b.rgb);
         }
+        falling = anyFalling;
+        // seen from far (the whole machine), the coarse coils
+        const bool far = dist > 450;
+        if (lying != restSig || far != purgesFar) {
+            // those lying: the newest PILED of each pile and of the bed
+            restSig = lying;
+            purgesFar = far;
+            Boxes &pile = far ? purgePileFar : purgePile, &bed = far ? purgeBedFar : purgeBed;
+            for (Boxes *b : {&purgePile, &purgeBed, &purgePileFar, &purgeBedFar})
+                b->clear();
+            QHash<int, size_t> shown;
+            for (size_t i = blobs.size(); i-- > 0;) {
+                const Blob &b = blobs[i];
+                if ((b.ended >= 0 && float(now - b.ended) / 1000 < fallTime(b)) || shown[b.pile]++ >= PILED)
+                    continue;
+                if (b.pile < 0)
+                    addCoil(bed, b.to, b.size, b.flat, b.widen, b.turn, b.rgb);
+                else if (look.pileShown)
+                    addCoil(pile, b.to, b.size, b.flat, b.widen, b.turn, b.rgb);
+            }
+        }
+        if (!live || !showMachine)
+            return;
+        // the one coming out: a coil as far as it is laid, under the nozzle, the strand down to it
+        float size;
+        size_t pieces;
+        coilOf(liveAt[3], size, pieces);
+        const QVector3D tip = nozzleAt, end = coilPath()[pieces - 1];
+        const float turn = float(nPurges) * 2.1f;       // (as it will lie)
+        float rgb[3];
+        feedColour(tailFeed, rgb);
+        QVector3D foot, strand;
+        float flat = 1, widen = 1;
+        if (chuteOf(liveAt[0], liveAt[1]) >= 0 || !overBed(liveAt[0], liveAt[1])) {
+            // hanging: the strand's end a little under the nozzle, the coil below it
+            strand = tip - QVector3D(0, 0, HANG);
+            foot = strand - coilPoint(end, size, 1, 1, turn);
+        } else {
+            // on the bed under the nozzle, squashed if the nozzle is lower than the coil is high
+            const float gap = qMax(0.f, liveAt[2]), high = coilTops()[pieces - 1] * size;
+            flat = qBound(0.3f, (gap - 0.2f) / high, 1.f);
+            widen = qMin(1 / std::sqrt(flat), 1.7f);
+            foot = tip - QVector3D(0, 0, gap);
+            strand = foot + coilPoint(end, size, flat, widen, turn);
+        }
+        addCoil(purgeLive, foot, size, flat, widen, turn, rgb);
+        liveVerts = GLsizei(pieces) * 6 * 6;
+        if ((tip - strand).length() > 0.2f)
+            purgeRound.add(tip, strand, 0.9f, 0.9f, rgb, -1);
     }
 
     // ---- the camera: turns about a point ----
@@ -1112,9 +1394,7 @@ void main() {
                 v.insert(v.end(), {p[0] + 0.5f, p[1], p[2] - 0.5f, float(f[0][0]), float(f[0][1]), float(f[0][2])});
             }
         }
-        glGenBuffers(1, &cube);
-        glBindBuffer(GL_ARRAY_BUFFER, cube);
-        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(v.size() * sizeof(float)), v.data(), GL_STATIC_DRAW);
+        meshData(Cube, v);
         // the unit cylinder, the round boxes' shape: along x from 0 to 1, a circle 1 across with
         // its middle at y 0, z -0.5 (it hangs below the line as a box does); the side's normals
         // point out from the axis (smooth), the ends' along it; wound counter-clockwise from outside
@@ -1130,15 +1410,97 @@ void main() {
             r.insert(r.end(), {1, 0, -0.5f, 1, 0, 0}), vert(1, a0, 1, 0, 0), vert(1, a1, 1, 0, 0);     // the end at b
             r.insert(r.end(), {0, 0, -0.5f, -1, 0, 0}), vert(0, a1, -1, 0, 0), vert(0, a0, -1, 0, 0);  // the end at a
         }
-        glGenBuffers(1, &cylinder);
-        glBindBuffer(GL_ARRAY_BUFFER, cylinder);
-        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(r.size() * sizeof(float)), r.data(), GL_STATIC_DRAW);
+        meshData(Cylinder, r);
+        std::vector<quint16> idx;
+        const std::vector<float> fine = coilMesh(COIL_SEGMENTS, 6, idx);     // (buildPurges counts 6 sides)
+        meshData(CoilFine, fine, idx);
+        const std::vector<float> plain = coilMesh(10, 5, idx);
+        meshData(CoilPlain, plain, idx);
+        const std::vector<float> tiny = coilMesh(6, 4, idx);
+        meshData(CoilTiny, tiny, idx);
+    }
+    // a shape's corners (position, normal) onto the card; with `idx`, its triangles as indices
+    // of them (the coils: each corner is shared by six triangles)
+    void meshData(Mesh m, const std::vector<float> &v, const std::vector<quint16> &idx = {})
+    {
+        glGenBuffers(1, &meshBuf[m]);
+        glBindBuffer(GL_ARRAY_BUFFER, meshBuf[m]);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(v.size() * sizeof(float)), v.data(), GL_STATIC_DRAW);
+        meshVerts[m] = GLsizei(idx.empty() ? v.size() / 6 : idx.size());
+        if (!idx.empty()) {
+            glGenBuffers(1, &meshIdx[m]);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, meshIdx[m]);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(idx.size() * sizeof(quint16)), idx.data(), GL_STATIC_DRAW);
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+        }
+    }
+
+    // ---- purges: filament pushed out with the nozzle standing ----
+    // A purge as it looks: a strand of filament about a millimetre thick that coils and piles up
+    // as it comes out - loops that wander and lean, wide at the foot and narrower going up,
+    // laid from the bottom. The unit coil, made of `per` pieces a loop, a tube of `sides` sides
+    // with smooth normals; its corners in the order the strand is laid, so that the first k
+    // pieces' triangles are the coil as far as it got.
+    static constexpr int COIL_LOOPS = 9, COIL_SEGMENTS = 20;
+    static constexpr float COIL_TUBE = 0.05f;      // the strand's radius, of the coil's width (a 10 mm coil: a 1 mm strand)
+    static QVector3D coilAt(float s)      // s: loops laid, 0 .. COIL_LOOPS (then up to the top)
+    {
+        const float L = float(COIL_LOOPS);
+        s = qMax(s, 0.f);
+        if (s > L) {        // the last bit: from the top loop up to the middle, where it hangs from the nozzle
+            const QVector3D from = coilAt(L), to(0, 0, from.z() + 0.12f);
+            const float t = qMin(s - L, 1.f);
+            return from + (to - from) * (t * t * (3 - 2 * t));
+        }
+        // each loop a little off the last: its middle wanders, it is not round, it leans, and
+        // some sag into the loop below
+        const float f = s / L, phi = 6.2831853f * s;
+        const float r = 0.40f * (1 - 0.45f * f) * (1 + 0.16f * std::sin(2 * phi + 1.9f * s) + 0.07f * std::sin(5 * phi + 0.7f * s));
+        const QVector3D c(0.11f * std::cos(1.3f * s) + 0.04f * std::sin(3.1f * s), 0.11f * std::sin(1.9f * s) + 0.04f * std::cos(2.7f * s), 0);
+        const float lean = 0.22f * std::sin(0.9f * s + 0.5f);
+        const float z = COIL_TUBE + 0.60f * f + lean * r * std::sin(phi + 1.1f * s) + 0.03f * std::sin(3 * phi + 2.3f * s);
+        return c + QVector3D(r * std::cos(phi), r * std::sin(phi), qMax(z, COIL_TUBE * 0.9f));
+    }
+    static std::vector<float> coilMesh(int per, int sides, std::vector<quint16> &idx)
+    {
+        const int n = COIL_LOOPS * per + per / 2;     // pieces: the loops, then the bit up to the top
+        auto at = [per](int i) { return coilAt(float(i) / float(per)); };
+        auto makeRing = [&](int i, std::vector<QVector3D> &pos, std::vector<QVector3D> &nrm) {
+            const QVector3D p = at(i), t = (at(i + 1) - at(i - 1)).normalized();
+            QVector3D a = QVector3D::crossProduct(t, {0, 0, 1});
+            a = a.length() < 0.2f ? QVector3D(1, 0, 0) : a.normalized();
+            const QVector3D b = QVector3D::crossProduct(t, a);     // (t, a, b) right-handed
+            pos.clear();
+            nrm.clear();
+            for (int j = 0; j <= sides; j++) {
+                const float ang = 6.2831853f * float(j) / float(sides);
+                const QVector3D d = a * std::cos(ang) + b * std::sin(ang);
+                nrm.push_back(d);
+                pos.push_back(p + d * COIL_TUBE);
+            }
+        };
+        std::vector<float> v;
+        std::vector<QVector3D> pos, nrm;
+        for (int i = 0; i <= n; i++) {          // the rings, sides + 1 corners each
+            makeRing(i, pos, nrm);
+            for (size_t j = 0; j < pos.size(); j++)
+                v.insert(v.end(), {pos[j].x(), pos[j].y(), pos[j].z(), nrm[j].x(), nrm[j].y(), nrm[j].z()});
+        }
+        idx.clear();
+        const int r = sides + 1;
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < sides; j++) {
+                // counter-clockwise from outside: (i, j), (i, j+1), (i+1, j); (i+1, j), (i, j+1), (i+1, j+1)
+                const int a = i * r + j, b = a + 1, c = a + r, d = c + 1;
+                idx.insert(idx.end(), {quint16(a), quint16(b), quint16(c), quint16(c), quint16(b), quint16(d)});
+            }
+        return v;
     }
 
     // Forgets what is on the graphics card; the boxes themselves stay.
     void dropGl()
     {
-        for (Boxes *b : {&plastic, &tailBox, &machine, &machineRound, &purgeRound, &frameStill.box, &frameStill.round, &faintStill.box, &faintStill.round,
+        for (Boxes *b : {&plastic, &tailBox, &machine, &machineRound, &machineFaint, &machineFaintRound, &purgeRound, &purgeLive, &purgeFall, &purgePile, &purgeBed, &purgePileFar, &purgeBedFar, &frameStill.box, &frameStill.round, &faintStill.box, &faintStill.round,
                          &bedStill.box, &bedStill.round, &headStill.box, &headStill.round}) {
             if (b->buf)
                 glDeleteBuffers(1, &b->buf);
@@ -1147,27 +1509,31 @@ void main() {
             b->buf = b->vao = 0;
             b->cap = b->sent = 0;
         }
-        for (GLuint *m : {&cube, &cylinder}) {
-            if (*m)
-                glDeleteBuffers(1, m);
-            *m = 0;
-        }
+        for (GLuint *ms : {meshBuf, meshIdx})
+            for (int k = 0; k < MESHES; k++) {
+                if (ms[k])
+                    glDeleteBuffers(1, &ms[k]);
+                ms[k] = 0;
+            }
         delete prog;
         prog = nullptr;
         ready = false;
     }
 
-    // Sends the boxes the card does not have yet, and draws them all, or the first `upTo`.
-    void draw(Boxes &b, size_t upTo = size_t(-1))
+    // Sends the boxes the card does not have yet, and draws them all, or the first `upTo`; of
+    // their shape all of it, or its first `verts` corners (a coil laid so far).
+    void draw(Boxes &b, size_t upTo = size_t(-1), GLsizei verts = -1)
     {
         size_t n = b.count();
-        if (!n || !upTo)
+        if (!n || !upTo || !verts || !meshBuf[b.mesh])
             return;
         if (!b.vao) {
             glGenVertexArrays(1, &b.vao);
             glGenBuffers(1, &b.buf);
             glBindVertexArray(b.vao);
-            glBindBuffer(GL_ARRAY_BUFFER, b.round ? cylinder : cube);
+            glBindBuffer(GL_ARRAY_BUFFER, meshBuf[b.mesh]);
+            if (meshIdx[b.mesh])
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, meshIdx[b.mesh]);     // (kept by the vertex array)
             glEnableVertexAttribArray(0);
             glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, nullptr);
             glEnableVertexAttribArray(1);
@@ -1192,7 +1558,11 @@ void main() {
             b.sent = n;
         }
         glBindVertexArray(b.vao);
-        glDrawArraysInstanced(GL_TRIANGLES, 0, b.round ? ROUND_SIDES * 12 : 36, GLsizei(qMin(n, upTo)));
+        const GLsizei all = meshVerts[b.mesh], count = verts < 0 ? all : qMin(verts, all);
+        if (meshIdx[b.mesh])
+            glDrawElementsInstanced(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, nullptr, GLsizei(qMin(n, upTo)));
+        else
+            glDrawArraysInstanced(GL_TRIANGLES, 0, count, GLsizei(qMin(n, upTo)));
     }
     // both kinds of a still set, all of it or only what is not on top of the frame
     void draw(Still &s, bool all)
@@ -1242,6 +1612,10 @@ void main() {
         }
         draw(machine);
         draw(machineRound);
+        if (!seeThrough || !showMachine) {
+            draw(machineFaint);
+            draw(machineFaintRound);
+        }
         if (lookHead) {
             prog->setUniformValue("shift", nozzleAt);
             draw(headStill, true);
@@ -1250,10 +1624,16 @@ void main() {
         draw(bedStill, showMachine);
         draw(plastic);
         draw(tailBox);
+        buildPurges();
+        draw(purgeBed);
+        draw(purgeBedFar);
         if (showMachine) {
             prog->setUniformValue("shift", QVector3D());
-            buildPurges();
+            draw(purgePile);
+            draw(purgePileFar);
+            draw(purgeFall);
             draw(purgeRound);
+            draw(purgeLive, size_t(-1), liveVerts);
         }
         if (showMachine && seeThrough) {
             // the cosmetic parts last, faint, over what is solid: they hide nothing (no depth
@@ -1264,6 +1644,8 @@ void main() {
             glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
             glDepthMask(GL_FALSE);
             draw(faintStill, fromSide);
+            draw(machineFaint);
+            draw(machineFaintRound);
             glDepthMask(GL_TRUE);
             glDisable(GL_BLEND);
         }
@@ -1320,6 +1702,7 @@ private:
     bool clamp = false;
     QString lookId;                     // the model, whose look is drawn (setLook())
     int cfsBoxes = 0, unitSetting = -1; // what is fitted (setFitted())
+    bool kitFitted = false;             // ... the K1's CFS kit
     double selAngle = 0;                // a selector's disc (setSelector())
     float cutAt = 1e9f;             // layers above this one are not drawn
     float plasticColour[3] = {0.91f, 0.49f, 0.14f};
@@ -1328,12 +1711,27 @@ private:
     quint32 tailFeed = 0;                       // ... the strand's being laid
     std::vector<float> purgeAt;                 // purges: x, y, z, filament mm each (nvm_motion_purges)
     std::vector<quint32> purgeFeed;
+    std::vector<qint64> purgeEnded;             // ... when each came off (purgeClock, ms; -1: before the window looked)
     quint64 nPurges = 0;
+    QElapsedTimer purgeClock;
+    bool purgesSeen = false;                    // the first purges were taken in (those lie already)
+    bool live = false, falling = false;         // a purge is coming out now (liveAt: x, y, z, mm); one is falling
+    float liveAt[4] = {};
+    size_t placed = 0;                          // purges placed (placePurges), and where
+    std::vector<Blob> blobs;
+    QHash<int, std::vector<Lump>> lumps;        // the newest coils on each pile (-1: the bed)
+    QHash<int, int> pileCount;
+    size_t restSig = size_t(-1);                // the purges lying when purgePile and purgeBed were made
+    GLsizei liveVerts = 0;                      // the coil coming out: its triangles' indices laid so far
     qint64 hotendRgb[16] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};     // setHotendColours()
     std::vector<Layer> layers;
     float curLift = 0, zmax = 0.4f;
     bool lifted = false;            // curLift is that of a strand
     Boxes plastic, tailBox, machine, machineRound{true}, purgeRound{true};
+    Boxes machineFaint, machineFaintRound{true};    // the moving parts that are cosmetic (drawn faint on "See through")
+    // purges: coming out, falling; lying on a pile, on the bed - near, and seen from far (coarser)
+    Boxes purgeLive{CoilFine}, purgeFall{CoilFine}, purgePile{CoilPlain}, purgeBed{CoilFine}, purgePileFar{CoilTiny}, purgeBedFar{CoilTiny};
+    bool purgesFar = false;                     // purgePileFar and purgeBedFar are the ones drawn
     Still frameStill, faintStill;   // the look's parts that stand still: solid ones, cosmetic ones (reshape())
     Still bedStill, headStill;      // the bed's plate (its low part) and the look's parts on the bed; those on the head: each drawn shifted to where it is
     QSet<quint8> faintOn;           // the anchors whose parts are cosmetic (looks.json "faint")
@@ -1351,6 +1749,8 @@ private:
     QOpenGLShaderProgram *prog = nullptr;
     QMetaObject::Connection lost;
     static constexpr int ROUND_SIDES = 24;      // a cylinder's sides (smooth normals: 24 look round)
-    GLuint cube = 0, cylinder = 0;
+    GLuint meshBuf[MESHES] = {};        // the shapes on the card (Mesh), and how many corners each has
+    GLsizei meshVerts[MESHES] = {};     // (corners, or indices where meshIdx has them)
+    GLuint meshIdx[MESHES] = {};
     bool ready = false;
 };

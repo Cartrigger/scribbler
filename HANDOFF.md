@@ -4760,3 +4760,79 @@ needed by SimpleAF's installer through our adb, which is root).
 - Create dialog: "Start from" lists golden printers (snapshots) of the model and, greyed with
   "Make it (about N min)", those a recipe could make but that are not there yet.
 - A golden printer's details: the recipe and the run's log (`<work>/recipe-logs/`).
+
+## 3D view: purges as coils that fall into the printer's chute and pile up in their colours (2026-12-02)
+
+Scratch, scripts and pictures: ~/nocry-work/src/purge-work/ (pics/pair-*.png: old view left, new
+right; pics/seq/: grabs of the live printers; scripts/: synth.py (synthetic multi-colour logs),
+shoot.sh, fall.py, seq.sh, measure.sh, feed.py; fakework/machines/real-hi, real-k1c: the motion
+logs recorded below, replayable).
+
+**Before:** a purge was a stack of cylinders hanging where the nozzle stood (on a bed slinger at
+the gantry's line, in the air beside the bed): pics/pair-real-hi.png, pics/pair-hi-live.png.
+
+**Now** (gui/view3d.h, gui/looks.json; host/core/src/motion.rs `purge_now`, FFI
+`nvm_motion_purge_now`):
+- While the nozzle stands and pushes filament out, a coil of strand about 1 mm thick hangs from
+  its tip and grows with the filament: the unit coil (9 wandering, leaning loops, wide at the
+  foot, narrower up) is laid piece by piece from the bottom (an indexed mesh drawn up to the
+  pieces laid, the fine one: 20 pieces a loop, 6 sides, smooth normals); 40 mm of filament is a
+  whole 9 mm coil, more makes it bigger (cube root of the volume).
+- When the head moves on (the wipe, a cut, the next move) the purge ends (motion.rs, as before)
+  and the coil falls - 0.35..1.2 s, sliding down a chute - onto the pile under the chute, where it
+  stays in its filament's colour; each lands a little further round the pile's middle, on top of
+  those before it. A window opened later (or a replay) shows the pile at once.
+- **Where a purge goes** (looks.json `waste`, see its head): `chutes` = where the nozzle stands
+  to purge, in the firmware's X and Y, from the printers' own macros: Hi box.cfg extrude_pos
+  -18.5, 130 (left of the bed; wipe 0 to -5); K2 115, 291.5 / K2 Pro 124, 329 / K2 Plus 135, 378
+  (box.cfg of F021 / F012 / F008); K3 printer.cfg extrude_pos 48, 297 plus nozzle_interval 58 per
+  hot end (RESUME_NOZZLE_WIPE), four chutes; K1 kit 148, 225 and K1 Max kit 183, 305 (mods.json,
+  AFC PR #916) with `when: kit` (setting cfs_kit=on, new in setFitted). A purge with the nozzle
+  OFF the bed goes into the nearest chute; `pile` (frame coordinates) is where its waste lands.
+  ASSUMED (not measured anywhere): the Hi's waste drops onto a tray on the base at the left; the
+  K2s' leaves at the back into a bin behind the printer; the K3's into a trough on the base
+  behind the bed; the K1 kit's down a duct at the back onto a tray on the base.
+- A printer without a chute, or a purge with the nozzle over the bed: the coil comes out onto
+  the bed under the nozzle and stays there (moving with the bed), squashed and widened when the
+  nozzle was lower over it than the coil is high (a blob at a bed corner): pics/pair-ke-bed.png.
+  Purge lines stay ordinary strands.
+- Chutes, ducts, bins: ordinary parts (new kind `tray`, a box open at the top; `floor: false` a
+  chute's mouth), so "See through" draws them faint (the Hi's chute rides on the gantry: moving
+  parts with `"faint": true` are now drawn faint too); the coils stay solid.
+- Cost bounded: at most 32 coils drawn per pile and on the bed (the newest); a coarser coil mesh
+  (6 pieces a loop, 4 sides) when the camera is farther than 450 mm, the plain one (10 x 5) for a
+  pile seen close, the fine one for the coil coming out and those falling.
+
+**SEEN** (fast heating on in both; my printers, deleted):
+- Hi from golden hi-cfs-stock-selfchecked, cfs_slots 1A..1D red/blue/yellow/white, a four-colour
+  job (T1A, T1B, T1C, T1D; ~/nocry-work/src/purge-work/four-colour-hi.gcode) through run-test:
+  "complete", no errors (the key849 of the 3D job's run did not come). Creality flushes each
+  colour in 2-4 pieces with a wipe between (104 + 70 + 70 mm for 1A, 39-71 mm for the others):
+  13 coils, each hanging from the nozzle while it came out (pics/real-hi-1.png) and falling into
+  the tray (pics/seq/hi-*.png); the tray at the end: pics/pair-real-hi.png, pair-real-hi-mid.png.
+- K1C from golden saf-k1c-cfs-kit-afc (cfs_kit=on, AFC; SimpleAF heat soak off by SET_PIN,
+  START_PRINT's 3 x 3 mesh), cfs_slots as above, four-colour-k1.gcode (T1..T3 and INITIAL_TOOL=0):
+  "complete" (AFC's Spoolman errors only - no Spoolman stand-in ran). AFC purged 165 mm at
+  148, 225 with the bed 30 mm down for each of three filaments (blue, yellow, white): the coil
+  growing at the chute (pics/real-k1c-live.png), the three in the tray (pics/pair-real-k1c-tray.png).
+- K3: synthetic replay only (scripts/synth.py k3): each hot end's purges under its own chute in
+  the trough (pics/pair-k3-back.png). Also synthetic: Hi, K1C kit, KE (bed corner).
+
+**Cost** (llvmpipe on a private Xvfb, the recorded Hi replayed at its pace from where 13 coils
+lie, old and new windows side by side): window process CPU the same within the noise (old/new
+71/68 % and 86/93 % live; with 25 forced frames a second 139/159 %, and 148/148 % with the two
+started the other way round). Frame time with forced frames, one window alone, corner view:
+2.3 -> 3.2 ms (13 coils); 5.0 ms with all 13 coils big on the bed (a look without chutes).
+
+**Found:** `nocry-vm run-test` on the Hi started the job while Creality's motor parameters were
+still initializing ("The motor parameters are initializing, Please try again later..." in
+Klipper's messages): the print stayed in standby and run-test waited on; a second run-test a
+minute later went through. On the K1C a 7 mm standing extrusion at 86, 85 (Z 8) before any
+filament had reached the nozzle (SimpleAF/AFC's start) is drawn as a small coil on the bed in the
+plain plastic colour - the motion log cannot tell an empty nozzle.
+
+**Not done:** K2 family and K3 on running printers; the waste places marked ASSUMED; a mound for
+the coils beyond the newest 32 of a pile; the coil's shape does not depend on the material.
+Regression: cargo test (host, own target dir) all pass, motion 5 (1 new); no emulator, QEMU or
+description code touched (describe-all, stand-alone tests, chip-check not run). Builds in my own
+dirs (NVM_CARGO_TARGET); gui/build/nocry-vm-gui and host/target were not rebuilt.

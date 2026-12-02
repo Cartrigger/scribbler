@@ -144,6 +144,10 @@ uint32_t nvm_motion_feed_now(const nvm_motion *m);
  * filament) and, if feeds is not NULL, a feed word each. Returns how many were copied. */
 uint64_t nvm_motion_purge_count(const nvm_motion *m);
 uint64_t nvm_motion_purges(const nvm_motion *m, uint64_t from, uint64_t count, float *to, uint32_t *feeds);
+/* The purge going on now, the nozzle still standing over it: x, y, z of the nozzle and the mm of
+ * filament pushed out so far into `to` (4 floats). 1 if there is one big enough to show, else 0.
+ * Its filament is nvm_motion_feed_now's. */
+int nvm_motion_purge_now(const nvm_motion *m, float *to);
 
 /* The terminals on the serial ports of a printer's board: "console" (its Linux console) always,
  * "shell" where the printer was made with our shell on the board's spare UART.

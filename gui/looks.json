@@ -21,7 +21,13 @@
    "TOP (H - base), X0, Y0 (where the bed's front left corner is in the frame's x and y), CFS (boxes fitted), UNIT (1: a feed unit).",
    "faint (at the top) {on: [anchors]}: the parts fixed to these are cosmetic - drawn as faint shadows when the window's 'See through'",
    "is ticked, so that nothing hides the print; a part's own \"faint\": true or false overrides. Discs and spools are drawn round.",
-   "A bed slinger's bed (plate, frame, carriage, at -3 to -19 under Z 0) rides above its Y rails: rails and base stay below -20."
+   "A bed slinger's bed (plate, frame, carriage, at -3 to -19 under Z 0) rides above its Y rails: rails and base stay below -20.",
+  "Kind tray: a box open at the top (c, s, t: its walls' thickness; floor: false - a chute's mouth). when also: kit, !kit (the K1's CFS kit).",
+  "waste {chutes: [[x, y], ...], pile: [x, y, z] or one for each chute, spread, shown, when}: where purges go. chutes: where the nozzle",
+  "stands to purge into a chute, in the firmware's X and Y (its macros' purge place); a purge with the nozzle off the bed falls into the",
+  "nearest, onto the pile under it - pile: the middle of the pile's foot, in the frame's coordinates (as a part on the frame), its",
+  "coils spread up to `spread` mm around it; shown false: the waste goes where it cannot be seen. CX, CY: the first chute's x and y,",
+  "for the parts that draw it. A look without waste (or with the nozzle over the bed) gets its purges on the bed where they came out."
  ],
  "faint": {"on": ["frame"]},
  "colours": {"frame": "#42474f", "base": "#21242a", "rail": "#8c919c", "head": "#333840", "black": "#1b1c1f", "dark": "#26282d", "alu": "#9aa0a8", "silver": "#b8bcc2", "white": "#d8dadd", "glass": "#2c3a46", "screen": "#0d1a26", "spool": "#2a2c31", "hub": "#18191c", "brass": "#d9ad4d", "plastic": "#e07d24", "cfs": "#d0d2d6", "blue": "#3f7fd8"},
@@ -163,8 +169,14 @@
     {"name": "cfs", "kind": "spool", "c": ["W/2+123", "D/2", "TOP+150"], "r": 92, "t": 58, "axis": "x", "col": "#e9e9ea", "when": "cfs"},
     {"name": "cfs", "kind": "edges", "from": ["W/2-189.5", "D/2-157", "TOP+140"], "to": ["W/2+189.5", "D/2+157", "TOP+276"], "p": 8, "col": "cfs", "when": "cfs"},
     {"name": "cfs", "c": ["W/2", "D/2", "TOP+272"], "s": [379, 314, 8], "col": "#3a4450", "when": "cfs"},
-    {"name": "cfs tube", "kind": "bar", "from": ["W/2", "D/2", "TOP"], "to": [0, 12, 110], "to_on": "head", "w": 4, "h": 4, "col": "white", "when": "cfs"}
-   ]
+    {"name": "cfs tube", "kind": "bar", "from": ["W/2", "D/2", "TOP"], "to": [0, 12, 110], "to_on": "head", "w": 4, "h": 4, "col": "white", "when": "cfs"},
+    {"name": "kit chute", "kind": "tray", "c": ["X0+CX", "Y0+CY+3", "BZ-19"], "s": [18, 14, 10], "t": 1.5, "floor": false, "col": "#2b2e33", "when": "kit"},
+    {"name": "kit wiper", "c": ["X0+CX+19", "Y0+CY+4", "BZ-7"], "s": [22, 5, 8], "col": "#c43c32", "when": "kit"},
+    {"name": "kit duct", "c": ["X0+CX", "Y0+CY+6", "(BZ-24+FLOOR+68)/2"], "s": [12, 6, "BZ-24-FLOOR-68"], "col": "#2b2e33", "when": "kit"},
+    {"name": "kit waste tray", "kind": "tray", "c": ["X0+CX", "Y0+CY+13", "FLOOR+63"], "s": [56, 34, 18], "t": 2, "col": "#2b2e33", "when": "kit"}
+   ],
+   "waste": {"when": "kit", "chutes": [[148, 225]], "pile": ["X0+CX", "Y0+CY+13", "FLOOR+56"], "spread": 10,
+             "note": "the kit's chute window X 142-153 from Y 221 (mods.json, Creality's box.cfg for the K1); where its waste goes ASSUMED: down a duct at the back onto a tray on the base"}
   },
   "k1c": {
    "like": "k1", "outer": [355, 355, 482],
@@ -178,6 +190,8 @@
   },
   "k1-max": {
    "like": "k1", "outer": [435, 462, 526], "head": "k1max",
+   "waste": {"when": "kit", "chutes": [[183, 305]], "pile": ["X0+CX", "Y0+CY+13", "FLOOR+56"], "spread": 10,
+             "note": "the kit's chute on the K1 Max: X 179-186.5, Y 305.5 (AFC PR #916); its waste ASSUMED as on the K1"},
    "more": [
     {"name": "chamber fan", "c": ["W-12", "D/2", "BZ-40"], "s": [14, 120, 120], "col": "black"}
    ]
@@ -213,17 +227,25 @@
     {"name": "cfs", "kind": "edges", "from": ["W/2-189.5", "D/2-157", "TOP+140"], "to": ["W/2+189.5", "D/2+157", "TOP+276"], "p": 8, "col": "cfs", "when": "cfs"},
     {"name": "cfs", "c": ["W/2", "D/2", "TOP+272"], "s": [379, 314, 8], "col": "#3a4450", "when": "cfs"},
     {"name": "cfs tube", "kind": "bar", "from": ["W/2", "D-40", "TOP"], "to": [0, 14, 118], "to_on": "head", "w": 4, "h": 4, "col": "white", "when": "cfs"},
-    {"name": "buffer", "c": ["W/2", "D+18", "TOP-60"], "s": [90, 30, 70], "col": "#2b2e33", "when": "cfs"}
-   ]
+    {"name": "buffer", "c": ["W/2", "D+18", "TOP-60"], "s": [90, 30, 70], "col": "#2b2e33", "when": "cfs"},
+    {"name": "chute", "kind": "tray", "c": ["X0+CX", "Y0+CY", "BZ-19"], "s": [20, 16, 10], "t": 1.5, "floor": false, "col": "#2b2e33"},
+    {"name": "chute duct", "c": ["X0+CX", "Y0+CY+4", "(BZ-24+FLOOR+40)/2"], "s": [14, 8, "BZ-24-FLOOR-40"], "col": "#2b2e33"},
+    {"name": "waste outlet", "c": ["X0+CX", "(Y0+CY+D)/2+6", "FLOOR+45"], "s": [14, "D-Y0-CY+12", 10], "col": "#2b2e33"},
+    {"name": "waste bin", "kind": "tray", "c": ["X0+CX", "D+30", "FLOOR+18"], "s": [90, 56, 36], "t": 2, "col": "#3a3d42"}
+   ],
+   "waste": {"chutes": [[115, 291.5]], "pile": ["X0+CX", "D+30", "FLOOR+2"], "spread": 18,
+             "note": "the chute: box.cfg extrude_pos (F021); the waste ASSUMED out of the back into a bin behind the printer"}
   },
   "k2-pro": {
    "like": "k2", "outer": [445, 477, 573],
+   "waste": {"chutes": [[124, 329]], "pile": ["X0+CX", "D+30", "FLOOR+2"], "spread": 18, "note": "box.cfg extrude_pos (F012)"},
    "more": [
     {"name": "chamber heater", "c": ["W-14", "D/2+60", "BZ-60"], "s": [16, 110, 90], "col": "#2b2e33"}
    ]
   },
   "k2-plus": {
    "like": "k2", "outer": [495, 515, 640],
+   "waste": {"chutes": [[135, 378]], "pile": ["X0+CX", "D+30", "FLOOR+2"], "spread": 18, "note": "box.cfg extrude_pos (F008)"},
    "more": [
     {"name": "chamber heater", "c": ["W-14", "D/2+60", "BZ-60"], "s": [16, 110, 90], "col": "#2b2e33"},
     {"name": "chamber camera", "c": ["W-30", 14, "TOP-50"], "s": [22, 14, 18], "col": "black"}
@@ -250,8 +272,13 @@
     {"kind": "spool", "c": ["W+36", "D*0.70", "TOP-170"], "r": 100, "t": 65, "axis": "x", "col": "#e2c33a"},
     {"name": "holders", "c": [-8, "D*0.51", "TOP-170"], "s": [16, "D*0.5", 16], "col": "black", "mirror": true},
     {"name": "feed unit", "c": ["W/2", "D+30", "FLOOR+130"], "s": [240, 60, 150], "col": "#e3e5e8", "when": "unit"},
-    {"name": "feed unit front", "c": ["W/2", "D+30", "FLOOR+200"], "s": [200, 62, 10], "col": "#2b2e33", "when": "unit"}
-   ]
+    {"name": "feed unit front", "c": ["W/2", "D+30", "FLOOR+200"], "s": [200, 62, 10], "col": "#2b2e33", "when": "unit"},
+    {"name": "chutes", "kind": "tray", "c": ["X0+CX", "Y0+CY", "BZ-19"], "s": [16, 14, 10], "t": 1.5, "floor": false, "col": "#2b2e33", "repeat": 4, "step": [58, 0, 0]},
+    {"name": "waste trough", "kind": "tray", "c": ["X0+CX+87", "Y0+CY+5", "FLOOR+68"], "s": [220, 30, 16], "t": 2, "col": "#2b2e33"}
+   ],
+   "waste": {"chutes": [[48, 297], [106, 297], [164, 297], [222, 297]],
+             "pile": [["X0+48", "Y0+302", "FLOOR+62"], ["X0+106", "Y0+302", "FLOOR+62"], ["X0+164", "Y0+302", "FLOOR+62"], ["X0+222", "Y0+302", "FLOOR+62"]], "spread": 6,
+             "note": "the chutes: printer.cfg extrude_pos 48, 297 plus nozzle_interval 58 for each hot end (RESUME_NOZZLE_WIPE); the trough under them ASSUMED"}
   },
   "mbox": {
    "frame": "box", "outer": [290, 340, 335], "base": "H-BZ-100", "colours": {"frame": "#e1e3e6", "base": "#c9ccd0"}, "head": "hi",
@@ -343,8 +370,13 @@
     {"name": "cfs", "kind": "spool", "c": ["W+210+123", "D/2", "FLOOR+150"], "r": 92, "t": 58, "axis": "x", "col": "#e9e9ea", "when": "cfs"},
     {"name": "cfs", "kind": "edges", "from": ["W+210-189.5", "D/2-157", "FLOOR+140"], "to": ["W+210+189.5", "D/2+157", "FLOOR+276"], "p": 8, "col": "cfs", "when": "cfs"},
     {"name": "cfs", "c": ["W+210", "D/2", "FLOOR+272"], "s": [379, 314, 8], "col": "#3a4450", "when": "cfs"},
-    {"name": "cfs tube", "kind": "bar", "from": ["W+40", "D/2", "FLOOR+200"], "to": [0, 14, 104], "to_on": "head", "w": 4, "h": 4, "col": "white", "when": "cfs"}
-   ]
+    {"name": "cfs tube", "kind": "bar", "from": ["W+40", "D/2", "FLOOR+200"], "to": [0, 14, 104], "to_on": "head", "w": 4, "h": 4, "col": "white", "when": "cfs"},
+    {"name": "chute", "on": "gantry", "kind": "tray", "c": ["X0+CX", 0, -17], "s": [14, 16, 8], "t": 1.2, "floor": false, "faint": true, "col": "#2b2e33"},
+    {"name": "chute arm", "on": "gantry", "c": ["X0+CX", 14, -14], "s": [6, 12, 3], "faint": true, "col": "#2b2e33"},
+    {"name": "waste tray", "kind": "tray", "c": ["X0+CX-2", "D/2-14", "FLOOR+38"], "s": [26, 24, 8], "t": 1.5, "col": "#2b2e33"}
+   ],
+   "waste": {"chutes": [[-18.5, 130]], "pile": ["X0+CX-2", "D/2-14", "FLOOR+35.5"], "spread": 6,
+             "note": "the chute: box.cfg extrude_pos -18.5 (left of the bed; the wipe from 0 to -5); the waste ASSUMED to drop on the base at the left"}
   },
   "ender3-v4": {
    "frame": "slinger", "outer": [396, 359, 456], "base": 60, "offset": [20, 0], "colours": {"frame": "#2f3238"}, "head": "hi",

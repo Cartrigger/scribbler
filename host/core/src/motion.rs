@@ -166,6 +166,12 @@ impl Model {
         }
     }
 
+    /// The purge going on now, the nozzle still standing over it, once it is big enough to show:
+    /// x, y, z, filament mm so far (its filament is `feed`).
+    pub fn purge_now(&self) -> Option<Purge> {
+        self.purge.filter(|p| p[3] >= PURGE_MIN)
+    }
+
     fn end_purge(&mut self) {
         if let Some(p) = self.purge.take().filter(|p| p[3] >= PURGE_MIN) {
             self.purges.push(p);
@@ -357,6 +363,21 @@ mod tests {
         assert_eq!(m.strands.len() + m.run.iter().count(), 1);
         assert_eq!(m.purges.len(), 1);
         assert!((m.purges[0][3] - 60.0).abs() < 0.01 && m.purges[0][0] == 100.0);
+    }
+
+    #[test]
+    fn a_purge_shows_while_it_goes_on_and_ends_when_the_head_moves() {
+        let mut m = model(&["0 -18.5 130 5 0 220 60".to_string(), "4 -18.5 130 5 1 220 60".to_string()]);
+        assert!(m.purge_now().is_none());       // too little yet
+        m.line("8 -18.5 130 5 20 220 60");
+        assert_eq!(m.purge_now(), Some([-18.5, 130.0, 5.0, 20.0]));
+        m.line("12 -18.5 130 5 19.2 220 60");   // a retraction while standing: still the same purge
+        m.line("16 -18.5 130 5 40 220 60");
+        assert_eq!(m.purge_now().map(|p| p[3]), Some(40.0));
+        assert!(m.purges.is_empty());
+        m.line("20 0 130 5 40 220 60");         // the wipe: the head moves away
+        assert!(m.purge_now().is_none());
+        assert_eq!(m.purges, vec![[-18.5, 130.0, 5.0, 40.0]]);
     }
 
     #[test]

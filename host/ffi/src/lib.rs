@@ -382,3 +382,16 @@ pub unsafe extern "C" fn nvm_motion_purges(m: *const nvm_motion, from: u64, coun
     }
     n as u64
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_motion_purge_now(m: *const nvm_motion, to: *mut f32) -> c_int {
+    match (*m).0.purge_now() {
+        Some(p) => {
+            if !to.is_null() {
+                std::ptr::copy_nonoverlapping(p.as_ptr(), to, 4);
+            }
+            1
+        }
+        None => 0,
+    }
+}

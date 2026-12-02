@@ -26,6 +26,7 @@ pub mod motion;
 pub mod paths;
 pub mod proto;
 pub mod qmp;
+pub mod recipe;
 pub mod rfb;
 pub mod runner;
 pub mod snapshot;

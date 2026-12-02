@@ -1,0 +1,40 @@
+{
+  "id": "k1-simpleaf",
+  "title": "SimpleAF on a K1C, load cells calibrated",
+  "about": "pellcorp's SimpleAF (Klipper's fork Kalico, Moonraker, Fluidd and Mainsail, GrumpyScreen) installed with its own installer through our adb on the stock golden printer (recipe k1c-stock), the power cycle that flashes Kalico into the three chips, and the load cells calibrated with a 6 kg weight on the bed (control bed_weight=6000), as the installer's notes ask. Root is not switched on on the screen: our adb is root already and the installer does not need it. The emulator describes the machine from its stock configuration (hardware=stock), as SimpleAF rewrites printer.cfg.",
+  "models": ["k1c"],
+  "firmware": ["CR4CU220812S11_*1.3.3.5*"],
+  "from": {"recipe": "k1c-stock"},
+  "settings": {"network": "ethernet", "hardware": "stock"},
+  "params": {
+    "saf_repo": {"default": "https://github.com/pellcorp/creality.git", "about": "where SimpleAF comes from: a git URL the printer reaches, or a bundle file of this computer (git bundle create FILE BRANCH)"},
+    "saf_ref": {"default": "main", "about": "the branch (or commit) of SimpleAF to install"},
+    "saf_origin": {"default": "https://github.com/pellcorp/creality.git", "about": "the origin the printer's SimpleAF checkout names, for its own updates (when it came from a bundle)"}
+  },
+  "steps": [
+    {"start": true},
+    {"wait": "ready", "timeout": "20m", "say": "Klipper ready on stock (asked through our adb)"},
+    {"git": "${saf_repo}", "ref": "${saf_ref}", "to": "/usr/data/pellcorp", "origin": "${saf_origin}", "capture": "saf_commit", "timeout": "30m", "say": "SimpleAF onto the printer (git clone, the printer's own git)"},
+    {"adb_bg": "/usr/data/pellcorp/installer.sh --install loadcells", "log": "/usr/data/saf-install.log", "timeout": "90m", "say": "SimpleAF's installer: installer.sh --install loadcells (7-15 minutes)"},
+    {"adb": "cat /usr/data/pellcorp.done", "expect": "installed_sha=([0-9a-f]{7})", "capture": "saf_installed", "say": "SimpleAF says it is installed"},
+    {"power_cycle": true, "say": "power cycle: SimpleAF's start flashes Kalico into the three chips"},
+    {"wait": "ready", "timeout": "30m", "grace": "3m", "say": "Kalico ready (through Moonraker now)"},
+    {"adb": "cat /usr/data/mcu.versions", "say": "the chips' programs", "optional": true},
+    {"gcode": ["LOAD_CELL_CALIBRATE", "TARE"], "say": "load cells: calibration begun, tared"},
+    {"control": "bed_weight=6000", "say": "6 kg on the middle of the bed"},
+    {"sleep": "3s"},
+    {"gcode": ["CALIBRATE GRAMS=6000", "ACCEPT"], "say": "load cells: 6000 g, accepted"},
+    {"control": "bed_weight=0", "say": "the weight taken off"},
+    {"sleep": "2s"},
+    {"gcode": "SAVE_CONFIG", "say": "SAVE_CONFIG (Kalico restarts)"},
+    {"sleep": "5s"},
+    {"wait": "ready", "timeout": "10m", "grace": "2m", "say": "Kalico ready again"},
+    {"adb": "sed -n '/SAVE_CONFIG/,$p' /usr/data/printer_data/config/printer.cfg", "expect": "counts_per_gram = ([0-9.]+)", "capture": "counts_per_gram", "say": "the calibration is in printer.cfg"},
+    {"gcode": "G28", "say": "home (X and Y sensorless, Z on the load cells)"},
+    {"stop": true}
+  ],
+  "result": {
+    "snapshot": "${model}-simpleaf",
+    "note": "K1C (firmware 1.3.3.5) with SimpleAF (${saf_ref} at ${saf_installed}, installer.sh --install loadcells), Kalico in its three chips, load cells calibrated (counts_per_gram ${counts_per_gram}), homed once; Ethernet, adb, shell, hardware=stock. Root not switched on on the screen (adb is root). Made from the golden printer k1c-stock; this part took ${took}."
+  }
+}

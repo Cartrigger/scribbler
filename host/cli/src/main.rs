@@ -8,6 +8,7 @@ use std::path::Path;
 mod console;
 mod files;
 mod jobs;
+mod recipes;
 
 const USAGE: &str = "usage: nocry-vm <command>
   list                               the printers
@@ -126,6 +127,19 @@ Snapshots, \"golden printers\" (kept in the work directory's snapshots; copy-on-
   snapshot-import FOLDER NAME [--note TEXT] [--took DURATION]
                                      a copy of a switched-off printer's folder made by hand, into the snapshots (only read)
   snapshot-delete NAME
+Recipes (scripted setup steps, shipped with this program; a user's own in <work>/recipes/*.json):
+  recipe list [--json] | recipe show ID
+                                     the recipes: which models, what each starts from, its golden printer's name
+  recipe run PRINTER ID [name=value ...] [--hidden] [--verbose]
+                                     run a recipe's steps on a printer of yours (screen taps checked against the screen
+                                     app's own log, installers over adb, G-code, controls); name=value: its parameters
+  golden make ID [--model M] [--as NAME] [--replace] [--keep] [--with-base] [--adbd FILE] [name=value ...]
+                                     make a golden printer from your own firmware: a new printer (or one from the golden
+                                     printer the recipe starts from; --with-base makes that first), the recipe run on it,
+                                     a snapshot taken, the printer deleted (--keep: kept). A failed run keeps the printer,
+                                     switched off. --adbd: the adb daemon for a new printer (nocry-adbd; else
+                                     $NOCRY_VM_ADBD or <work>/tools/nocry-adbd-ARCH). Each run's log in <work>/recipe-logs
+  golden list                        each recipe's golden printer and whether it has been made
   lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N
                                      ask the running printer over its network: through Moonraker where it has it
                                      (as Mainsail would), else Creality's service (as Creality Print would); which
@@ -286,6 +300,8 @@ fn go(args: &[String]) -> Result<()> {
         "snapshot-import" => jobs::snapshot_import(args)?,
         "snapshot-delete" => jobs::snapshot_delete(args)?,
         "restore" => jobs::restore(args)?,
+        "recipe" => recipes::recipe(args)?,
+        "golden" => recipes::golden(args)?,
         "run" => nocry_vm_core::runner::run(&id()?)?,
         _ => {
             println!("{USAGE}");

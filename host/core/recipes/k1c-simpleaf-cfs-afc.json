@@ -1,0 +1,32 @@
+{
+  "id": "k1c-simpleaf-cfs-afc",
+  "title": "SimpleAF K1C with the K1 CFS Upgrade Kit and AFC",
+  "about": "The SimpleAF golden printer (recipe k1-simpleaf) with the K1 Series CFS Upgrade Kit fitted (cfs_kit=on, one CFS box, the box as a model) and AFC set up by SimpleAF's k1/install-cfs.sh, which clones AFC's DEV branch, drives AFC's own installer and applies the kit's values. install-cfs.sh is on the branch cfs-afc of a fork of SimpleAF (github.com/destinal/creality; it is not in pellcorp's SimpleAF yet), which the printer clones; another repository or branch with saf_repo= / saf_ref= (a URL, or a bundle file of this computer).",
+  "models": ["k1c"],
+  "firmware": ["CR4CU220812S11_*1.3.3.5*"],
+  "from": {"recipe": "k1-simpleaf"},
+  "settings": {"network": "ethernet", "hardware": "stock", "cfs_kit": "on", "cfs": 1},
+  "params": {
+    "saf_repo": {"default": "https://github.com/destinal/creality.git", "about": "the SimpleAF with k1/install-cfs.sh: a git URL the printer reaches (the fork's branch must be pushed there), or a bundle file of this computer"},
+    "saf_ref": {"default": "cfs-afc", "about": "its branch"},
+    "saf_origin": {"default": "https://github.com/destinal/creality.git", "about": "the origin the checkout names when it came from a bundle"},
+    "afc_branch": {"default": "DEV", "about": "AFC's branch (its Creality CFS unit is only on DEV so far)"}
+  },
+  "steps": [
+    {"start": true},
+    {"wait": "ready", "timeout": "20m", "grace": "2m", "say": "Kalico ready"},
+    {"adb": "ls /dev/serial/by-id/", "expect": "1a86", "say": "the kit's CH340 cable is there", "until": "1a86", "timeout": "3m"},
+    {"git": "${saf_repo}", "ref": "${saf_ref}", "to": "/usr/data/pellcorp", "origin": "${saf_origin}", "capture": "saf_commit", "timeout": "30m", "say": "SimpleAF's checkout to the branch with install-cfs.sh"},
+    {"adb_bg": "/usr/data/pellcorp/k1/install-cfs.sh --mmu cfs --afc-branch ${afc_branch}", "log": "/usr/data/printer_data/logs/install-cfs.log", "timeout": "60m", "say": "k1/install-cfs.sh: AFC cloned, its installer driven, the kit's values applied"},
+    {"sleep": "10s"},
+    {"wait": "ready", "timeout": "15m", "grace": "3m", "say": "Kalico ready with AFC"},
+    {"adb": "cat /usr/data/printer_data/logs/AFC.log /usr/data/printer_data/logs/klippy.log 2>/dev/null | grep -a 'CFS Ready' | tail -1", "until": "CFS Ready", "timeout": "10m", "say": "AFC says the box is ready"},
+    {"adb": "cd /usr/data/AFC-Klipper-Add-On && git log --oneline -1 | cat", "expect": "^([0-9a-f]{7,})", "capture": "afc_commit", "say": "AFC's revision"},
+    {"adb": "ls /usr/data/printer_data/config/AFC/", "expect": "AFC_CFS_1.cfg", "say": "AFC's files"},
+    {"stop": true}
+  ],
+  "result": {
+    "snapshot": "${model}-simpleaf-cfs-afc",
+    "note": "The golden printer k1c-simpleaf plus the K1 CFS Upgrade Kit (cfs_kit=on, one CFS box, the model) and AFC (${afc_branch} at ${afc_commit}) set up by k1/install-cfs.sh of SimpleAF ${saf_ref} at ${saf_commit}; 'CFS Ready', no filament loaded. This part took ${took}."
+  }
+}

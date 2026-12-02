@@ -83,7 +83,9 @@ const USAGE: &str = "usage: nocry-vm <command>
   gcode ID COMMAND                   a G-code command to the running printer's Klipper (over its network), and its answer
   messages ID                        what Klipper said and was told lately, as a console shows it (through Moonraker)
   lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N
-                                     ask the running printer over its network, as Creality Print would
+                                     ask the running printer over its network: through Moonraker where it has it
+                                     (as Mainsail would), else Creality's service (as Creality Print would); which
+                                     answers is in status's services, with its web page (Mainsail, Fluidd, Creality's)
   describe PRINTER.CFG [FW-DIR] [CHIP=DONOR ...]
                                      the simulator's description of a Klipper configuration; bed_mcu=nozzle_mcu:
                                      a chip without firmware of its own runs another's (as the Hi's does)

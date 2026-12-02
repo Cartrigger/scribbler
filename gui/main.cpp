@@ -284,6 +284,7 @@ public:
         tempLabel = new QLabel;
         jobLabel = new QLabel;
         jobLabel->setOpenExternalLinks(true);      // (a printer with a web page of its own: a link to it)
+        jobLabel->setTextFormat(Qt::RichText);
         statusBar()->addWidget(jobLabel);
         statusBar()->addPermanentWidget(tempLabel);
         statusBar()->addPermanentWidget(timeLabel);
@@ -294,7 +295,7 @@ public:
         poll();
         auto *jt = new QTimer(this);
         connect(jt, &QTimer::timeout, this, [this] {
-            if (running && hasNetwork && webUi.isEmpty() && !jobBusy && isVisible())
+            if (running && hasNetwork && !jobService.isEmpty() && !jobBusy && isVisible())
                 lan("status", QString(), false);
         });
         jt->start(3000);
@@ -697,6 +698,13 @@ private:
         jobNote->setEnabled(false);
     }
 
+    // the job line while no job service answers on the printer's network
+    QString waitingWords() const
+    {
+        return netPort ? tr("Waiting for Moonraker (port %1) or Creality's service (port %2) to answer").arg(netPort + 3).arg(netPort + 1)
+                       : tr("Waiting for the printer's network");
+    }
+
     void lan(const QString &action, const QString &arg, bool loud)
     {
         jobBusy = true;
@@ -709,7 +717,7 @@ private:
                 if (loud)
                     complain(this, r);
                 else
-                    jobLabel->setText(tr("its network service does not answer yet"));
+                    jobLabel->setText(waitingWords());
                 return;
             }
             const QJsonObject j = r["job"].toObject();
@@ -724,9 +732,15 @@ private:
                 if (st == "printing" && j["seconds_left"].toDouble() > 0)
                     text += tr(", %1 min left").arg(j["seconds_left"].toDouble() / 60, 0, 'f', 0);
             }
-            if (j["error"].toInt())
+            if (!j["message"].toString().isEmpty() && st == "failed")
+                text += tr("  (%1)").arg(j["message"].toString());
+            else if (j["error"].toInt())
                 text += tr("  (error %1)").arg(j["error"].toInt());
-            jobLabel->setText(text);
+            // which service it came through, quietly after it
+            const QString via = r["via"].toString() == "moonraker" ? tr("via Moonraker") : r["via"].toString() == "creality" ? tr("via Creality's service") : QString();
+            jobLabel->setText(via.isEmpty() ? text.toHtmlEscaped()
+                                            : QStringLiteral("%1&nbsp;&nbsp;<span style=\"color:%2\">%3</span>")
+                                                  .arg(text.toHtmlEscaped(), palette().color(QPalette::PlaceholderText).name(), via.toHtmlEscaped()));
             if (loud && r.contains("answers")) {
                 QStringList lines;
                 for (const auto &v : r["answers"].toArray())
@@ -985,9 +999,16 @@ private:
         // the network: where the printer's own servers are on this computer
         QString net = s["settings"].toObject()["network"].toString("none");
         int port = s["net_port"].toInt();
-        webUi = s["web_ui"].toString();         // (Mainsail on the SV08: its jobs are its own web page's business)
+        netPort = port;
+        webUi = s["web_ui"].toString();         // (Mainsail on the SV08, by its model)
+        // what really answers on its network while it runs (the core asks every so often: services)
+        const QJsonObject svc = s["services"].toObject();
+        jobService = running ? svc["job"].toString() : QString();
+        const QJsonArray found = running ? svc["pages"].toArray() : QJsonArray();
         const int adb = s["settings"].toObject()["adb"].toBool() ? s["adb_port"].toInt() : 0;
-        QString sig = net + QString::number(port) + (running ? "1" : "0") + QString::number(adb);
+        QString sig = net + QString::number(port) + (running ? "1" : "0") + QString::number(adb) + jobService + svc["web"].toString()
+                      + QString::number(svc["moonraker_port"].toInt()) + QString::number(svc["creality_port"].toInt())
+                      + QString::fromUtf8(QJsonDocument(found).toJson(QJsonDocument::Compact));
         if (sig != networkSig) {
             networkSig = sig;
             network->clear();
@@ -995,23 +1016,42 @@ private:
                 network->addAction(tr("This printer has no network (Settings in the launcher)"))->setEnabled(false);
             } else {
                 network->addAction(tr("Connected by %1").arg(networkName(net)))->setEnabled(false);
-                if (net == "wifi" && webUi.isEmpty())   // the emulated chip finds one network; joining it is the printer's business
+                if (net == "wifi" && webUi.isEmpty() && jobService.isEmpty())   // the emulated chip finds one network; joining it is the printer's business
                     network->addAction(tr("Join the network \"nocry-vm\" on the printer's own screen first"))->setEnabled(false);
                 network->addSeparator();
-                const QPair<QString, int> pages[] = {{webUi.isEmpty() ? tr("Open the printer's web page") : tr("Open %1, the printer's web page").arg(webUi), 0},
-                                                     {tr("Open Fluidd (if installed on it)"), 2}, {tr("Open Moonraker (if installed on it)"), 3}};
-                for (const auto &pg : pages) {
-                    if (!webUi.isEmpty() && pg.second == 2)
+                auto openAt = [this](const QString &label, int at) {
+                    const QUrl url(QStringLiteral("http://127.0.0.1:%1/").arg(at));
+                    connect(network->addAction(label), &QAction::triggered, this, [url] { QDesktopServices::openUrl(url); });
+                };
+                static const QHash<QString, QString> names = {{"mainsail", tr("Mainsail")}, {"fluidd", tr("Fluidd")}, {"creality", tr("Creality's web page")}};
+                // its web pages as found: the one it is used by first (Mainsail, else Fluidd, else Creality's)
+                const int first = svc["web_port"].toInt();
+                for (const auto &v : found) {
+                    const QJsonObject pg = v.toObject();
+                    if (pg["port"].toInt() != first)
                         continue;
-                    QUrl url(QStringLiteral("http://127.0.0.1:%1/").arg(port + pg.second));
-                    auto *a = network->addAction(pg.first);
-                    a->setEnabled(running);
-                    connect(a, &QAction::triggered, this, [url] { QDesktopServices::openUrl(url); });
+                    const QString name = names.value(pg["kind"].toString());
+                    openAt(name.isEmpty() ? tr("Open the printer's web page")
+                           : pg["kind"] == "creality" ? tr("Open the printer's web page (Creality's)")
+                                                      : tr("Open %1, the printer's web page").arg(name), first);
                 }
-                if (webUi.isEmpty()) {
-                    network->addSeparator();
-                    network->addAction(tr("Creality Print reaches it at 127.0.0.1, port %1").arg(port + 1))->setEnabled(false);
+                QSet<QString> listed = {svc["web"].toString()};     // (Fluidd on both its 80 and 4408: once)
+                for (const auto &v : found) {
+                    const QJsonObject pg = v.toObject();
+                    if (pg["port"].toInt() == first || listed.contains(pg["kind"].toString()))
+                        continue;
+                    listed.insert(pg["kind"].toString());
+                    const QString name = names.value(pg["kind"].toString(), tr("another web page"));
+                    openAt(tr("Open %1 (also on it, its port %2)").arg(name).arg(pg["guest_port"].toInt()), pg["port"].toInt());
                 }
+                if (svc["moonraker_port"].toInt())
+                    openAt(tr("Open Moonraker, the API that jobs go through"), svc["moonraker_port"].toInt());
+                if (svc["creality_port"].toInt())
+                    network->addAction(tr("Creality Print reaches it at 127.0.0.1, port %1").arg(svc["creality_port"].toInt()))->setEnabled(false);
+                if (!running)
+                    network->addAction(tr("Its web page and services are looked for while it runs (at 127.0.0.1, ports from %1)").arg(port))->setEnabled(false);
+                else if (found.isEmpty() && jobService.isEmpty())
+                    network->addAction(tr("Nothing answers on its network yet: looking for Mainsail, Fluidd, Moonraker and Creality's services"))->setEnabled(false);
             }
             if (adb) {
                 // for development: the adb daemon that was put on this printer when it was made
@@ -1025,15 +1065,25 @@ private:
             klipperLog->setActive(running && hasNetwork);
         for (QAction *a : job->actions())
             if (a != jobNote)
-                a->setEnabled(running && hasNetwork && webUi.isEmpty());
+                a->setEnabled(running && hasNetwork && !jobService.isEmpty());
         jobNote->setText(!hasNetwork ? tr("Needs a network: choose one in the launcher's Settings")
-                         : webUi.isEmpty() ? tr("Sent over the printer's network, as Creality Print does")
-                                           : tr("Jobs: in %1, the printer's own web page (in the status bar, and the Network menu)").arg(webUi));
+                         : jobService == "moonraker" ? tr("Sent through Moonraker, as Mainsail and Fluidd do")
+                         : jobService == "creality" ? tr("Sent through Creality's service, as Creality Print does")
+                         : running ? tr("Waiting for Moonraker or Creality's service on the printer's network")
+                                   : tr("Sent over the printer's network while it runs"));
         if (!running || !hasNetwork)
             jobLabel->clear();
-        else if (!webUi.isEmpty()) {
-            const QString url = QStringLiteral("http://127.0.0.1:%1/").arg(port);
-            jobLabel->setText(tr("%1: <a href=\"%2\">%2</a>").arg(webUi.toHtmlEscaped(), url));
+        else if (jobService.isEmpty()) {
+            // nothing to ask jobs of yet: its web page where one was found (or is known by its model), else what it waits for
+            const QString web = svc["web"].toString();
+            const QString name = web == "mainsail" ? QStringLiteral("Mainsail") : web == "fluidd" ? QStringLiteral("Fluidd") : webUi;
+            const int at = svc["web_port"].toInt() ? svc["web_port"].toInt() : port;
+            QString text = waitingWords().toHtmlEscaped();
+            if (!name.isEmpty()) {
+                const QString url = QStringLiteral("http://127.0.0.1:%1/").arg(at);
+                text += tr("&nbsp;&nbsp;-&nbsp;&nbsp;%1: <a href=\"%2\">%2</a>").arg(name.toHtmlEscaped(), url);
+            }
+            jobLabel->setText(text);
         }
         handsPanel->setEnabled(running && !p.isEmpty());
         hands->setEnabled(running && !p.isEmpty());
@@ -1191,6 +1241,8 @@ private:
     int gcodeAt = 0;
     bool jobBusy = false, hasNetwork = false;
     QString webUi;                      // the printer's own web page, by name ("Mainsail"), where it has one
+    QString jobService;                 // what jobs are asked of, as found on its network: "moonraker", "creality", or none yet
+    int netPort = 0;                    // the printer's net_port (its 80; +1: 9999, +2: 4408, +3: 7125)
     QWidget *handsPanel, *ledBox;
     QVBoxLayout *handsLayout, *ledLayout;
     QFormLayout *probeRow;

@@ -18,6 +18,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// page, Creality's LAN protocol, and Fluidd and Moonraker where installed.
 pub const GUEST_PORTS: [u16; 4] = [80, 9999, 4408, 7125];
 
+/// The printer's ports added since GUEST_PORTS, each at a port of this computer of its own
+/// (the machine's "net_more": {"4409": port}), so that the ports printers already had stay as
+/// they were: Mainsail beside Fluidd, as SimpleAF puts it.
+pub const MORE_GUEST_PORTS: [u16; 1] = [4409];
+
+/// Where the ports of MORE_GUEST_PORTS are given from (below them: net_port's, from 8401 up)
+const MORE_PORTS_FROM: u64 = 8701;
+
 /// The stock configuration and its mods, which the machine is described from with setting
 /// hardware=stock (`Machine::hardware_config`).
 pub const HARDWARE_CFG: &str = "cfg-hw";
@@ -549,6 +557,64 @@ impl Machine {
         self.start_with(true)
     }
 
+    /// Gives the printer the ports of this computer it does not have yet and needs, none that
+    /// another printer has: net_port (and the three after it: GUEST_PORTS) and net_more
+    /// (MORE_GUEST_PORTS) with a network, adb_port with the adb daemon. Ports it has stay; a
+    /// copy of another printer has that one's, which are removed from it first to give it its
+    /// own. Saved with the machine by the caller (`start` does at each start).
+    pub fn allocate_ports(&mut self) {
+        let others: Vec<Machine> = list().into_iter().filter(|m| m.id != self.id).collect();
+        let mut used: Vec<u64> = Vec::new();
+        for m in others.iter().chain(std::iter::once(&*self)) {
+            if let Some(p) = m.meta["net_port"].as_u64() {
+                used.extend(p..p + GUEST_PORTS.len() as u64);
+            }
+            used.extend(m.meta["net_more"].as_object().into_iter().flat_map(|o| o.values().filter_map(Value::as_u64)));
+            used.extend(m.meta["adb_port"].as_u64());
+        }
+        // (nor one something else of this computer listens on: a printer of another work directory)
+        let taken = |used: &Vec<u64>, p: u64| used.contains(&p) || std::net::TcpListener::bind(("127.0.0.1", p as u16)).is_err();
+        let network = self.meta["settings"]["network"].as_str().unwrap_or("none").to_string();
+        if network != "none" && !self.meta["net_port"].is_u64() {
+            let mut port = 8401;
+            while (port..port + GUEST_PORTS.len() as u64).any(|p| taken(&used, p)) {
+                port += GUEST_PORTS.len() as u64;
+            }
+            self.meta["net_port"] = json!(port);
+            used.extend(port..port + GUEST_PORTS.len() as u64);
+        }
+        if network != "none" {
+            if !self.meta["net_more"].is_object() {
+                self.meta["net_more"] = json!({});
+            }
+            for g in MORE_GUEST_PORTS {
+                if !self.meta["net_more"][g.to_string()].is_u64() {
+                    let mut port = MORE_PORTS_FROM;
+                    while taken(&used, port) {
+                        port += 1;
+                    }
+                    self.meta["net_more"][g.to_string()] = json!(port);
+                    used.push(port);
+                }
+            }
+        }
+        // development: the adb daemon put on the printer, on a port of this computer
+        let adb = self.board().ok().and_then(|b| b.adb().map(|_| ())).is_some() && self.meta["settings"]["adb"] == true;
+        if adb && !self.meta["adb_port"].is_u64() {
+            let mut port = 5555;
+            while taken(&used, port) {
+                port += 1;
+            }
+            self.meta["adb_port"] = json!(port);
+        }
+    }
+
+    /// The printer's ports added since GUEST_PORTS that it was given (`allocate_ports`): (its
+    /// port on the printer, the port of this computer).
+    pub fn net_more(&self) -> Vec<(u16, u64)> {
+        MORE_GUEST_PORTS.iter().filter_map(|g| self.meta["net_more"][g.to_string()].as_u64().map(|p| (*g, p))).collect()
+    }
+
     fn start_with(&mut self, tied: bool) -> Result<(Option<String>, Option<Tie>)> {
         if self.running() {
             return Ok((None, None));
@@ -557,25 +623,7 @@ impl Machine {
         // (a run just stopped by other means than `stop` may still be removing its sockets)
         crate::runner::wait_gone(&self.dir, Duration::from_secs(10));
         let note = self.prepare()?;
-        let network = self.meta["settings"]["network"].as_str().unwrap_or("none").to_string();
-        if network != "none" && !self.meta["net_port"].is_u64() {
-            let used: Vec<u64> = list().iter().filter_map(|m| m.meta["net_port"].as_u64()).collect();
-            let mut port = 8401;
-            while used.contains(&port) {
-                port += GUEST_PORTS.len() as u64;
-            }
-            self.meta["net_port"] = json!(port);
-        }
-        // development: the adb daemon put on the printer, on a port of this computer
-        let adb = self.board().ok().and_then(|b| b.adb().map(|_| ())).is_some() && self.meta["settings"]["adb"] == true;
-        if adb && !self.meta["adb_port"].is_u64() {
-            let used: Vec<u64> = list().iter().filter_map(|m| m.meta["adb_port"].as_u64()).collect();
-            let mut port = 5555;
-            while used.contains(&port) {
-                port += 1;
-            }
-            self.meta["adb_port"] = json!(port);
-        }
+        self.allocate_ports();
         self.meta["started"] = json!(now());
         self.save()?;
         let run = self.run_dir();
@@ -688,6 +736,13 @@ impl Machine {
         // the printer's own web page, by name, where it is a Klipper one (Mainsail on the SV08): at net_port
         if let Some(w) = model["web_ui"].as_str() {
             s["web_ui"] = json!(w);
+        }
+        // what really answers on its network while it runs (`services`), and its ports added since GUEST_PORTS
+        s["net_more"] = self.meta["net_more"].clone();
+        if running {
+            if let Some(v) = self.services(false) {
+                s["services"] = v;
+            }
         }
         // a board that was given a Wi-Fi chip by the printer's settings has that network too
         if let (Ok(b), Some(kinds)) = (self.board(), s["networks"].as_array_mut()) {
@@ -1079,18 +1134,74 @@ impl Machine {
         out[out.len().saturating_sub(lines)..].join("\n")
     }
 
-    /// Something asked of the running printer over its network, as Creality Print would:
-    /// "status"; "send" (arg: a G-code file of this computer; it is put on the printer and
-    /// printed); "upload" (the same without printing); "print" (arg: a file on the printer);
-    /// "pause", "resume", "stop"; "gcode" (arg: a command); "nozzle", "bed" (arg: degrees, 0: off).
-    /// Always answers with the job's state after it.
+    /// The ports of this computer that lead to the running printer's servers (`services::Ports`),
+    /// when it has a network.
+    fn service_ports(&self) -> Option<crate::services::Ports> {
+        let network = self.meta["settings"]["network"].as_str().unwrap_or("none");
+        let p = self.meta["net_port"].as_u64().filter(|_| network != "none")? as u16;
+        let mut web = vec![(p, 80)];
+        web.extend(self.net_more().into_iter().map(|(g, h)| (h as u16, g)));
+        web.push((p + 2, 4408));
+        Some(crate::services::Ports { web, moonraker: p + 3, creality: p + 1 })
+    }
+
+    /// Which services the running printer has (`services::detect`: "job", "web", "web_port",
+    /// "pages", ...), with "at" (when asked). None without a network. Asked again when `fresh`,
+    /// after a start (the run directory is new), and every so often: every 15 s while all
+    /// answer, every 4 s while something does not (a printer coming up; SimpleAF installed
+    /// over Creality's services restarts them).
+    pub fn services(&self, fresh: bool) -> Option<Value> {
+        let ports = self.service_ports()?;
+        let file = self.run_dir().join("services.json");
+        if !fresh {
+            if let Some(v) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+                let age = now() - v["at"].as_f64().unwrap_or(0.0);
+                let whole = !v["job"].is_null() && !v["web"].is_null() && v["klippy"] != "startup";
+                if (0.0..if whole { 15.0 } else { 4.0 }).contains(&age) {
+                    return Some(v);
+                }
+            }
+        }
+        let mut v = crate::services::detect(&ports);
+        v["at"] = json!(now());
+        if file.parent().is_some_and(Path::is_dir) {
+            let tmp = file.with_extension(format!("tmp{}", std::process::id()));
+            if std::fs::write(&tmp, v.to_string()).is_ok() {
+                let _ = std::fs::rename(&tmp, &file);
+            }
+        }
+        Some(v)
+    }
+
+    /// Something asked of the running printer over its network, as Mainsail or Creality Print
+    /// would: through Moonraker where it has it, else through Creality's LAN service
+    /// (`services`). "status"; "send" (arg: a G-code file of this computer; it is put on the
+    /// printer and printed); "upload" (the same without printing); "print" (arg: a file on the
+    /// printer); "pause", "resume", "stop"; "gcode" (arg: a command); "nozzle", "bed" (arg:
+    /// degrees, 0: off). Always answers with the job's state after it ("job") and which
+    /// service it went through ("via": "moonraker" | "creality").
     pub fn lan(&self, action: &str, arg: &str) -> Result<Value> {
         let network = self.meta["settings"]["network"].as_str().unwrap_or("none");
         let Some(port) = self.meta["net_port"].as_u64().filter(|_| network != "none") else {
             bail!("This printer has no network (Settings), so nothing can be sent to it while it runs.");
         };
+        let mut found = self.services(false).unwrap_or(Value::Null);
+        if found["job"].is_null() && action != "status" {
+            found = self.services(true).unwrap_or(Value::Null);
+        }
+        if found["job"] == "moonraker" {
+            let r = self.moonraker_lan(port as u16 + 3, action, arg);
+            if r.is_err() && action == "status" {
+                // gone since it was found (a restart, SimpleAF taken off): asked again next time
+                let _ = std::fs::remove_file(self.run_dir().join("services.json"));
+            }
+            return r;
+        }
+        if found["job"].is_null() {
+            bail!("Neither Moonraker (the printer's port 7125, here {}) nor Creality's service (its 9999, here {}) answers on the printer's network yet.", port + 3, port + 1);
+        }
         let mut p = crate::lan::Printer::connect(port as u16 + 1, port as u16)?;
-        let mut out = json!({});
+        let mut out = json!({"via": "creality"});
         match action {
             "status" => {}
             "send" | "upload" => {
@@ -1113,9 +1224,33 @@ impl Machine {
         Ok(out)
     }
 
+    /// `lan` through Moonraker, at `port` of this computer.
+    fn moonraker_lan(&self, port: u16, action: &str, arg: &str) -> Result<Value> {
+        let m = crate::moonraker::Moonraker::at(port);
+        let mut out = json!({"via": "moonraker"});
+        let degrees = || arg.trim().parse::<f64>().map(|v| v.max(0.0)).unwrap_or(0.0);
+        match action {
+            "status" => {}
+            "send" | "upload" => out["name"] = json!(m.upload(Path::new(arg), action == "send")?),
+            "print" => m.start(arg)?,
+            "pause" => m.pause()?,
+            "resume" => m.resume()?,
+            "stop" => m.cancel()?,
+            "gcode" => {
+                m.gcode(arg, Duration::from_secs(900))?;
+                out["answers"] = json!(["ok"]);
+            }
+            "nozzle" => m.gcode(&format!("M104 S{}", degrees()), Duration::from_secs(30))?,
+            "bed" => m.gcode(&format!("M140 S{}", degrees()), Duration::from_secs(30))?,
+            _ => bail!("unknown request: {action}"),
+        }
+        out["job"] = m.job()?;
+        Ok(out)
+    }
+
     /// A G-code command given to the running printer's Klipper, and what Klipper said to it.
-    /// Through Moonraker where the printer has it (the Allwinner printers: its answer is
-    /// Klipper's own, an error with its message), else as Creality Print would send it.
+    /// Through Moonraker where the printer has it (the Allwinner printers, SimpleAF: its answer
+    /// is Klipper's own, an error with its message), else as Creality Print would send it.
     /// Both go over the printer's network: it must have one and have joined it.
     pub fn gcode(&self, script: &str) -> Result<Value> {
         let network = self.meta["settings"]["network"].as_str().unwrap_or("none");
@@ -1123,21 +1258,13 @@ impl Machine {
             bail!("This printer has no network (Settings), so nothing can be sent to it while it runs.");
         };
         // the fourth of the forwarded ports is Moonraker's (GUEST_PORTS)
-        let url = format!("http://127.0.0.1:{}/printer/gcode/script", port + 3);
-        match ureq::post(&url).timeout(std::time::Duration::from_secs(900)).set("Content-Type", "application/json").send_string(&json!({"script": script}).to_string()) {
-            Ok(_) => Ok(json!({"via": "moonraker", "answer": "ok"})),
-            Err(ureq::Error::Status(_, r)) => {
-                let v: Value = r.into_string().ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-                let m = v["error"]["message"].as_str().unwrap_or("Klipper refused the command").to_string();
-                // Klipper's errors come as a little JSON text of their own
-                let m = serde_json::from_str::<Value>(&m.replace('\'', "\"")).ok().and_then(|e| e["message"].as_str().map(str::to_string)).unwrap_or(m);
-                bail!("{m}")
-            }
-            Err(_) => {
-                let r = self.lan("gcode", script).context("The printer does not answer on its network. Has it joined it? (Its Wi-Fi page: nocry-vm.)")?;
-                Ok(json!({"via": "lan", "answer": r["answers"]}))
-            }
+        let m = crate::moonraker::Moonraker::at(port as u16 + 3);
+        if m.info(crate::services::WAIT).is_ok() {
+            m.gcode(script, Duration::from_secs(900))?;
+            return Ok(json!({"via": "moonraker", "answer": "ok"}));
         }
+        let r = self.lan("gcode", script).context("The printer does not answer on its network. Has it joined it? (Its Wi-Fi page: nocry-vm.)")?;
+        Ok(json!({"via": "lan", "answer": r["answers"]}))
     }
 
     /// What Klipper said and was told after `since` (Moonraker's time, s; 0 for all it keeps), as

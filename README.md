@@ -943,6 +943,14 @@ WebSocket on port 9999 and an upload on port 80; written down in
 
 It works the same against a real printer.
 
+`nocry-vm lan ID ...` and the printer window's Job menu do the same for an emulated printer,
+through whichever service it really has: Moonraker (port 7125) first, else Creality's service on
+9999. While a printer runs, the launcher asks every so often what answers (`nocry-vm status ID`,
+`"services"`): the job service, and the web page - Mainsail first, then Fluidd, then Creality's -
+recognised by its page, on the printer's port 80, 4409 (SimpleAF's Mainsail) or 4408. Ports 80,
+9999, 4408 and 7125 are at `net_port` and the three after it; 4409, added later, has a port of
+its own (`net_more`), given at a printer's next start, so the others keep theirs.
+
 ## The printer's mainboard
 
 The Ender-3 V3 KE's mainboard (CR4NS200320C13) carries a GD32F303RET6 that runs Klipper's

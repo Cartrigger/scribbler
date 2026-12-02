@@ -524,6 +524,8 @@ pub struct BoardStart<'a> {
     pub image: &'a Path,
     pub settings: &'a Value,
     pub net_port: Option<u64>,
+    /// the printer's ports added since GUEST_PORTS (`Machine::net_more`): (on the printer, here)
+    pub net_more: &'a [(u16, u64)],
     pub adb_port: Option<u64>,
     pub chips: &'a [Chip],
     /// UARTs the board would wire to something of its own, on a printer that has nothing
@@ -678,6 +680,7 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
     } else if let Some(p) = s.net_port {
         // the emulator's own little network; the printer's servers on ports of this computer
         let mut fwd: Vec<String> = crate::machine::GUEST_PORTS.iter().enumerate().map(|(i, g)| format!("hostfwd=tcp:127.0.0.1:{}-:{g}", p + i as u64)).collect();
+        fwd.extend(s.net_more.iter().map(|(g, h)| format!("hostfwd=tcp:127.0.0.1:{h}-:{g}")));
         if let (Some((_, guest)), Some(port), true) = (board.adb().filter(|_| board.adb_on_network()), s.adb_port, on(s.settings, "adb")) {
             // development: the adb daemon put on the printer, reached over this same network
             // (the Ingenic boards: no adapter of its own; none without a network)
@@ -778,8 +781,9 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     let name = m.name();
     let image = m.image();
     let unwired: Vec<u32> = m.model()["unwired_uarts"].as_array().into_iter().flatten().filter_map(|u| u.as_u64().map(|u| u as u32)).collect();
+    let net_more = m.net_more();
     let (machine, args) = board_args(&board, &BoardStart { name: &name, dir: &m.dir, image: &image, settings: &m.meta["settings"],
-                                                           net_port: m.meta["net_port"].as_u64(), adb_port: m.meta["adb_port"].as_u64(), chips, unwired: &unwired }, ends);
+                                                           net_port: m.meta["net_port"].as_u64(), net_more: &net_more, adb_port: m.meta["adb_port"].as_u64(), chips, unwired: &unwired }, ends);
     if let Some(bios) = board.bios() {
         if !m.dir.join(bios).is_file() {
             bail!("the printer's directory has no \"{bios}\" (its firmware's boot package)");
@@ -971,7 +975,7 @@ mod tests {
                     -monitor unix:mcu-mon.sock,server=on,wait=off -qmp unix:mcu-qmp.sock,server=on,wait=off");
         let settings = json!({"network": "wifi"});
         let (machine, args) = board_args(&nebula, &BoardStart { name: "My KE, the first", dir: Path::new("/m"), image: Path::new("/m/disk,1.img"), settings: &settings,
-                                                                net_port: Some(8401), adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+                                                                net_port: Some(8401), net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
         assert_eq!(machine, "nebula,rotate=90");
         assert_eq!(line(&args),
                    "-M nebula,rotate=90 -accel tcg,tb-size=1024 -name nocry-vm: My KE  the first -drive file=/m/disk,,1.img,format=raw,if=sd,cache=writeback \
@@ -992,7 +996,7 @@ mod tests {
                 .contains("chip=1,world=world,bootloader=on,boot-hw=noz0_120_G30,boot-flash=/m/chip-flash/nozzle.bin -kernel /m/chip-flash/nozzle.bin "));
         let settings = json!({"network": "none", "tb_size": 512});
         let (machine, args) = board_args(&k1, &BoardStart { name: "K1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
-                                                            net_port: None, adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+                                                            net_port: None, net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
         assert_eq!(machine, "k1");
         assert_eq!(line(&args),
                    "-M k1 -accel tcg,tb-size=512 -name nocry-vm: K1 -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
@@ -1002,9 +1006,13 @@ mod tests {
         // Ethernet and a turned screen, as the settings have them
         let settings = json!({"network": "ethernet", "rotate": 180});
         let (machine, args) = board_args(&k1, &BoardStart { name: "K1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
-                                                            net_port: Some(8405), adb_port: None, chips: &chips[..1], unwired: &[] }, &mut ends);
+                                                            net_port: Some(8405), net_more: &[], adb_port: None, chips: &chips[..1], unwired: &[] }, &mut ends);
         assert_eq!(machine, "k1,rotate=180,ethernet=on");
         assert!(line(&args).ends_with("-nic user,hostfwd=tcp:127.0.0.1:8405-:80,hostfwd=tcp:127.0.0.1:8406-:9999,hostfwd=tcp:127.0.0.1:8407-:4408,hostfwd=tcp:127.0.0.1:8408-:7125"));
+        // a port added since (Mainsail's 4409), at a port of this computer of its own: the others as they were
+        let (_, args) = board_args(&k1, &BoardStart { name: "K1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                      net_port: Some(8405), net_more: &[(4409, 8701)], adb_port: None, chips: &chips[..1], unwired: &[] }, &mut ends);
+        assert!(line(&args).ends_with("-nic user,hostfwd=tcp:127.0.0.1:8405-:80,hostfwd=tcp:127.0.0.1:8406-:9999,hostfwd=tcp:127.0.0.1:8407-:4408,hostfwd=tcp:127.0.0.1:8408-:7125,hostfwd=tcp:127.0.0.1:8701-:4409"));
     }
 
     #[test]
@@ -1016,7 +1024,7 @@ mod tests {
         let chips = vec![chip(0, "mcu", 2), chip(1, "nozzle", 3)];
         let settings = json!({"network": "none", "shell": true});
         let (machine, args) = board_args(&k2, &BoardStart { name: "K2", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
-                                                            net_port: None, adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+                                                            net_port: None, net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
         assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,rotate=270,debug-uart=on,rs485-store=/m/drives.txt,rs485-boards=/m/rs485-k2.txt");
         let l = line(&args);
         assert!(l.contains("-serial chardev:uart3 -serial null -monitor"), "{l}");
@@ -1024,17 +1032,17 @@ mod tests {
         // a K2 fitted with the belt-tension modules (the K2 Plus has them; a K2 very probably not)
         let fitted = json!({"network": "none", "belt_modules": "on"});
         let (machine, _) = board_args(&k2, &BoardStart { name: "K2", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &fitted,
-                                                         net_port: None, adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+                                                         net_port: None, net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
         assert!(machine.ends_with(",rs485-boards=/m/rs485-k2-belts.txt"), "{machine}");
         assert!(k2.data_options(&fitted).iter().all(|(_, _, text)| text.contains("belt 21 ")));
         // a K2 with the other Wi-Fi chip its firmware has a driver for; a chip the board does not know changes nothing
         let realtek = json!({"network": "wifi", "wifi": "rtl8189fs"});
         let (machine, args) = board_args(&k2, &BoardStart { name: "K2", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &realtek,
-                                                            net_port: Some(8401), adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+                                                            net_port: Some(8401), net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
         assert!(machine.starts_with("creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,wifi=rtl8189fs,rotate=270,"), "{machine}");
         assert!(line(&args).contains("-nic user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15,hostfwd="), "{}", line(&args));
         let (machine, _) = board_args(&k2, &BoardStart { name: "K2", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &json!({"network": "wifi", "wifi": "bcm"}),
-                                                         net_port: Some(8401), adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+                                                         net_port: Some(8401), net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
         assert!(!machine.contains("wifi="), "{machine}");
         // the Hi by its model, and by the name its board entry had
         let hi = Board::of_model(&json!({"pad": "t113", "variant": "hi"})).unwrap();
@@ -1050,7 +1058,7 @@ mod tests {
         let k3 = Board::of_model(&json!({"pad": "t113", "variant": "k3"})).unwrap();
         let settings = json!({"network": "none"});
         let (machine, args) = board_args(&k3, &BoardStart { name: "K3", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
-                                                            net_port: None, adb_port: None, chips: &[], unwired: &[] }, &mut ends);
+                                                            net_port: None, net_more: &[], adb_port: None, chips: &[], unwired: &[] }, &mut ends);
         assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt");
         assert_eq!(line(&args),
                    "-M creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt \
@@ -1061,17 +1069,17 @@ mod tests {
         // development: adb on a network adapter, the daemon on a USB stick the firmware runs a script from
         let settings = json!({"network": "none", "adb": true});
         let (_, args) = board_args(&k3, &BoardStart { name: "K3", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
-                                                      net_port: None, adb_port: Some(5555), chips: &[], unwired: &[] }, &mut ends);
+                                                      net_port: None, net_more: &[], adb_port: Some(5555), chips: &[], unwired: &[] }, &mut ends);
         assert!(line(&args).ends_with("-nic none -netdev user,id=adb,hostfwd=tcp:127.0.0.1:5555-:5555 -device usb-net,netdev=adb,id=adbnet \
                                        -drive file=/m/dev-stick.img,format=raw,if=none,id=devstick,cache=writeback -device usb-storage,drive=devstick,id=devstickdev"), "{}", line(&args));
         // on its Wi-Fi network (the launcher's default for a K3)
         let settings = json!({"network": "wifi"});
         let (machine, args) = board_args(&k3, &BoardStart { name: "K3", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
-                                                            net_port: Some(8401), adb_port: None, chips: &[], unwired: &[] }, &mut ends);
+                                                            net_port: Some(8401), net_more: &[], adb_port: None, chips: &[], unwired: &[] }, &mut ends);
         assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt");
         // and without the chip, where a printer's settings say so
         let (machine, _) = board_args(&k3, &BoardStart { name: "K3", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &json!({"network": "none", "wifi": "none"}),
-                                                         net_port: None, adb_port: None, chips: &[], unwired: &[] }, &mut ends);
+                                                         net_port: None, net_more: &[], adb_port: None, chips: &[], unwired: &[] }, &mut ends);
         assert!(machine.contains(",wifi=none,"), "{machine}");
         assert!(line(&args).contains("-nic user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15,hostfwd=tcp:127.0.0.1:8401-:80,"), "{}", line(&args));
         // without its controllers (not emulated yet) the board runs alone
@@ -1087,7 +1095,7 @@ mod tests {
         let chips = vec![chip(0, "mcu", 1), chip(1, "nozzle", 3), chip(2, "bed", 4)];
         let settings = json!({"network": "none", "shell": true});
         let (machine, args) = board_args(&i7, &BoardStart { name: "i7", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
-                                                            net_port: None, adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+                                                            net_port: None, net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
         assert_eq!(machine, "creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on,rotate=90");
         assert_eq!(line(&args),
                    "-M creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on,rotate=90 \
@@ -1120,7 +1128,7 @@ mod tests {
         chips.push(c);
         let settings = json!({"network": "none"});
         let (machine, args) = board_args(&i8, &BoardStart { name: "i8", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
-                                                            net_port: None, adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+                                                            net_port: None, net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
         assert_eq!(machine, "creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=2,touch-pin=PD19,eeprom-twi=3,chip-id=6000,ledc=on,can=0,\
                              g2d=on,storage=nand,wifi=none,sd=1,console-uart=3,rotate=90");
         assert!(line(&args).ends_with("-bios /m/uboot -name nocry-vm: i8 -drive file=/m/disk.img,format=raw,if=mtd,cache=writeback \
@@ -1146,7 +1154,7 @@ mod tests {
                     -monitor unix:bed-mon.sock,server=on,wait=off -qmp unix:bed-qmp.sock,server=on,wait=off");
         let settings = json!({"network": "wifi"});
         let (_, args) = board_args(&hi, &BoardStart { name: "Hi", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
-                                                      net_port: Some(8401), adb_port: Some(5555), chips: &chips, unwired: &[] }, &mut ends);
+                                                      net_port: Some(8401), net_more: &[], adb_port: Some(5555), chips: &chips, unwired: &[] }, &mut ends);
         // no -serial for ttyS5: the RS-485 line's far end is in the emulator
         assert_eq!(line(&args),
                    "-M creality-hi,rs485-store=/m/drives.txt -bios /m/uboot -name nocry-vm: Hi -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
@@ -1160,13 +1168,13 @@ mod tests {
         // (the Ender-3 V4: also its panel, mounted the other way round - its pictures are the Hi's turned by 180 degrees)
         let v4 = Board::of_model(&json!({"pad": "t113", "variant": "v4"})).unwrap();
         let (machine, args) = board_args(&v4, &BoardStart { name: "V4", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &json!({}),
-                                                            net_port: None, adb_port: None, chips: &chips, unwired: &[5] }, &mut ends);
+                                                            net_port: None, net_more: &[], adb_port: None, chips: &chips, unwired: &[5] }, &mut ends);
         assert!(line(&args).contains("reconnect-ms=500 -serial chardev:uart4 -serial null -monitor"), "{}", line(&args));
         assert_eq!(machine, "creality-hi,rotate=90,rs485-store=/m/drives.txt");
         // the development services: the second UART and a shell on it, a network adapter for adb
         let settings = json!({"network": "none", "shell": true, "adb": true, "rotate": 90});
         let (machine, args) = board_args(&hi, &BoardStart { name: "Hi", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
-                                                            net_port: None, adb_port: Some(5556), chips: &chips, unwired: &[] }, &mut ends);
+                                                            net_port: None, net_more: &[], adb_port: Some(5556), chips: &chips, unwired: &[] }, &mut ends);
         assert_eq!(machine, "creality-hi,rotate=90,debug-uart=on,rs485-store=/m/drives.txt");
         let l = line(&args);
         assert!(l.contains("-chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -chardev socket,id=shell,path=shell.sock,server=on,wait=off,logfile=shell.log -serial chardev:shell -chardev socket,id=uart2"), "{l}");
@@ -1186,7 +1194,7 @@ mod tests {
         let settings = json!({"network": "wifi", "screen": "knob"});
         let start = |settings: &'static str, ends: &mut Endpoints| {
             let settings: Value = serde_json::from_str(settings).unwrap();
-            board_args(&sv08, &BoardStart { name: "SV08", dir: &dir, image: &image, settings: &settings, net_port: Some(8401), adb_port: None, chips: &[], unwired: &[] }, ends)
+            board_args(&sv08, &BoardStart { name: "SV08", dir: &dir, image: &image, settings: &settings, net_port: Some(8401), net_more: &[], adb_port: None, chips: &[], unwired: &[] }, ends)
         };
         let _ = settings;
         // before the stick is there (an older printer directory): no stick
@@ -1213,7 +1221,7 @@ mod tests {
         let c = chips(&d).unwrap();
         assert!(c.iter().all(|c| c.usb && c.uart == NO_UART));
         let settings = json!({"network": "none"});
-        let (_, args) = board_args(&sv08, &BoardStart { name: "SV08", dir: &dir, image: &image, settings: &settings, net_port: None, adb_port: None, chips: &c, unwired: &[] }, &mut ends);
+        let (_, args) = board_args(&sv08, &BoardStart { name: "SV08", dir: &dir, image: &image, settings: &settings, net_port: None, net_more: &[], adb_port: None, chips: &c, unwired: &[] }, &mut ends);
         assert!(line(&args).contains("-chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial null -serial null \
                    -chardev socket,id=usb-extra_mcu,path=pad-extra_mcu.sock,reconnect-ms=500 -device nocry-usb-chip,chardev=usb-extra_mcu,bus=usb-bus.5,port=1 \
                    -chardev socket,id=usb-mcu,path=pad-mcu.sock,reconnect-ms=500 -device nocry-usb-chip,chardev=usb-mcu,bus=usb-bus.5,port=2 -monitor"), "{}", line(&args));
@@ -1223,7 +1231,7 @@ mod tests {
         // connected and the chip shows it nowhere), beside the LCD on an endpoint of its own
         for (screen, board_vnc, chip_vnc) in [("touch", "vnc", None), ("both", "touch-vnc", Some("vnc")), ("stock", "pad-vnc", Some("vnc"))] {
             let settings = json!({"network": "none", "screen": screen});
-            let (machine, args) = board_args(&sv08, &BoardStart { name: "SV08", dir: &dir, image: &image, settings: &settings, net_port: None, adb_port: None, chips: &c, unwired: &[] }, &mut ends);
+            let (machine, args) = board_args(&sv08, &BoardStart { name: "SV08", dir: &dir, image: &image, settings: &settings, net_port: None, net_more: &[], adb_port: None, chips: &c, unwired: &[] }, &mut ends);
             assert_eq!(machine, if screen == "stock" { "sovol-sv08" } else { "sovol-sv08,touch-screen=on" }, "{screen}");
             assert!(line(&args).contains(&format!("-display none -vnc unix:{board_vnc}.sock -chardev")), "{screen}: {}", line(&args));
             let chip = line(&chip_args(&sv08, &settings, &c[0], Path::new("/m/fw/x.bin"), &mut ends));
@@ -1287,7 +1295,7 @@ mod tests {
         let chips = [chip(0, "mcu", 1)];
         let settings = json!({"network": "wifi", "shell": true, "adb": true});
         let (machine, args) = board_args(&nebula, &BoardStart { name: "KE", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
-                                                                net_port: Some(8401), adb_port: Some(5557), chips: &chips, unwired: &[] }, &mut ends);
+                                                                net_port: Some(8401), net_more: &[], adb_port: Some(5557), chips: &chips, unwired: &[] }, &mut ends);
         assert_eq!(machine, "nebula,rotate=90");
         assert_eq!(line(&args),
                    "-M nebula,rotate=90 -accel tcg,tb-size=1024 -name nocry-vm: KE -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
@@ -1298,19 +1306,19 @@ mod tests {
         // without a network there is nothing to forward it on: no adapter is added for it
         let settings = json!({"network": "none", "adb": true});
         let (_, args) = board_args(&nebula, &BoardStart { name: "KE", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
-                                                          net_port: None, adb_port: Some(5557), chips: &chips, unwired: &[] }, &mut ends);
+                                                          net_port: None, net_more: &[], adb_port: Some(5557), chips: &chips, unwired: &[] }, &mut ends);
         assert!(line(&args).ends_with("-qmp unix:pad-qmp.sock,server=on,wait=off -nic none"), "{}", line(&args));
         // a printer made without them: as before
         let settings = json!({"network": "wifi"});
         let (_, args) = board_args(&nebula, &BoardStart { name: "KE", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
-                                                          net_port: Some(8401), adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
+                                                          net_port: Some(8401), net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
         assert!(!line(&args).contains("5555") && !line(&args).contains("shell"));
 
         let k1 = Board::by_id("k1").unwrap();
         let chips = [chip(0, "mcu", 1), chip(1, "nozzle_mcu", 7), chip(2, "leveling_mcu", 9)];
         let settings = json!({"network": "ethernet", "shell": "on", "adb": true});
         let (machine, args) = board_args(&k1, &BoardStart { name: "K1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
-                                                            net_port: Some(8405), adb_port: Some(5555), chips: &chips, unwired: &[] }, &mut ends);
+                                                            net_port: Some(8405), net_more: &[], adb_port: Some(5555), chips: &chips, unwired: &[] }, &mut ends);
         assert_eq!(machine, "k1,ethernet=on");
         let l = line(&args);
         assert!(l.contains("-serial chardev:console -serial null -serial unix:pad-mcu.sock \

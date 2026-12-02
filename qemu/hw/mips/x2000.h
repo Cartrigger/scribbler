@@ -140,6 +140,7 @@ struct X2000State {
     char *eth_trace;                /* file the trace goes to (none: no trace) */
     char *eth_trace_pins;           /* pins whose changes it records: "all", ports "PC", pins "PB28", comma-separated */
     char *eth_phy_reset, *eth_phy_power;   /* the PHY's reset pin (default PC05); a pin its supply follows (what-if) */
+    bool eth_phy_wedge;             /* what-if: a PHY re-powered with its reset line high stops answering MDIO */
 };
 
 struct USBBus;

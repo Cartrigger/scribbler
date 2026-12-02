@@ -51,6 +51,12 @@ const USAGE: &str = "usage: scribbler <command>
                                      10 a K1's nozzle swings 211..227 C around 220), and PID_CALIBRATE gives values for the
                                      faster heater - leave it at 1 when calibrating).
                                      Both from the next start
+                                     eth_trace (on|off: the K1 family on Ethernet - a trace of pins, clock gates, MDIO
+                                     and the PHY into the printer's folder, eth-trace.log), eth_fault (off|pb28_phy_wedge:
+                                     the K1 Max's Ethernet failure on the CFS-C firmware as a what-if - check_fw.py's MCU
+                                     power pin PB28 also feeds the RTL8201F, which comes back with its reset line PC05 high
+                                     and answers 0 on MDIO, link down for good, until PC05 is pulsed or the driver rebound).
+                                     From the next start
                                      hardware (stock: the machine is described from the stock configuration the printer
                                      was made with and its mods, for another firmware that writes its own printer.cfg
                                      such as SimpleAF; config: from the printer's own printer.cfg, the default)

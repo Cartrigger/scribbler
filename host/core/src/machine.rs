@@ -1064,6 +1064,19 @@ impl Machine {
                     bail!("hardware: stock (the stock configuration the printer was made with, and its mods: for another firmware that writes its own printer.cfg, such as SimpleAF) or config (the printer's own printer.cfg at each start, the default)");
                 }
                 self.meta["settings"][k] = v.clone();
+            } else if k == "eth_fault" || k == "eth_trace" {
+                // the Ethernet PHY of the X2000E boards (x2000_eth.c): a fault to reproduce, a trace; from the next start
+                let ok = match k.as_str() {
+                    "eth_fault" => matches!(v.as_str(), Some("off" | "pb28_phy_wedge")),
+                    _ => matches!(v.as_str(), Some("on" | "off")),
+                };
+                if self.board().map(|b| b.machine() != "k1").unwrap_or(true) {
+                    bail!("{k}: only on the K1 family's boards (their Ethernet PHY is modelled)");
+                }
+                if !ok {
+                    bail!("{k}: {}", if k == "eth_fault" { "off or pb28_phy_wedge" } else { "on or off" });
+                }
+                self.meta["settings"][k] = v.clone();
             } else if k == "fast_heat" || k == "heat_scale" {
                 // the simulated heaters (heat_description): from the next start
                 self.meta["settings"][k] = check_heat_setting(k, v)?;

@@ -467,7 +467,8 @@ void x2000_eth_init(X2000State *s, NPCMGMACState *gmac)
     if (!s->eth_trace_pins && getenv("SCRIBBLER_ETH_TRACE_PINS")) {
         s->eth_trace_pins = g_strdup(getenv("SCRIBBLER_ETH_TRACE_PINS"));
     }
-    e->wedge_on_bad_power_up = getenv("SCRIBBLER_ETH_PHY_WEDGE") && *getenv("SCRIBBLER_ETH_PHY_WEDGE") == '1';
+    e->wedge_on_bad_power_up = s->eth_phy_wedge ||
+                               (getenv("SCRIBBLER_ETH_PHY_WEDGE") && *getenv("SCRIBBLER_ETH_PHY_WEDGE") == '1');
     if (!s->eth_phy_power && getenv("SCRIBBLER_ETH_PHY_POWER")) {
         s->eth_phy_power = g_strdup(getenv("SCRIBBLER_ETH_PHY_POWER"));
     }

@@ -368,6 +368,16 @@ static void x2000_set_rotate(Object *obj, Visitor *v, const char *name, void *op
     X2000_MACHINE(obj)->rotate = deg;       /* the display takes it up at its next refresh */
 }
 
+static bool x2000_get_eth_phy_wedge(Object *obj, Error **errp)
+{
+    return X2000_MACHINE(obj)->eth_phy_wedge;
+}
+
+static void x2000_set_eth_phy_wedge(Object *obj, bool value, Error **errp)
+{
+    X2000_MACHINE(obj)->eth_phy_wedge = value;
+}
+
 static bool x2000_get_ethernet(Object *obj, Error **errp)
 {
     return X2000_MACHINE(obj)->ethernet;
@@ -430,6 +440,10 @@ static void x2000_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "eth-phy-power", x2000_get_eth_phy_power, x2000_set_eth_phy_power);
     object_class_property_set_description(oc, "eth-phy-power",
         "A what-if for tests: the PHY's supply follows this output pin (high: on); no board is known to be wired so");
+    object_class_property_add_bool(oc, "eth-phy-wedge", x2000_get_eth_phy_wedge, x2000_set_eth_phy_wedge);
+    object_class_property_set_description(oc, "eth-phy-wedge",
+        "A what-if for tests, with eth-phy-power: a supply that comes back while the PHY's reset line is high leaves "
+        "its MDIO reading 0 until the reset line is pulsed (the K1 Max's Ethernet on the CFS-C firmware)");
 
     object_class_property_add(oc, "rotate", "uint32", x2000_get_rotate, x2000_set_rotate, NULL, NULL);
     object_class_property_set_description(oc, "rotate",

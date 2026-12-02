@@ -570,6 +570,16 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
     if let Some((_, Some(option))) = board.network_with(&network, s.settings) {
         machine += &format!(",{option}");
     }
+    if network == "ethernet" && board.machine() == "k1" {
+        // the K1 family's Ethernet PHY (x2000_eth.c): its trace, and the K1 Max's CFS-C fault as a what-if -
+        // PB28 (check_fw.py's MCU power pin) feeding the PHY, which then stays deaf on MDIO until PC05 is pulsed
+        if on(s.settings, "eth_trace") {
+            machine += &format!(",eth-trace={}", comma(&s.dir.join("eth-trace.log")));
+        }
+        if s.settings["eth_fault"].as_str() == Some("pb28_phy_wedge") {
+            machine += ",eth-phy-power=PB28,eth-phy-wedge=on";
+        }
+    }
     if let Some((_, option)) = shell.filter(|(_, o)| !o.is_empty()) {
         machine += &format!(",{option}");
     }
@@ -1010,6 +1020,11 @@ mod tests {
         let (machine, args) = board_args(&k1, &BoardStart { name: "K1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
                                                             net_port: Some(8405), net_more: &[], adb_port: None, chips: &chips[..1], unwired: &[] }, &mut ends);
         assert_eq!(machine, "k1,rotate=180,ethernet=on");
+        // the Ethernet PHY's trace and the K1 Max's CFS-C fault
+        let fault = json!({"network": "ethernet", "eth_trace": "on", "eth_fault": "pb28_phy_wedge"});
+        let (machine, _) = board_args(&k1, &BoardStart { name: "K1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &fault,
+                                                         net_port: Some(8405), net_more: &[], adb_port: None, chips: &chips[..1], unwired: &[] }, &mut ends);
+        assert_eq!(machine, "k1,ethernet=on,eth-trace=/m/eth-trace.log,eth-phy-power=PB28,eth-phy-wedge=on");
         assert!(line(&args).ends_with("-nic user,hostfwd=tcp:127.0.0.1:8405-:80,hostfwd=tcp:127.0.0.1:8406-:9999,hostfwd=tcp:127.0.0.1:8407-:4408,hostfwd=tcp:127.0.0.1:8408-:7125"));
         // a port added since (Mainsail's 4409), at a port of this computer of its own: the others as they were
         let (_, args) = board_args(&k1, &BoardStart { name: "K1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,

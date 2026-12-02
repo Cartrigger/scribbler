@@ -3990,3 +3990,68 @@ machine.json, printer.json; copies with `cp --reflink`). To use: stop the printe
   G28. The K1 Max and K1 SE restarted whole on the shared 18:20 build: Kalico ready, G28 xyz.
 - The lossless UARTs are chosen by role (every one but the console and the runner's "shell"); the first
   choice by the label "serialN" missed the T113's chip lines (its runner names them "uartN"): d6e969b.
+
+## The first CFS box on its own program: cfs0 on the Hi and the K2 family (2026-12-01)
+
+Notes, the comparison with the model and the tag findings: ~/nocry-work/src/units-firmware-build.md
+section 6; stand-alone runs, scripts and pictures in ~/nocry-work/src/units-fw-work/ (build/cfs1..3,
+runs/pics/cfs0, runs/pics/k3re, runs/cfs0/*klippy*.log; scripts/macros.py lists the box macros'
+durations from a klippy.log, scripts/waitk.sh waits for a line in a printer's klippy.log).
+- **The choice**: `cfs_emulation=model|firmware` now also on the Hi and the K2 family (`cfs=on`,
+  1..4). With firmware each box is an emulator of its own (`box1`..`box4`: machine
+  `creality-unit,board=cfs`, `qemu/hw/arm/cfs_board.c`) running the box program of the printer's
+  package (fw/cfs/cfs0_050_G30-*.bin) behind our loader variant `cfs`; the model's description
+  keeps only the tube; each unit takes its box's chip number, serial number and slots from what the
+  model would have had, so the printer takes it for the same box; `status` shows each in its box's
+  place ("kind": "firmware", what is left on the spools from the board).
+- **Chip and parts**: TIMER0 as PWM in the whole-chip mode (`gd32f303.c` `tim0`: the hub motor);
+  `unit_bus.c`: a 24C16 EEPROM with block bits in the device address, an MFRC522 / FM175xx tag
+  reader on I2C with a MIFARE Classic card (any key accepted; every auth / read / write printed on
+  the box emulator's stderr, `run/boxN.err`, "box N tag at T s: ..."). `cc -DUNIT_BUS_TEST`: 27 checks.
+- **Loader**: a self-start byte at 0x0800010d (`selfstart N` in the unit's description; 0 = as
+  before): the CFS box's loader starts the program N s after reset when no frame came for it, as a
+  real box does (5 for cfs0), so a printer without Creality's tool (AFC on a K1, the SimpleAF kit's
+  milestone B) finds it running. All loader images rebuilt (the block grew by a byte; the nano,
+  lite, mini keep 0).
+- **t113_rs485.c**: CfsLink.at_toolhead is written from the model only when the model has boxes (all
+  firmware: the units write it).
+- **Seen** (printer "cfs0 Hi", Hi 1.1.0.79, kept, off, cfs=on cfs_emulation=firmware):
+  - found by mcu_util_485 (version 152, no update), Klipper took it by its saved number; the
+    whole self-check (camera excepted, as always); the CFS tab with four "?" and 34 %.
+  - from the screen: load 1A, change to 1C, unload, all steps ticked; a two-colour job
+    (cfs-two-colours.gcode) to "Finished SD card print"; no key8xx anywhere. Against the model's
+    runs the steps take the same time within seconds, except the pull-back to the slot (+10 s: the
+    firmware world's path is 1600 mm, the model's tube 1100) - table in units-firmware-build.md 6.
+  - the program's own behaviour, not in the model: it pre-loads every spool put in by itself and
+    looks for its tag by pushing the filament up to 1250 mm past the hub while the spool turns
+    under the reader (without a card it goes the whole way and pulls back); its margin estimate
+    from the card's arc per turn follows the world's spool (96 / 67 / 33 % for spools 100 / 60 /
+    20 % full).
+  - **tags**: per card one authentication with key A on block 4, then reads of blocks 4, 5, 6; the
+    key differs per card and is made from the card's uid (four uids checked: it is what public
+    write-ups of Creality's CFS tags describe - AES of the uid; the key itself is not put in the
+    repository). Our cards are blank, so the printer sees spools without a tag. Next step: fill
+    blocks 4-6 with the model's tag text (cfs.txt's `AB124...` strings) encrypted as the write-ups
+    say, and the firmware box would show real materials.
+  - **self-start**: stand-alone, nothing on the line: after 10 s `a1` answered by the program (mode
+    00), version, heartbeat, spools pre-loaded, cards read - also on the 18:20 build.
+  - **two boxes** (`cfs=2`): both found by the tool (01, 02), numbered by Klipper, shown on the
+    screen; a change from 1C (box 1) to 2A (box 2), sent as the screen's macros by G-code, ran
+    through (box 1 pulled C back, box 2 fed A to the head). Editing a spool on the screen's box-2
+    page wrote box 1's slot (`ADDR=1`) - not looked into.
+  - the model (`cfs_emulation=model`) on the same Hi afterwards: load and unload from the screen,
+    no key8xx.
+- **The nano on a K3 with the rebuilt loaders** (printer "fwunit K3", made for this): mcu_util_485 "addr 35 cfs_nano update: done" with the new
+  `nano` loader in the unit, Klipper "CFS_TYPE:12,CFS-Nano-Pro", the whole first-start self-check,
+  four tagged spools, Load and Unload of slot 1 from the screen ("BOX_LOAD_MATERIAL ok state=100",
+  "cut to return OK", "BOX_QUIT_MATERIAL ok"), no key8xx; the printer deleted afterwards.
+- **Seen on the way**: during the two-colour job the dynamic slow-down sat at 20 ("Klipper late")
+  for minutes while the Hi's emulators idled at ~5 % of a core, after a spell of host load from
+  other work; it came back to 1 later. For the slow-down's owner.
+- Regression: cargo test 81; stand-alone tests (RS-485 all passed, printer_boards 44, unit_bus 27,
+  bxcan 21); chip-check basics PASS on the K1C's GD32F303 (0.9957) and the SV08's STM32F103
+  (0.9953); describe-all byte-identical between the committed launcher and this one (all 12);
+  my QEMU files compiled with the tree's flags against the current headers (the 18:20 build of all
+  four emulators, by main, has them).
+- Open: tag contents (above); the CFS Pro; the K2 itself not run with the firmware box (same
+  program family, its package ships 150); the screen's box-2 edit.

@@ -1444,6 +1444,10 @@ Open items that have a cause to find or a piece to build; the sections above hav
       units where they exist, the fewest emulator cores).
     The window shows both choices. Jobs pick *Fast* unless the test is about what it skips
     (see agent-rules.md).
+  - **The dials are only presets** (the owner): in an **advanced mode**, every setting they
+    set is editable on its own - in the printer's profile in the launcher (create dialog and
+    printer settings) and in the window's tweaks tab - and saved with the printer. A dial
+    then shows "Custom" when its settings no longer match a preset.
 
 ## Creality's Allwinner printers (surveyed 2026-11-29)
 

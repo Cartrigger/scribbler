@@ -1399,6 +1399,12 @@ Open items that have a cause to find or a piece to build; the sections above hav
     `variable_bed_mesh_profile` in `_START_END_PARAMS` so the tweak is one variable); skip
     SimpleAF's load-cell nozzle wipe (`_SAF_NOZZLE_WIPE`); SimpleAF's heat soak off.
     First emulator tweaks: fast heating (being built, `fast_heat`), fast-forward while idle.
+  - **A `speed` preset for test runs** (the owner: "set things up so that our agents can use
+    these tweaks that really speed things up"): one setting, e.g. `nocry-vm set ID
+    preset=speed`, turning on every speed-up that doesn't change what a test is about - fast
+    heating, heat soak off, a saved flat mesh, fast-forward while idle - and showing in the
+    window that it's on. Until then, jobs follow "Speed tweaks for test runs" in
+    ~/nocry-work/src/agent-rules.md and say which were on.
 
 ## Creality's Allwinner printers (surveyed 2026-11-29)
 

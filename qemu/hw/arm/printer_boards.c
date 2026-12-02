@@ -1971,6 +1971,8 @@ struct BoardState {
     int64_t kw_top_rt;                  /* ... since when (host's time) */
     int stall_chip;                     /* the chip found silent in this episode; -1 none */
     int64_t stall_rt;                   /* ... since when */
+    int64_t stall_back_rt;              /* ... when it ran again (its first beat after); 0: still silent */
+    uint32_t stall_seq;                 /* ... its lag_seq then: a later report tells whether it has caught up */
     int64_t kw_rt, kw_since, kw_least;  /* when it was last reckoned (host's time); the episode's start; least time left, ns */
     bool kw_armed;                      /* a deadline is open: said in NocryClock.armed, for the board's emulator */
 
@@ -3121,12 +3123,22 @@ static int lsm_arm_pct(BoardState *s, int64_t now, int max_pct)
  * that writes the host's time into the world every millisecond (stall_beat: a thread, not a
  * timer of the main loop, which a chip bit-banging its drivers' lines keeps waiting for tens
  * of milliseconds - those are not stalls), and every one watches the others' beats: one
- * silent for STALL_NS asks for the most at once, until it beats again (then held 2 s as
- * kw_tick() holds).  Only while Klipper runs; a chip silent for 2 s is taken to be gone
- * (switched off), not stalled.  NOCRY_STALL_WATCH=0 switches it off.
+ * silent for STALL_NS asks for the most at once, until it beats again and has caught up -
+ * its own lag report, made after it ran again, within LAG_FREE_US (at most STALL_CATCH_NS) -
+ * and then lets go as lag does (kw_tick(): 2 % a millisecond, no hold).  Only while Klipper
+ * runs; a chip silent for 2 s is taken to be gone (switched off), not stalled.
+ * NOCRY_STALL_WATCH=0 switches it off.
+ *   The request is not held for 2 s as a deadline's is.  It was until 2026-12-01: on a host
+ * loaded by other work (load 20-30) a beat thread now and then waits more than 8 ms for a
+ * processor, and every such wait restarted the 2 s hold at the most - the printer sat at 20
+ * for minutes with its emulators idle (the "cfs0 Hi"'s two-colour job), and stayed there until
+ * the gaps came less often than every two seconds.  A frozen chip is covered as before while
+ * it is silent and until it has caught up; a wait of a few milliseconds costs a few tens of
+ * milliseconds slowed, not two seconds.
  */
 #define STALL_NS        (8 * SCALE_MS)
 #define STALL_GONE_NS   (2 * NANOSECONDS_PER_SECOND)
+#define STALL_CATCH_NS  (NANOSECONDS_PER_SECOND)
 
 static void *stall_beat(void *opaque)
 {
@@ -3162,13 +3174,24 @@ static int stall_pct(BoardState *s, int64_t rt, int max_pct)
     if (silent >= 0 && s->stall_chip < 0) {
         s->stall_chip = silent;
         s->stall_rt = qatomic_read(&s->w->beat_rt[silent]);
+        s->stall_back_rt = 0;
     } else if (silent < 0 && s->stall_chip >= 0) {
-        fprintf(stderr, "stall at %.3f s: %s's emulator did not run for %.1f ms of the host's time; time slowed to 1/%.3g meanwhile\n",
-                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, s->d->mcu_name[s->stall_chip],
-                (qatomic_read(&s->w->beat_rt[s->stall_chip]) - s->stall_rt) / 1e6, max_pct / 100.0);
-        s->stall_chip = -1;
+        int c = s->stall_chip;
+
+        if (!s->stall_back_rt) {
+            /* it runs again: now it must catch up, which its next lag reports tell */
+            s->stall_back_rt = qatomic_read(&s->w->beat_rt[c]);
+            s->stall_seq = qatomic_read(&s->w->lag_seq[c]);
+        }
+        if ((qatomic_read(&s->w->lag_seq[c]) != s->stall_seq && qatomic_read(&s->w->lag_us[c]) <= LAG_FREE_US) ||
+            now - s->stall_back_rt > STALL_CATCH_NS) {
+            fprintf(stderr, "stall at %.3f s: %s's emulator did not run for %.1f ms of the host's time, caught up in %.1f ms more; "
+                    "time slowed to 1/%.3g meanwhile\n", qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) / 1e9, s->d->mcu_name[c],
+                    (s->stall_back_rt - s->stall_rt) / 1e6, (now - s->stall_back_rt) / 1e6, max_pct / 100.0);
+            s->stall_chip = -1;
+        }
     }
-    return silent >= 0 ? max_pct : 100;
+    return s->stall_chip >= 0 ? max_pct : 100;
 }
 
 static void kw_tick(void *opaque)
@@ -3181,15 +3204,20 @@ static void kw_tick(void *opaque)
     bool open = left != INT64_MAX || arm > 100;
 
     want = MAX(want, arm);
-    want = MAX(want, stall_pct(s, rt, max_pct));
     if (want >= s->kw_top) {
+        /* only a deadline's factor is held: a stall's lasts as the stall does (stall_pct()) */
         s->kw_top = want;
         s->kw_top_rt = rt;
     }
+    want = MAX(want, stall_pct(s, rt, max_pct));
     if (want < cur && s->kw_rt) {
-        /* held for 2 s, then back down as lag does: 2 % a millisecond - of the host's time, which the factor stretches */
-        cur = rt - s->kw_top_rt < 2 * NANOSECONDS_PER_SECOND ? s->kw_top
-              : MAX(want, MAX(100, (int)(cur * exp(-0.0202 * (rt - s->kw_rt) / 1e6))));
+        /* back down as lag does: 2 % a millisecond - of the host's time, which the factor stretches; a deadline's held 2 s first */
+        int down = MAX(100, (int)(cur * exp(-0.0202 * (rt - s->kw_rt) / 1e6)));
+
+        if (rt - s->kw_top_rt < 2 * NANOSECONDS_PER_SECOND) {
+            down = MAX(down, s->kw_top);
+        }
+        cur = MAX(want, down);
         if (cur < s->kw_top) {
             s->kw_top = cur;
         }

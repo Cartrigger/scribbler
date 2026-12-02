@@ -215,12 +215,17 @@ impl Printer {
         let name: String = path.file_name().unwrap_or_default().to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
         let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
         let bound = noise().iter().map(|b| format!("{b:02x}")).collect::<String>();
-        let head = format!("--{bound}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n");
-        let tail = format!("\r\n--{bound}--\r\n");
+        let writes = upload_writes(&name, &data, &bound);
         let mut s = connect(self.http)?;
-        s.write_all(format!("POST /upload/{name} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary={bound}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{head}", head.len() + data.len() + tail.len()).as_bytes())?;
-        s.write_all(&data)?;
-        s.write_all(tail.as_bytes())?;
+        s.set_nodelay(true)?;
+        // each write read by the server on its own (see upload_writes): the request's head, the
+        // file, then - once the server has had time to read all of it, at 2 MB/s for what the
+        // buffers on the way may still hold - its end
+        s.write_all(&writes[0])?;
+        std::thread::sleep(Duration::from_millis(300));
+        s.write_all(&writes[1])?;
+        std::thread::sleep(Duration::from_millis(300 + writes[1].len().min(4 << 20) as u64 / 2097));
+        s.write_all(&writes[2])?;
         s.set_read_timeout(Some(Duration::from_secs(120)))?;
         // the printer keeps the connection open: read what it announced
         let mut reply = Vec::new();
@@ -250,5 +255,74 @@ impl Printer {
         let path = if name.starts_with('/') { name.to_string() } else { format!("{GCODES}{name}") };
         self.call("set", json!({"opGcodeFile": format!("printprt:{path}"), "enableSelfTest": 0}), 3000)?;
         Ok(())
+    }
+}
+
+/// The data held back for the last write of an upload: that write stays one TCP segment.
+const UPLOAD_LAST: usize = 1024;
+
+/// An upload as the three writes `Printer::upload` makes: an ordinary multipart/form-data POST,
+/// cut where Creality's web server needs it.
+///
+/// That server (web-server, Server/HttpdHandler.cpp, on the K1 family, the KE and the Nebula pad,
+/// much the same on the Hi; the K2's finds the closing boundary at the end of any read, so the
+/// cut does no harm there) does not parse the body: it looks at each read of the socket on its own, with
+/// strstr - past the read's end into what earlier reads left in its buffer, which is not
+/// terminated. A read with the boundary, "Content-Disposition" and "Content-Type" opens the file
+/// and stores all after the first blank line, to the read's end; a read with the boundary and
+/// neither header name is the last one, stored without its last length(boundary) + 8 bytes (the
+/// closing boundary); any other read is stored whole. So the closing boundary must come in a
+/// later read than the part's head (else it is stored: a whole small file in one read kept it),
+/// and the last read must be longer than where "Content-Disposition" starts in the read of the
+/// part's head (else that read is taken for a new head: the file is emptied and removed) and
+/// than the part heads earlier uploads left in the buffer, which all connections share. Hence:
+/// the request's head alone, filled to 1400 bytes (one TCP segment) to overwrite what other
+/// clients left; the part's head first in its read with "Content-Type" before
+/// "Content-Disposition"; the last write holding the file's last 1 KiB with the closing
+/// boundary. Files shorter than 37 bytes keep the closing boundary.
+fn upload_writes(name: &str, data: &[u8], bound: &str) -> [Vec<u8>; 3] {
+    let head = format!("--{bound}\r\nContent-Type: application/octet-stream\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n");
+    let tail = format!("\r\n--{bound}--\r\n");
+    let mut request = format!("POST /upload/{name} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: multipart/form-data; boundary={bound}\r\nContent-Length: {}\r\nConnection: close\r\n", head.len() + data.len() + tail.len());
+    request += &format!("X-Fill: {}\r\n\r\n", "-".repeat(1400usize.saturating_sub(request.len() + 12)));
+    let (file, last) = data.split_at(data.len() - data.len().min(UPLOAD_LAST));
+    [request.into_bytes(), [head.as_bytes(), file].concat(), [last, tail.as_bytes()].concat()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        hay.windows(needle.len()).position(|w| w == needle)
+    }
+
+    #[test]
+    fn upload_is_multipart_cut_for_creality() {
+        let bound = "0123456789abcdef0123456789abcdef";
+        for size in [0usize, 36, 37, 249, 1024, 1025, 3_000_000] {
+            let data: Vec<u8> = (0..size).map(|i| b"G1 X1\n"[i % 6]).collect();
+            let w = upload_writes("t.gcode", &data, bound);
+            // the request's head alone, with the length of all that follows
+            let all = w.concat();
+            let end = find(&all, b"\r\n\r\n").unwrap() + 4;
+            assert_eq!(end, w[0].len());
+            assert_eq!(w[0].len(), 1400);
+            let req = std::str::from_utf8(&w[0]).unwrap();
+            assert!(req.starts_with("POST /upload/t.gcode HTTP/1.1\r\n"));
+            assert!(req.contains(&format!("\r\nContent-Type: multipart/form-data; boundary={bound}\r\n")));
+            assert!(req.contains(&format!("\r\nContent-Length: {}\r\n", all.len() - end)));
+            // the body: one part, the file as it is, the closing boundary
+            let part = format!("--{bound}\r\nContent-Type: application/octet-stream\r\nContent-Disposition: form-data; name=\"file\"; filename=\"t.gcode\"\r\n\r\n");
+            let body = [part.as_bytes(), &data, format!("\r\n--{bound}--\r\n").as_bytes()].concat();
+            assert_eq!(&all[end..], &body[..]);
+            // the server's reads: the part's head starts the second; the last holds the file's
+            // last bytes and the closing boundary, in one TCP segment, longer than where
+            // "Content-Disposition" starts in the second unless the file is shorter than 37 bytes
+            assert!(w[1].starts_with(part.as_bytes()));
+            assert_eq!(w[2].len(), size.min(UPLOAD_LAST) + bound.len() + 8);
+            assert!(w[2].len() <= 1400);
+            assert_eq!(w[2].len() > find(&w[1], b"Content-Disposition").unwrap(), size >= 37);
+        }
     }
 }

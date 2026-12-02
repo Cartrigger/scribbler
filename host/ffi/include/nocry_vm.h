@@ -14,6 +14,11 @@ void nvm_string_free(char *s);
 /* {"ok":true,"work":"<where the printers are kept>","version":"..."} */
 char *nvm_about_json(void);
 
+/* Which web interface is "the printer's web page" (status's services "web", "web_port") when a
+ * printer has more than one, for this program: first = "mainsail" (the default) or "fluidd";
+ * "" goes back to $NOCRY_VM_WEB_UI or the default. The others stay in "pages". */
+char *nvm_set_web_ui_json(const char *first);
+
 /* The printers that can be made: {"ok":true,"models":[{"id","name","about","state","proven",
  * "screen":[w,h],"bed":[x,y,z],"firmware_at_hand":bool,"can_fetch":bool,...}],"images":["path",...]}
  * images: whole eMMC images in the work directory, to make a printer from instead of the firmware. */

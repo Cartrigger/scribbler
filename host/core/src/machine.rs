@@ -1158,6 +1158,8 @@ impl Machine {
                 let age = now() - v["at"].as_f64().unwrap_or(0.0);
                 let whole = !v["job"].is_null() && !v["web"].is_null() && v["klippy"] != "startup";
                 if (0.0..if whole { 15.0 } else { 4.0 }).contains(&age) {
+                    let mut v = v;
+                    crate::services::choose(&mut v);      // by the preference now (Mainsail or Fluidd first)
                     return Some(v);
                 }
             }

@@ -52,6 +52,15 @@ pub extern "C" fn nvm_about_json() -> *mut c_char {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn nvm_set_web_ui_json(first: *const c_char) -> *mut c_char {
+    let first = text(first);
+    guarded(move || {
+        nocry_vm_core::services::set_web_first(&first)?;
+        Ok(json!({ "order": nocry_vm_core::services::web_order() }))
+    })
+}
+
+#[no_mangle]
 pub extern "C" fn nvm_models_json() -> *mut c_char {
     guarded(|| {
         let images: Vec<String> = machine::images().iter().map(|p| p.display().to_string()).collect();

@@ -1024,7 +1024,8 @@ private:
                     connect(network->addAction(label), &QAction::triggered, this, [url] { QDesktopServices::openUrl(url); });
                 };
                 static const QHash<QString, QString> names = {{"mainsail", tr("Mainsail")}, {"fluidd", tr("Fluidd")}, {"creality", tr("Creality's web page")}};
-                // its web pages as found: the one it is used by first (Mainsail, else Fluidd, else Creality's)
+                // its web pages as found: the one it is used by first (Mainsail, else Fluidd, else Creality's;
+                // Fluidd before Mainsail by the launcher's Preferences)
                 const int first = svc["web_port"].toInt();
                 for (const auto &v : found) {
                     const QJsonObject pg = v.toObject();
@@ -1545,6 +1546,66 @@ static bool askModValues(QWidget *parent, const QJsonObject &mod, const QJsonObj
 }
 
 // ---------------------------------------------------------------------------------------------
+// The launcher's preferences: launcher-wide, kept in its settings (QSettings, "preferences/...")
+
+// Which web interface is "the printer's web page" when a printer has more than one: "mainsail"
+// (the default) or "fluidd" first; told to the core, which picks the page (services::web_order).
+static QString webUiFirst()
+{
+    const QString v = QSettings().value("preferences/web-ui-first", "mainsail").toString();
+    return v == "fluidd" ? v : QStringLiteral("mainsail");
+}
+
+static void applyWebUiFirst()
+{
+    take(nvm_set_web_ui_json(webUiFirst().toUtf8().constData()));
+}
+
+// A small dialog of sections, each a form of settings; a change takes effect at once (the open
+// printer windows follow at their next look at the printer) and is kept.
+class PreferencesDialog : public QDialog
+{
+public:
+    explicit PreferencesDialog(QWidget *parent) : QDialog(parent)
+    {
+        setWindowTitle(tr("Preferences"));
+        auto *l = new QVBoxLayout(this);
+
+        auto *web = section(l, tr("Printers' web pages"));
+        auto *first = new QComboBox;
+        first->addItem(tr("Mainsail first, then Fluidd"), "mainsail");
+        first->addItem(tr("Fluidd first, then Mainsail"), "fluidd");
+        first->setCurrentIndex(qMax(0, first->findData(webUiFirst())));
+        web->addRow(tr("Preferred web interface:"), first);
+        auto *note = new QLabel(tr("When a printer has both (SimpleAF puts Fluidd and Mainsail on it), this one is the printer's web page: "
+                                   "first in its window's Network menu and the link beside its job. The other stays listed."));
+        note->setWordWrap(true);
+        note->setEnabled(false);
+        web->addRow(note);
+        connect(first, &QComboBox::currentIndexChanged, this, [first] {
+            QSettings().setValue("preferences/web-ui-first", first->currentData().toString());
+            applyWebUiFirst();
+        });
+
+        l->addStretch(1);
+        auto *bb = new QDialogButtonBox(QDialogButtonBox::Close);
+        connect(bb, &QDialogButtonBox::rejected, this, &QDialog::accept);
+        l->addWidget(bb);
+        setMinimumWidth(480);
+    }
+
+private:
+    // a titled section of the dialog, its settings in a form
+    static QFormLayout *section(QVBoxLayout *l, const QString &title)
+    {
+        auto *box = new QGroupBox(title);
+        auto *form = new QFormLayout(box);
+        l->addWidget(box);
+        return form;
+    }
+};
+
+// ---------------------------------------------------------------------------------------------
 // The manager
 
 class Manager : public QMainWindow
@@ -1577,6 +1638,14 @@ public:
         auto *file = menuBar()->addMenu(tr("&File"));
         file->addAction(newAct);
         connect(file->addAction(tr("Open the folder with the printers")), &QAction::triggered, this, [this] { QDesktopServices::openUrl(QUrl::fromLocalFile(work + "/machines")); });
+        file->addSeparator();
+        auto *prefs = file->addAction(themed("preferences-system", QStyle::SP_FileDialogDetailedView), tr("&Preferences…"));
+        prefs->setShortcut(QKeySequence::Preferences);
+        prefs->setMenuRole(QAction::PreferencesRole);      // (macOS: in the application menu)
+        connect(prefs, &QAction::triggered, this, [this] {
+            PreferencesDialog d(this);
+            d.exec();
+        });
         file->addSeparator();
         auto *quit = file->addAction(tr("&Quit"));
         quit->setShortcut(QKeySequence::Quit);
@@ -2419,6 +2488,7 @@ int main(int argc, char **argv)
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/nocry-vm.png")));
     QApplication::setDesktopFileName(QStringLiteral("nocry-vm"));
     QApplication::setQuitOnLastWindowClosed(false);
+    applyWebUiFirst();      // the launcher's preference, for the core's choice of a printer's web page
     // One launcher for a place of printers.  A second start (a shortcut clicked again, or
     // "--show ID" / "--start ID" from a script) hands its request to the one that is open and
     // ends: each launcher opens windows of its own on the same printers, and with several the

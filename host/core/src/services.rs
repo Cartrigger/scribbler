@@ -1,5 +1,5 @@
 //! Which services a running printer really has, found by asking: its web page (Mainsail first,
-//! Fluidd next, else Creality's own) and what jobs are asked of (Moonraker first, else
+//! Fluidd next, else Creality's own - or Fluidd first, by preference: `web_order`) and what jobs are asked of (Moonraker first, else
 //! Creality's LAN service on its 9999). A stock Creality printer has Creality's; one that
 //! SimpleAF was put on has Moonraker and Fluidd (on 80 and 4408) and Mainsail (on 4409, or on
 //! 80 when made the default); the SV08 has Mainsail and Moonraker.
@@ -31,6 +31,62 @@ pub fn web_kind(html: &str) -> &'static str {
     } else {
         "other"
     }
+}
+
+/// The web interfaces in the order they are taken for "the printer's web page" when it has
+/// more than one, by default: Mainsail, Fluidd, Creality's own, some other page.
+pub const WEB_ORDER: [&str; 4] = ["mainsail", "fluidd", "creality", "other"];
+
+/// The interfaces one may put first (a launcher-wide preference).
+pub const WEB_FIRST: [&str; 2] = ["mainsail", "fluidd"];
+
+/// The preference given by this program (the launcher passes down its saved one).
+static FIRST: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
+/// Puts `first` ("mainsail" | "fluidd") first in `web_order` for this program; "" goes back
+/// to $NOCRY_VM_WEB_UI or the default.
+pub fn set_web_first(first: &str) -> anyhow::Result<()> {
+    let f = match first.trim().to_lowercase().as_str() {
+        "" => None,
+        k => Some(*WEB_FIRST.iter().find(|w| **w == k).ok_or_else(|| anyhow::anyhow!("no web interface \"{first}\" to prefer (mainsail, fluidd)"))?),
+    };
+    *FIRST.lock().unwrap_or_else(|e| e.into_inner()) = f;
+    Ok(())
+}
+
+/// `WEB_ORDER` with `first` moved to the front (left as it is for one it does not know).
+pub fn order_with_first(first: &str) -> Vec<&'static str> {
+    let mut o = WEB_ORDER.to_vec();
+    if let Some(i) = o.iter().position(|k| k.eq_ignore_ascii_case(first.trim())) {
+        let k = o.remove(i);
+        o.insert(0, k);
+    }
+    o
+}
+
+/// The order preferred now: the one this program was given (`set_web_first`), else
+/// $NOCRY_VM_WEB_UI ("mainsail" | "fluidd": which first), else Mainsail first.
+pub fn web_order() -> Vec<&'static str> {
+    let given = *FIRST.lock().unwrap_or_else(|e| e.into_inner());
+    match given {
+        Some(f) => order_with_first(f),
+        None => order_with_first(&std::env::var("NOCRY_VM_WEB_UI").unwrap_or_default()),
+    }
+}
+
+/// The page taken for "the printer's web page" among `pages` ({"kind", "port", ...}): the first
+/// kind in `order` that is there; a kind `order` leaves out comes after those in it.
+pub fn pick_web<'a>(pages: &'a [Value], order: &[&str]) -> Option<&'a Value> {
+    order.iter().find_map(|k| pages.iter().find(|p| p["kind"] == *k)).or_else(|| pages.first())
+}
+
+/// Sets `v`'s "web" and "web_port" (a `detect` result) from its "pages" by `web_order`: a
+/// result kept from before follows a preference changed since.
+pub fn choose(v: &mut Value) {
+    let pages = v["pages"].as_array().cloned().unwrap_or_default();
+    let web = pick_web(&pages, &web_order());
+    v["web"] = web.map(|w| w["kind"].clone()).unwrap_or(Value::Null);
+    v["web_port"] = web.map(|w| w["port"].clone()).unwrap_or(Value::Null);
 }
 
 /// The page at `port` of this computer, when something serves one there.
@@ -88,16 +144,17 @@ pub fn detect(p: &Ports) -> Value {
     }
     let moon = moon.join().ok().flatten();
     let creality = creality.join().unwrap_or(false);
-    let web = ["mainsail", "fluidd", "creality", "other"].iter().find_map(|k| found.iter().find(|f| f["kind"] == *k)).cloned();
-    json!({
+    let mut v = json!({
         "job": if moon.is_some() { json!("moonraker") } else if creality { json!("creality") } else { Value::Null },
-        "web": web.as_ref().map(|w| w["kind"].clone()).unwrap_or(Value::Null),
-        "web_port": web.as_ref().map(|w| w["port"].clone()).unwrap_or(Value::Null),
+        "web": Value::Null,
+        "web_port": Value::Null,
         "pages": found,
         "moonraker_port": if moon.is_some() { json!(p.moonraker) } else { Value::Null },
         "creality_port": if creality { json!(p.creality) } else { Value::Null },
         "klippy": moon.as_ref().map(|i| i["klippy_state"].clone()).unwrap_or(Value::Null),
-    })
+    });
+    choose(&mut v);
+    v
 }
 
 #[cfg(test)]
@@ -111,6 +168,35 @@ mod tests {
         assert_eq!(web_kind("<html><title></title><div id=\"app\">fluidd</div>"), "fluidd");
         assert_eq!(web_kind("<html><title>Creality Print</title>"), "creality");
         assert_eq!(web_kind("<html><title>nginx</title>"), "other");
+    }
+
+    #[test]
+    fn web_page_by_preference() {
+        // a SimpleAF printer: Fluidd on 80 and 4408, Mainsail on 4409
+        let pages = vec![
+            json!({"kind": "fluidd", "port": 9000, "guest_port": 80}),
+            json!({"kind": "mainsail", "port": 9004, "guest_port": 4409}),
+            json!({"kind": "fluidd", "port": 9002, "guest_port": 4408}),
+        ];
+        assert_eq!(pick_web(&pages, &order_with_first("mainsail")).unwrap()["port"], 9004);
+        assert_eq!(pick_web(&pages, &order_with_first("fluidd")).unwrap()["port"], 9000);
+        assert_eq!(pick_web(&pages, &order_with_first("Fluidd")).unwrap()["kind"], "fluidd");
+        assert_eq!(order_with_first("nonsense"), WEB_ORDER.to_vec());
+        assert_eq!(order_with_first("fluidd"), vec!["fluidd", "mainsail", "creality", "other"]);
+        // Fluidd first but only Mainsail and Creality's there: Mainsail
+        let some = vec![json!({"kind": "creality", "port": 1}), json!({"kind": "mainsail", "port": 2})];
+        assert_eq!(pick_web(&some, &order_with_first("fluidd")).unwrap()["kind"], "mainsail");
+        assert!(pick_web(&[], &WEB_ORDER).is_none());
+        // the program's own setting, and a result kept from before following it
+        assert!(set_web_first("netscape").is_err());
+        let mut v = json!({"pages": pages});
+        set_web_first("fluidd").unwrap();
+        choose(&mut v);
+        assert_eq!((v["web"].clone(), v["web_port"].clone()), (json!("fluidd"), json!(9000)));
+        set_web_first("mainsail").unwrap();
+        choose(&mut v);
+        assert_eq!((v["web"].clone(), v["web_port"].clone()), (json!("mainsail"), json!(9004)));
+        set_web_first("").unwrap();
     }
 
     #[test]

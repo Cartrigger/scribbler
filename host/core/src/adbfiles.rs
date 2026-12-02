@@ -517,7 +517,7 @@ pub fn sh(c: &Connection, command: &str) -> Result<String> {
     }
     static N: AtomicU64 = AtomicU64::new(1);
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
-    let marker = format!("NOCRY-{:x}{:x}{:x}", std::process::id(), t, N.fetch_add(1, Ordering::SeqCst));
+    let marker = format!("SCRIBBLER-{:x}{:x}{:x}", std::process::id(), t, N.fetch_add(1, Ordering::SeqCst));
     let out = c.run(&format!("( {command} ) 2>&1; echo \"{marker}:$?\""))?;
     let (text, status) = ended(&String::from_utf8_lossy(&out), &marker)?;
     if status != 0 {
@@ -963,7 +963,7 @@ pub fn pull(c: &Connection, sources: &[String], dest: &Path, decide: &dyn Fn(&Co
             },
             Err(_) => {}
         }
-        let part = t.local.with_file_name(format!(".{}.nocry-part", t.local.file_name().and_then(|n| n.to_str()).unwrap_or("file")));
+        let part = t.local.with_file_name(format!(".{}.scribbler-part", t.local.file_name().and_then(|n| n.to_str()).unwrap_or("file")));
         let mut got = 0u64;
         let r = (|| -> Result<()> {
             let mut f = std::fs::File::create(&part).map_err(|e| anyhow!("{}: {e}", t.local.display()))?;

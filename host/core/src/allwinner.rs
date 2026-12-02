@@ -66,7 +66,7 @@ START=11
 USE_PROCD=1
 start_service() {
 \tprocd_open_instance
-\tprocd_set_param command /bin/sh -c \"stty -F /dev/ttyS1 115200 sane; [ -x /usr/bin/python3 ] && exec /usr/bin/python3 /usr/bin/nocry-shell /dev/ttyS1; exec /bin/sh </dev/ttyS1 >/dev/ttyS1 2>&1\"
+\tprocd_set_param command /bin/sh -c \"stty -F /dev/ttyS1 115200 sane; [ -x /usr/bin/python3 ] && exec /usr/bin/python3 /usr/bin/scribbler-shell /dev/ttyS1; exec /bin/sh </dev/ttyS1 >/dev/ttyS1 2>&1\"
 \tprocd_set_param respawn
 \tprocd_close_instance
 }
@@ -483,11 +483,11 @@ fn development(image: &Path, o: &Options, say: &dyn Fn(&str)) -> Result<()> {
         let uart = shell_uart(o);
         std::fs::write(&tmp, SHELL_HELPER)?;
         fs.mkdirs("/upper/usr/bin")?;
-        let r = fs.write("/upper/usr/bin/nocry-shell", &tmp);
+        let r = fs.write("/upper/usr/bin/scribbler-shell", &tmp);
         let _ = std::fs::remove_file(&tmp);
         r?;
-        fs.script(&["sif /upper/usr/bin/nocry-shell mode 0100755".to_string()])?;
-        service("nocry-shell", 11, &SHELL_SERVICE.replace("ttyS1", &format!("ttyS{uart}")))?;
+        fs.script(&["sif /upper/usr/bin/scribbler-shell mode 0100755".to_string()])?;
+        service("scribbler-shell", 11, &SHELL_SERVICE.replace("ttyS1", &format!("ttyS{uart}")))?;
         say(&format!("shell: a service on the printer runs a shell on its spare UART (ttyS{uart})"));
     }
     if let Some(adbd) = &o.adb {

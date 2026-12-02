@@ -794,8 +794,8 @@ impl<'a> Run<'a> {
             bail!("adb_bg needs \"log\": a file on the printer for its output");
         }
         let limit = dur(&s["timeout"], 3600.0);
-        let script = format!("/tmp/nocry-recipe-{}.sh", std::process::id());
-        self.push_text(&format!("#!/bin/sh\n# scribbler recipe {}: the command of one step, left running by itself\ncd /\n(\n{cmd}\n) > {log} 2>&1\necho \"NOCRY-RECIPE-EXIT=$?\" >> {log}\n", self.r.id), &script)?;
+        let script = format!("/tmp/scribbler-recipe-{}.sh", std::process::id());
+        self.push_text(&format!("#!/bin/sh\n# scribbler recipe {}: the command of one step, left running by itself\ncd /\n(\n{cmd}\n) > {log} 2>&1\necho \"SCRIBBLER-RECIPE-EXIT=$?\" >> {log}\n", self.r.id), &script)?;
         self.sh(&format!("rm -f {log}; nohup sh {script} > /dev/null 2>&1 & echo started"), Duration::from_secs(60), Duration::from_secs(60))?;
         let (deadline, mut at, mut tail): (Instant, u64, Vec<String>) = (Instant::now() + limit, 0, Vec::new());
         let mut said = Instant::now();
@@ -810,7 +810,7 @@ impl<'a> Run<'a> {
                     fails = 0;
                     let lines: Vec<&str> = out.lines().filter_map(|l| l.strip_prefix('|')).collect();
                     for l in &lines {
-                        if let Some(code) = l.strip_prefix("NOCRY-RECIPE-EXIT=") {
+                        if let Some(code) = l.strip_prefix("SCRIBBLER-RECIPE-EXIT=") {
                             let code: i32 = code.trim().parse().unwrap_or(-1);
                             let _ = self.sh(&format!("rm -f {script}"), Duration::from_secs(30), Duration::from_secs(30));
                             if code != 0 {
@@ -861,7 +861,7 @@ impl<'a> Run<'a> {
         let limit = dur(&s["timeout"], 1200.0);
         let local = Path::new(&repo);
         let src = if local.is_file() {
-            let at = "/usr/data/nocry-recipe.bundle";
+            let at = "/usr/data/scribbler-recipe.bundle";
             let n = self.push_file(local, at)?;
             self.quiet(&format!("bundle {} ({n} bytes) put on the printer as {at}", local.display()));
             at.to_string()

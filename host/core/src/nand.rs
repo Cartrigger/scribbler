@@ -825,7 +825,7 @@ fn development_stick(stick: &Path, o: &allwinner::Options, say: &dyn Fn(&str)) -
     let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(stick)?;
     crate::disk::make_sparse(&f);
     f.set_len(STICK_BYTES)?;
-    crate::ext4::make(&mut f, 0, STICK_BYTES, "nocry-dev")?;
+    crate::ext4::make(&mut f, 0, STICK_BYTES, "scribbler-dev")?;
     f.sync_all()?;
     drop(f);
     let fs = crate::disk::Fs { image: stick, offset: 0 };
@@ -1253,8 +1253,8 @@ mod tests {
     fn write_into_a_real_printers_image() {
         let (Ok(image), Ok(out)) = (crate::paths::env("SCRIBBLER_UBIFS_IMAGE", "NOCRY_UBIFS_IMAGE").ok_or(()), crate::paths::env("SCRIBBLER_UBIFS_OUT", "NOCRY_UBIFS_OUT").ok_or(())) else { return };
         let image = Path::new(&image);
-        change_ubifs(image, "rootfs_data", &mut |t| t.write_file("/upper/etc/nocry-written-here", b"written by scribbler into the overlay\n", 0o644)).unwrap();
-        change_ubifs(image, "UDISK", &mut |t| t.write_file("/printer_data/config/nocry_written_here.cfg", b"[gcode_macro NOCRY_WRITTEN]\ngcode:\n  M117 ok\n", 0o644)).unwrap();
+        change_ubifs(image, "rootfs_data", &mut |t| t.write_file("/upper/etc/scribbler-written-here", b"written by scribbler into the overlay\n", 0o644)).unwrap();
+        change_ubifs(image, "UDISK", &mut |t| t.write_file("/printer_data/config/scribbler_written_here.cfg", b"[gcode_macro SCRIBBLER_WRITTEN]\ngcode:\n  M117 ok\n", 0o644)).unwrap();
         let t = if crate::paths::env_os("SCRIBBLER_UBIFS_SMALL", "NOCRY_UBIFS_SMALL").is_some() { crate::ubifs::tests::small() } else { crate::ubifs::tests::sample() };
         let mut img = Image::load(&GD5F2GM7, image).unwrap();
         let ubi = read_ubi(&img).unwrap();

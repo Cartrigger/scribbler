@@ -117,7 +117,7 @@ impl Moonraker {
     pub fn upload(&self, path: &Path, print: bool) -> Result<String> {
         let name: String = path.file_name().unwrap_or_default().to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
         let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        let bound = format!("nocryvm{:016x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1));
+        let bound = format!("scribbler{:016x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1));
         let mut body = Vec::with_capacity(data.len() + 512);
         let mut field = |name: &str, value: &str| body.extend(format!("--{bound}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").bytes());
         field("root", "gcodes");

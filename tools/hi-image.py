@@ -221,7 +221,7 @@ def main():
         remove_services(a[1], data_at, without)
         print('without the start-up links: %s' % ' '.join(without))
     if shell:
-        install_service(a[1], data_at, 'nocry-shell', 11, SHELL_SERVICE)
+        install_service(a[1], data_at, 'scribbler-shell', 11, SHELL_SERVICE)
         print('shell: a service on the printer runs a shell on its second UART (start the emulator with debug-uart=on)')
     if adb:
         install_file(a[1], data_at, adb, '/usr/bin/nocry-adbd')

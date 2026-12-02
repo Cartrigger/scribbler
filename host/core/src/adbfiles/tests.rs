@@ -609,7 +609,7 @@ fn folders_there_and_back_with(v2: bool) {
     // the time came along, and no half-written names are left
     let t = std::fs::metadata(back.join("gcodes/benchy.gcode")).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     assert_eq!(t, 1_700_000_100);
-    assert!(!tree(&back).keys().any(|k| k.contains("nocry-part")));
+    assert!(!tree(&back).keys().any(|k| k.contains("scribbler-part")));
     let _ = std::fs::remove_dir_all(&here);
 }
 

@@ -58,7 +58,7 @@ pub(crate) const SHELL_SERVICE: &str = "#!/bin/sh
 # made): no login, nothing asked. The emulator gives that UART to the launcher's Shell tab.
 case \"$1\" in
 start)
-\tstart-stop-daemon -S -b -m -p /tmp/nocry-shell.pid -a /bin/sh -- -c \\
+\tstart-stop-daemon -S -b -m -p /tmp/scribbler-shell.pid -a /bin/sh -- -c \\
 \t\t'while :; do getty -n -l /bin/sh -L 115200 ttyS5 vt100; sleep 1; done'
 \t;;
 esac
@@ -67,7 +67,7 @@ exit 0
 
 /// Where they go: early, so that they run even when a later script of the firmware's hangs.
 pub(crate) const ADB_SCRIPT: &str = "S09nocry_adbd";
-pub(crate) const SHELL_SCRIPT: &str = "S09nocry_shell";
+pub(crate) const SHELL_SCRIPT: &str = "S09scribbler_shell";
 
 const EM_MIPS: u16 = 8;
 const EM_ARM: u16 = 40;

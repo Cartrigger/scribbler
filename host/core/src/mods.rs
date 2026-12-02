@@ -16,24 +16,38 @@ use std::collections::HashSet;
 const SAVE_MARK: &str = "#*# <---------------------- SAVE_CONFIG ---------------------->";
 
 fn begin(id: &str) -> String {
-    format!("# >>> nocry-vm mod: {id}")
+    format!("# >>> scribbler mod: {id}")
 }
 
 fn end(id: &str) -> String {
-    format!("# <<< nocry-vm mod: {id}")
+    format!("# <<< scribbler mod: {id}")
+}
+
+/// The marks of a printer.cfg whose mods were fitted before the project's rename: "nocry-vm" in
+/// place of "scribbler". Found and taken out as well, for a release or two (HANDOFF, "The rename").
+const OLD_NAME: &str = "nocry-vm";
+
+fn begins(line: &str, id: &str) -> bool {
+    let l = line.trim();
+    l == begin(id) || l == format!("# >>> {OLD_NAME} mod: {id}")
+}
+
+fn ends(line: &str, id: &str) -> bool {
+    let l = line.trim();
+    l == end(id) || l == format!("# <<< {OLD_NAME} mod: {id}")
 }
 
 /// printer.cfg without the mod: its block gone, the lines it commented out back
 pub fn strip(text: &str, id: &str) -> String {
-    let tag = format!("#nocry-vm:{id}:");
+    let tags = [format!("#scribbler:{id}:"), format!("#{OLD_NAME}:{id}:")];
     let (mut out, mut skip) = (Vec::new(), false);
     for line in text.split('\n') {
-        if line.trim() == begin(id) {
+        if begins(line, id) {
             skip = true;
-        } else if line.trim() == end(id) {
+        } else if ends(line, id) {
             skip = false;
         } else if !skip {
-            out.push(line.strip_prefix(&tag).unwrap_or(line));
+            out.push(tags.iter().find_map(|t| line.strip_prefix(t.as_str())).unwrap_or(line));
         }
     }
     out.join("\n")
@@ -49,7 +63,7 @@ fn add_block(text: &str, id: &str, body: &str) -> String {
 
 /// Comments a whole section out, marked so that `strip` brings it back.
 pub fn disable_section(text: &str, id: &str, section: &str) -> String {
-    let tag = format!("#nocry-vm:{id}:");
+    let tag = format!("#scribbler:{id}:");
     let head = Regex::new(r"^\[(.+?)\]").unwrap();
     let (mut out, mut inside) = (Vec::new(), false);
     for line in text.split('\n') {
@@ -66,7 +80,7 @@ pub fn disable_section(text: &str, id: &str, section: &str) -> String {
 
 /// The mods whose lines a printer.cfg carries.
 pub fn installed(text: &str) -> Vec<String> {
-    text.lines().filter_map(|l| l.strip_prefix("# >>> nocry-vm mod: ")).map(|s| s.split_whitespace().next().unwrap_or("").to_string()).collect()
+    text.lines().filter_map(|l| l.strip_prefix("# >>> scribbler mod: ").or_else(|| l.strip_prefix("# >>> nocry-vm mod: "))).map(|s| s.split_whitespace().next().unwrap_or("").to_string()).collect()
 }
 
 /// Pins the configuration names, as (mcu, "PA1").
@@ -282,4 +296,22 @@ pub fn analogue(pin: &str) -> bool {
     let name = pin.rsplit(':').next().unwrap_or(pin);
     let n: u32 = name.get(2..).and_then(|n| n.parse().ok()).unwrap_or(99);
     matches!((name.as_bytes().get(1), n), (Some(b'A'), 0..=7) | (Some(b'B'), 0..=1) | (Some(b'C'), 0..=5))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_of_before_the_rename_are_found_and_taken_out() {
+        let cfg = "[printer]\nkinematics: corexy\n\n#nocry-vm:led:[neopixel x]\n#nocry-vm:led:pin: PA1\n\n\
+                   # >>> nocry-vm mod: led\n[neopixel led]\npin: PB2\n# <<< nocry-vm mod: led\n";
+        assert_eq!(installed(cfg), vec!["led".to_string()]);
+        assert_eq!(strip(cfg, "led"), "[printer]\nkinematics: corexy\n\n[neopixel x]\npin: PA1\n\n");
+        // and the marks of now
+        let now = add_block(&disable_section("[printer]\n\n[neopixel x]\npin: PA1\n", "led", "neopixel x"), "led", "[neopixel led]\npin: PB2");
+        assert!(now.contains("# >>> scribbler mod: led") && now.contains("#scribbler:led:[neopixel x]"), "{now}");
+        assert_eq!(installed(&now), vec!["led".to_string()]);
+        assert!(strip(&now, "led").contains("[neopixel x]\npin: PA1") && !strip(&now, "led").contains("PB2"));
+    }
 }

@@ -37,7 +37,7 @@ pub const KIND: &str = "sovol-disk";
 pub const SCREENS: [&str; 4] = ["knob", "stock", "touch", "both"];
 
 const WANTS: &str = "/etc/systemd/system/multi-user.target.wants";
-const SHELL_UNIT: &str = "nocry-shell.service";
+const SHELL_UNIT: &str = "scribbler-shell.service";
 const SHELL_UART: &str = "ttyS3";
 
 /// The emulator's own Wi-Fi network with a password (qemu/hw/misc/scribbler_wifi_ap.c): Sovol's
@@ -152,7 +152,7 @@ pub fn fat_stick(path: &Path, label: &str, files: &[(&str, &[u8])]) -> Result<()
     };
     let mut boot = [0u8; 512];
     boot[..3].copy_from_slice(&[0xeb, 0x3c, 0x90]);
-    boot[3..11].copy_from_slice(b"NOCRYVM ");
+    boot[3..11].copy_from_slice(b"SCRIBBLR");
     put16(&mut boot, 11, 512);
     boot[13] = PER_CLUSTER as u8;
     put16(&mut boot, 14, RESERVED as u16);

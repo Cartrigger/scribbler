@@ -5,8 +5,8 @@ project's shape; this is the working context the README leaves out.
 
 ## The rename: nocry-vm is scribbler (2026-12-02)
 
-The project was called nocry-vm until 2026-12-02. Its name is scribbler now, after Adrian
-Bowyer's RepRap idea of scribbling one layer and moving up, and to set it apart from nocry,
+The project was called nocry-vm until 2026-12-02. Its name is scribbler now, after Tom
+Stanton's description of a 3D printer scribbling one layer and moving up, and to set it apart from nocry,
 the owner's recovery software (`~/my-projects/nocry`) it grew out of. Git history is kept as
 it was. Commits "Rename, step 1" to "step 7".
 

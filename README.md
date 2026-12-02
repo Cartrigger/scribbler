@@ -1,6 +1,7 @@
 # scribbler
 
-Named after Adrian Bowyer's RepRap idea: scribble one layer, move up, scribble the next. Until
+Named after Tom Stanton's description of how a 3D printer works: it scribbles one layer, moves
+up, and scribbles the next. Until
 December 2026 this project was called nocry-vm; nocry, the recovery software for these
 printers, is where it began (HANDOFF.md, "The rename", has what changed and what still reads
 the old names).

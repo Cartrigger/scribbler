@@ -1748,7 +1748,7 @@ public:
             QMessageBox::about(this, tr("About scribbler"),
                                tr("<h3>scribbler %1</h3><p>Emulated Creality printers: the board with its screen and Klipper, the printer's microcontrollers running Creality's own firmware, and a simulated machine for them to move.</p>"
                                   "<p>The emulators are QEMU with this project's machines. Printers are kept in<br>%2</p>"
-                                  "<p>Named after RepRap's idea of scribbling one layer and moving up; called nocry-vm until December 2026.</p>"
+                                  "<p>Named after Tom Stanton's description of a 3D printer scribbling one layer and moving up; called nocry-vm until December 2026.</p>"
                                   "<p>GPL-2.0-or-later. Not affiliated with Creality.</p>")
                                    .arg(QApplication::applicationVersion(), work.toHtmlEscaped()));
         });

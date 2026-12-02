@@ -1,6 +1,6 @@
 //! The Sovol SV08: a printer whose storage is the maker's own disk image as it is published -
 //! an MBR disk with the SPL and the boot image (TF-A, U-Boot) before its first partition, a FAT
-//! partition (/boot) and the ext4 system (`~/nocry-work/src/sv08-board.md`). Nothing is built:
+//! partition (/boot) and the ext4 system (`~/scribbler-work/src/sv08-board.md`). Nothing is built:
 //! the image is copied and given the size of the board's 8 GB eMMC module (the system grows
 //! its file system into the rest at its first start, as on a new module). The emulator's
 //! machine starts from the image alone (qemu/hw/arm/h616.c reads SPL and boot image itself).

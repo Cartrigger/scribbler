@@ -1,5 +1,5 @@
 /*
- * A boot loader for the GD32F303 chips of Creality's filament units, written for nocry-vm:
+ * A boot loader for the GD32F303 chips of Creality's filament units, written for scribbler:
  * Creality's own loaders - the 12 or 16 KiB below a unit's program - are in no firmware package.
  * This one is not theirs and holds nothing of theirs; it does what the printers' power-on tools
  * (/usr/bin/mcu_util_485, mcu_util_can) and the units' programs need of a loader.  One source,

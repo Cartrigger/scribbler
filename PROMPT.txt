@@ -1,4 +1,4 @@
-You're continuing work on nocry-vm, a QEMU machine model for Creality's Ingenic X2000E boards
+You're continuing work on scribbler, a QEMU machine model for Creality's Ingenic X2000E boards
 (Nebula Pad, K1). Read HANDOFF.md at the repo root first — it has the full state, how to
 build/run/watch, the file map, and the constraints. Read the README too for the project shape.
 
@@ -6,7 +6,7 @@ Your task: fix touch. The NS2009 panel is wired as an I2C slave (qemu/hw/mips/x2
 the kernel finds it (log: "input: ns2009 as /devices/i2c-4/4-0048/input/input0"), but a click
 does nothing — the pen-down interrupt never reaches the driver, so port C's GPIO flag stays 0
 and no I2C read happens. The pen line is currently a guess (NS2009_GPIO_PEN = PC15); the real
-line is hardcoded in ~/nocry-work/nebrootfs/root/module_driver/ns2009_touch.ko. Find it (use the
+line is hardcoded in ~/scribbler-work/nebrootfs/root/module_driver/ns2009_touch.ko. Find it (use the
 REA tools — host objdump won't disassemble the MIPS module — look at ns2009_ts_probe for the
 GPIO passed to gpio_to_desc / devm_request_threaded_irq), set the pin, and verify end to end:
 boot the VM, send a synthetic press over "English" on the first-start language page, confirm

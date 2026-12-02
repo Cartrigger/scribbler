@@ -15,7 +15,7 @@
 //! printers' kernels (and their mkfs.ubifs's choice, `-x lzo`), where that saves space.
 //!
 //! Not supported, refused: authentication, encryption, zstd. The format as Linux's
-//! fs/ubifs/ubifs-media.h describes it; notes in ~/nocry-work/src/ubifs.md.
+//! fs/ubifs/ubifs-media.h describes it; notes in ~/scribbler-work/src/ubifs.md.
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -2671,7 +2671,7 @@ pub(crate) mod tests {
 
     /// The fixture: a volume of 48 erase blocks the writer made from `small()`, which the K3's
     /// own kernel then mounted and changed, and which was switched off with the changes only
-    /// in its journal (~/nocry-work/src/ubifs.md, "the journal fixture").
+    /// in its journal (~/scribbler-work/src/ubifs.md, "the journal fixture").
     pub fn k3_journal() -> (Vec<u8>, usize) {
         use std::io::Read;
         let mut raw = Vec::new();

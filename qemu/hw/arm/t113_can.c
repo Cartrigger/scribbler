@@ -6,7 +6,7 @@
  *
  * Registers, from Linux drivers/net/can/sun4i_can.c (its "allwinner,sun20i-d1-can" variant);
  * the printers' kernel has Allwinner's own driver for the block ("sunxi-can"), whose
- * messages and register use are that driver's (~/nocry-work/src/i7-board.md 2.6):
+ * messages and register use are that driver's (~/scribbler-work/src/i7-board.md 2.6):
  *   0x00  mode: bit 0 reset mode (the controller is off the bus; set at power-on), bit 1
  *         listen only, bit 2 loop-back, bit 3 one filter, bit 4 sleep
  *   0x04  command (written): bit 0 send the frame in the buffer, bit 1 give that up, bit 2

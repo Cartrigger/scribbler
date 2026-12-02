@@ -941,7 +941,7 @@ static bool t113_line(T113State *s, uint32_t addr, uint8_t *to, int bytes)
 /*
  * The video engine, as far as Creality's start-up pictures need it: decoding a JPEG.
  * (/sbin/boot-play, through Allwinner's libraries; what they ask of the hardware, access by
- * access, is in ~/nocry-work/src/hi-ve-jpeg.md.  Without it the program asked ninety times
+ * access, is in ~/scribbler-work/src/hi-ve-jpeg.md.  Without it the program asked ninety times
  * for the engine's version and then showed an undecoded - green - picture.)
  *
  * The program reads the file's headers itself and gives the engine:

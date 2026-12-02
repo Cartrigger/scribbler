@@ -1,6 +1,6 @@
 # sh.py 'COMMAND' [SECONDS]: run a command in the shell on the Hi's second UART and print what it says
 import socket, sys, time, re
-s = socket.socket(socket.AF_UNIX); s.connect('/tmp/nocry-hi/shell.sock'); s.settimeout(0.5)
+s = socket.socket(socket.AF_UNIX); s.connect('/tmp/scribbler-hi/shell.sock'); s.settimeout(0.5)
 n = int(time.time() * 1000) % 50000 + 1000
 mark = 'DONE%d' % (n * 2)                       # the shell works the number out, so its echo of the line does not match
 s.sendall(('%s 2>&1; echo DONE$((%d*2))\n' % (sys.argv[1], n)).encode())

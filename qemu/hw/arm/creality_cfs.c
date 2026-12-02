@@ -5,7 +5,7 @@
  * This is a box that answers the bus - what its firmware would say, not its firmware: the
  * frames, the commands and the box's behaviour are from Creality's programs on both ends
  * (the box's own, cfs0_000_152, decompiled; the printer's box_wrapper and auto_addr_wrapper),
- * written up in ~/nocry-work/src/cfs.md.  Nothing here was compared with a real box.  Where a
+ * written up in ~/scribbler-work/src/cfs.md.  Nothing here was compared with a real box.  Where a
  * number is not from those programs it says "chosen".
  *
  * A frame: f7, address, length (of what follows), a flag, the command, data, CRC-8
@@ -14,7 +14,7 @@
  * A box whose version begins "cfs2" is a CFS lite - the four-channel feeder of the SPARKX
  * i7, on its CAN bus (t113_rs485.c cuts the frames; answers on identifier 431): "the lite"
  * below, with what is known of it (its program cfs2_000_054 read statically:
- * ~/nocry-work/src/cfs-work/can-lite-mini-notes.txt 2 and 4.1; the printer's side is the
+ * ~/scribbler-work/src/cfs-work/can-lite-mini-notes.txt 2 and 4.1; the printer's side is the
  * filament box's compiled module with a few branches for it).  It is this box with other
  * numbers and a few other answers - class fa, kind 5, address 31 from the start; the state
  * answer of 4 bytes; "connect sync" (01); the odometers as four floats; 05 and 08 with a
@@ -62,7 +62,7 @@
  *   answer (status 30, "completed" for the slot): that is when the printer asks for the tag.
  *   That it does this for the spools it finds at its start is inferred, not read.
  *
- * Seen on the running printers (Creality Hi 1.1.0.79, K2 1.1.7.1; ~/nocry-work/src/
+ * Seen on the running printers (Creality Hi 1.1.0.79, K2 1.1.7.1; ~/scribbler-work/src/
  * cfs-bringup.md): found by the update tool and by Klipper, shown on the screen with its
  * four colours, load, change and unload from the screen without an error.  Chosen or
  * inferred, and so not proven by that: the timings, the geometry, the boot loader's manner,

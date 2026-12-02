@@ -1,13 +1,86 @@
-# Handoff: nocry-vm
+# Handoff: scribbler
 
 Written 2026-11-28 for a fresh session picking up this work. Read the README first for the
 project's shape; this is the working context the README leaves out.
+
+## The rename: nocry-vm is scribbler (2026-12-02)
+
+The project was called nocry-vm until 2026-12-02. Its name is scribbler now, after Adrian
+Bowyer's RepRap idea of scribbling one layer and moving up, and to set it apart from nocry,
+the owner's recovery software (`~/my-projects/nocry`) it grew out of. Git history is kept as
+it was. Commits "Rename, step 1" to "step 7".
+
+**What changed** (everything that is this project's):
+- programs `scribbler` and `scribbler-gui` (macOS: scribbler.app with scribbler-cli inside);
+  crates scribbler-core / scribbler_core, scribbler-ffi (libscribbler_ffi), the C header
+  `host/ffi/include/scribbler.h`; the CLI's usage and messages; QEMU's `-name "scribbler: ..."`
+- the window: titles, About box, application and organisation name (QSettings), the desktop
+  file `gui/packaging/scribbler.desktop` and icons `scribbler.png/.ico/-1024.png`, the macOS
+  bundle id io.github.destinal.scribbler; release assets `scribbler-VERSION-*`
+- environment settings: SCRIBBLER_X for every NOCRY_VM_X and NOCRY_X (SCRIBBLER_WORK,
+  SCRIBBLER_QEMU, SCRIBBLER_LAG_SLOW, SCRIBBLER_CLOCK_FILE, SCRIBBLER_TMC_TRACE, ...)
+- the work folder: ~/scribbler-work/vm for a build from source; the platform's data folder
+  .../scribbler (~/.local/share, %LOCALAPPDATA%, ~/Library/Application Support)
+- QEMU: `hw/misc/scribbler_wifi_ap.[ch]`, `scribbler_jpeg.[ch]`, Kconfig SCRIBBLER_WIFI_AP;
+  ScribblerClock (same layout), ScribblerAP(Link), ScribblerJpeg; the USB device
+  `scribbler-usb-chip`; markers "scribbler:" in QEMU's own files; `scribbler_getenv()` in
+  include/qemu/osdep.h
+- the emulated Wi-Fi: "scribbler" (WPA2, password "scribbler") and "scribbler-open" (open);
+  the Hi recipe joins scribbler-open, the SV08's wifi.cfg names scribbler
+- names written into new printers: scribbler-shell (service, /usr/bin, S09scribbler_shell),
+  the recipe step files, the mods' marks in printer.cfg ("# >>> scribbler mod: ID")
+- /tmp names of the scripts (/tmp/scribbler-hi, ...), notes' paths (~/scribbler-work/src/...)
+- `tools/link-qemu-tree.sh [QEMU_TREE] [REPO]` (re)makes the tree's links into this repository
+  (relative where ln can), removes stale ones, renames old file names in the tree's
+  meson.build/Kconfig; build.sh uses it. Run it after moving either folder.
+
+**What kept the nocry name, and why** - it is nocry's, not this project's:
+- nocry-adbd, the adb daemon built from the nocry repository (`tools/adbd` there;
+  tools/hi/build-adbd.sh): its file /usr/bin/nocry-adbd, S09nocry_adbd, /tmp/nocry-adbd.*,
+  `adb=ADBD`, <work>/tools/nocry-adbd-ARCH
+- the nocry-core crate (firmware catalogue, images; its User-Agent "Mozilla/5.0 nocry" is
+  meant to look like nocry's catalogue), nocry-identities.log, `nocry restore` / `backup` /
+  `fetch`, nocryboot, nocry-rescue, nocry-rtos, and the nocry repository's
+  docs/adopting-nocry-vm.md (that session's to update)
+- the serial numbers of the emulated filament boxes, NOCRYVMCFS000000001 and
+  NOCRYVMLITE00000001: a part's identity the printers' firmware has seen and may keep; cfs.txt
+  is written at every start, so a new number would show existing printers "new" boxes
+- the old names in the compatibility shims below
+
+**Compatibility shims** - remove them two releases after the rename (or by 2027-03, whichever
+comes first); each says "a release or two" and points here:
+- `nocry-vm`: a second program of the cli crate (host/cli/src/old_name.rs) that says the
+  name changed and runs `scribbler` beside it (exec on Unix; a child with its exit status on
+  Windows). Built by cargo with the rest; the Linux AppImage and the Windows zip carry it
+  beside scribbler; on macOS the bundle's tool is scribbler-cli and has no alias.
+- environment: NOCRY_VM_X / NOCRY_X still read after SCRIBBLER_X - `paths::env(_os)` in the
+  host, gui/env.h in the window, `scribbler_getenv()` in QEMU, `${SCRIBBLER_X:-${NOCRY_VM_X:-...}}`
+  in the scripts
+- the work folder: ~/nocry-work/vm, or the data folder .../nocry-vm, is used while there is
+  no scribbler one (`paths::work`); `scribbler where` says so and where to move it
+- a running printer's run directory under $TMPDIR/nocry-vm-USER (deep paths only) is found
+- the window's settings: copied once from nocry/nocry-vm into scribbler/scribbler while the new
+  place is empty (`takeOverOldSettings`, settings/taken-over-from-nocry-vm = keys copied)
+- the old Wi-Fi networks: a printer made before the rename (machine.json without
+  "wifi_names"; also one made from a snapshot of then) gets SCRIBBLER_WIFI_OLD_NAMES=1 on its
+  board's emulator and finds "nocry-vm" and "nocry-vm-pass" too (weaker signal), so it stays
+  on the network it joined; printers made since see only the two new ones
+- QEMU: the device name "nocry-usb-chip" (a subclass of scribbler-usb-chip)
+- mods: "# >>> nocry-vm mod:" / "#nocry-vm:ID:" marks are listed and removed like the new ones
+- build.sh stops with a word on a QEMU tree that has the patch of before the rename
+
+Seen with the new build (2026-12-02, my own QEMU build, no speed-ups): a K1C from
+k1c-stock-selfchecked to Klipper ready, adb on it; a copy of the owner's SAF K1C (made before
+the rename; CFS kit) to Klipper ready, adb on it; a new Hi through its first-start pages by
+recipe steps onto "scribbler-open", then onto "scribbler" with its password typed on its
+screen, adb (Allwinner) on it; a Hi from the snapshot hi-cfs-stock (old) back on "nocry-vm"
+through the shim, Klipper ready over Wi-Fi.
 
 ## What this is
 
 A QEMU machine model for Creality's Ingenic X2000E boards (Nebula Pad, K1 mainboards), so
 NebulaOS / SimpleAF / CrealityOS / nocryboot firmware can be run and watched without a board.
-Its own repository: `~/my-projects/nocry-vm`. It is built on top of an unmodified QEMU 11.1.3.
+Its own repository: `~/my-projects/scribbler`. It is built on top of an unmodified QEMU 11.1.3.
 
 The parent project `nocry` (`~/my-projects/nocry`) is the flasher/rescue tool for these boards;
 this VM is a tool for its developers. Memory note: `nocry-vm.md` in the project memory dir.
@@ -29,22 +102,22 @@ this VM is a tool for its developers. Memory note: `nocry-vm.md` in the project 
 ## Build, run, watch
 
 ```
-cd ~/my-projects/nocry-vm
-./build.sh                 # first run clones QEMU v11.1.3 to ~/nocry-work/vm, applies patches, builds
-./run.sh nebula ~/nocry-work/vm/images/nebula-ke.img     # window + serial console in the terminal
+cd ~/my-projects/scribbler
+./build.sh                 # first run clones QEMU v11.1.3 to ~/scribbler-work/vm, applies patches, builds
+./run.sh nebula ~/scribbler-work/vm/images/nebula-ke.img     # window + serial console in the terminal
 ```
 
-- Binary: `~/nocry-work/vm/build/qemu-system-mipsel`. After editing a `qemu/hw/mips/x2000*.c`
-  file, rebuild with `ninja -C ~/nocry-work/vm/build -jN qemu-system-mipsel` (the files are
+- Binary: `~/scribbler-work/vm/build/qemu-system-mipsel`. After editing a `qemu/hw/mips/x2000*.c`
+  file, rebuild with `ninja -C ~/scribbler-work/vm/build -jN qemu-system-mipsel` (the files are
   symlinked into the QEMU tree by `build.sh`; **edit them in this repo, not in the QEMU tree**).
 - Changes to QEMU's own files (the `XBurst2` CPU, build glue) live in
-  `patches/0001-*.patch`. After changing them in `~/nocry-work/vm/qemu`, regenerate with:
-  `git -C ~/nocry-work/vm/qemu diff > patches/qemu-11.1.3.patch`.
-- Test images: `~/nocry-work/vm/images/`. `pristine-nebula-ke.img` is untouched; **copy it
+  `patches/0001-*.patch`. After changing them in `~/scribbler-work/vm/qemu`, regenerate with:
+  `git -C ~/scribbler-work/vm/qemu diff > patches/qemu-11.1.3.patch`.
+- Test images: `~/scribbler-work/vm/images/`. `pristine-nebula-ke.img` is untouched; **copy it
   before each run** (`cp --reflink=auto --sparse=always pristine-nebula-ke.img nebula-ke.img`),
   or run with `-drive ...,snapshot=on` for throwaway boots. First boot formats the data
   partitions (~15 s of the boot). The image was made with:
-  `nocry restore --target FILE --os ~/nocry-work/firmware/Ender-3_V3_KE_1.1.0.12.ingenic --yes`.
+  `nocry restore --target FILE --os ~/scribbler-work/firmware/Ender-3_V3_KE_1.1.0.12.ingenic --yes`.
 - **Only the KE 1.1.0.12 image on the `nebula` machine has been tested.** The `k1` machine has
   never been started. NebulaOS / SimpleAF images have not been tried.
 
@@ -119,7 +192,7 @@ Nebula Pad image has no console login.
 1. Done: `-M nebula,rotate=90` (machine property `rotate`, 0/90/180/270 clockwise; the display
    turns the finished picture, touch maps the mouse back). The owner clicked through the
    first-start pages with it, up to "machine start-up in progress" (Klipper waiting for MCUs).
-2. Done for an open network (2026-11-28): scan lists "nocry-vm", joining gives 10.0.2.15 from
+2. Done for an open network (2026-11-28): scan lists "nocry-vm" (now "scribbler-open"), joining gives 10.0.2.15 from
    QEMU's NAT, the pad's web page answers through `hostfwd`. On the join page confirm with the
    empty password (the tick at the bottom right of the keyboard). Not done: WPA networks.
    The bug that hid all this: the NIC was registered without the device's reentrancy guard, so
@@ -130,7 +203,7 @@ Nebula Pad image has no console login.
    machine (never started — different console UART (2), touch is GT9xx not NS2009, different panel).
 4. Done (2026-11-28): `x2000_vpu.c` decodes JPEG for the helix driver (register list in
    memory, packed Huffman tables, NV12 out, IRQ 62 from the kernel's device tree); the boot
-   animation plays. Driver source: `~/nocry-work/linux/module_drivers/drivers/media/platform/
+   animation plays. Driver source: `~/scribbler-work/linux/module_drivers/drivers/media/platform/
    ingenic-vcodec/helix`. The kernel's device tree can be had from the image: gunzip the
    kernel partition's payload (gzip at offset 16992 of kernel.bin) and look for d00dfeed.
    Not modelled: the H.264 encoder in the same unit, "felix" (H.264 decoder) at 0x13300000.
@@ -148,14 +221,14 @@ not imitate Klipper's protocol - the nozzle-pressure probe ("prtouch_v2") is clo
 (`src/prtouch_v2_cm4.o` in the MCU, a `.so` in klippy), so only hardware is modelled. README has
 the description; what it leaves out:
 
-- Run: `RUN=/tmp/nocry-ke ./run-printer.sh ~/nocry-work/vm/images/ke-work.img
-  ~/nocry-work/kerootfs/root/usr/share/klipper/fw/F005/mcu0_001_G32-mcu0_005_000.bin`.
+- Run: `RUN=/tmp/scribbler-ke ./run-printer.sh ~/scribbler-work/vm/images/ke-work.img
+  ~/scribbler-work/kerootfs/root/usr/share/klipper/fw/F005/mcu0_001_G32-mcu0_005_000.bin`.
   `ke-work.img` is a working copy that is past the first-start pages (it resumes in the
   self-check). The run directory must be short (socket paths).
-- Sources: Creality's Klipper for the KE at `~/nocry-work/creality-klipper-ke/src`
+- Sources: Creality's Klipper for the KE at `~/scribbler-work/creality-klipper-ke/src`
   (github.com/CrealityOfficial/Ender-3_V3_KE_Klipper; `src/gd32` is the chip port, no KE defconfig
-  in it); the KE root file system at `~/nocry-work/kerootfs/root` (`nebrootfs` is the Nebula Pad
-  image, not the KE's); the firmware's dictionary at `~/nocry-work/kerootfs/mcu0-dict.json`.
+  in it); the KE root file system at `~/scribbler-work/kerootfs/root` (`nebrootfs` is the Nebula Pad
+  image, not the KE's); the firmware's dictionary at `~/scribbler-work/kerootfs/mcu0-dict.json`.
 - Klipper's log without a shell: `debugfs -c -R "cat /printer_data/logs/klippy.log"
   "IMAGE?offset=$((0x052f00000))"` reads it from the disk image, also while the VM runs (it lags
   by the guest's writeback, up to ~30 s).
@@ -346,7 +419,7 @@ the description; what it leaves out:
   and the host: with the pad's two processor threads each alone on a physical core
   (taskset) the sweep got to 133 Hz, once. The fix taken: `cpu_clock_set_slow()` in
   system/cpu-timers.c, a factor by which all of QEMU's guest time is slowed, kept in a file
-  the printer's four emulators share (NOCRY_CLOCK_FILE; run-k1.sh: RUN/clock, an int32,
+  the printer's four emulators share (SCRIBBLER_CLOCK_FILE; run-k1.sh: RUN/clock, an int32,
   per cent); the accelerometer model sets 200 when measurement starts and back when it
   stops (ACCEL_SLOW=1 to leave time alone, SLOW=2 for everything always). QEMU's float
   fast path (the host's FPU) is never taken for MIPS - update_fcr31() clears the inexact
@@ -479,7 +552,7 @@ faster pad (needs a host-side profile).
   gave "Ceramic pressure sensitive mistrigger", key401). With that the firmware measures the
   CR-Touch's offset itself: 1.72 to 1.745 mm for a simulated 1.8.
 - time is slowed while the CR-Touch's pin is out and the probe's chip is not the Z
-  motor's (printer_boards.c: board_slow, SLOW_PROBE; NOCRY_PROBE_SLOW, 3 unless given).
+  motor's (printer_boards.c: board_slow, SLOW_PROBE; SCRIBBLER_PROBE_SLOW, 3 unless given).
   Factor 2 passed six homings and failed the seventh by a millisecond: the reports are
   further apart too when time is slowed, so the pad may be late by 20 ms instead of 13, and
   it was late by 19. Bed levelling (49 points) takes 1 min 43 s of the printer's time,
@@ -502,7 +575,7 @@ flushed at every ASID change (tlb_park_switch in cputlb.c, six sets). It did wha
 for - 85 flushes in a run instead of 770000 - and made the pad slower: every flush of a
 page had to go through all the sets (8 % of the time), and finding the next block did not
 get cheaper (22 against 25 %), so the ASID changes were not what emptied the jump cache.
-Same build, NOCRY_TLB_PARK=1 against 0, K1 sweep at full speed: overflow at 55 Hz against
+Same build, SCRIBBLER_TLB_PARK=1 against 0, K1 sweep at full speed: overflow at 55 Hz against
 still running at 85 Hz. (With the SD fix the sweep at full speed gets past 85 Hz; before
 it ended at 51 to 72.)
 Being tried next: an index for r4k_map_address (then a larger guest TLB, to see what the
@@ -520,10 +593,10 @@ nozzle chip's frequency was 1.8 % off afterwards, the mainboard's 0.01 %).
 millisecond how far behind it is (VIRTUAL_RT minus VIRTUAL); chip 0's slows time for all
 of the printer's emulators and the SoC's through the shared clock factor - 3 % slower each
 millisecond while one is more than 1.5 ms behind, 2 % faster each millisecond once all are
-within 0.5 ms, at most NOCRY_LAG_SLOW times (20; LAG_SLOW=1 for run-machine.sh: never).
+within 0.5 ms, at most SCRIBBLER_LAG_SLOW times (20; LAG_SLOW=1 for run-machine.sh: never).
 `qom-get /machine state` shows "behind=a/b/c ms slowed=f"; each episode is a line "lag at
 ..." on chip 0's stderr.
-Measured with /tmp/nocry-pc/loadtest.sh (K1, Creality's Benchy, once it lays plastic N
+Measured with /tmp/scribbler-pc/loadtest.sh (K1, Creality's Benchy, once it lays plastic N
 processes spinning for 150 s):
 
 | host | without | with |
@@ -540,8 +613,8 @@ up (Klipper late: the accelerometer's and the probe's slowing are for that).
 
 **Not committed, in the QEMU tree only** (so `git diff` there is not the patch file any
 more): an index for r4k_map_address (target/mips/tcg/system/tlb_helper.c, internal.h,
-cpu.c: entries chained by page, NOCRY_TLB_CHECK=1 compares every answer with the search of
-all - a KE boot and levelling run agreed throughout; NOCRY_TLB_INDEX=0 uses the search of
+cpu.c: entries chained by page, SCRIBBLER_TLB_CHECK=1 compares every answer with the search of
+all - a KE boot and levelling run agreed throughout; SCRIBBLER_TLB_INDEX=0 uses the search of
 all). Whether it is faster has not been measured (the run was stopped when it turned out to
 disturb a print); a larger guest TLB was to be tried on top of it.
 
@@ -562,14 +635,14 @@ Windows, Linux and macOS). The browser page and its Python server are gone.
   directory's endpoints.json), `rfb.rs` (the screen: a small VNC client to `-vnc`; touches go
   back as its pointer), `motion.rs` (strands from the motion record), `lan.rs` (Creality's
   LAN protocol), `machine.rs` (the store and everything one does with a printer).
-- `host/cli`: `nocry-vm`. `nocry-vm run ID` is what a started printer is: a process of its own
-  that outlives the window. `host/ffi`: the C interface (`include/nocry_vm.h`), JSON answers.
+- `host/cli`: `scribbler`. `scribbler run ID` is what a started printer is: a process of its own
+  that outlives the window. `host/ffi`: the C interface (`include/scribbler.h`), JSON answers.
 - `gui/`: Qt Widgets, no stylesheet, no moc. `main.cpp` (manager with list and tabs; a window
   for each running printer with menus Machine, View, At the printer, Job, Network),
   `widgets.h` (screen, flat view, temperature graph, lights), `view3d.h` (the machine in 3D,
   ported from tools/printer-view.py's page).
 - A printer is `<work>/machines/<id>/` as before (`machine.json`, `disk.img`, `cfg/`, `fw/`,
-  `printer.json`, `run/`); `<work>` is $NOCRY_VM_WORK, else ~/nocry-work/vm if it exists, else
+  `printer.json`, `run/`); `<work>` is $SCRIBBLER_WORK, else ~/scribbler-work/vm if it exists, else
   the platform's place for application data. run-machine.sh and tools/printer-view.py still
   work by hand, but not on a printer the manager runs (one reader for the motion socket).
 - **Packages**: `.github/workflows/release.yml` (by hand, or a tag `v*`): AppImage, a Windows
@@ -577,7 +650,7 @@ Windows, Linux and macOS). The browser page and its Python server are gone.
   without QEMU's own windows) and debugfs. State is in the list below.
 - For Windows the emulators' Unix-only parts were replaced: shared files by one helper
   (`cpu_clock_share_file`, a file mapping there), and the chips' "look" wake-ups by UDP on
-  127.0.0.1 where there are no named pipes (`NOCRY_NOTIFY=port` tries that way on Linux: a K1
+  127.0.0.1 where there are no named pipes (`SCRIBBLER_NOTIFY=port` tries that way on Linux: a K1
   Max homed all axes with it).
 - Tried on Linux: KE (start, screen, touches through the window, pause/resume, tabs), a K1
   Max made from the firmware (first-start page, G28, web page and LAN protocol over
@@ -595,7 +668,7 @@ machine and a config-derived description, so none of them fits.
 00. **Time slows by itself, no fixed factors (since 2026-12-01; see the two "Dynamic slow-down"
    sections at the end).** Signals: a chip or the i8 board's RISC-V core falling behind, the
    board's processors busy (closer while a deadline is open), Klipper's trsync deadlines, the
-   K3's knock-homing arm deadline (NOCRY_IMU_SLOW no longer 3); one shared slowed time for all
+   K3's knock-homing arm deadline (SCRIBBLER_IMU_SLOW no longer 3); one shared slowed time for all
    of a printer's emulators. Proven with nothing set: K1 sweep (twice), K1 Max sweep, SV08
    G28 + QGL + mesh + short print, CR-10 SE whole self-check (1 of 3 runs), K3 start + G28 and
    7 knock homings (3 on a loaded host), i8 X homing 10 of 10. **Open**: the i8's homing on a
@@ -607,8 +680,8 @@ machine and a config-derived description, so none of them fits.
    BUSY_SLOW=1, nothing else running): `r4k_map_address` falls from 9.5 % of the pad
    emulator's time to 0.7 %, Klipper's CPU while moving from 0.94 to 0.86 s per second, and
    the sweep ran to its end ("Recommended shaper_type_y = ei") where the linear search died of
-   "Move queue overflow" as it always had at full speed. `NOCRY_TLB_INDEX=0` gives the linear
-   search back, `NOCRY_TLB_CHECK=1` checks one against the other. Next: repeat it, see
+   "Move queue overflow" as it always had at full speed. `SCRIBBLER_TLB_INDEX=0` gives the linear
+   search back, `SCRIBBLER_TLB_CHECK=1` checks one against the other. Next: repeat it, see
    whether BUSY_SLOW can default to 1, then the larger guest TLB. **CoreXZ** (Ender-3 V3,
    board F001): not started - the simulator has cartesian and CoreXY only, nocry's catalogue
    has no F001 firmware and no firmware at hand carries a corexz configuration to test with. Mods that are
@@ -622,9 +695,9 @@ machine and a config-derived description, so none of them fits.
    48 mm high. The strands are ragged in the view, the KE's are not: at the K1's speeds a
    position every 4 ms (MOTION_NS) is 1 mm and more apart, and X/Y and the extruder are
    counted in two emulators a few ms apart. Not tried: my own slice (`benchy-k1` in the
-   image, from OrcaSlicer's K1 profile, ~/nocry-work/benchy/k1), the accelerometer's
+   image, from OrcaSlicer's K1 profile, ~/scribbler-work/benchy/k1), the accelerometer's
    "nobody reads" safeguard, a picture for the README.
-2. The scratch scripts into the repo (they are in /tmp/nocry-pc and die with a reboot):
+2. The scratch scripts into the repo (they are in /tmp/scribbler-pc and die with a reboot):
    k1go.sh / k1up.sh (start, first-start pages), tapk.sh (tap and screenshot), isrun.sh,
    lvk1.sh, k1watch.sh, klog.py (klippy.log out of the image), lvrun.sh (the KE levelling
    regression), prof/sample.py + ksyms.py + report.py (profiling through the monitor),
@@ -637,7 +710,7 @@ machine and a config-derived description, so none of them fits.
    --boot Ender-3_V3_KE_1.1.0.12.ingenic --yes` (an update .img has no boot area; the KE
    package for a CR-10 SE nocry rightly refuses), config and firmware with
    `unsquashfs -d DIR rootfs.squashfs usr/share/klipper/config/F003 usr/share/klipper/fw`
-   after `nocry unpack` (~/nocry-work/f003rootfs). It shows its language page; klippy.log
+   after `nocry unpack` (~/scribbler-work/f003rootfs). It shows its language page; klippy.log
    (data partition as the KE's, offset 0x052f00000): both chips "Configured MCU", no error.
    Not driven further: its first-start pages, sensorless homing, CR-Touch on the tool
    head's chip, accelerometer. Next: K1C / K1 Max (`nocry restore --model ... --board ...`
@@ -667,11 +740,11 @@ machine and a config-derived description, so none of them fits.
 | `qemu/hw/mips/x2000_vpu.c` | the video unit's JPEG decoder (boot animation) |
 | `patches/` | the `XBurst2` CPU and build glue in QEMU's own tree |
 
-Register layouts come from Ingenic's GPL kernel (`~/nocry-work/linux`, the k1-debian tree) and
-U-Boot (`~/nocry-work/uboot-src`), and from the traces nocry made (`~/my-projects/nocry/tools/
+Register layouts come from Ingenic's GPL kernel (`~/scribbler-work/linux`, the k1-debian tree) and
+U-Boot (`~/scribbler-work/uboot-src`), and from the traces nocry made (`~/my-projects/nocry/tools/
 rtos-analysis`, `tools/nocryboot-analysis`). When hardware behaviour was inferred from what the
-software waits for, the source file says so. Firmware/rootfs to read: `~/nocry-work/nebrootfs/root`
-(Nebula), `~/nocry-work/k1rootfs/root` (K1).
+software waits for, the source file says so. Firmware/rootfs to read: `~/scribbler-work/nebrootfs/root`
+(Nebula), `~/scribbler-work/k1rootfs/root` (K1).
 
 ## Gotchas learned this session
 
@@ -700,7 +773,7 @@ a generic board); **for the Hi the owner chose kernel and boot chain.**
 Order agreed: (1) cut those seams with the existing printers unchanged, (2) Hi groundwork,
 (3) the T113 machine: serial console first, then storage, screen, touch.
 
-**The Hi's firmware, taken apart** (`~/nocry-work/firmware/hi/`: the update 1.1.0.79 from
+**The Hi's firmware, taken apart** (`~/scribbler-work/firmware/hi/`: the update 1.1.0.79 from
 Creality's download, `swu/` its parts, `root/` the root file system, `hi.dts`, `vmlinux.bin`):
 - The update is a swupdate archive (cpio): `kernel` (Android boot image, zImage, Linux
   5.4.61, Allwinner's vendor tree), `rootfs` (squashfs, zlib), `uboot` (Allwinner TOC1:
@@ -726,11 +799,11 @@ Creality's download, `swu/` its parts, `root/` the root file system, `hi.dts`, `
   Y accelerometer; `mcu_update` has a `skip_bed0`), ttyS5 is RS-485 to the filament box.
   `fw/F018/motor/mot*.bin`, `fw/cfs`, `fw/ccl` have no Klipper dictionary (other firmware).
   New to the simulator: `prtouch_v3`, two `lis2dw`, `stepper_z1` with `z_tilt`, `bl24c16f`,
-  `io_remap`, `steer`, `box`. `nocry-vm describe` stops at the chip without firmware: a chip
+  `io_remap`, `steer`, `box`. `scribbler describe` stops at the chip without firmware: a chip
   must be allowed to be absent.
 
 **The Hi's machine, state 2026-11-29** (`qemu/hw/arm/t113.c`, `-M creality-hi -bios
-<update's uboot> -drive if=sd,file=IMAGE,format=raw`; scratch runner /tmp/nocry-hi/go.sh):
+<update's uboot> -drive if=sd,file=IMAGE,format=raw`; scratch runner /tmp/scribbler-hi/go.sh):
 OP-TEE 3.7 prints its banner and hands over to U-Boot 2018 in the normal world; U-Boot finds
 the eMMC (QEMU's allwinner-sdhost, with two fixes in the patch: a missing answer is a timeout,
 bit 8; the DMA reset bit clears itself), tunes it, sets the display up and then stops for
@@ -773,7 +846,7 @@ guessed in hi-image.py is to be checked against a real Hi when the owner has one
 (`fw_printenv`, `ls -l /dev/by-name`, `cat /proc/partitions`, the first 16 MiB for boot0).
 
 **The Hi, end of 2026-11-29: interface, touch, both cores, Klipper on its chips; next the motor
-drives.** Working scripts are in `tools/hi/` (they live in and expect /tmp/nocry-hi with the
+drives.** Working scripts are in `tools/hi/` (they live in and expect /tmp/scribbler-hi with the
 image `hi.img` made by `tools/hi-image.py --shell UPDATE.img hi.img`):
 `win.sh [--resume NAME]` the Hi in a window (console con.sock, monitor mon.sock, QMP qmp.sock,
 our shell shell.sock; never start two on one image - it corrupts it, and the script refuses);
@@ -789,7 +862,7 @@ RS-485 line.
   transparency), read through the **IOMMU** (the layers' addresses are the IOMMU's, from 0
   up; first-level entry valid by bits 01, page entry by bit 1 - from the vendor driver in
   github.com/rvboards/linux_kernel_for_d1, the same hardware family, kept in
-  ~/nocry-work/src/d1-kernel). rotate=270 is upright. The start-up animation stays green/black:
+  ~/scribbler-work/src/d1-kernel). rotate=270 is upright. The start-up animation stays green/black:
   it needs the video decoder.
 - Identity: Allwinner secure storage at 6 MiB (items of 4 KiB kept twice; item 0 a map of
   "name:length", the others magic 0x17253948, id, name[64], two words, 16 reserved, length,
@@ -844,7 +917,7 @@ it went in, so a domain gaining access needs nothing; one losing it takes its pa
 kernel-mode cache (the remembered few, else the whole cache); the user-mode cache is checked
 when user mode is entered. Not exact for an unprivileged access from kernel mode (LDRT/STRT)
 to a page cached for user mode while its domain is off; Linux in this configuration does not
-do that. `NOCRY_DACR_STATS=1` counts the writes and what they cost.
+do that. `SCRIBBLER_DACR_STATS=1` counts the writes and what they cost.
 **A whole boot to the drawn interface: 83 s, from about 4 to 5 minutes** (one run; both
 processors, network adapter plugged in). Still to look at: a clock read costs about 8 us (the
 slowed-clock code takes a spinlock on every read, shared by both processors); the clock
@@ -889,7 +962,7 @@ network adapter unplugged.
 - *adb.* The firmware's adbd will not do: its `adb shell` runs /bin/login, and with no USB
   device port it spins in 34 threads. `tools/hi/build-adbd.sh SRC OUT` builds nocry's rescue
   adbd (android-tools 4.2.2 with its patches; SRC = that tree's `core`, here
-  ~/nocry-work/buildroot/output/build/android-tools-4.2.2+git20130218/core) for ARM with
+  ~/scribbler-work/buildroot/output/build/android-tools-4.2.2+git20130218/core) for ARM with
   `zig cc`, static with musl, listening on TCP 5555 on every interface, shell /bin/sh.
   `hi-image.py --adb=ADBD` puts it at /usr/bin/nocry-adbd with a service in the place of the
   firmware's /etc/init.d/adbd, which also gives usb0 its address. On this computer:
@@ -917,8 +990,8 @@ network adapter unplugged.
   the link when this processor's jump cache holds the very block the exit is linked to; a
   jump through a register looks in the jump cache in the translated code, predicting the
   next block's flags from this block's (Thumb from env, the IT bits known).
-  `NOCRY_TB_VERIFY=1` checks every prediction against arm_get_tb_cpu_state: 570 million in a
-  boot and the tests, none wrong. `NOCRY_TB_INLINE=0` switches both off. Python loop
+  `SCRIBBLER_TB_VERIFY=1` checks every prediction against arm_get_tb_cpu_state: 570 million in a
+  boot and the tests, none wrong. `SCRIBBLER_TB_INLINE=0` switches both off. Python loop
   (tools/hi/user-speed.sh) 12.2-13.5 s -> 10.5-10.9 s; shell loop about 12 s -> 7.5-10 s.
   The lookup helper's own short path was also tidied (no gain measured).
 - The whole firmware still takes 72 s to the drawn interface: of 141 processor-seconds 59 are
@@ -997,14 +1070,14 @@ network adapter unplugged.
 - Other finds in logread: S10boot cannot mount the app partition and misses the U-Boot
   variables appAB_now/appAB_next; a program `wipe_data` runs from 7.5 s on - not looked at.
 - Our adb daemon no longer gives up when 127.0.0.1 is not up yet (tools/hi/build-adbd.sh).
-- **Wi-Fi, so far**: qemu/hw/misc/nocry_wifi_ap.c - the two networks every emulated Wi-Fi
-  chip is to find: "nocry-vm" (open) and "nocry-vm-pass" (WPA2, AES, password "nocry111"),
+- **Wi-Fi, so far**: qemu/hw/misc/scribbler_wifi_ap.c - the two networks every emulated Wi-Fi
+  chip is to find: "nocry-vm" (open; now "scribbler-open") and "nocry-vm-pass" (WPA2, AES, password "nocry111"; now "scribbler", password "scribbler"),
   their beacons, and the access point's side of the 4-way handshake; tried outside QEMU
   against a client written in Python (right password: keys agreed; wrong: refused at the
   second message). Not used by a chip model yet. The Allwinner SD controller has an input
   for an SDIO card's interrupt ("sdio-irq"). The Hi's chip is an AIC8800 (D80 or DC) on
   sdmmc1; what its driver sends and expects is written down in
-  ~/nocry-work/src/aic8800-protocol.md (from the open driver source,
+  ~/scribbler-work/src/aic8800-protocol.md (from the open driver source,
   github.com/radxa-pkg/aic8800, a newer release than the printer's 2024_0929).
 
 **Hi: Wi-Fi works (2026-11-30).** qemu/hw/arm/t113_wifi.c models the printer's chip, an
@@ -1028,11 +1101,11 @@ station info 12 (32 in the source). Found by disassembling the function's stack 
 slot that have run without a panic: 0x007c (2), 0x0081 (64), 0x006a (16), 0x0074 (6),
 0x0005 (28), 0x0007 (2), 0x1801 (1), 0x0401 (8). Not yet exercised: anything else.
 win.sh gives the chip a network of its own (`-nic user,model=t113-wifi,net=10.0.3.0/24`);
-NOCRY_WIFI_DEBUG=1 prints every message. The chip gives the driver its MAC (QEMU's, not the
+SCRIBBLER_WIFI_DEBUG=1 prints every message. The chip gives the driver its MAC (QEMU's, not the
 identity's - what a real chip answers is not known). Not tried yet: Creality's own Wi-Fi
 programs and the screen's Wi-Fi page, the state of a saved machine (the chip is not saved).
-The driver study: ~/nocry-work/src/aic8800-protocol.md and aic8800dc-protocol.md.
-RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not yet used.
+The driver study: ~/scribbler-work/src/aic8800-protocol.md and aic8800dc-protocol.md.
+RS-485 boot loaders (motors, RFID): ~/scribbler-work/src/hi-rs485-bootloader.md, not yet used.
 - **RS-485 boot loaders** (tools/hi/bus485.py): the two motors mcu_util_485 looks for and the
   RFID board answer discovery, take their addresses (0x85, 0x86, 0x11), say the versions of
   the firmware's own files and start; /tmp/.485_mcu_version lists them, "update: done".
@@ -1074,7 +1147,7 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   The simulated fan has one speed (4800 turns a minute) whatever the setting; a third fan
   (fan2_pin, PB9, "model 2") is not simulated - two fans is what the simulator has.
 - **Hi motors answer truthfully** (tools/hi/bus485.py, motor-params.json; from
-  ~/nocry-work/src/hi-motor-protocol.md, Creality's motor_control_wrapper decompiled). The old
+  ~/scribbler-work/src/hi-motor-protocol.md, Creality's motor_control_wrapper decompiled). The old
   stand-in said the question back; Klipper takes the first frame with the request's address
   and command for the answer, so an echo was read as the answer: parameter reads of the wrong
   length, and "0c 0b" back as three faults. Now: parameters with their kinds and the values
@@ -1092,7 +1165,7 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   driver chips answer slower than real ones has not been measured.
 - **Hi nozzle sensor: a CS1237** (printer_boards.c gauge_clock_cs1237, "cs1237" in a gauge's
   description; cfg.rs makes it from [prtouch_v3] pres_cs0_pin, 450000 counts per mm). Study:
-  ~/nocry-work/src/hi-prtouch-v3.md. With it G28 completed for the first time: TEST_SWAP passes,
+  ~/scribbler-work/src/hi-prtouch-v3.md. With it G28 completed for the first time: TEST_SWAP passes,
   two touches agree to 1.3 um, best_indx=58 of 64.
 - **Never replace the shared clock file under a running printer.** chips.sh deleted and remade
   chips/clock; the Hi's emulator kept the deleted one with the factor of that moment, so its
@@ -1109,11 +1182,11 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
 - **Hi self-check, whole run** (fresh image, clocks shared): heating, fans, homing, probing and
   the 81-point G29 pass. Left: camera (none emulated; not wanted), and the two below, now done.
 - **Filament cutter's lever** ("cutter": {"stalled", "at"}; cfg.rs from [motor_control]
-  motor_x_stall, 1.15 mm before the end of X). Study: ~/nocry-work/src/hi-cut-pos.md.
+  motor_x_stall, 1.15 mm before the end of X). Study: ~/scribbler-work/src/hi-cut-pos.md.
   CALIBRATE_CUT_POS: "x:284.0 ... cut_pos:283.6", saved [box] cut_pos_x = 283.60. Before, the
   line never rose and the search ended at 285.1: key855, the screen's CM2855.
 - **LIS2DW accelerometers** ("accels": [...], up to two, each on its own chip, "feels" x/y;
-  the old "accel" still means one ADXL345). Notes: ~/nocry-work/src/hi-lis2dw.md.
+  the old "accel" still means one ADXL345). Notes: ~/scribbler-work/src/hi-lis2dw.md.
   ACCELEROMETER_QUERY on both: id 44, z = 9800-9840. INPUTSHAPER: x zv 52.4 Hz, y zv 43.2 Hz
   (the model's own 52 and 43 Hz - the K1's figures, not a Hi's). Before: "Invalid lis2dw id
   (got ff vs 44)".
@@ -1121,29 +1194,29 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
   (/usr/res/boot-play, the Creality mark) and plays boot.mp3. It decodes them with the T113's
   video engine (cedar, 0x01c0e000, irq 45; libjpegdecode -> libvdecoder/libVE), which is not
   emulated: "cedarc getIcVersion: can not get the ve version, both 0xf0 and 0xe0 is 0", about
-  95 tries a second apart. qemu/hw/misc/nocry_jpeg.[ch] is a baseline decoder for the model
+  95 tries a second apart. qemu/hw/misc/scribbler_jpeg.[ch] is a baseline decoder for the model
   to use (tables and scan data given apart, as hardware gets them); standalone test in its
   head comment: both pictures decode, mean difference from PIL 0.07 of 255 (PIL smooths the
   colour planes, this does not). Study of what the library asks of the engine:
-  ~/nocry-work/src/hi-ve-jpeg.md (pending). The engine's model itself: not written yet.
+  ~/scribbler-work/src/hi-ve-jpeg.md (pending). The engine's model itself: not written yet.
 - **Hi boot picture works.** t113.c models the video engine's JPEG decoding (0x01c0e000,
-  SPI 66; hw/misc/nocry_jpeg.c linked beside it in hw/arm/meson.build). Study:
-  ~/nocry-work/src/hi-ve-jpeg.md. The Creality mark shows from about 16 s until the screen
+  SPI 66; hw/misc/scribbler_jpeg.c linked beside it in hw/arm/meson.build). Study:
+  ~/scribbler-work/src/hi-ve-jpeg.md. The Creality mark shows from about 16 s until the screen
   program draws over it; against a reference decode of the file the screen differs by a mean
   of 0.25 of 255, so the two colour planes are in the right order (the red one first). No
   "can not get the ve version" any more; boot-play ends when /etc/init.d/app makes
   /tmp/load_done. The picture is shown by the display engine's video layer, which the screen
   model already drew. The engine's version (0xe0 = 0x13010, 0xe4 = 0x10210) is from the
   library's own table, not read from a real T113. The engine's state is not in snapshots.
-- **Hi boot sound: the printer has none.** Study: ~/nocry-work/src/hi-audio.md. The device
+- **Hi boot sound: the printer has none.** Study: ~/scribbler-work/src/hi-audio.md. The device
   tree has the codec, its interface and the card all "disabled" (hi.dts 2263, 2294, 2305), so
   no sound card exists on the real printer either; tinyplayer fails to open one and ends at
   once. The printer's sounds are a buzzer on PWM6 (PF4, /usr/bin/buzzer.sh). boot.mp3
   (7.7 s, 44.1 kHz stereo) looks like a leftover of Allwinner's boot-play package. The study
   has what a codec + DMA controller model would take if it were wanted as an option.
 - **Allwinner sound, kept for a later printer** (the Hi does not use it, but another T113 /
-  sun8iw20 Creality may). The whole of it is ~/nocry-work/src/hi-audio.md (802 lines), with
-  the work behind it in ~/nocry-work/src/hi-audio-work (the Hi's kernel with its symbols
+  sun8iw20 Creality may). The whole of it is ~/scribbler-work/src/hi-audio.md (802 lines), with
+  the work behind it in ~/scribbler-work/src/hi-audio-work (the Hi's kernel with its symbols
   recovered - vmlinux.elf, syms.txt - and the drivers' disassembly, k_*.s). In short:
   - First look at the device tree: codec@2030000, dummy_cpudai@203034c and sound@2030340
     must be "okay" for a card to exist at all. Then /proc/asound/cards in the printer.
@@ -1162,8 +1235,8 @@ RS-485 boot loaders (motors, RFID): ~/nocry-work/src/hi-rs485-bootloader.md, not
     and nothing un-mutes it.
 - Tidied (2026-11-29): tools/hi/restart-bus.sh is gone (swap-bus.sh does it without stopping
   the printer); tools/hi/headless.sh starts the Hi with no window. The emulator's switches for
-  looking inside stay: NOCRY_WIFI_DEBUG, NOCRY_DACR_STATS, NOCRY_TB_VERIFY, NOCRY_TB_INLINE.
-  In /tmp/nocry-hi only what a run needs is left (hi.img, quiet.img, adbd, the scripts, the
+  looking inside stay: SCRIBBLER_WIFI_DEBUG, SCRIBBLER_DACR_STATS, SCRIBBLER_TB_VERIFY, SCRIBBLER_TB_INLINE.
+  In /tmp/scribbler-hi only what a run needs is left (hi.img, quiet.img, adbd, the scripts, the
   chips' directory); the image without the start-up player and the old "ui" saved state, which
   no longer loads, were deleted.
 - **A faint dark line through the Hi's row of buttons** (in the window only; QMP's screendump
@@ -1206,7 +1279,7 @@ Open items that have a cause to find or a piece to build; the sections above hav
   reader and a writer of our own" at the end). What remains: the mBox and the SPARKX i8's own
   board are not emulated - the UBIFS side the mBox needs is the K3's exactly; the i8's own
   board keeps its configuration in a volume user_data and has no mkfs.ubifs (notes in
-  ~/nocry-work/src/ubifs.md); zlib data and the big LPT model are tested against our own
+  ~/scribbler-work/src/ubifs.md); zlib data and the big LPT model are tested against our own
   reader only.
 - **Memory of the UBIFS reads and writes** (added 2026-12-01): `nand::read_ubifs` and
   `change_ubifs` load the whole NAND image (276 MB file) and hold the volume, its tree, the new
@@ -1224,7 +1297,7 @@ Open items that have a cause to find or a piece to build; the sections above hav
   time on during printing: `perf record -e cpu-clock:u` (no -g) on a chip emulator that perf
   itself starts (HANDOFF "perf"); candidates are the step rate at Sovol's speeds, the knob
   LCD's bit-banged SPI refresh, the USB endpoint polling, the TMC UART. Then make the hot paths
-  cheaper and compare the lag counts on a quiet host. Detail: ~/nocry-work/src/sv08-bringup.md
+  cheaper and compare the lag counts on a quiet host. Detail: ~/scribbler-work/src/sv08-bringup.md
   section 14. Also still open there: the one-minute board freeze at 67 % in run p3, under heavy
   host I/O (suspect a synchronous disk.img write blocking on the host, not established).
 - **Speed of the Ingenic (MIPS) boards, wherever it can be had** (added 2026-12-01, the
@@ -1265,7 +1338,7 @@ Open items that have a cause to find or a piece to build; the sections above hav
   so new printers need data, not drawing code; keep what moves (head, bed or gantry, the
   K3's hot ends, filament laid) driven by the status as now, and keep it fast (it redraws
   several times a second beside running emulators). Pictures of every model from the window's
-  self-test option (NOCRY_VM_VIEW=0|1|2) before and after, for the owner to judge.
+  self-test option (SCRIBBLER_VIEW=0|1|2) before and after, for the owner to judge.
 - **Printers made of parts: fully configurable, down to the wiring, and new printers from
   scratch** (added 2026-12-01, the owner's direction; the umbrella over the printer-mods
   design and the two items below). Most people will take a K1 as it comes, but the users
@@ -1320,7 +1393,7 @@ Open items that have a cause to find or a piece to build; the sections above hav
   - the i8's RISC-V co-processor.
 
   Default: as today. The printer window and status say which parts are simulated and which
-  emulated. Fold it into the printer-mods design (~/nocry-work/src/k1-cfs-kit-simpleaf.md,
+  emulated. Fold it into the printer-mods design (~/scribbler-work/src/k1-cfs-kit-simpleaf.md,
   "Printer mods"): a part's kind is a setting of what is fitted. Measure both ways: cores used,
   slow-down seen, and where the simulation's behaviour differs.
 - **More simulated parts, learned from the emulated ones' traffic** (added 2026-12-01, the
@@ -1328,7 +1401,7 @@ Open items that have a cause to find or a piece to build; the sections above hav
   and its chips and units in emulated runs: the bus taps already exist (`tap-*.log`,
   `motion.log`, the RS-485 and CAN logs). Use the recordings to write new simulated models
   (the CFS mini first: it has none) and to correct existing ones (the nano's and lite's
-  pre-load distances already differ from their programs: ~/nocry-work/src/units-firmware-build.md).
+  pre-load distances already differ from their programs: ~/scribbler-work/src/units-firmware-build.md).
   Keep the recordings as references: replay a printer session against the simulation and
   compare frames and timings, so a model that drifts from the real program is caught.
 - **Parts that run their own firmware but are only simulated here** (added 2026-12-01). A part
@@ -1352,7 +1425,7 @@ Open items that have a cause to find or a piece to build; the sections above hav
   time run FASTER than real time, so the wait passes in a fraction of it, with nothing
   skipped and no change to the guest. Klipper and the chips never notice, since they share
   that time.
-  - It needs the shared clock (NocryClock, system/cpu-timers.c) to accept factors below 1,
+  - It needs the shared clock (ScribblerClock, system/cpu-timers.c) to accept factors below 1,
     with the same per-source requests: any chip, the board, a unit or a deadline that needs
     real pace vetoes it at once.
   - It needs a safe notion of "idle": all vCPUs halted or sleeping, no step queue, no trsync
@@ -1365,7 +1438,7 @@ Open items that have a cause to find or a piece to build; the sections above hav
   enabled like the console, with settings the user changes there and that we apply.
   **Step 1 DONE (2026-12-02)**, see "The tweaks engine, step 1" at the end: the catalogue as data
   (host/core/src/tweaks.json), the emulator and live layers, the Tweaks tab with the restart
-  flow, the create dialog's two dials with Advanced and "Custom", `nocry-vm tweaks` / `tweak`,
+  flow, the create dialog's two dials with Advanced and "Custom", `scribbler tweaks` / `tweak`,
   `create ... print= hardware=`. **Step 2, to do: the on-printer agent** (the third layer below):
   with it, skip_bed_mesh at every print start (shown now, disabled, "needs the printer agent"),
   `_SAF_NOZZLE_WIPE` off, the first-start pages skipped, quiet boot; reverting when Klipper does
@@ -1409,14 +1482,14 @@ Open items that have a cause to find or a piece to build; the sections above hav
     SimpleAF's load-cell nozzle wipe (`_SAF_NOZZLE_WIPE`); SimpleAF's heat soak off.
     First emulator tweaks: fast heating (being built, `fast_heat`), fast-forward while idle.
   - **A `speed` preset for test runs** (the owner: "set things up so that our agents can use
-    these tweaks that really speed things up"): one setting, e.g. `nocry-vm set ID
+    these tweaks that really speed things up"): one setting, e.g. `scribbler set ID
     preset=speed`, turning on every speed-up that doesn't change what a test is about - fast
     heating, heat soak off, a saved flat mesh, fast-forward while idle - and showing in the
     window that it's on. Until then, jobs follow "Speed tweaks for test runs" in
-    ~/nocry-work/src/agent-rules.md and say which were on.
+    ~/scribbler-work/src/agent-rules.md and say which were on.
   - **Every tweak is a saved, per-printer setting** (the owner: "options in the UI that save
     so users can tweak them too"): stored with the printer's settings (machine.json), shown
-    and changed in the tweaks panel, settable with `nocry-vm set`, kept across restarts and
+    and changed in the tweaks panel, settable with `scribbler set`, kept across restarts and
     snapshots. The `speed` preset is just a named set of them that the user can also edit.
   - **More speed-ups (2026-12-01), by payoff:**
     1. **Resume a printer at "Klipper ready"** from a whole-printer snapshot: every
@@ -1435,8 +1508,8 @@ Open items that have a cause to find or a piece to build; the sections above hav
        pre-load state across power cycles. Emulator and printer tweaks.
     6. **Simulated controller chips** for tests that don't need the real firmware (the
        simulation-or-emulation item above). A per-part setting in the tweaks panel.
-    7. **Job tooling, command line only:** `nocry-vm wait ID ready|idle|print-done`,
-       `nocry-vm run-test ID file.gcode` collecting the logs. Not a UI setting: it's for
+    7. **Job tooling, command line only:** `scribbler wait ID ready|idle|print-done`,
+       `scribbler run-test ID file.gcode` collecting the logs. Not a UI setting: it's for
        scripts and jobs. Cheap, and helps every job; do it first, with #2.
     8. **Skip input shaping in the self-check.** A printer tweak.
     Not worth it: speeding up print moves (the chips then need more host and get slowed).
@@ -1462,8 +1535,8 @@ Open items that have a cause to find or a piece to build; the sections above hav
 
 From Creality's public firmware catalogue (the API behind crealitycloud.com/downloads/firmware,
 read with nocry's tools/catalog/build_creality_catalog.py: 119 models, 625 files; kept as
-~/nocry-work/firmware/survey/firmwares.json) and from the newest package of every printer whose
-firmware is a whole system (~/nocry-work/firmware/survey/<internal name>.img, list.tsv,
+~/scribbler-work/firmware/survey/firmwares.json) and from the newest package of every printer whose
+firmware is a whole system (~/scribbler-work/firmware/survey/<internal name>.img, list.tsv,
 classify.py). What the processor is was read out of each package's device tree strings.
 
 | Printer | Internal | Board name in the file | Processor |
@@ -1483,8 +1556,8 @@ CR4SU200382C..) are Ingenic X2600; the K1 family, K2 SE (F016, the K1's board na
 a 7z archive, not looked into), Ender-3 V3 / Plus, V3 KE, CR-10 SE, Ender-5 Max are the Ingenic
 X2000 already known. The letters after "CR4" do not tell the processor by themselves (NU and CN
 and CU and SU all occur on T113 boards).
-**What each needs** (survey: ~/nocry-work/src/allwinner-printers.md, with every package
-unpacked in ~/nocry-work/firmware/survey/<internal name>/: swu/, root/, describe-*.txt):
+**What each needs** (survey: ~/scribbler-work/src/allwinner-printers.md, with every package
+unpacked in ~/scribbler-work/firmware/survey/<internal name>/: swu/, root/, describe-*.txt):
 
 | Printer | Beyond the Hi's machine | Verdict |
 | --- | --- | --- |
@@ -1532,18 +1605,18 @@ unpacked in ~/nocry-work/firmware/survey/<internal name>/: swu/, root/, describe
 - **The RS-485 far end is in the emulator**: `qemu/hw/arm/t113_rs485.c`, a character device
   the machine gives UART5 when no -serial is given for it (so tools/hi/bus485.py on a socket
   still works for experiments). Parameter table `t113_motor_params.h` from
-  `tools/hi/motor-params-header.py`. `NOCRY_RS485_DEBUG=1`; `-M creality-hi,rs485-store=FILE`
+  `tools/hi/motor-params-header.py`. `SCRIBBLER_RS485_DEBUG=1`; `-M creality-hi,rs485-store=FILE`
   keeps what the drives are told to save. Test: `cc -DT113_RS485_TEST -o t t113_rs485.c && ./t`
   (25 checks). Not in saved states. **Never run inside the emulator yet.**
-- **Models**: `nocry-vm models --all`; the new-printer dialog has "Show untested printers".
+- **Models**: `scribbler models --all`; the new-printer dialog has "Show untested printers".
   hi (works - by the scripts), ender3-v4 (untested: the Hi's board, RS-485 unwired), and "not
   yet" with their reasons: V3 Mega, K2, K2 Pro, K2 Plus (the screen's size is fixed in
   t113.c), K3, SPARKX i7/i8, mBox.
-- **Not run**: `nocry-vm create "Creality Hi" hi` was run (image made); `nocry-vm start
+- **Not run**: `scribbler create "Creality Hi" hi` was run (image made); `scribbler start
   creality-hi` was not. Also not: the window program with these changes beyond opening, the
   fetch, Windows and macOS (cargo check for Windows passes).
 - Differences from the scripts: the web ports are forwarded on the Wi-Fi network (join
-  "nocry-vm" on the screen first); usb-net only with `adb`, the second UART only with `shell`;
+  "scribbler-open" or "scribbler" on the screen first); usb-net only with `adb`, the second UART only with `shell`;
   the console is console.log only; no saved states; chips live and die with `run`.
 - Writing into a Hi's storage from outside is refused while its journal is unreplayed (always,
   after the launcher has pulled the plug).
@@ -1554,14 +1627,14 @@ unpacked in ~/nocry-work/firmware/survey/<internal name>/: swu/, root/, describe
   them (and the console helper) when the Hi's emulator ends, whatever ends it; it gives UART5
   to tools/hi/bus485.py only while that runs (rs485.sock is there), else the emulator's own
   motor boards answer. **Not run since the change.** For the launcher: a "lifeline"
-  (NOCRY_LIFELINE=1: the emulator ends when its standard input closes, i.e. when `nocry-vm
+  (SCRIBBLER_LIFELINE=1: the emulator ends when its standard input closes, i.e. when `scribbler
   run` is gone however it went) and "a chip's emulator ends, the printer stops" are being
   done with the K2 work.
 
 ## The K2 (F021) and K2 Pro; one T113 machine; no orphaned emulators (2026-11-29/30)
 
 Done by a job that was stopped before it wrote its hand-back: what follows is from its
-progress notes and its own notes file, ~/nocry-work/src/k2-bringup.md (with k2-rs485.md,
+progress notes and its own notes file, ~/scribbler-work/src/k2-bringup.md (with k2-rs485.md,
 k2-prtouch-pres-check.md, k2-motor-params.json, k2pro-motor-params.json). Checked afterwards
 here: both emulators and the launcher build, 12 library tests and the RS-485 model's test pass,
 the patch file matches the QEMU tree. Not re-run here: any printer.
@@ -1592,7 +1665,7 @@ the patch file matches the QEMU tree. Not re-run here: any printer.
   for the T113 board only). Without it the K2's input-shaping sweep died at 88 Hz of "Move
   queue overflow": bytes arrived at once, Klipper's round-trip times went negative and its
   estimate of the chip's clock wandered. Not tried on the Ingenic boards.
-- **Belt-tension modules**: a part that can be fitted (`nocry-vm set k2 belt_modules=on`),
+- **Belt-tension modules**: a part that can be fitted (`scribbler set k2 belt_modules=on`),
   **off for the K2 and K2 Pro**: the owner says only the K2 Plus has them; the K2's
   configuration names them all the same. Without them the update tool waits a second and goes
   on, Klipper is ready, nothing on screen; BELT_MDL_INFO by hand gives key712 / "[CA2712] Belt
@@ -1602,23 +1675,23 @@ the patch file matches the QEMU tree. Not re-run here: any printer.
   self-check to its end in one run with the cutter's lever 0.1 mm off, the cutter item passed
   in a second run that was not continued.
 - GMAC is enabled in the K2's device tree and not modelled: "No PHY found" four times a boot.
-- **No emulator outlives its printer**: NOCRY_LIFELINE=1 (system/cpu-timers.c): the emulator
-  ends when its standard input closes; `nocry-vm run` holds the other end. Seen: kill -9 of
-  `nocry-vm run` and all three emulators were gone within a second; one chip killed and the
+- **No emulator outlives its printer**: SCRIBBLER_LIFELINE=1 (system/cpu-timers.c): the emulator
+  ends when its standard input closes; `scribbler run` holds the other end. Seen: kill -9 of
+  `scribbler run` and all three emulators were gone within a second; one chip killed and the
   printer stopped, launch.log saying which chip ended.
 - **A Hi created and started through the launcher** reached its interface, "All motors are
   normal", "Printer is ready", with the motor boards inside the emulator.
-- Left: the job's test printers in ~/nocry-work/vm-k2 (hi, k2, k2pro); a K2 print; the K2's
+- Left: the job's test printers in ~/scribbler-work/vm-k2 (hi, k2, k2pro); a K2 print; the K2's
   chamber camera; whether real K2s have belt modules; the tools/hi scripts still carry the
   Hi's name and are superseded by the launcher.
-- `nocry-vm-gui --show ID` opens the launcher with that printer's window, `--start ID` switches
-  it on first (a printer started with `nocry-vm start` has no window of its own). For jobs
+- `scribbler-gui --show ID` opens the launcher with that printer's window, `--start ID` switches
+  it on first (a printer started with `scribbler start` has no window of its own). For jobs
   that run a printer: the owner wants every emulated printer visible on the desktop, in the
   normal work directory, never headless in a private one. Built; run only without a display.
 
 ## The K3 (F039): what its board needs (study, 2026-11-30; nothing built yet)
 
-~/nocry-work/src/k3-board.md (859 lines; work files in ~/nocry-work/src/k3-work/board, with
+~/scribbler-work/src/k3-board.md (859 lines; work files in ~/scribbler-work/src/k3-work/board, with
 the K3's kernel and U-Boot as ELF files with symbols).
 - Boots from **one SPI-NAND chip on SPI0** (0x04025000), no eMMC: blocks 0-7 boot0 (left
   erased here), 8-31 the boot package in copies, 32-39 secure storage (the identity, blocks 32
@@ -1633,7 +1706,7 @@ the K3's kernel and U-Boot as ELF files with symbols).
   `bootcmd` must be exactly `run setargs_nand boot_normal`; `nand_root` must start with
   /dev/ubiblock. U-Boot header 0xe4 = 5 for NAND.
 - **Three new models to boot at all**: the SPI controller, the **DMA controller** (0x03002000,
-  SPI 50: every transfer over 64 bytes goes through it; ~/nocry-work/src/hi-audio.md has its
+  SPI 50: every transfer over 64 bytes goes through it; ~/scribbler-work/src/hi-audio.md has its
   registers and descriptor format too), and a SPI-NAND chip - proposed GD5F2GM7UEYI (ID c8 92,
   256 MiB), in both drivers' tables and the plainest.
 - SDC0 is an SD card without card detect: /mnt/SDCARD, ext4 on the whole device, G-code and
@@ -1657,7 +1730,7 @@ the K3's kernel and U-Boot as ELF files with symbols).
 
 ## The K3 (F039): its controller and motion (study, 2026-11-30; nothing built yet)
 
-~/nocry-work/src/k3-controller.md (with ~/nocry-work/src/k3-work/: both chips' Klipper
+~/scribbler-work/src/k3-controller.md (with ~/scribbler-work/src/k3-work/: both chips' Klipper
 dictionaries, disassembly listings, nozzle-changer notes).
 - **X, Y and Z are plain two-phase steppers without driver chips.** The GD32H737 (Cortex-M7,
   600 MHz, Klipper firmware mcu0_110_G41-...) switches four half-bridges a motor from timer PWM
@@ -1685,7 +1758,7 @@ dictionaries, disassembly listings, nozzle-changer notes).
   heaters and thermistors on the main chip; rack switches; three calibration buttons; an eddy
   sensor that is a frequency measured by TIMER1 (1.0-1.5 MHz accepted), not an LDC1612.
 - The extruder's drive is behind the tool head's USART2, as on the K2.
-- `nocry-vm describe` stops at the first chip ("gd32h737xg": cfg.rs 308).
+- `scribbler describe` stops at the first chip ("gd32h737xg": cfg.rs 308).
 - Work, in units of about one LIS2DW model: "Klipper ready" 17, homing 14, a nozzle change 12.
 - Not known: the bridge polarity and composite PWM decoding (from the firmware's arithmetic
   only), whether the emulator keeps up with 60,000 floating-point interrupts a second, how a
@@ -1693,7 +1766,7 @@ dictionaries, disassembly listings, nozzle-changer notes).
 
 ## Creality's filament boxes: CFS and its relations (study, 2026-11-30; nothing built yet)
 
-~/nocry-work/src/cfs.md (about 1050 lines; work in ~/nocry-work/src/cfs-work/, with a
+~/scribbler-work/src/cfs.md (about 1050 lines; work in ~/scribbler-work/src/cfs-work/, with a
 decompilation of the box's program and frame.py, a frame builder). Nothing was compared with a
 real box.
 
@@ -1736,7 +1809,7 @@ real box.
 
 ## The RTL8189FS Wi-Fi chip (K3, mBox; the K2 loads its driver too) - study, nothing built
 
-~/nocry-work/src/rtl8189fs.md (2276 lines; ~/nocry-work/src/rtl8189fs-work/ has the firmware
+~/scribbler-work/src/rtl8189fs.md (2276 lines; ~/scribbler-work/src/rtl8189fs-work/ has the firmware
 image out of the module, a proposed efuse image and the tools). From the printers' own module
 8189fs.ko (v5.15.17, the same in all three; public source found only for v5.7.9).
 - **A soft-MAC chip**: the driver itself sends probe requests, authentication, association and
@@ -1749,7 +1822,7 @@ image out of the module, a proposed efuse image and the tools). From the printer
   received one hardware-decrypted protected frame**: the first frames after the handshake
   (the DHCP discover) arrive as real CCMP, so the model needs AES-CCM decryption with the key
   the access point module holds. Unprotected data on a protected link is dropped; group
-  frames need key id 1. nocry_wifi_ap.c's handshake and beacon builder serve as they are.
+  frames need key id 1. scribbler_wifi_ap.c's handshake and beacon builder serve as they are.
 - Things the module insists on: the 13-byte "hidden report" after the first firmware start
   (0x1A0 = 0x19, bytes from 0x1A2) or there is no wlan0; free-page counts at local 0x20-0x27
   exactly `0c 00 02 00 02 00 e5 00` or less; 0x1CC bits 3:0 read 0; TX descriptor 40 bytes, RX
@@ -1766,7 +1839,7 @@ image out of the module, a proposed efuse image and the tools). From the printer
 
 ## The K3 (F039): its Linux board runs (2026-11-30); controllers still absent
 
-Notes: ~/nocry-work/src/k3-bringup.md (runs, logs and pictures in ~/nocry-work/src/k3-work/board).
+Notes: ~/scribbler-work/src/k3-bringup.md (runs, logs and pictures in ~/scribbler-work/src/k3-work/board).
 From the job's runs through the launcher ("K3 test" in the default work directory, left
 switched off); not re-run here.
 - New generic T113 parts: qemu/hw/arm/t113_dma.c (DMA controller 0x03002000, SPI 50: 16
@@ -1775,7 +1848,7 @@ switched off); not re-run here.
   page after page 2048 + 64 bytes, every byte inverted). Machine properties: storage=nand
   (U-Boot header 0xe4 = 5, no eMMC host, an SD card on SDC0 from -drive if=sd), wifi=none,
   touch-twi, touch-pin. DMA and SPI are made only with storage=nand so far: the Hi and K2 have
-  not been run with them. NOCRY_DMA_DEBUG, NOCRY_NAND_DEBUG print transfers. Not in saved states.
+  not been run with them. SCRIBBLER_DMA_DEBUG, SCRIBBLER_NAND_DEBUG print transfers. Not in saved states.
 - host/core/src/nand.rs builds the flash chip's contents with no outside program: boot
   package twice from block 8, identity in blocks 32/33 with spare bytes ff aa 5c + sum, UBI from
   block 40 with the block pairing (EC header in the even block's page 0, VID header in the odd
@@ -1812,7 +1885,7 @@ switched off); not re-run here.
 
 ## The K3's main chip (GD32H737) runs (2026-11-30); first attached to its board the same night
 
-Notes: ~/nocry-work/src/k3-chip-bringup.md. From the job's runs of the chip emulator alone.
+Notes: ~/scribbler-work/src/k3-chip-bringup.md. From the job's runs of the chip emulator alone.
 - `qemu/hw/arm/gd32h737.c` is the family's own part; `gd32f303.c` carries it as a third
   family (shared: SysTick/DWT, the E230-layout ports - eleven here -, the USART with its FIFO
   register, the boot loader). Creality's `mcu0_110_G41-mcu0_121_000.bin` boots unchanged,
@@ -1823,7 +1896,7 @@ Notes: ~/nocry-work/src/k3-chip-bringup.md. From the job's runs of the chip emul
 - The MPU's registers are kept, not enforced: QEMU's MPU with the firmware's 512-byte region
   costs the TLB the first kilobyte of RAM (the idle chip ran at 0.64 on a whole host CPU).
   The chip starts from the vector table in flash; address 0 is RAM. RCU_CTL bit 31 too.
-- The motor control's three samples per 50 us come in one event (`NOCRY_H737_SAMPLES=exact`
+- The motor control's three samples per 50 us come in one event (`SCRIBBLER_H737_SAMPLES=exact`
   for one each); currents are mid-scale: there is no motor yet, so no stall flag.
 - **Real time is not held with the motors on**: 0.93-0.96 with three holding, 0.68 with two
   stepping at 16 kHz (the lag mechanism slows the whole printer by that). A virtual timer
@@ -1842,16 +1915,16 @@ Notes: ~/nocry-work/src/k3-chip-bringup.md. From the job's runs of the chip emul
 
 ## The RTL8189FS Wi-Fi chip is emulated (2026-11-30); K2 and K3 join both networks
 
-Notes: ~/nocry-work/src/rtl8189fs-bringup.md (runs under ~/nocry-work/src/rtl8189fs-work/runs).
+Notes: ~/scribbler-work/src/rtl8189fs-bringup.md (runs under ~/scribbler-work/src/rtl8189fs-work/runs).
 The job was stopped before its hand-back: what follows is from its notes and from the owner,
 who saw it work on both printers. Checked here: launcher builds, 21 tests pass.
 - `qemu/hw/arm/t113_rtl8189fs.c` (1033 lines): the SDIO card 024c:f179 the printers' own
   8189fs.ko binds to, its firmware download, registers to "interface up", and the air: beacons,
   probe responses, authentication and association, 802.11 data to and from Ethernet, the
   first software-encrypted frames after a WPA2 handshake decrypted (AES-CCM). The shared
-  access points (`qemu/hw/misc/nocry_wifi_ap.c`) gained what a soft-MAC chip needs.
+  access points (`qemu/hw/misc/scribbler_wifi_ap.c`) gained what a soft-MAC chip needs.
 - Machine property `wifi=aic8800dc|rtl8189fs|none`; in the launcher a printer's setting
-  `wifi` (`nocry-vm set ID wifi=rtl8189fs network=wifi`), boards.json "wifi" for the T113.
+  `wifi` (`scribbler set ID wifi=rtl8189fs network=wifi`), boards.json "wifi" for the T113.
   Every printer's default is unchanged (the K3 still has no network unless asked).
 - Seen on a K2 (the card's identity makes its firmware pick the Realtek driver): scan lists
   both networks; open join, DHCP 10.0.3.15, ping; the link
@@ -1873,7 +1946,7 @@ who saw it work on both printers. Checked here: launcher builds, 21 tests pass.
   "done" bits stay set (else "[ACS] get_rst failed" 13 times a scan); frames for a station
   nobody has joined are taken and dropped (QEMU queued 324 ARP frames otherwise).
 - The K2's screen will not join an open network (a tap on it does nothing): done through
-  wpa_supplicant's control socket with ~/nocry-work/src/rtl8189fs-work/tools/wpa.py. List rows
+  wpa_supplicant's control socket with ~/scribbler-work/src/rtl8189fs-work/tools/wpa.py. List rows
   on the K2's screen want a short tap (0.08 s; 0.3 s does nothing). The K2 has ttyS1, so its
   kernel does get the device tree the machine patches (the doubt raised by the K3 is settled).
 - Not done: a chooser in the window; the Hi was not re-run; qemu-system-mipsel was compiled
@@ -1883,15 +1956,15 @@ who saw it work on both printers. Checked here: launcher builds, 21 tests pass.
   writes that value; left.
 - The launcher's Files and Logs for a K3: printer_data is on its SD card (one ext4 file
   system, /cxsw/printer_data): boards.json "data"."card_dir", machine.rs data_image/data_fs/
-  data_dir. Seen on a switched-off K3: `nocry-vm files` lists the card's G-code (Creality's
-  "4-Color Benchy_PLA.gcode" among it), `nocry-vm log ID klippy` reads the log. Writing is
+  data_dir. Seen on a switched-off K3: `scribbler files` lists the card's G-code (Creality's
+  "4-Color Benchy_PLA.gcode" among it), `scribbler log ID klippy` reads the log. Writing is
   refused while the card's journal is unreplayed, as for the Hi. Upload not tried.
 - **One launcher at a time** (gui/main.cpp): a second start hands its request ("--show ID",
   "--start ID", or nothing: come to the front) to the open one through a line in
   <work>/launcher-request and ends; <work>/launcher.lock says one is open. Before, each
-  `nocry-vm-gui --start ID` a job ran left another launcher with windows of its own on the same
+  `scribbler-gui --start ID` a job ran left another launcher with windows of its own on the same
   printers (four at once, two on "K3 work"). Seen: second start exits 0, one launcher left.
-  The printers do not depend on the launcher that started them (`nocry-vm run` is reparented).
+  The printers do not depend on the launcher that started them (`scribbler run` is reparented).
 - **The K3's development access rests on one hook of this firmware version** (4.0.3.3.17):
   /usr/bin/udisk_auto_exec.sh, started at S95 and switched on by
   /etc/uci-defaults/99-udisk-auto-exec, looks every 2 s for a stick mounted at /mnt/exUDISK
@@ -1913,7 +1986,7 @@ who saw it work on both printers. Checked here: launcher builds, 21 tests pass.
 
 ## The K3 homes and changes nozzles (2026-11-30)
 
-Notes: ~/nocry-work/src/k3-homing-bringup.md. From the job's runs on "K3 work" (G-code given to
+Notes: ~/scribbler-work/src/k3-homing-bringup.md. From the job's runs on "K3 work" (G-code given to
 Klipper's API socket through adb, not from the screen); the job was stopped before its end.
 - **The main chip's emulator holds real time**: three motors holding 0.999 (was 0.92), two
   stepping at 16 kHz 0.97 (was 0.63); idle host CPU 0.43 -> 0.17. The cost was QEMU's own:
@@ -1921,7 +1994,7 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
   accesses every 50 us), PRIMASK writes and handler-mode returns through the main loop,
   exception stacking through the MPU path. Five changes in QEMU's files (accel/tcg/cputlb.c,
   translate-all.c, cpu-exec.c, target/arm/tcg/translate.c, m_helper.c), each with a switch:
-  `NOCRY_IO_IN_PLACE` (on for the H737 only), `NOCRY_PRIMASK_INLINE`. The PRIMASK, return and
+  `SCRIBBLER_IO_IN_PLACE` (on for the H737 only), `SCRIBBLER_PRIMASK_INLINE`. The PRIMASK, return and
   stacking changes apply to every M-profile chip, the F303s too: tools/chip-check.py basics
   pass on the Hi's, K2's and K1's chips and their descriptions are byte-identical, but **no
   Hi, K2 or K1 printer was booted with them**. Travel at 500 mm/s (80 kHz of steps a motor)
@@ -1933,7 +2006,7 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
 - X/Y home by stall with the LSM6DSOE refinement at the first pass (compensations 0.58 and
   0.77 mm). It took: EXTI in the F303 model; a released wire end carrying its pull-up; 250 us
   clock alignment between the K3's emulators (3 ms shook the accelerometer by 0.8 g); time
-  slowed 3x while the LSM is set up or measures (`NOCRY_IMU_SLOW`: emulated Klipper armed the
+  slowed 3x while the LSM is set up or measures (`SCRIBBLER_IMU_SLOW`: emulated Klipper armed the
   main chip too late); 0.5 / 0.7 mm of belt give before a motor against the frame stops
   (`frame_give`; Creality's default corrections, an assumption); a 300 Hz knock.
 - Z homes on prtouch_v3 (CS1237 on the tool head's PB13/PB14, as the Hi). A whole G28 passes.
@@ -1949,16 +2022,16 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
   job was stopped, result not read. **The first-start self-check from the screen: not run.**
 - Klipper starts twice at power-on: G-code sent at the first "ready" is lost. Hot ends heat
   while in the rack (158 seen): the rack's fan is not modelled. Two debug prints stay behind
-  switches: NOCRY_WIRE_DEBUG, NOCRY_ACCEL_DEBUG.
+  switches: SCRIBBLER_WIRE_DEBUG, SCRIBBLER_ACCEL_DEBUG.
 
 ## The CFS filament box is emulated as a fitted part (2026-11-30)
 
-`nocry-vm set ID cfs=on` (or 1..4) fits Creality's four-spool box to a Hi, K2 or K2 Pro;
+`scribbler set ID cfs=on` (or 1..4) fits Creality's four-spool box to a Hi, K2 or K2 Pro;
 `cfs_slots=1A=pla/FF0000/80,1B=unknown,1C=none` says what is in it (default: four PLA colours).
-`nocry-vm control ID cfs1a=out|in|empty|jam|ok`, `cfs1=off|on` are the person at the box;
+`scribbler control ID cfs1a=out|in|empty|jam|ok`, `cfs1=off|on` are the person at the box;
 `status` has the boxes under "cfs"; the window has a "Filament box" block in "At the printer"
-(built, not looked at). Notes: ~/nocry-work/src/cfs-bringup.md, runs in
-~/nocry-work/src/cfs-work/runs/.
+(built, not looked at). Notes: ~/scribbler-work/src/cfs-bringup.md, runs in
+~/scribbler-work/src/cfs-work/runs/.
 - **It is a box that answers the bus** (the study's level A; no emulated processor, none of
   the box's own firmware): `qemu/hw/arm/creality_cfs.c` - boot loader for the update tool,
   addressing as auto_addr_wrapper.py does it, all application commands, a filament path (hub,
@@ -2001,7 +2074,7 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
   and 'str'" and Klipper shuts down (key60); whether a real K3 does is not known.
   The page "Install nozzle" draws each hot end with a lead of its own out of the rack: so
   connected wherever it is, as assumed. The wizard: Next x4, Skip (privacy), Skip (network),
-  Next (time zone), Cancel then Skip (cloud). The job's scripts: ~/nocry-work/src/k3-work/homing/.
+  Next (time zone), Cancel then Skip (cloud). The job's scripts: ~/scribbler-work/src/k3-work/homing/.
 - **K3: BACKBOARD_XY_CALC completes by G-code** (2026-11-30, "K3 work", filament out, rack
   walls in): all nine touches found - Y at the left 306.79, 306.78, 306.76, at the right
   306.78, 306.75, 306.77, X at place 0's opening 40.86, 41.67, 41.66 - "RESULT Y=True X=True",
@@ -2015,7 +2088,7 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
   it). Not done: a nozzle change at the saved places, XYZ_OFFSET_CALC after it, the cutter
   with its moved stop (265.8), where `keybox -w` puts the result, the item from the screen.
 - **K3: both calibration items pass from the screen** (2026-11-30, "K3 work", fresh image,
-  filament out; the job's sixth hand-back; screenshots ~/nocry-work/src/k3-work/homing/k3/
+  filament out; the job's sixth hand-back; screenshots ~/scribbler-work/src/k3-work/homing/k3/
   d1.png, d2.png). Ticked: nozzle heating, bed heating, hot-end fan, model fan, "Nozzle
   pick/place calibration" (BACKBOARD_XY_CALC followed directly by the cutter search;
   XYZ_OFFSET_CALC is not part of it; places saved at X 33.55 + 58 i, Y 311.96), "Cutter
@@ -2030,32 +2103,32 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
   Rack front now 306.2, cutter stop 265.6, slot's right side 7.01. Known and not yet put in:
   the rack comes out 0.45 mm left of nominal in X (the sideways lag is 0.25 mm, not 0.7:
   slot right side 7.71 - 0.25); nozzle changes work as it is.
-- While the LSM measures the printer's time runs at a third (NOCRY_IMU_SLOW): input shaping is
+- While the LSM measures the printer's time runs at a third (SCRIBBLER_IMU_SLOW): input shaping is
   slow to watch. Regression checks on the other printers' chips: not run again since the rack
   walls and the fall-back changes (those paths need "frame_give" in the description).
 - **A copy of a running printer** (2026-11-30, "K3 after self-check" from "K3 work" at its home
   screen, past the first-start pages and the self-check): `sync` in the printer through adb,
-  `nocry-vm pause ID`, copy disk.img, sdcard.img, dev-stick.img, uboot, printer.json,
+  `scribbler pause ID`, copy disk.img, sdcard.img, dev-stick.img, uboot, printer.json,
   machine.json, cfg, cfg-now, fw (not run/) into a new folder under machines/, give
-  machine.json a new name and a free adb_port, `nocry-vm resume ID`. It is the printer's
+  machine.json a new name and a free adb_port, `scribbler resume ID`. It is the printer's
   storage, not its running state: started, it boots as after a pulled plug. The copy was not
   started (a start writes to it). The launcher has no command for this yet.
 - `NOZZLE_LOAD NOZZLE=1` by G-code on "K3 work" with an empty head: "[nozzle_manager.
   load_nozzle] success io_num=1", status "at": [0, 4, 2, 3], head_sees true. G-code goes in
-  with ~/nocry-work/src/k3-work/homing/k3/g "GCODE" (adb, the printer's python3, Klipper's
+  with ~/scribbler-work/src/k3-work/homing/k3/g "GCODE" (adb, the printer's python3, Klipper's
   socket /tmp/klippy_uds; the adb port is written into the script).
-- `nocry-vm-gui --view ID` opens only that printer's window beside an open launcher;
-  NOCRY_VM_VIEW=0|1|2 with --selftest-window takes the machine's picture from the corner,
+- `scribbler-gui --view ID` opens only that printer's window beside an open launcher;
+  SCRIBBLER_VIEW=0|1|2 with --selftest-window takes the machine's picture from the corner,
   front or top (the 3D panel is only drawn on a real display, not with QT_QPA_PLATFORM=
   offscreen).
 - **A K3 has its Wi-Fi by default** (boards.json k3: `wifi=rtl8189fs`, the T113's Wi-Fi
   network; models.json k3: network "wifi"). Before, a K3 was made with no network and its
   Network page showed only "Other". A printer made earlier keeps "network": "none" until
-  `nocry-vm set ID network=wifi` and a restart; `wifi=none` in its settings takes the chip out.
+  `scribbler set ID network=wifi` and a restart; `wifi=none` in its settings takes the chip out.
 
 ## The CFS nano - the K3's "Filament Feed System" (study, 2026-11-30; built since: see the section at the end)
 
-~/nocry-work/src/cfs-nano.md (807 lines; work in ~/nocry-work/src/cfs-work/nano/).
+~/scribbler-work/src/cfs-nano.md (807 lines; work in ~/scribbler-work/src/cfs-work/nano/).
 - **A feeder for four separate paths**, not a merging hub: four inlets, one feed motor, one
   selector motor (a cam) that couples the feed motor to one inlet at a time, an odometer and an
   analogue inlet sensor a channel, four lights. No RFID reader, heater, fan or humidity
@@ -2092,23 +2165,23 @@ Klipper's API socket through adb, not from the screen); the job was stopped befo
   first commands); four filaments on the screen; coupling with load, unload and the cut; a
   print with nozzle changes; errors; the RFID board at 0x11.
 - **A G-code line in the window's Machine panel** ("Command", under Nozzle / Bed / Head /
-  Filament laid; Up and Down bring back what was sent), and `nocry-vm gcode ID COMMAND`:
+  Filament laid; Up and Down bring back what was sent), and `scribbler gcode ID COMMAND`:
   Machine::gcode - through Moonraker where the printer has it (the fourth forwarded port;
   the answer is "ok" or Klipper's error text), else Creality's LAN protocol. Both need the
-  printer on its network. Seen: `nocry-vm gcode k3-work M115` -> via moonraker, ok. Klipper's
+  printer on its network. Seen: `scribbler gcode k3-work M115` -> via moonraker, ok. Klipper's
   own lines in answer to a command do not come back this way; a command Creality's Klipper
   does not know is answered "ok" too (it only writes key61 to its log). The line in the window
   was seen drawn, not typed into.
 
 ## The K3's filament feed unit (CFS nano) is emulated as a fitted part (2026-11-30)
 
-A K3 has it unless `nocry-vm set ID feed_unit=off`; `feed_unit_spools=ABD` says which inlets
-have filament (default all four). `nocry-vm control ID nano_a=out|in|empty|jam|ok`, `nano=off|on`
+A K3 has it unless `scribbler set ID feed_unit=off`; `feed_unit_spools=ABD` says which inlets
+have filament (default all four). `scribbler control ID nano_a=out|in|empty|jam|ok`, `nano=off|on`
 are the person at the unit; `status` has it under "feed_unit" (mode, cam, which hot end is in
 the head, for each channel where its filament ends and what its odometer shows); the window
 has a "Filament feed unit" block in "At the printer" (built, not looked at). Notes with the
-frames seen: ~/nocry-work/src/cfs-nano-bringup.md; traces, logs and pictures in
-~/nocry-work/src/cfs-work/nano-build/runs/.
+frames seen: ~/scribbler-work/src/cfs-nano-bringup.md; traces, logs and pictures in
+~/scribbler-work/src/cfs-work/nano-build/runs/.
 - **It is a unit that answers the bus** (no emulated processor, none of the unit's firmware):
   `qemu/hw/arm/creality_nano.c` beside creality_cfs.c - boot loader for the update tool on
   class fa, the program at 35 with the commands the firmware's dispatcher has (replies at once
@@ -2120,7 +2193,7 @@ frames seen: ~/nocry-work/src/cfs-nano-bringup.md; traces, logs and pictures in
   Test: `cc -DT113_RS485_TEST -o t t113_rs485.c creality_cfs.c creality_nano.c -lm && ./t`
   (321 checks).
 - **`qom-set /chardevs/rs485 trace on`** prints the line's frames into run/pad.err from then on,
-  for a printer started by an open launcher (whose environment has no NOCRY_RS485_DEBUG).
+  for a printer started by an open launcher (whose environment has no SCRIBBLER_RS485_DEBUG).
 - **Coupling** (the boxes' file `world.cfs`, CfsLink, three new fields): the unit says which
   hot ends have filament up to the head's switch; the machine says which hot end is in the
   head and whether the extruder has its filament to move. In printer_boards.c box_tick(), with
@@ -2131,7 +2204,7 @@ frames seen: ~/nocry-work/src/cfs-nano-bringup.md; traces, logs and pictures in
   works the cutter's switch. With the unit fitted the switch is the unit's: `filament0=out` by
   hand does not hold.
 - **The description's "box" is put in by the runner too** (Machine::box_member): `prepare`
-  runs in the launcher that is open, which after a rebuild is older than `nocry-vm run`.
+  runs in the launcher that is open, which after a rebuild is older than `scribbler run`.
 - **Seen** (K3 4.0.3.3.17, "K3 work"; all from the screen):
   - found by mcu_util_485 at power-on ("set slave address [35] success!", "addr [35] dev
     [cfs_nano], update: done", /tmp/.485_mcu_version "CFS_nanos"), connected in Klipper
@@ -2179,7 +2252,7 @@ frames seen: ~/nocry-work/src/cfs-nano-bringup.md; traces, logs and pictures in
 
 ## SPARKX i7 (F022) - board study (2026-11-30/12-01; static, nothing run)
 
-~/nocry-work/src/i7-board.md (about 880 lines; work in ~/nocry-work/src/i7-work/).
+~/scribbler-work/src/i7-board.md (about 880 lines; work in ~/scribbler-work/src/i7-work/).
 - The K2's Linux board with four things that need code: a **CAN controller** (CAN1 at
   0x02504400, SPI 22, PB4/PB5; a sun4i-can design in its D1 variant - Linux
   drivers/net/can/sun4i_can.c - about 400 lines and a bus hook), the **LED strip controller**
@@ -2207,12 +2280,12 @@ frames seen: ~/nocry-work/src/cfs-nano-bringup.md; traces, logs and pictures in
 
 ## The SPARKX i7 (F022) runs: board, LED strip, CAN, three chips, self-check (2026-11-30)
 
-Notes: ~/nocry-work/src/i7-bringup.md (what was seen, corrections to the study i7-board.md,
+Notes: ~/scribbler-work/src/i7-bringup.md (what was seen, corrections to the study i7-board.md,
 the kernel log's error lines one by one); runs, logs and screen pictures in
-~/nocry-work/src/i7-work/runs/run1..run5, helper scripts in ~/nocry-work/src/i7-work/tools
+~/scribbler-work/src/i7-work/runs/run1..run5, helper scripts in ~/scribbler-work/src/i7-work/tools
 (pad.py: screen picture, tap, machine properties over QMP; a, g, gl, q: adb, G-code and
 Klipper's API; start.sh: start through the launcher with traces on). Printer "i7 work".
-- **`nocry-vm create NAME sparkx-i7`** (models.json state "works"). The same machine,
+- **`scribbler create NAME sparkx-i7`** (models.json state "works"). The same machine,
   `creality-t113`, with new properties, all defaulting to what the other boards have:
   `eeprom-twi=3` (the BL24C16F's bus; `touch-twi` may now be 1), `chip-id=6800`, `ledc=on`,
   `can=1`, `g2d=on`; boards.json variant "i7" adds `"memory": 256` (`-m 256`; a new key) and puts the
@@ -2220,10 +2293,10 @@ Klipper's API; start.sh: start through the launcher with traces on). Printer "i7
   its mainboard chip's - the shell's UART is the board's, `allwinner::shell_uart`).
 - **New QEMU files** `t113_ledc.c` (LED strip controller 0x02008000, SPI 20) and `t113_can.c`
   (CAN controller, sun4i-can in the D1 layout, 0x02504000/0x02504400, SPI 21/22), and
-  `t113_g2d.c` (below), linked into ~/nocry-work/vm/qemu/hw/arm and named in
+  `t113_g2d.c` (below), linked into ~/scribbler-work/vm/qemu/hw/arm and named in
   hw/arm/meson.build there beside t113_dma.c - **the patch file does not have those three
   names yet**. Read while running: `qom-get /machine leds`,
-  `can-status` (both also in `nocry-vm status`: "leds", "can"); `qom-set /machine trace
+  `can-status` (both also in `scribbler status`: "leds", "can"); `qom-set /machine trace
   can=1,ledc=2` prints frames (1) or every register access (2) into run/pad.err.
 - **The chip identity is checked twice.** OP-TEE hands the CAN controller to the kernel only
   on six identity words (study), and at its own start (`check_hardware_info`) it panics
@@ -2248,15 +2321,15 @@ Klipper's API; start.sh: start through the launcher with traces on). Printer "i7
   switch at the high end; `[limit_pos_detect]` gives "cutter" on the X driver's DIAG pin.
   The Hi keeps its X switch on the mainboard's pin by models.json `"x_stop": "direct"` (not
   re-run); KE, CR-10 SE, K1s, K2, K2 Pro, K3 descriptions are byte for byte as before
-  (~/nocry-work/src/i7-work/regress/describe-all.sh BINARY OUTDIR makes them all).
-- **`nocry-vm run` makes the description itself once more** before it starts the emulators: a
+  (~/scribbler-work/src/i7-work/regress/describe-all.sh BINARY OUTDIR makes them all).
+- **`scribbler run` makes the description itself once more** before it starts the emulators: a
   launcher window opened before a rebuild prepares starts with its older rules and models
   (it also assigns no adb port to a model it does not know: set by hand for "i7 work").
 - **Seen from the screen** (fresh image, filament taken out first with `control ID
   filament0=out`): Language, Remove the Transport Bracket, Remove Obstructions, Privacy
   Policy (Skip), WLAN (tap the network, then "Connect"; then Next), Account (Skip),
   Self-Check: nozzle heating, hot-end fan, model fan, bed heating, homing, cutter calibration,
-  input shaping - "Self-Check Completed" in 9 min 40 s, home screen. `G29` by `nocry-vm
+  input shaping - "Self-Check Completed" in 9 min 40 s, home screen. `G29` by `scribbler
   gcode` afterwards: 9 x 9 mesh. Interface 65 s after power-on, Klipper ready at 92-130 s.
 - **The 2D accelerator** (`t113_g2d.c`, 0x05410000, SPI 89, property `g2d=on`, in the i7's
   variant): display-server has the chip copy each picture it has shown onto the frame
@@ -2277,14 +2350,14 @@ Klipper's API; start.sh: start through the launcher with traces on). Printer "i7
 
 ## The K3's tag board (RFID reader at 0x11 on the RS-485 line) is emulated (2026-11-30)
 
-A K3 with the feed unit has it; `nocry-vm set ID feed_unit_tags=A=petg/00FF00/40,B=none`
+A K3 with the feed unit has it; `scribbler set ID feed_unit_tags=A=petg/00FF00/40,B=none`
 says what is on the spools (default: tagged Creality Hyper PLA at each inlet with filament, in
 red, blue, yellow, white; `none`: no tag anywhere; `off`: no board, the address silent as
-before). `nocry-vm control ID tag_a=off|on|MATERIAL/COLOUR/PERCENT`, `tags=off|on` are the
+before). `scribbler control ID tag_a=off|on|MATERIAL/COLOUR/PERCENT`, `tags=off|on` are the
 person at the spools; `status` has "tags"; the window's "Filament feed unit" block has a
 "Tag not read" box an inlet (built, not looked at). Notes with the protocol, the frames seen
-and the regression runs: ~/nocry-work/src/k3-rfid.md; scripts, traces, logs, pictures:
-~/nocry-work/src/cfs-work/rfid-build/ (runs/).
+and the regression runs: ~/scribbler-work/src/k3-rfid.md; scripts, traces, logs, pictures:
+~/scribbler-work/src/cfs-work/rfid-build/ (runs/).
 - **It answers the bus as its own program does** (no emulated chip): the board's firmware is in
   the K3's package (fw/F039/rfid/rfd0_010_G21-rfd0_000_014.bin, Cortex-M at 0x08003000, built
   without optimisation) and was decompiled; `rs485_tags_answer()` in t113_rs485.c has the
@@ -2338,9 +2411,9 @@ and the regression runs: ~/nocry-work/src/k3-rfid.md; scripts, traces, logs, pic
 
 ## Filament units on the i7's CAN bus; the Hi's key840; the strip in the window (2026-11-30 / 12-01)
 
-Notes with the frames and log lines: ~/nocry-work/src/i7-can-bringup.md; traces, logs, pictures
-~/nocry-work/src/i7-work/can/runs/ (r*: nano, l*: lite, hi-*: the Hi); scripts
-~/nocry-work/src/i7-work/can/tools/ (start.sh ID: start visibly with the units' trace on;
+Notes with the frames and log lines: ~/scribbler-work/src/i7-can-bringup.md; traces, logs, pictures
+~/scribbler-work/src/i7-work/can/runs/ (r*: nano, l*: lite, hi-*: the Hi); scripts
+~/scribbler-work/src/i7-work/can/tools/ (start.sh ID: start visibly with the units' trace on;
 units.py ID trace on | get PROP | set PROP VALUE; liteload.sh).
 - **The CAN hook is the RS-485 units' device on another transport** (t113_rs485.c): the
   machine makes it when it has `cfs=FILE`, a CAN controller and no RS-485 line, and joins it
@@ -2349,7 +2422,7 @@ units.py ID trace on | get PROP | set PROP VALUE; liteload.sh).
   controller, nothing echoed. Same options, saved state file and QMP properties at
   `/chardevs/rs485` (cfs-control, nano-control, trace: lines begin "canf7"). The controller's
   receive path worked at the first frame.
-- **`nocry-vm set ID feed_unit=on`** on an i7: the CFS nano with one tool head
+- **`scribbler set ID feed_unit=on`** on an i7: the CFS nano with one tool head
   (creality_nano.c, description line `heads 1`; models.json feed_unit "heads": 1, "path":
   550). **Seen**: mcu_util_can finds it ("dev: cfsnano", address 35, update done), Klipper
   connects (0a and 08 in turn every second; no 20 / 21 / 22 / a2 as on the K3), the screen's
@@ -2373,7 +2446,7 @@ units.py ID trace on | get PROP | set PROP VALUE; liteload.sh).
   second Benchy differ: the printer took B, C, D for loaded and flushed each at its first use
   inside the print (+90, +457, +230, +160 mm; 284 s) instead of loading and flushing all four
   before it (698 mm, not counted). The printing phases of the two runs agree within 0.5 s;
-  nothing miscounts (log comparison: ~/nocry-work/src/k3-work/benchy-compare/).
+  nothing miscounts (log comparison: ~/scribbler-work/src/k3-work/benchy-compare/).
 - **The Hi's key840 is fixed** (creality_cfs.c box_starts()): a box started with a filament
   left in the tool head counts the spools it finds as read. Seen on "hi-with-cfs": 1A -> 1B
   from the screen as the first thing after the start, feed accepted 2.66 s after A was back,
@@ -2382,8 +2455,8 @@ units.py ID trace on | get PROP | set PROP VALUE; liteload.sh).
   picture). An open launcher window from before the build does not have it.
 - Stand-alone test (`cc -DT113_RS485_TEST ... && ./t`; 560 checks with the next point's): the kept box, CAN cutting,
   the one-head unit, the K3 unit's pre-load with its hot end mounted, the lite.
-- **The feed unit's error cases on a running K3** (notes ~/nocry-work/src/k3-nano-errors.md,
-  files ~/nocry-work/src/k3-work/nano-errors/): run-out idle and in a print (status 50, then
+- **The feed unit's error cases on a running K3** (notes ~/scribbler-work/src/k3-nano-errors.md,
+  files ~/scribbler-work/src/k3-work/nano-errors/): run-out idle and in a print (status 50, then
   key839 / key1239 "[FR3239] 1A filament runs out" once the rest has passed the head's switch;
   put in again and "Try Again" resumes), a jam at a load (error 9, one retry by the printer,
   key847 / key1247 "[FB3247] Filament may tangled"), in a print (error 52, the same key), at
@@ -2398,8 +2471,8 @@ units.py ID trace on | get PROP | set PROP VALUE; liteload.sh).
   "Stepper too far in past" on a host at load 5-9 (not the unit's; not looked into). Slots
   that came from a tag turn to "?" at every start of the unit (the model's inferred
   "inserted" at program start makes Klipper drop the tag data). Stand-alone test: 560 checks.
-- **Other units on a K3's line** (an experiment; notes ~/nocry-work/src/k3-other-units.md,
-  files ~/nocry-work/src/k3-work/other-units/): a file `machines/ID/units-test.txt`, while
+- **Other units on a K3's line** (an experiment; notes ~/scribbler-work/src/k3-other-units.md,
+  files ~/scribbler-work/src/k3-work/other-units/): a file `machines/ID/units-test.txt`, while
   present, is used as the units' description at a start (runner.rs; development only, no
   setting). Stock firmware 4.0.3.3.17: the original CFS is found and listed by mcu_util_485
   only (Klipper never addresses it, the screen says "not connected"); a lite's answer to the
@@ -2415,7 +2488,7 @@ units.py ID trace on | get PROP | set PROP VALUE; liteload.sh).
   running with all four filaments loaded; "K3 units test" off (it can be deleted).
 - Not run again on the i7 after the feed unit's run-out / jam changes (stand-alone test only).
 
-## Studies of 2026-12-01 not yet built (documents in ~/nocry-work/src/)
+## Studies of 2026-12-01 not yet built (documents in ~/scribbler-work/src/)
 
 - **cfs-c.md** - the K1 family's CAN kit ("CFS-C"): one four-slot box with its own CAN program,
   an external motorised cutter-and-buffer module, and on the X2000E boards a USB-to-CAN
@@ -2438,7 +2511,7 @@ units.py ID trace on | get PROP | set PROP VALUE; liteload.sh).
   emulated GD32F303: complete pin map, the update tool's path for a nano byte for byte, the
   image header with its CRC-16, a boot loader of our own as a real ARM program. Found: the
   sector byte our stand-in loaders answer (04) would make a triggered update fail; it must be
-  negative (c1). A build is under way in a private tree, ~/nocry-work/vm/qemu-nano.
+  negative (c1). A build is under way in a private tree, ~/scribbler-work/vm/qemu-nano.
 - **sv08-board.md**, **sv08-derisk.md** - the Sovol SV08 as a target: Allwinner H616 (64-bit)
   running BigTreeTech's CB1 image, two STM32F103 on USB, a knob LCD drawn by the main chip,
   the RTL8189FS we model, CoreXY with four Z motors. The patched tree builds for
@@ -2446,13 +2519,13 @@ units.py ID trace on | get PROP | set PROP VALUE; liteload.sh).
   Benchy about 8 times faster than real time on one emulated core with the host free-running
   (MTTCG, no icount). The H616 needs an "a100" kind of the SD host, and our SD-host patch's
   timeout without "command done" hangs mainline Linux's driver. The H616 machine is in the
-  repository now (the section at the end). Downloads in ~/nocry-work/firmware/sv08/.
+  repository now (the section at the end). Downloads in ~/scribbler-work/firmware/sv08/.
 
 ## The Sovol SV08: a 64-bit board, the Linux side in the launcher (2026-11-30)
 
-Notes: ~/nocry-work/src/sv08-board.md (study), sv08-derisk.md (step 0), sv08-bringup.md (the
-machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The private tree
-~/nocry-work/vm/qemu-sv08 is merged and no longer needed.
+Notes: ~/scribbler-work/src/sv08-board.md (study), sv08-derisk.md (step 0), sv08-bringup.md (the
+machine). Scratch and logs: ~/scribbler-work/src/sv08-work/{derisk,h616}/. The private tree
+~/scribbler-work/vm/qemu-sv08 is merged and no longer needed.
 
 - **Three emulators now**: build.sh configures `mipsel-softmmu,arm-softmmu,aarch64-softmmu`
   and builds `qemu-system-aarch64` too (the release workflow packs it; not run there). The
@@ -2482,19 +2555,19 @@ machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The priva
   partition (`data.dir`, `data.mbr_partition`). The Wi-Fi stick: a FAT16 writer of our own
   (`sovol::fat_stick`), plugged in by `runner::plug_stick` 15 s after the console shows
   "login:". Settings `screen` (knob | stock; touch and both named only) and create-time
-  `shell=on` (unit nocry-shell.service on ttyS3). Port forwards are the usual four (80, 9999,
+  `shell=on` (unit scribbler-shell.service on ttyS3). Port forwards are the usual four (80, 9999,
   4408, 7125): **the camera's 8080 is not forwarded** (a fifth port would move every printer's
   ports).
 - **The window**: the model says screen 128 x 64 (the knob LCD), and nothing draws there yet.
   Until the LCD exists the window should say so and give the Mainsail address as a link
   (`http://127.0.0.1:<net_port>/`) - not done; the GUI was only rebuilt. A launcher window
-  that was open before this build does not know the model: `nocry-vm-gui --start sv08-work`
-  through it did nothing; the test printer was started with `nocry-vm start`.
+  that was open before this build does not know the model: `scribbler-gui --start sv08-work`
+  through it did nothing; the test printer was started with `scribbler start`.
 - **Descriptions** (`cfg.rs` `sovol_gantry`): z_motors, gantry_points, probe_offset, pad,
   thermistor_tables, fans with ppr, held_high, accel_spi; family "stm32f103"; model key
   "chip_firmware" (one file for all chips). printer_boards.c reads them (below), except
   accel_spi (NDRIVER is 8). Other printers' descriptions are unchanged, checked with
-  ~/nocry-work/src/i7-work/regress/describe-all.sh before and after.
+  ~/scribbler-work/src/i7-work/regress/describe-all.sh before and after.
 - **The simulator's side** (printer_boards.c): four Z motors, the first being the Z axis' own
   and the other three with places of their own in the shared world (`zpos`), the gantry as
   high at a point as its corners say bilinearly (`gantry_height`, what Klipper's levelling
@@ -2524,7 +2597,7 @@ machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The priva
   core after the clock was stepped by NTP (seen once).
 - Sovol's kernel has SocketCAN (CONFIG_CAN=y, can-raw as a module) and gs_usb as a module.
 
-## A terminal on the board's serial ports: Console and Shell tabs, `nocry-vm console` (2026-11-30)
+## A terminal on the board's serial ports: Console and Shell tabs, `scribbler console` (2026-11-30)
 
 - **The ports are sockets now** (`runner::board_args`, the launcher only - no QEMU source
   changed): the console is `-chardev socket,id=console,path=console.sock,server=on,wait=off,
@@ -2534,7 +2607,7 @@ machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The priva
   without, so console.log is what it was: the Logs tab and the SV08's wait for "login:"
   before its Wi-Fi stick go on as before (seen: Hi and SV08 boot with nobody attached, the
   SV08's log reaches "login:"). The command-line tests changed in these serial arguments only.
-  A printer started by an older `nocry-vm run` has no console.sock: its Console tab shows
+  A printer started by an older `scribbler run` has no console.sock: its Console tab shows
   the log read-only and says so, until the printer is switched off and on.
 - **One client a socket.** QEMU's socket chardev accepts one connection and lets a second
   wait unanswered. So: `term::attach` takes a lock first (`<printer dir>/<port>.hold`, a
@@ -2558,7 +2631,7 @@ machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The priva
   first (the start-up so far; what is both in the log and already on the socket is shown
   once, `overlap`), then the socket; writes go through a thread of their own; off or held,
   it shows the log's end and follows it. FFI: `nvm_terminals_json`, `nvm_term_*`
-  (include/nocry_vm.h). Which terminals a printer has is `term::terminals`: "console" always,
+  (include/scribbler.h). Which terminals a printer has is `term::terminals`: "console" always,
   "shell" when the board has one in boards.json and the printer's settings say shell.
 - **Which printers have a Shell**: boards with "shell" in boards.json, made with
   `create ... shell=on`: the T113 board as Hi, K2, K2 Pro (ttyS1) and SPARKX i7 (ttyS2), the
@@ -2566,7 +2639,7 @@ machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The priva
   entry) and the K3 (its device tree cannot be given the UART; its way in is adb).
 - **The Creality shell service** left its line raw and its shell without a controlling
   terminal: output came with a bare line feed and Ctrl+C stopped nothing. New printers get
-  `stty sane` and /usr/bin/nocry-shell (Python: setsid, TIOCSCTTY, exec sh - the firmware's
+  `stty sane` and /usr/bin/scribbler-shell (Python: setsid, TIOCSCTTY, exec sh - the firmware's
   busybox has no setsid/cttyhack/getty); seen on a new Hi: Ctrl+C ends `ping`. Printers made
   before keep the raw service: for them boards.json's shell has "bare_lf", and the terminal
   puts the carriage return before a lone line feed (`term::Newlines`; a switch in the
@@ -2577,10 +2650,10 @@ machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The priva
   "printer-window/page/<id>"). While the terminal has the keyboard it accepts every
   shortcut override, so Ctrl+P, Ctrl+S, Ctrl+C and Alt+letter go to the far end. The far end
   is told no size; the menu's "Tell the far end this size" types `stty rows R cols C`.
-  For pictures: `NOCRY_VM_PAGE=console|shell` and `NOCRY_VM_TERM_PLAY="SECONDS WHAT ARG|..."`
+  For pictures: `SCRIBBLER_PAGE=console|shell` and `SCRIBBLER_TERM_PLAY="SECONDS WHAT ARG|..."`
   (type TEXT with \r \e \cX, size, scroll N, page NAME, grab FILE.png) with
-  `--selftest-window`; the pictures of this job are in ~/nocry-work/src/terminal-work/.
-- **`nocry-vm console ID [shell]`** (host/cli/src/console.rs, crossterm - MIT): raw mode, the
+  `--selftest-window`; the pictures of this job are in ~/scribbler-work/src/terminal-work/.
+- **`scribbler console ID [shell]`** (host/cli/src/console.rs, crossterm - MIT): raw mode, the
   port's bytes straight to the user's terminal, keys read as events and encoded by the same
   `Engine` (which follows along for the modes and answers the port's questions); Ctrl-]
   leaves. Seen on a Hi and an SV08 through a pty: uname, top, vi, a clean exit, the refusal
@@ -2597,7 +2670,7 @@ machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The priva
   programs, no input methods, one fixed dark colour scheme; characters that combine are
   reduced to their first code point; vt100 needs Rust 1.85 or newer.
 
-## adb without an adb program: the "adb" tab, `nocry-vm adb` (2026-12-01); the file browser NOT yet
+## adb without an adb program: the "adb" tab, `scribbler adb` (2026-12-01); the file browser NOT yet
 
 - The owner tried marking, copying and pasting with the mouse in the terminal tabs on Linux by
   hand (2026-12-01): works.
@@ -2627,10 +2700,10 @@ machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The priva
   service have no tab (as with Shell): the service is chosen when a printer is made, so a
   tab that can never work would only be noise; the README says how to get one.
 - **Seen** (a Hi and a K3 of this job, deleted afterwards; pictures in
-  ~/nocry-work/src/terminal-work/adb/): Hi - not connected until asked, uname, top at the
+  ~/scribbler-work/src/terminal-work/adb/): Hi - not connected until asked, uname, top at the
   window's size, Ctrl+C ending ping, Disconnect and Connect again, the printer stopped
   while connected ("Not connected: the printer closed the connection (switched off?)") and
-  a shell again after its restart; uname, top, vi and Ctrl+C from `nocry-vm adb ID` through
+  a shell again after its restart; uname, top, vi and Ctrl+C from `scribbler adb ID` through
   a pty. K3 (no Shell tab: Screen / Console / adb) - too early after its start "the
   printer's adb service does not answer (...; try again)", later a shell, top. Not tested:
   macOS, Windows (plain std TCP and threads; library and CLI pass `cargo check --target
@@ -2654,8 +2727,8 @@ machine). Scratch and logs: ~/nocry-work/src/sv08-work/{derisk,h616}/. The priva
 
 ## The Sovol SV08's two controller chips, on USB (2026-11-30): ready, homes, levels, meshes, heats; no print to its end yet
 
-Notes with every measurement: ~/nocry-work/src/sv08-bringup.md section 13 (13.7: what to do
-next). Scratch, logs, pictures, scripts: ~/nocry-work/src/sv08-work/chips/ (printer.sh
+Notes with every measurement: ~/scribbler-work/src/sv08-bringup.md section 13 (13.7: what to do
+next). Scratch, logs, pictures, scripts: ~/scribbler-work/src/sv08-work/chips/ (printer.sh
 start|stop: the test printer with one viewer; seq.sh GCODE...; print.sh FILE; tapdec.py and
 tapraw.py: Klipper's messages and the cable's own from the launcher's tap logs; knob.py;
 sh.py: the development shell - the viewer's Shell tab holds that socket while it is open).
@@ -2668,7 +2741,7 @@ sh.py: the development shell - the viewer's Shell tab holds that socket while it
   packets are written, so the first answer after a connect comes with the second
   (`bytes_retransmit=9` at every connect, and tools/chip-check.py says hello twice).
 - **The cable** (`usb_chip_link.h` is the protocol, `usb_chip_link.c` the board's end,
-  device `nocry-usb-chip,chardev=,bus=,port=`): the chip says beforehand what each endpoint
+  device `scribbler-usb-chip,chardev=,bus=,port=`): the chip says beforehand what each endpoint
   would answer, with a count of the events it has seen, so the board answers its guest at
   once and never from a stale word. Both ends write with qemu_chr_fe_write_all (blocking).
   boards.json `chips.usb`: the OHCI bus (`usb-bus.5` = USB1's; the names follow from the
@@ -2686,7 +2759,7 @@ sh.py: the development shell - the viewer's Shell tab holds that socket while it
   on this machine was in that time); prompt OHCIs.
 - **printer_boards.c**: `gd32_cycles_time()` for the stepper drivers' answers (a whole
   chip's clock changes speed); thermistor tables with no curve through them use one beta, as
-  Klipper does (the SV08's bed read 0); `probe_descent()` slows time (NOCRY_PROBE_SLOW)
+  Klipper does (the SV08's bed read 0); `probe_descent()` slows time (SCRIBBLER_PROBE_SLOW)
   while Z comes down on a switch probe another chip reads; the "lcd" (UC1701 decoded from
   the pins, a QEMU console in the chip's emulator, the knob from its input events).
 - **Launcher**: `runner::chips` takes /dev/ttyACM<n> and /dev/serial/by-id/usb-...;
@@ -2717,13 +2790,13 @@ sh.py: the development shell - the viewer's Shell tab holds that socket while it
 
 ## The K3's feed unit a second way: its own firmware in an emulated chip (2026-11-30 / 12-01)
 
-`nocry-vm set ID feed_unit_emulation=firmware` (default `model`) runs the CFS nano's real
+`scribbler set ID feed_unit_emulation=firmware` (default `model`) runs the CFS nano's real
 program - the file the printer's own firmware package ships, `cfs4_300_G31-cfs4_326_000.bin` -
 in an emulated GD32F303 in an emulator of its own on the printer's RS-485 line, behind a boot
 loader of ours, with the unit's board simulated on the chip's pins. Study and design:
-~/nocry-work/src/cfs-nano-firmware.md; the comparison with the model, what the program showed
-and what was corrected: ~/nocry-work/src/cfs-nano-compare.md; work, traces, pictures:
-~/nocry-work/src/cfs-work/nano-fw/ (runs/, scripts/).
+~/scribbler-work/src/cfs-nano-firmware.md; the comparison with the model, what the program showed
+and what was corrected: ~/scribbler-work/src/cfs-nano-compare.md; work, traces, pictures:
+~/scribbler-work/src/cfs-work/nano-fw/ (runs/, scripts/).
 - **Files**: `qemu/hw/arm/nano_unit.c` (machine `cfs-nano-unit`: the chip, flash file,
   steppers counted from STEP / DIR / EN, cam with home flag, four filaments with buffers,
   inlet and buffer voltages, odometer edges, lights decoded from TIMER1's DMA stream, the
@@ -2792,12 +2865,12 @@ and what was corrected: ~/nocry-work/src/cfs-nano-compare.md; work, traces, pict
   the last two fixes (cam place 2633511, whole frames to the unit ed6e43e - before it 12 of
   4800 state questions went unanswered on the busy host) were checked by a short start only,
   not by a print. Launcher window: an open launcher from before the build started the
-  printers correctly with `nocry-vm-gui --start ID` (the runner is the new program), but
-  its own settings dialog does not know the new settings: set them with `nocry-vm set`.
+  printers correctly with `scribbler-gui --start ID` (the runner is the new program), but
+  its own settings dialog does not know the new settings: set them with `scribbler set`.
   Printers "K3 nano firmware" and "K3 nano model" are left off (filaments at 771 mm, slots
   filled); "i7 work" off as before.
 
-## Files over adb: `adbfiles.rs`, the Files tab, `nocry-vm ls / push / pull / rm / mv / mkdir` (2026-12-01)
+## Files over adb: `adbfiles.rs`, the Files tab, `scribbler ls / push / pull / rm / mv / mkdir` (2026-12-01)
 
 - **Library** (`host/core/src/adbfiles.rs`, tests in `adbfiles/tests.rs`): `Sync` is a
   "sync:" stream of the adb `Connection` (STAT, LIST, RECV, SEND, QUIT as the earlier notes
@@ -2827,7 +2900,7 @@ and what was corrected: ~/nocry-work/src/cfs-nano-compare.md; work, traces, pict
   send what cannot be checked afterwards).
 - **Choices**: a link to a file is copied as the file (how the daemon serves it), a link to
   a folder is not followed and noted, devices / pipes / sockets are left out and noted;
-  downloads go to `.NAME.nocry-part` and are renamed when whole; uploads go straight to
+  downloads go to `.NAME.scribbler-part` and are renamed when whole; uploads go straight to
   their name as `adb push` does (a temporary name would show up in Moonraker's file list);
   names that are no UTF-8 are listed greyed and cannot be acted on; names Windows cannot
   have are refused there (`host_name_for`, tested on Linux only).
@@ -2850,7 +2923,7 @@ and what was corrected: ~/nocry-work/src/cfs-nano-compare.md; work, traces, pict
   of resetting the screen (`Inner::connected`, for ports without a log); `AdbPage(id,
   extra)` and `PrinterWindow::addShellTab` are the extra shell tabs.
 - **Seen** (a Hi and a K3 of this job, deleted afterwards; pictures and scripts in
-  ~/nocry-work/src/terminal-work/files/): see the commit messages and the pictures hi-*.png,
+  ~/scribbler-work/src/terminal-work/files/): see the commit messages and the pictures hi-*.png,
   k3-*.png, adb-*.png. Everything in the window was driven through the hooks above.
 - **Not exercised**: any real mouse action - drag and drop between the panes and from/to a
   desktop file manager (the drop handlers are the same functions the "drop" / "dropback"
@@ -2867,8 +2940,8 @@ and what was corrected: ~/nocry-work/src/cfs-nano-compare.md; work, traces, pict
 
 ## Closing the launcher and keeping printers; one launcher a place (2026-12-01)
 
-- **What was there**: `Machine::start` spawns `nocry-vm run ID` with no standard input and a
-  process group of its own; the emulators' lifeline (NOCRY_LIFELINE) is held by that runner,
+- **What was there**: `Machine::start` spawns `scribbler run ID` with no standard input and a
+  process group of its own; the emulators' lifeline (SCRIBBLER_LIFELINE) is held by that runner,
   not by the launcher. So "Close, keep them running" did end the launcher and keep the
   printers (seen with the build of that morning in a work directory of this job) - but the
   process could linger for seconds after its windows were gone, still holding
@@ -2876,14 +2949,14 @@ and what was corrected: ~/nocry-work/src/cfs-nano-compare.md; work, traces, pict
   process could not be inspected, ptrace is restricted here); and a killed launcher left
   its printers running.
 - **Now** (a) a printer started by the launcher is tied to it: `Machine::start_tied` gives
-  `nocry-vm run` a pipe as standard input (NOCRY_VM_TIED=1) and the FFI keeps the other end
+  `scribbler run` a pipe as standard input (SCRIBBLER_TIED=1) and the FFI keeps the other end
   (`TIES` in host/ffi/src/lib.rs). `runner::tied` reads it: the letter "k" means keep
   running; the pipe's end without it - the launcher crashed or was killed - sets STOP and
   the printer is switched off (launch.log says so). `nvm_keep_running()` writes the "k" to
   every tie; the window calls it on `aboutToQuit` and after `exec()`, so every orderly end
   (keep running, a viewer's window closed, a selftest) keeps what runs. Plain pipes: the same
   on Linux, macOS, Windows (std's pipe ends are not inherited by other children).
-  `nocry-vm start` ties nothing, as before. (b) On `aboutToQuit` the launcher also removes
+  `scribbler start` ties nothing, as before. (b) On `aboutToQuit` the launcher also removes
   launcher.info, gives the lock back at once, and starts a thread that ends the process
   four seconds later whatever still waits. (c) The open launcher writes
   `<work>/launcher.info` ({"pid", "build": version and compile time}); a second start reads
@@ -2895,18 +2968,18 @@ and what was corrected: ~/nocry-work/src/cfs-nano-compare.md; work, traces, pict
   open launcher takes requests by renaming the file to `launcher-request.<pid>` first and
   only while the lock names its own pid, on the directory watch and every second: with two
   launchers on one place each request is done once.
-- **Seen** (two Hi of this job in a work directory of its own, NOCRY_VM_WORK=
-  ~/nocry-work/src/terminal-work/keep/work, a private copy of the GUI; pictures there):
+- **Seen** (two Hi of this job in a work directory of its own, SCRIBBLER_WORK=
+  ~/scribbler-work/src/terminal-work/keep/work, a private copy of the GUI; pictures there):
   two printers started from the launcher, closed with keep running - process gone, lock
   and info gone, both running; a new launcher listed both as running, powered one off, the
   other's window showed Screen and Console with the boot text; a launcher with one tied
   printer killed with -9 - that printer off within 6 s with the reason in launch.log, the
-  kept one still running, the next launcher took the stale lock; `nocry-vm start` / `stop`;
+  kept one still running, the next launcher took the stale lock; `scribbler start` / `stop`;
   "Power all off and close"; a second start against the same build (silent, status 0),
   against a changed build line (dialog), against a launcher held with SIGSTOP (dialog;
-  status 3 for --start). Driven by hooks: NOCRY_VM_MANAGER_PLAY="SECONDS WHAT ARG|..."
-  (select ID, start, off, show ID, grab FILE, press BUTTON), NOCRY_VM_CLOSE_AFTER="SECONDS
-  BUTTON", NOCRY_VM_DIALOG_GRAB=FILE. Not run: macOS, Windows; a real click on the
+  status 3 for --start). Driven by hooks: SCRIBBLER_MANAGER_PLAY="SECONDS WHAT ARG|..."
+  (select ID, start, off, show ID, grab FILE, press BUTTON), SCRIBBLER_CLOSE_AFTER="SECONDS
+  BUTTON", SCRIBBLER_DIALOG_GRAB=FILE. Not run: macOS, Windows; a real click on the
   dialogs; a logout (the session ending the launcher counts as a kill: its tied printers
   stop).
 - **Retiring a launcher from before this change** (the owner's old ones): printers it
@@ -2919,8 +2992,8 @@ and what was corrected: ~/nocry-work/src/cfs-nano-compare.md; work, traces, pict
 
 ## The SV08's knob in the window, the H616 SD host's long transfers, the print so far (2026-11-30 evening)
 
-Notes: ~/nocry-work/src/sv08-bringup.md section 14 (pictures and scripts in
-~/nocry-work/src/sv08-work/print/).
+Notes: ~/scribbler-work/src/sv08-bringup.md section 14 (pictures and scripts in
+~/scribbler-work/src/sv08-work/print/).
 - **Knob** (aa54cd6): status "knob" (the description's lcd has encoder or click pins) gives
   the Screen tab the LCD at a whole-number scale of its dots (ScreenView knob mode ignores the
   zoom; heightForWidth; the window keeps its width) and a KnobPanel under it: step left, the
@@ -2930,7 +3003,7 @@ Notes: ~/nocry-work/src/sv08-bringup.md section 14 (pictures and scripts in
   panel: the screen takes the keyboard (arrows turn, Enter/Return/Space press; a frame round
   the LCD shows it) and gives it back on leaving; a click keeps it. A press lasts at least
   120 ms. Wheel down / right = cursor down with Sovol's firmware (knob_event's way).
-  Selftest steps: NOCRY_VM_TERM_PLAY "SECONDS knob right|left|press|click|wheel N|lcdwheel N|
+  Selftest steps: SCRIBBLER_TERM_PLAY "SECONDS knob right|left|press|click|wheel N|lcdwheel N|
   lcdclick|drag DEGREES|key Up|Down|Left|Right|Enter|hover lcd|dial|out|who|shot FILE".
   Seen: menu, cursor both ways by every way in, Prepare in and out, Preheat PLA, Cooldown.
   Careful when testing: Information > Factory resets > Confirm resets the guest.
@@ -2939,7 +3012,7 @@ Notes: ~/nocry-work/src/sv08-bringup.md section 14 (pictures and scripts in
   a command finishes one under way, a reset cancels it, pre_save finishes it. Before: one
   register write did a whole transfer under the lock (seen 3-21.5 ms). The T113 kinds take
   the old path. Instrument for lock holds (private tree only, not in the patch): cputlb.c /
-  main-loop.c with NOCRY_MMIO_SLOW_US.
+  main-loop.c with SCRIBBLER_MMIO_SLOW_US.
 - **Stop/start** (cfb4b96): `run.owner` beside the run directory; `stop` and `start` wait
   for the old run to be gone (`runner::wait_gone`); an ending run leaves a newer run's
   sockets. Windows: no process check (waits for the file or 10 s).
@@ -2949,7 +3022,7 @@ Notes: ~/nocry-work/src/sv08-bringup.md section 14 (pictures and scripts in
   (`sovol::check_screen`); touch/both refused with the reason. What the touch screen needs:
   sv08-bringup.md section 6 (DE33/TCON/DW-HDMI so sun4i-drm binds, or a simple-framebuffer
   node over a plain framebuffer; plus a USB touch device).
-- **Fresh printer**: `nocry-vm create "SV08 fresh" sovol-sv08`, started from the launcher:
+- **Fresh printer**: `scribbler create "SV08 fresh" sovol-sv08`, started from the launcher:
   Klipper ready about 1.5 min after the start, both chips written into printer.cfg by Sovol's
   script (serial numbers ...00 and ...01), wlan0 10.0.2.15, Moonraker over the forwarded
   port; nothing edited by hand; deleted after.
@@ -2966,7 +3039,7 @@ Notes: ~/nocry-work/src/sv08-bringup.md section 14 (pictures and scripts in
 
 The printers' development adb daemon is now **nocry-adbd**, from the nocry repository
 (`tools/adbd`, its README and docs/adopting-nocry-vm.md; written for this, no AOSP code). Work,
-scripts and pictures: ~/nocry-work/src/adbd-work/vm-switch/ (xfer.sh: the timed copies;
+scripts and pictures: ~/scribbler-work/src/adbd-work/vm-switch/ (xfer.sh: the timed copies;
 cnxn.py: a bare greeting and what a daemon answers; shots/).
 - **Build**: `tools/hi/build-adbd.sh [SRC] OUT` (SRC defaults to ../nocry/tools/adbd beside
   this repository; nothing is written into it): one `zig cc -target arm-linux-musleabihf
@@ -2979,10 +3052,10 @@ cnxn.py: a bare greeting and what a daemon answers; shots/).
   (tests check the lines; hi-image.py's through an include_str). Old and new are not told
   apart: the old adbd's `main()` looks only at a first argument "recovery" and listens on 5555
   regardless - seen under qemu-arm in a network namespace of its own, and on a K3 made now with
-  the old binary (~/nocry-work/src/k3-work/board/dev/adbd). Printers made before keep their
+  the old binary (~/scribbler-work/src/k3-work/board/dev/adbd). Printers made before keep their
   service and daemon until made again.
 - **Updating an old printer in place** (seen on a Hi put back into the old state - old binary,
-  service without options - and on a K3): `nocry-vm push ID nocry-adbd /tmp`, `nocry-vm adb ID
+  service without options - and on a K3): `scribbler push ID nocry-adbd /tmp`, `scribbler adb ID
   'chmod 755 /tmp/nocry-adbd && mv /tmp/nocry-adbd /usr/bin/nocry-adbd'` (K3: push it to
   `/mnt/exUDISK/.test`, the stick; the stick is written only at create), switch off and on.
   The old service line then starts the new build through its default. In the README.
@@ -2997,7 +3070,7 @@ cnxn.py: a bare greeting and what a daemon answers; shots/).
   one at a time out under a lock), `exec` / `run_status` ("shell,v2,raw:CMD": output and errors
   apart, exit status). `qmp::Stream` got `window(rows, cols)` and `exit_status()`, no-ops
   elsewhere. term.rs: the writer thread takes `Out::Bytes | Out::Window`; the size is told at
-  connect and by `Session::resize` (nvm_term_resize calls it). CLI: `nocry-vm adb ID` tells
+  connect and by `Session::resize` (nvm_term_resize calls it). CLI: `scribbler adb ID` tells
   its terminal's size and says the exit status; `adb ID COMMAND` exits with it.
   `adbfiles::sh` uses the status (error text: what went to errors, else output); the `$?`
   marker stays for the old daemon. LST2/LIS2 were there already; SND2/RCV2 not used (no
@@ -3037,8 +3110,8 @@ cnxn.py: a bare greeting and what a daemon answers; shots/).
 
 ## The SV08's optional HDMI touch screen: screen=touch and screen=both (2026-11-30 night)
 
-Notes with every measurement: ~/nocry-work/src/sv08-bringup.md section 15. Pictures, scripts,
-load figures: ~/nocry-work/src/sv08-work/touch/ (play.sh: the window with selftest steps;
+Notes with every measurement: ~/scribbler-work/src/sv08-bringup.md section 15. Pictures, scripts,
+load figures: ~/scribbler-work/src/sv08-work/touch/ (play.sh: the window with selftest steps;
 load.sh; sh.py / mon.py: the test printer's shell and monitor).
 
 - **A framebuffer stands in for the HDMI display engine** (route b of the notes). The
@@ -3088,8 +3161,8 @@ load.sh; sh.py / mon.py: the test printer's shell and monitor).
 
 ## The Ender-3 V4 (F009) runs: self-check from the screen, a print to its end (2026-11-30 / 12-01)
 
-Notes with the log lines and every run: ~/nocry-work/src/v4-bringup.md; runs, pictures and
-scripts in ~/nocry-work/src/v4-work/ (run1..run6; tools/: pad.py taps and pictures in the
+Notes with the log lines and every run: ~/scribbler-work/src/v4-bringup.md; runs, pictures and
+scripts in ~/scribbler-work/src/v4-work/ (run1..run6; tools/: pad.py taps and pictures in the
 320 x 240 picture, a/g/gl/q through our adbd on 127.0.0.1:5555, scl.sh the self-check's lines,
 endwatch.sh). Printer "V4 work" (update 1.1.0.57), model state "works".
 - **The Hi's board as it is**, one variant more: boards.json "v4" = the Hi's machine with
@@ -3140,8 +3213,8 @@ endwatch.sh). Printer "V4 work" (update 1.1.0.57), model state "works".
 
 ## UBIFS: a reader and a writer of our own (2026-12-01)
 
-Notes with the format facts and sources: ~/nocry-work/src/ubifs.md; runs, logs, listings and
-the check scripts in ~/nocry-work/src/ubifs-work/k3run.
+Notes with the format facts and sources: ~/scribbler-work/src/ubifs.md; runs, logs, listings and
+the check scripts in ~/scribbler-work/src/ubifs-work/k3run.
 - **host/core/src/ubifs.rs**: reads a UBIFS volume without mounting it - superblock, newest
   master node, the index, then the journal replayed over it as the kernel does at mount (the
   launcher pulls the plug, so the last changes are always only in the journal), sizes put
@@ -3186,7 +3259,7 @@ the check scripts in ~/nocry-work/src/ubifs-work/k3run.
   blocks, the big LPT model, refusals, LZO, damaged volumes without a panic, and a fixture -
   testdata/k3-journal.ubifs.gz, 23 KB - of a volume whose journal the K3's own kernel wrote
   before the plug was pulled). Two ignored ones in nand.rs read and write a real image
-  (NOCRY_UBIFS_IMAGE, NOCRY_UBIFS_OUT; see their comments). Second opinion on the host:
+  (SCRIBBLER_UBIFS_IMAGE, SCRIBBLER_UBIFS_OUT; see their comments). Second opinion on the host:
   ubi_reader 0.8.16 (local venv) read our volumes, the sample's 158 md5s equal; it only
   stumbles on 4-byte device numbers, the kernel's own encoding (ubifs.md).
 - **Open**: the rewrite carries the printer's own files through untouched, dropbear's host keys
@@ -3198,8 +3271,8 @@ the check scripts in ~/nocry-work/src/ubifs-work/k3run.
 
 ## The SPARKX i8 on its own board (CR3SUF030C10): ready with its RISC-V controller (2026-12-01)
 
-Notes: ~/nocry-work/src/i8-bringup.md part C (part B the study); runs, logs, pictures in
-~/nocry-work/src/i8-work/own/. Printer "i8 own" (model `sparkx-i8-own`; left off).
+Notes: ~/scribbler-work/src/i8-bringup.md part C (part B the study); runs, logs, pictures in
+~/scribbler-work/src/i8-work/own/. Printer "i8 own" (model `sparkx-i8-own`; left off).
 - **Board** (boards.json variant `i8`): the T113 machine from NAND (`storage=nand`) with new
   t113.c options `sd=1` (the SD card on the second SD controller; its card detect PF6 reads
   "in"; no SDIO Wi-Fi then) and `console-uart=3` (the console's UART is the first -serial);
@@ -3247,18 +3320,18 @@ Notes: ~/nocry-work/src/i8-bringup.md part C (part B the study); runs, logs, pic
 
 ## SPARKX i8 (F030) on the i7's board; its own board studied (2026-11-30 / 12-01)
 
-Notes: ~/nocry-work/src/i8-bringup.md (which boards, the runs, the selector read from the tool
+Notes: ~/scribbler-work/src/i8-bringup.md (which boards, the runs, the selector read from the tool
 head's firmware, the homing study, the kernel log and klippy.log line by line, and part B: the
-own board's study and plan); runs, pictures, wire traces in ~/nocry-work/src/i8-work/ (tools/:
-pad.py, a, g, gl, q, sc.sh, watch.sh as the i7's, through `nocry-vm adb`; kdecode.py decodes a
+own board's study and plan); runs, pictures, wire traces in ~/scribbler-work/src/i8-work/ (tools/:
+pad.py, a, g, gl, q, sc.sh, watch.sh as the i7's, through `scribbler adb`; kdecode.py decodes a
 run's tap-<chip>.log with a chip's dictionary). Printer "i8 work".
 - **Two boards, one model number.** The i7's update 1.1.5.10 serves F030 on board CR3CN250101C13
   (configuration `F030_CR3CN250101C13_1`, chip firmware `fw/F030`); the i8's own update 2.0.1.5.1
   serves board CR3SUF030C10 only. Both decide by the identity's board string (`get_sn_mac.sh`).
   `/usr/bin/mcu_update` (C) maps F030 on the i7's board to fw/F022 (log "fw_dir: F022"): a real
   one would get the i7's mcu0_028; the emulator flashes nothing.
-- **`nocry-vm create NAME sparkx-i8`**: the i7's machine and variant with identity F030; models.json
-  `"slow": 3`, read by runner.rs as the default of NOCRY_SLOW (a printer's `slow` setting wins).
+- **`scribbler create NAME sparkx-i8`**: the i7's machine and variant with identity F030; models.json
+  `"slow": 3`, read by runner.rs as the default of SCRIBBLER_SLOW (a printer's `slow` setting wins).
   Why: X is homed on the tool head's switch (`endstop_pin: nozzle_mcu: PB3`) while the mainboard
   steps it - a two-chip trsync with 25 ms; at full speed G28 X failed 2 of 3 ("Communication
   timeout during homing x"), at slow 3 one homing pass in about twelve. Slowing only during
@@ -3292,7 +3365,7 @@ run's tap-<chip>.log with a chip's dictionary). Printer "i8 work".
 
 ## K1C 2025 (X2600, CR4SU200382C13): studied, not built - encrypted firmware (2026-12-01)
 
-Study: ~/nocry-work/src/k1c-2025.md (scratch ~/nocry-work/src/k1c-2025-work/). Static only;
+Study: ~/scribbler-work/src/k1c-2025.md (scratch ~/scribbler-work/src/k1c-2025-work/). Static only;
 nothing run, nothing in the repository built, no printer made.
 - **No-go as asked.** The update's kernel part is an "SCBT" container (0x800-byte header) with
   an encrypted payload (no magic, entropy 7.997, repeated 16-byte cipher blocks; flag 2 at
@@ -3319,8 +3392,8 @@ nothing run, nothing in the repository built, no printer made.
 
 ## K1C on the CFS-C firmware line (X2000E V1.1.0.27): to the interface, Klipper ready (2026-12-01)
 
-Notes: ~/nocry-work/src/k1c-cfsc.md (what was seen, with log lines; what is left, steps 2-6);
-scratch, screenshots, console logs and helpers in ~/nocry-work/src/k1c-cfsc-work/ (`tools/sh.py
+Notes: ~/scribbler-work/src/k1c-cfsc.md (what was seen, with log lines; what is left, steps 2-6);
+scratch, screenshots, console logs and helpers in ~/scribbler-work/src/k1c-cfsc-work/ (`tools/sh.py
 RUN 'cmd'` runs a command on the console shell, `tools/tap.sh X Y NAME WAIT` taps and saves a
 screenshot, `tools/waitlog.sh` waits for a klippy.log line). Printer "K1C CFS-C work"
 (`k1c-cfs-c-work`, model `k1c-cfsc`), left off.
@@ -3364,7 +3437,7 @@ screenshot, `tools/waitlog.sh` waits for a klippy.log line). Printer "K1C CFS-C 
 
 ## Dynamic slow-down: the board and Klipper's deadlines seen (2026-12-01)
 
-Notes and runs: ~/nocry-work/src/dynslow-work/ (run1, run2: K1 baseline; i8run2-4: i8 homing
+Notes and runs: ~/scribbler-work/src/dynslow-work/ (run1, run2: K1 baseline; i8run2-4: i8 homing
 series; k1run3: K1 sweep passing; tools: clk.py samples the shared clock file, slack.py and
 tapdict.py read a tap log's step schedule, t/kwrun.c runs the C watcher over a tap log).
 Printers "dyn K1" and "dyn i8" (off) are this job's.
@@ -3386,14 +3459,14 @@ Printers "dyn K1" and "dyn i8" (off) are this job's.
 
 **Built.**
 - `system/cpu-timers.c` (QEMU tree, in the patch): the shared clock file is now a struct
-  (`NocryClock`, include/system/cpu-timers.h): `wanted` (chip 0's lag/accelerometer/probe
+  (`ScribblerClock`, include/system/cpu-timers.h): `wanted` (chip 0's lag/accelerometer/probe
   factor, as before), `board_pct` + `board_busy`/`board_mean`/`board_seq` (the board's),
   `klipper` (a bit per chip that has seen Klipper's dictionary), `chip_pct[8]` (each chip's
   own request). The factor in force is the largest of them. Mapped grow-only. **Every
   emulator of a printer must be this build: a printer started before must be restarted.**
 - The board's emulator (the one without -icount) runs a thread "board-watch": every 1 ms
   whether each processor is halted; every 10 ms the busiest one's share, smoothed (~100 ms);
-  above 93 % +3 % per 10 ms, below 80 % -1 % per 10 ms, at most NOCRY_LAG_SLOW; only once
+  above 93 % +3 % per 10 ms, below 80 % -1 % per 10 ms, at most SCRIBBLER_LAG_SLOW; only once
   `klipper` is set (a starting board has no deadlines). No board file changed: all board
   families (X2000E, T113, H616) get it from the core; the RISC-V core and the nano unit are
   -icount and only follow the factor.
@@ -3413,7 +3486,7 @@ Printers "dyn K1" and "dyn i8" (off) are this job's.
 - Fixed factors: models.json `sparkx-i8 "slow": 3` and `sovol-sv08 "probe_slow": 3` removed;
   runner.rs takes slow/busy_slow/probe_slow from a printer's own settings only (default 1).
   Kept as floors for a computer too slow even for the dynamic one (help and launcher texts
-  say so). **NOCRY_IMU_SLOW (the K3's LSM6DSO, 3) is kept**: its homing by the knock has a
+  say so). **SCRIBBLER_IMU_SLOW (the K3's LSM6DSO, 3) is kept**: its homing by the knock has a
   deadline of Creality's own that kw_* does not read; not tried without it.
 
 **Seen** (each through the owner's launcher unless said; load 5-11 from the other jobs):
@@ -3444,7 +3517,7 @@ the SV08's STM32F103 (clock 1.0000); describe-all byte-identical before and afte
 ## The printers' looks in the 3D view (2026-12-01)
 
 The launcher window's machine view (gui/view3d.h, Machine3D) draws each model as itself, from
-a description in **gui/looks.json** (built into the program as a Qt resource; `NOCRY_VM_LOOKS=
+a description in **gui/looks.json** (built into the program as a Qt resource; `SCRIBBLER_LOOKS=
 FILE` reads another file instead, to try a look without building). Before: two generic shapes
 (`setKind(corexy)`: a box or a bed slinger) plus the SV08's gantry and the K3's rack.
 
@@ -3495,7 +3568,7 @@ on a box), the SV08's gantry corners and its tilt (forty times over), the K3's r
 filament guides and clamp, the laid plastic. New from the status: the i8's selector disc turns
 with "selector".angle (main.cpp, setSelector). A printer that is off now shows its whole look
 (the SV08 level, the K3's four hot ends in the rack). The camera presets (corner, front, top;
-NOCRY_VM_VIEW=0|1|2) keep their angles and now stand as near as lets the whole look into the
+SCRIBBLER_VIEW=0|1|2) keep their angles and now stand as near as lets the whole look into the
 picture (fitted to the look's extent and the panel's shape). The LED strips are not drawn
 (they were not before either).
 
@@ -3519,13 +3592,13 @@ reviews or photos - check against a photo when a printer looks wrong):
 
 **Pictures** (taken off-screen on a private Xvfb :87 with QT_QPA_PLATFORM=xcb and
 WAYLAND_DISPLAY unset - this desktop is Wayland, where Qt ignores DISPLAY - from scratch
-printers in a work directory of their own, NOCRY_VM_WORK, one per model plus hi, k2, k2-plus
+printers in a work directory of their own, SCRIBBLER_WORK, one per model plus hi, k2, k2-plus
 with a CFS and the i7 with a CFS lite or a nano; all off):
-~/nocry-work/src/view3d-work/before/ and after/ (ID-0|1|2.png: corner, front, top; the whole
+~/scribbler-work/src/view3d-work/before/ and after/ (ID-0|1|2.png: corner, front, top; the whole
 window), contact sheets before/contact-sheet.png and after/contact-sheet.png (the 3D panel
 cut out: a row per printer, its three views). shoot.sh and sheet.py there take them again.
 
-**Frame time** (the view's own measure, `NOCRY_VM_FRAME_STATS=1`: 25 forced redraws a second, each
+**Frame time** (the view's own measure, `SCRIBBLER_FRAME_STATS=1`: 25 forced redraws a second, each
 waited for to its end with glFinish, mean of 250 frames written to stderr; kept in view3d.h).
 Measured with Mesa's software renderer (llvmpipe) on the private Xvfb - a worst case: no window
 was opened on the owner's display, so the GPU was not measured - beside my running "view K1"
@@ -3558,16 +3631,16 @@ selector are rebuilt per frame.
   K1 was ("view K1", its pictures before/ and after/running-view-k1-corner.png; deleted since).
 - Seen on Mesa's software renderer only; the owner's GPU was not tried (built for Linux only
   here; Qt only, no platform calls, so macOS and Windows should build - not built).
-- gui/build/nocry-vm-gui was rebuilt (the open launcher's file moved aside to
-  nocry-vm-gui.running-1502173): the new looks show from the launcher's next start.
+- gui/build/scribbler-gui was rebuilt (the open launcher's file moved aside to
+  scribbler-gui.running-1502173): the new looks show from the launcher's next start.
 
 ## The Ingenic printers re-tested (2026-12-01)
 
 The X2000E printers had not run since the shared changes of 11-29/12-01 (TCG lookup and TLB
 flushes, the launcher's runner and terminals, printer_boards.c, gd32f303.c, lag control).
-Each printer was made new (`nocry-vm create "<Name> check" MODEL`) and started visibly
+Each printer was made new (`scribbler create "<Name> check" MODEL`) and started visibly
 through the launcher. Pictures, logs and helper scripts (shot.sh, tap.sh, waitk.sh,
-ke-firststart.sh, k1-firststart.sh) are in ~/nocry-work/src/ingenic-regress/. The host
+ke-firststart.sh, k1-firststart.sh) are in ~/scribbler-work/src/ingenic-regress/. The host
 was shared with other jobs' emulators for most of the K1-family runs (load 7 to 18).
 
 | Printer | Boots, interface | Klipper ready | G-code over its network | Self-check from the screen | Print |
@@ -3581,7 +3654,7 @@ was shared with other jobs' emulators for most of the K1-family runs (load 7 to 
 The launcher (Ender-3 V3 KE, a private copy of the GUI with `--selftest-window`): Screen and
 Console tabs; the Console shows the live console. The Ingenic boards have no Shell, adb or
 Files tab (boards.json gives them none; `create ... shell=on` is refused: "has no such
-development services"). Stop and an immediate start (K1, `nocry-vm stop` then `--start`):
+development services"). Stop and an immediate start (K1, `scribbler stop` then `--start`):
 a fresh boot at once, all four emulators new.
 
 **What broke, and what was done**
@@ -3597,14 +3670,14 @@ a fresh boot at once, all four emulators new.
   K1C's network page never opened). Now results come 300 ms later; no networks without a NIC;
   an escan abort and WLC_SCAN (which this driver sends only to give a scan up) cancel a
   pending scan. Seen: K1C network page opens empty; K1 and KE list both networks, forget and
-  rejoin nocry-vm from the screen; no scan error line in their consoles since.
+  rejoin nocry-vm (now scribbler-open) from the screen; no scan error line in their consoles since.
 - **Input shaping on the K1 family at full speed: "Move queue overflow".** K1: near 81 Hz
   (KE printing beside it) and near 107 Hz (alone, 13 "Timer too close" from 80 Hz); with
   `busy_slow=2` the sweep reached 133 Hz and then overflowed (664 "Timer too close", host load
   12); with `busy_slow=3` it passed (0 "Timer too close"). K1 Max passed at 3. K1C failed at 1
   (85 Hz) and at 3 twice (85 and 102 Hz; host load 7 to 15). The K1C moves X and Y 40 mm a
   turn where the K1's move 72: 1.8 times the steps for the same shaking. **New or old:
-  inferred, not measured.** The klippy.log kept in ~/nocry-work/vm/images/k1-work.img (sweeps
+  inferred, not measured.** The klippy.log kept in ~/scribbler-work/vm/images/k1-work.img (sweeps
   of 11-29 morning, before 3033ee2 changed the lookup helper and cputlb.c) has 17 sweeps that
   got going: 5 ended clean, 12 overflowed (some after recommending a shaper). The full-speed
   sweep was marginal then too; whether the later TCG changes made it worse could not be A/B'd
@@ -3624,7 +3697,7 @@ a fresh boot at once, all four emulators new.
 
 Regression: four emulators build; cargo test (76 passed); stand-alone tests (printer_boards
 23 checks, RS-485 all passed); chip-check basics PASS on the K1's GD32F303 (0.9983 of
-CLOCK_FREQ); describe-all identical to ~/nocry-work/src/i7-work/regress/after except the i8 and
+CLOCK_FREQ); describe-all identical to ~/scribbler-work/src/i7-work/regress/after except the i8 and
 V4 (their own earlier changes). Only x2000*.c changed of the shared code; no Allwinner printer
 needed re-running. patches/qemu-11.1.3.patch does not match the QEMU tree at the end: another
 job's uncommitted change there, not this one's.
@@ -3637,7 +3710,7 @@ boards.json's nebula and k1 with a hostfwd on the user NIC).
 ## Development access on the Ingenic printers: adb, Files, Shell (2026-12-01)
 
 Scratch, scripts (pty.py: a command through a pty; gui-run.sh: a selftest window on our own
-Xvfb; tap/shot/first-start scripts), pictures and logs: ~/nocry-work/src/ingenic-adb/.
+Xvfb; tap/shot/first-start scripts), pictures and logs: ~/scribbler-work/src/ingenic-adb/.
 - **The firmwares** (KE 1.1.0.12, CR-10 SE 1.1.0.28, K1 family 1.3.3.5: the same files):
   BusyBox 1.31.1 init. inittab's sysinit runs /etc/init.d/rcS, which first runs
   /etc/mount_mmc_ext4_overlay.sh: `mount_mmc_ext4.sh rootfs_data` (fsck -y -t ext4, mount -o
@@ -3656,7 +3729,7 @@ Xvfb; tap/shot/first-start scripts), pictures and logs: ~/nocry-work/src/ingenic
   squashfs); p9 is unused; nothing is started from a writable partition (and seed.sh empties
   /usr/data the first time, x2000e_version). So no services there: `create ... adb=/shell=` is
   refused with that reason (models.json "no_development"). Its console has Creality's root
-  shell (`getty -n -l /bin/sh` on ttyS2): seen on a new printer of this job, `nocry-vm console`.
+  shell (`getty -n -l /bin/sh` on ttyS2): seen on a new printer of this job, `scribbler console`.
 - **Built**: `tools/hi/build-adbd.sh --mips [SRC] OUT` (zig `-target mipsel-linux-musleabihf
   -mcpu=mips32r5+nan2008+fpxx -static`, DEFAULT_ARGS as the ARM build; readelf check of
   nan2008): 173 KB, Flags 0x70001405 nan2008, ISA MIPS32r5, FP ABI "Any FPU" (FP-XX). nocry-
@@ -3666,7 +3739,7 @@ Xvfb; tap/shot/first-start scripts), pictures and logs: ~/nocry-work/src/ingenic
   musl says "Address in use") - log in build/tests-mipsel.log.
   `host/core/src/ingenic.rs`: at create (only with the options) rootfs_data is formatted with
   `ext4::make` (refused if it already holds a file system) and debugfs writes
-  /upper/usr/bin/nocry-adbd, /upper/etc/init.d/S09nocry_adbd, S09nocry_shell (root-owned,
+  /upper/usr/bin/nocry-adbd, /upper/etc/init.d/S09nocry_adbd, S09scribbler_shell (root-owned,
   0755), `without=` as whiteouts in /upper/etc/init.d. The scripts start a `while :` loop with
   `start-stop-daemon -S -b -m -p /tmp/...` - first written with `( ... ) &`, which leaves
   SIGINT/SIGQUIT ignored for everything below (non-interactive ash): Ctrl+C did nothing in the
@@ -3679,7 +3752,7 @@ Xvfb; tap/shot/first-start scripts), pictures and logs: ~/nocry-work/src/ingenic
   `hostfwd=tcp:127.0.0.1:ADB-:5555` to the printer's own -nic and adds no usb-net (T113 command
   lines unchanged: their tests pass as they were). **Network "none": no NIC, no adb** (no
   adapter is added for adb alone - it would put a network in the Wi-Fi chip's range or a cable
-  in the Ethernet socket, which the firmware would act on); the adb tab and `nocry-vm adb` say
+  in the Ethernet socket, which the firmware would act on); the adb tab and `scribbler adb` say
   so, and on Wi-Fi say that the printer may not have joined yet. `create` checks the daemon's
   ELF machine (and NaN-2008) against "arch" on every board.
 - **SEEN** (printers of this job, each started with the new CLI and one `--view` window of a
@@ -3702,7 +3775,7 @@ Xvfb; tap/shot/first-start scripts), pictures and logs: ~/nocry-work/src/ingenic
     MIPS build refused for the Hi and the ARM build for a K1. Four emulators build (nothing to
     do); cargo test 79 passed; printer_boards stand-alone 33 checks (with the other job's
     uncommitted changes), RS-485 all passed; describe-all identical to
-    ~/nocry-work/src/ingenic-regress/describe-now for all 12 models; `cargo check --target
+    ~/scribbler-work/src/ingenic-regress/describe-now for all 12 models; `cargo check --target
     x86_64-pc-windows-gnu` passes.
 - **Not done / open**: the K1 Max and K1C (1.3.3.5) not tried (the K1's board and firmware);
   services cannot be added to an existing printer (it would need writing into an ext4 the
@@ -3714,32 +3787,32 @@ Xvfb; tap/shot/first-start scripts), pictures and logs: ~/nocry-work/src/ingenic
 
 ## Dynamic slow-down, second round: the proving runs, four more signals, one shared time (2026-12-01)
 
-Notes and runs: ~/nocry-work/src/dynslow-work/ (k1run4, sv08run, cr10run, cr10run2, cr10run3,
+Notes and runs: ~/scribbler-work/src/dynslow-work/ (k1run4, sv08run, cr10run, cr10run2, cr10run3,
 k1crun, k1maxrun, k3run, loadrun, i8run5, i8run6; clk2.py samples the clock file's parts each
 second, clksum.py sums a window, qstate.py reads `qom-get /machine state`, i8home.sh runs a
 homing series, cc/cc.sh chip-check basics of one chip alone).
 
 **Built** (QEMU tree files in the patch; all of a printer's emulators must be this build, the
 clock file is now 88 bytes):
-- **The i8 board's RISC-V core asks for time too** (t113_c906.c, NocryClock.core_pct): as the
+- **The i8 board's RISC-V core asks for time too** (t113_c906.c, ScribblerClock.core_pct): as the
   GD32 chips' lag does, 3 % slower a millisecond while over 1.5 ms behind. Before it, "i8 own"
   did not come up on a busy host (load 10-14): the core fell 10 s behind within a minute
   (perf: a full host core, the time in the program's mstatus writes, none in the clock code)
   and Klipper stopped with "MCU 'mcu' shutdown: Rescheduled timer in the past". With it: ready,
   the core 0.6-1 ms behind on average, at most 8 ms; the factor 1-3.5 from it.
 - **One slowed time for all the printer's emulators** (cpu-timers.c host_clock_slowed(),
-  NocryClock.map_*): each emulator used to keep its own start and to take a change of the
+  ScribblerClock.map_*): each emulator used to keep its own start and to take a change of the
   factor in only when it next read the clock - one asleep through a fall from 20 to 1 counted
   its whole sleep at 20, and its clock then stood that much apart from the others' for good.
   Now the first to see the factor change writes a new start (seqlock in the file) and all
   reckon from it. Seen before it, CR-10 SE run 1: Klipper's deadline for the Z chip ~20 ms
   short (its reckoning of the two chips' clocks that far apart), then a probe already
   triggered at every retry: "Communication timeout during homing probe" at point 21 of 49.
-- **The board watched closer while a deadline is open** (NocryClock.armed, a bit per chip set
+- **The board watched closer while a deadline is open** (ScribblerClock.armed, a bit per chip set
   by kw_*): each 10 ms window unsmoothed, +10 % per window above 93 %. From the i8's failed
   homings: the board had read 100 % and 20 % in alternate windows, smoothed under 93 %, the
   factor run down to 1.
-- **NOCRY_IMU_SLOW is a floor now (1 unless set)**: the K3's knock homing's own deadline (the
+- **SCRIBBLER_IMU_SLOW is a floor now (1 unless set)**: the K3's knock homing's own deadline (the
   mainboard must be armed before the axis has gone 2 mm of its way back) is watched
   (printer_boards.c lsm_arm_pct(): from the LSM6DSO's first word, the way gone as the deadline,
   span over what is left, until it measures or the 2 mm are gone). In all runs below it never
@@ -3791,8 +3864,8 @@ the previous before/after sets.
 
 ## K1C on the CFS-C line: bed gauges, self-check, print; the CFS-C kit runs (2026-12-01)
 
-Notes: ~/nocry-work/src/k1c-cfsc.md (sections "The four gauges under the bed", "Self-check,
-print", "The CFS-C kit"); scratch in ~/nocry-work/src/k1c-cfsc-work/ (new helpers:
+Notes: ~/scribbler-work/src/k1c-cfsc.md (sections "The four gauges under the bed", "Self-check,
+print", "The CFS-C kit"); scratch in ~/scribbler-work/src/k1c-cfsc-work/ (new helpers:
 `tools/ktap.py` decodes a run's tap-CHIP.log with a chip's dictionary, `tools/kq.sh` /
 `tools/kgc.sh` talk to Klipper's API socket from the console shell, `tools/put.sh` copies a
 small file in, `tools/waitready.sh`, `scripts/watchbed.sh`, `scripts/factorlog.sh`,
@@ -3807,8 +3880,8 @@ never run). Printer "K1C CFS-C work" left off, with `cfs=on`.
   (tcg_io_in_place) and SysTick polled without its interrupt worked out when read, the wait
   counted as run at once (`cpu_io_wait_ns()`, new in the patch's cputlb.c): its emulator from
   128 % of a core and factor 10-14 to 34 % and 2-2.7 during Z homing; the mainboard chip is
-  now the one behind (it polls the swap pin in its main loop) - left. NOCRY_IO_IN_PLACE=0,
-  NOCRY_SYSTICK_SKIP=0 switch them off.
+  now the one behind (it polls the swap pin in its main loop) - left. SCRIBBLER_IO_IN_PLACE=0,
+  SCRIBBLER_SYSTICK_SKIP=0 switch them off.
 - **SEEN, nothing fixed set** (no slow / busy_slow / probe_slow): G28 on the gauges; the whole
   self-check from the screen - "Self-Check Completed" (input shaping ei 53.4 Hz, the sweep to
   120 Hz, no move-queue overflow on this line; 7 x 7 levelling); a two-layer test print to
@@ -3842,9 +3915,9 @@ never run). Printer "K1C CFS-C work" left off, with `cfs=on`.
 
 ## Filament units on their own firmware, second stage: one unit frame, bxCAN, the i7's nano, lite and mini (2026-12-01)
 
-Studies: ~/nocry-work/src/units-firmware-rs485.md, units-firmware-can.md. What was built and
-seen, with each comparison against the model: ~/nocry-work/src/units-firmware-build.md; scripts,
-stand-alone runs and pictures: ~/nocry-work/src/units-fw-work/ (scripts/run-unit.sh runs one
+Studies: ~/scribbler-work/src/units-firmware-rs485.md, units-firmware-can.md. What was built and
+seen, with each comparison against the model: ~/scribbler-work/src/units-firmware-build.md; scripts,
+stand-alone runs and pictures: ~/scribbler-work/src/units-fw-work/ (scripts/run-unit.sh runs one
 unit's emulator alone in a titled terminal; canbus.py / litebus.py / minibus.py / nano-bus.py
 are a printer's side of its socket; con.py types at the program's shell).
 - **One frame for every unit** (`qemu/hw/arm/unit_frame.c/.h`): machine `creality-unit,board=NAME`
@@ -3852,9 +3925,9 @@ are a printer's side of its socket; con.py types at the program's shell).
   program, the loader's block at 0x100 (board name, kind), the program's RTT console found by its
   signature, store, CfsLink (each unit's filament in the head's switch as 1 + 4 * box + slot, a
   unit clearing only its own: `box=N`), control / status / couple, `index=N` with the chip's lag
-  in the shared clock file (NocryClock.unit_pct[8], appended at its end: every emulator of a
+  in the shared clock file (ScribblerClock.unit_pct[8], appended at its end: every emulator of a
   printer must be this build), the bus on -serial 0 (RS-485 bytes, or CAN frames as 16-byte
-  records), `NOCRY_UNIT_PINS=1` logs every pin the chip drives. Boards: `nano_board.c` (the old
+  records), `SCRIBBLER_UNIT_PINS=1` logs every pin the chip drives. Boards: `nano_board.c` (the old
   nano_unit.c world; `heads 1` for the i7), `lite_board.c`, `mini_board.c`; shared parts
   `unit_bus.c` (bit-banged I2C with EEPROM and AHT20/30, SPI slave, WS2812, DC motor with current
   sense; `cc -DUNIT_BUS_TEST`).
@@ -3865,7 +3938,7 @@ are a printer's side of its socket; con.py types at the program's shell).
   endless tag-reader retries on soft I2C), and TIMER1..6 are woken only for an interrupt, a DMA
   request or a single pulse (the units' PWM timers at 40-50 kHz were 150 000 events a second).
   Seen: lite 96 % -> ~40 % of a core, mini 104 % -> ~33 %. A stand-alone unit slows its own time
-  as a printer does (no clock file: its own NocryClock; seen factor 7-10 holding the lag at ms).
+  as a printer does (no clock file: its own ScribblerClock; seen factor 7-10 holding the lag at ms).
 - **Loader** `firmware/unit-boot/` (was nano-boot): one source, `build.sh` builds nano, nano-can,
   cfs, lite, mini (stays in the loader when the mini marked 0x2000BFFF with 0x8a), rfd1; CAN pieces
   go out back to back in request order. `.gitignore` lets these images in.
@@ -3943,7 +4016,7 @@ at 9000 baud), and took the bit time from the start bit alone.
 - A read is kept (`read_waits`, `read_reg`, `read_bt`, `read_end`) and answered when the chip
   lets go within 16 bit times of its end (with a wire each way: when the line stays high); a
   later datagram supersedes it. The answer goes at the request's own bit time.
-- `NOCRY_TMC_TRACE=1` in a chip emulator's environment: the line's changes and each datagram on
+- `SCRIBBLER_TMC_TRACE=1` in a chip emulator's environment: the line's changes and each datagram on
   its stderr (machines/ID/run/<chip>.err).
 - 7 stand-alone checks (`cc -DPRINTER_BOARDS_TEST`, 44 in all): a read; a write not whole before
   its last stop bit; a write and a read one bit time after it as two datagrams; the 55-cycle
@@ -3989,10 +4062,10 @@ at 9000 baud), and took the bit time from the start bit alone.
 
 ## SimpleAF on the K1 family; the K1 SE; chip loaders that take programs; a lossless chip line (2026-12-01)
 
-Milestone A of ~/nocry-work/src/k1-cfs-kit-simpleaf.md (order items 1-4): SimpleAF (pellcorp's community
+Milestone A of ~/scribbler-work/src/k1-cfs-kit-simpleaf.md (order items 1-4): SimpleAF (pellcorp's community
 firmware, Kalico) installed on emulated K1C, K1 Max and K1 SE exactly as a user does on hardware. Two jobs (the
-first was interrupted after the K1C). Notes, step by step with log lines: ~/nocry-work/src/k1-simpleaf-bringup.md.
-Scratch and helpers: ~/nocry-work/src/k1-saf-work/ (scripts/: tap.sh, shot.sh - the pad's screen through the
+first was interrupted after the K1C). Notes, step by step with log lines: ~/scribbler-work/src/k1-simpleaf-bringup.md.
+Scratch and helpers: ~/scribbler-work/src/k1-saf-work/ (scripts/: tap.sh, shot.sh - the pad's screen through the
 monitor, no window -, k1-firststart.sh, saf-install.sh, saf-after.sh, saf-home.sh, printsq.sh, waitprint.sh,
 mr.sh / mq.sh - G-code and queries through Moonraker's forwarded port, failtest.sh - a flash broken on purpose,
 stalltest.sh; tools/: loadertest.py - mcu_util's protocol to one chip, also a dropped transfer -, taploss.py -
@@ -4010,8 +4083,8 @@ pages, self-check heating and both fans passed, input shaping "Move queue overfl
 
 **How SimpleAF is installed** (for a later "install SimpleAF" launcher step; scripts saf-install.sh,
 saf-after.sh):
-1. `nocry-vm create "SAF <model>" <k1c|k1-max|k1-se> adb=<nocry-adbd mipsel> shell=on`,
-   `nocry-vm set ID network=ethernet hardware=stock` (Ethernet: adb at once without joining Wi-Fi;
+1. `scribbler create "SAF <model>" <k1c|k1-max|k1-se> adb=<nocry-adbd mipsel> shell=on`,
+   `scribbler set ID network=ethernet hardware=stock` (Ethernet: adb at once without joining Wi-Fi;
    hardware=stock: the machine described from the stock configuration, which SimpleAF replaces).
 2. Start, first-start pages (English, screws Ok, welcome Ok, privacy tick + Next, network Skip, time zone
    Next, cloud Next), self-check "Start detecting" (input shaping fails as on stock: Ok, Restart,
@@ -4025,7 +4098,7 @@ saf-after.sh):
    pending you need to power cycle your printer!".
 5. Power cycle (adb sync, stop, start): SimpleAF's S13mcu_update writes Kalico into the three chips through
    Creality's loader (/tmp/mcu_update.log "fw_update success" x3); Kalico "Printer is ready".
-6. LOAD_CELL_CALIBRATE, TARE, `nocry-vm control ID bed_weight=6000`, CALIBRATE GRAMS=6000, ACCEPT,
+6. LOAD_CELL_CALIBRATE, TARE, `scribbler control ID bed_weight=6000`, CALIBRATE GRAMS=6000, ACCEPT,
    bed_weight=0, SAVE_CONFIG; then G28, PROBE_ACCURACY, BED_MESH_CALIBRATE, a print (START_PRINT
    EXTRUDER_TEMP=220 BED_TEMP=60 ... END_PRINT, uploaded with print=true through Moonraker).
 **SimpleAF needed no change** for the emulator (no branch made in the SimpleAF fork).
@@ -4080,14 +4153,14 @@ three chips clean, one of them through a full socket (a 299-byte piece) with not
 G28 on the K1 Max and K1 SE ended 3 of 3 in "Unable to read tmc uart 'stepper_x' register IFCNT"; on the
 working tree with that job's printer_boards.c both homed xyz, then probe accuracy, mesh and the print.
 
-**Snapshots** (printers off, for milestone B): ~/nocry-work/src/k1-saf-work/snapshots/saf-k1c-installed,
+**Snapshots** (printers off, for milestone B): ~/scribbler-work/src/k1-saf-work/snapshots/saf-k1c-installed,
 saf-k1-max-installed, saf-k1-se-installed (each: disk.img, chip-flash/ with the Kalico programs, cfg*, fw,
 machine.json, printer.json; copies with `cp --reflink`). To use: stop the printer, copy back into
-~/nocry-work/vm/machines/<id>/.
+~/scribbler-work/vm/machines/<id>/.
 
 **Open**
 - The owner's open launcher (built 2026-11-30) knows neither hardware=stock nor adb on the Ingenic boards:
-  the SAF printers were started with `nocry-vm start` and one `--view` window of a private GUI copy.
+  the SAF printers were started with `scribbler start` and one `--view` window of a private GUI copy.
 - Input shaping on the K1C / K1 SE at full speed ("Move queue overflow", known).
 - REAL UART FIFO sizes (64 bytes on Ingenic X-series and Allwinner T113/H616) from memory, not checked
   against a manual here; the guest's Ingenic driver was seen to write more than 16 bytes at a time.
@@ -4104,8 +4177,8 @@ machine.json, printer.json; copies with `cp --reflink`). To use: stop the printe
 
 ## The first CFS box on its own program: cfs0 on the Hi and the K2 family (2026-12-01)
 
-Notes, the comparison with the model and the tag findings: ~/nocry-work/src/units-firmware-build.md
-section 6; stand-alone runs, scripts and pictures in ~/nocry-work/src/units-fw-work/ (build/cfs1..3,
+Notes, the comparison with the model and the tag findings: ~/scribbler-work/src/units-firmware-build.md
+section 6; stand-alone runs, scripts and pictures in ~/scribbler-work/src/units-fw-work/ (build/cfs1..3,
 runs/pics/cfs0, runs/pics/k3re, runs/cfs0/*klippy*.log; scripts/macros.py lists the box macros'
 durations from a klippy.log, scripts/waitk.sh waits for a line in a printer's klippy.log).
 - **The choice**: `cfs_emulation=model|firmware` now also on the Hi and the K2 family (`cfs=on`,
@@ -4172,8 +4245,8 @@ durations from a klippy.log, scripts/waitk.sh waits for a line in a printer's kl
 The emulated spools now carry Creality's RFID tags, written as the real tags are written. The
 box running its own program (cfs0 152, `cfs_emulation=firmware`) reads each spool's material and
 colour from its card, so the Hi shows them instead of "?". Notes:
-~/nocry-work/src/cfs-tags.md. Scratch (own QEMU and launcher builds, scripts, pictures):
-~/nocry-work/src/cfs-tags-work/.
+~/scribbler-work/src/cfs-tags.md. Scratch (own QEMU and launcher builds, scripts, pictures):
+~/scribbler-work/src/cfs-tags-work/.
 
 - **Format** (MIFARE Classic 1K, sector 1):
   - key A = the first 6 bytes of AES-128-ECB(uid four times) under Creality's uid key;
@@ -4239,16 +4312,16 @@ colour from its card, so the Hi shows them instead of "?". Notes:
   - chip-check basics PASS on the Hi's GD32F303 (1.0001) and the SV08's STM32F103 (1.0000);
   - describe-all byte-identical (all 12);
   - the arm emulator built in this job's own directory. Not yet installed into
-    ~/nocry-work/vm/build.
+    ~/scribbler-work/vm/build.
 
 ## The K1 CFS Upgrade Kit under SimpleAF + AFC: tool head, CH340 cable, boxes; milestone B on the K1C (2026-12-01)
 
-Notes: ~/nocry-work/src/k1-cfs-kit-bringup.md (every SimpleAF and AFC change with why, the test
-results, what only real hardware can confirm). Scratch: ~/nocry-work/src/k1-cfs-kit-work/ (private
-QEMU tree ~/nocry-work/vm/qemu-cfskit and build build-qemu/, private CLI target/, scripts/, tools/:
+Notes: ~/scribbler-work/src/k1-cfs-kit-bringup.md (every SimpleAF and AFC change with why, the test
+results, what only real hardware can confirm). Scratch: ~/scribbler-work/src/k1-cfs-kit-work/ (private
+QEMU tree ~/scribbler-work/vm/qemu-cfskit and build build-qemu/, private CLI target/, scripts/, tools/:
 ptydrive.py drives an interactive program in a pseudo-terminal as a person would, square2.py a
 two-colour test print, spoolman_standin.py a stand-in for Spoolman's REST API).
-Commits: c98c5b0, 665b823 (nocry-vm); SimpleAF fork ~/my-projects/simpleaf branch cfs-afc (4
+Commits: c98c5b0, 665b823 (scribbler); SimpleAF fork ~/my-projects/simpleaf branch cfs-afc (4
 commits on upstream 25c9fc3, not pushed); AFC ~/my-projects/afc branch
 installer-keep-checked-out-branch (one fix).
 
@@ -4294,15 +4367,15 @@ installer-keep-checked-out-branch (one fix).
   program comes from a Hi or K2 package in the cache; not run); the Spoolman tag test with the
   firmware box (done with the model box only; the firmware box's real tag cards are another job's); a CH340
   cable-pull control in the launcher (QOM property exists). Snapshot of the kit + AFC state:
-  ~/nocry-work/src/k1-cfs-kit-work/snapshots/saf-k1c-cfs-afc (the "installed" one untouched).
+  ~/scribbler-work/src/k1-cfs-kit-work/snapshots/saf-k1c-cfs-afc (the "installed" one untouched).
 - Regression: cargo test 83 (82 + hardware_mods) passed; stand-alone printer_boards 50 checks,
   RS-485 all passed; describe-all byte-identical (cfg.rs untouched); both emulators built from my
   private tree and from the shared tree in a private build dir. chip-check not run (no chip code
-  changed; the kit block is inactive without "kit"). Nothing installed into ~/nocry-work/vm/build.
+  changed; the kit block is inactive without "kit"). Nothing installed into ~/scribbler-work/vm/build.
 
 ## Dynamic slow-down stuck at 20 with idle emulators: the stall watch's 2 s hold (2026-12-01)
 
-Notes, runs and tools: ~/nocry-work/src/slowdown-stuck.md, ~/nocry-work/src/slowdown-stuck/ (clk50.py logs the clock
+Notes, runs and tools: ~/scribbler-work/src/slowdown-stuck.md, ~/scribbler-work/src/slowdown-stuck/ (clk50.py logs the clock
 file every 50 ms; loadrun.sh pins a printer's emulators and N busy loops to 4 CPUs; hiccuprun.sh stops one chip's
 emulator MS ms every EVERY s; build/ arm only).
 - **Mechanism**: `stall_pct()` asks for 20 while a chip's emulator is silent 8 ms, and `kw_tick()` held every request -
@@ -4320,7 +4393,7 @@ emulator MS ms every EVERY s; build/ arm only).
   SimpleAF print "complete" (106 mm) with 4 pinned busy loops for 90 s, factor 1 within 10 s after them; Hi G28 and a
   short print to "Finished SD card print" under the same load; chip-check basics PASS (K1C GD32F303 0.9943, SV08
   STM32F103 1.0000); stand-alone printer_boards 50 checks.
-- **Not installed** into ~/nocry-work/vm/build (ask main); aarch64 not rebuilt here (same file).
+- **Not installed** into ~/scribbler-work/vm/build (ask main); aarch64 not rebuilt here (same file).
 - **Siblings, not changed** (details in the notes):
   - the Hi's board watch reads 100 % busy even at 20 while its vCPU threads mostly wait (futex_wait, ~40 % of a core
     each): board_pct swings 1-20 every few seconds on an idle Hi;
@@ -4333,8 +4406,8 @@ emulator MS ms every EVERY s; build/ arm only).
 
 ## The K1's shell UART: the kernel oops, the stalls; IER in issue order, a terminal never waits for a reader that stopped (2026-12-01)
 
-Notes: ~/nocry-work/src/k1-shell-uart.md; scratch, scripts, disassembly and logs:
-~/nocry-work/src/k1-shell-work/. Printer "UART K1" (k1, 1.3.3.5, shell=on, adb), deleted.
+Notes: ~/scribbler-work/src/k1-shell-uart.md; scratch, scripts, disassembly and logs:
+~/scribbler-work/src/k1-shell-work/. Printer "UART K1" (k1, 1.3.3.5, shell=on, adb), deleted.
 The stock 4.4.94 kernel was read with vmlinux-to-elf + llvm-objdump (kallsyms); its UART
 driver is Ingenic's own `serial_ingenic_*`, the KE's image has the same.
 - **The oops in `__uart_start` (the TMC job's 12 minutes at the 20x cap): Creality's kernel, not
@@ -4363,7 +4436,7 @@ driver is Ingenic's own `serial_ingenic_*`, the KE's image has the same.
   THRI-setting write that came after B's previous access to the UART, was made before it and
   is taken in that order (THRI stays on). A driver that locks its handler never makes that
   pair; for this one THRI on while the copy says off costs one empty interrupt. It is tied to
-  this driver's pattern. `NOCRY_X2000_UART_AS_WRITTEN=1` (the emulator's environment) turns it
+  this driver's pattern. `SCRIBBLER_X2000_UART_AS_WRITTEN=1` (the emulator's environment) turns it
   off; repairs are counted on the board's stderr (run/pad.err) at most once in 10 s:
   "x2000 uart 0x10033000: N IER writes clearing THRI taken before another core's that set it".
   SEEN: no stall during 7 x 300 s, 14 x 40 s and 3 x 200 s of the stress with the fix (16-116
@@ -4390,20 +4463,20 @@ driver is Ingenic's own `serial_ingenic_*`, the KE's image has the same.
 - The TMC job's "stopped mid-line" fits either the IER race or a stuck reader (its shell log
   has nothing after the stop for 15 minutes, which leans to the stuck reader); both are fixed.
 - The launcher's readers (`term::Session`) read on their own thread whatever the window does;
-  `nocry-vm console` writes to its stdout in the reading thread (a frozen terminal stops it:
+  `scribbler console` writes to its stdout in the reading thread (a frozen terminal stops it:
   now harmless to the guest).
 - Other boards: T113 (Hi, K2, i7) and H616 (SV08) kernels lock their UART handlers (Allwinner
   `sw_uart_irq`, mainline `serial8250_handle_irq`; read from their images): no IER race, no
   change; their consoles and shells get the serial.c 1 s limit. KE and CR-10 SE: same driver
   and serial core as the K1, same oops risk, the x2000.c fix applies.
 - Regression: qemu-system-mipsel built from a private copy of the tree
-  (~/nocry-work/src/k1-shell-work/build) and run as above; serial.c is compiled into all four
-  emulators but only built here for mipsel. Not installed into ~/nocry-work/vm/build (main
+  (~/scribbler-work/src/k1-shell-work/build) and run as above; serial.c is compiled into all four
+  emulators but only built here for mipsel. Not installed into ~/scribbler-work/vm/build (main
   decides). cargo test / describe-all not affected (no host code changed).
 
 ## The 3D view: filament colours, smooth fast prints, purges; round spools, rails under the bed, "See through"; a Klipper tab (2026-12-01)
 
-Scratch, scripts and pictures: ~/nocry-work/src/view3d-work/v2/ (pics/before, pics/after, sheets
+Scratch, scripts and pictures: ~/scribbler-work/src/view3d-work/v2/ (pics/before, pics/after, sheets
 pics/*.png; scripts/ shoot.sh, measure2.sh, feed.py (replays a motion.log at its own pace),
 k3trace.py, fastgcode.py; the recorded traces print1-motion-*.log, k3-synthetic.log).
 
@@ -4464,11 +4537,11 @@ spool without a tag set on the screen (shows the slot's usual colour); the i8's 
   to the frame (frame, panels, screen, spools, boxes) - and a part's own `"faint": true|false`
   (the SV08's bed stand and bed frame stay solid). Bed, print, head, gantry and the other moving
   parts stay solid. pics/after/*-seethrough.png.
-- For pictures: NOCRY_VM_GRAB=view (the 3D view alone), NOCRY_VM_CAMERA="X Y Z DIST AZ EL",
-  NOCRY_VM_SEE_THROUGH=0|1 (without touching the setting), NOCRY_VM_WINDOW=WxH.
+- For pictures: SCRIBBLER_GRAB=view (the 3D view alone), SCRIBBLER_CAMERA="X Y Z DIST AZ EL",
+  SCRIBBLER_SEE_THROUGH=0|1 (without touching the setting), SCRIBBLER_WINDOW=WxH.
 
 **Klipper tab** (gui/klipperlog.h): a page beside Screen/Console/Shell/adb/Files: Klipper's
-console from Moonraker's gcode_store (`Machine::gcode_messages(since)`, `nocry-vm messages ID`,
+console from Moonraker's gcode_store (`Machine::gcode_messages(since)`, `scribbler messages ID`,
 `nvm_gcode_messages_json`; each message with an error flag: "!!", "Error", Creality's
 {"code":"key..."}), commands in blue after "> ", errors red; asked every 1.5 s only while the
 printer runs on a network and its window is shown (every 5 s while Moonraker does not answer),
@@ -4486,17 +4559,17 @@ forced (about a tenth of a core more; perf: 95 % of it in llvmpipe's rasterizer,
 fewer cylinder sides did not change it). Memory: one u32 per strand more, purges a few.
 
 **Builds.** gui/CMakeLists.txt takes NVM_CARGO_TARGET (default host/target as before) so that a
-private build does not replace host/target's programs. gui/build/nocry-vm-gui was NOT rebuilt;
+private build does not replace host/target's programs. gui/build/scribbler-gui was NOT rebuilt;
 the owner's launcher shows all this from its next build. The CLI that writes tool lines is the
-one a printer is started with (host/target/release/nocry-vm after the next cargo build).
+one a printer is started with (host/target/release/scribbler after the next cargo build).
 
 ## Fast heating: fast_heat and heat_scale, the first emulator tweak (2026-12-02)
 
-Notes: ~/nocry-work/src/fast-heating.md (design, numbers, limits); scratch and logs in
-~/nocry-work/src/fast-heating-work/.
+Notes: ~/scribbler-work/src/fast-heating.md (design, numbers, limits); scratch and logs in
+~/scribbler-work/src/fast-heating-work/.
 
 - **Settings** (per printer, from the next start; shown in status's settings and, while it
-  runs, as `"heat"` in the printer's status JSON): `nocry-vm set ID fast_heat=on|off|2..100`
+  runs, as `"heat"` in the printer's status JSON): `scribbler set ID fast_heat=on|off|2..100`
   (default off, on = 20x) and `heat_scale=1..10` (default 1). machine.rs `check_heat_setting`,
   `heat_description` -> printer.json's top-level `"heat": {"fast": 20, "scale": 1}` (absent while
   both are real, so describe-all and every existing printer.json are unchanged). No GUI change.
@@ -4539,8 +4612,8 @@ Notes: ~/nocry-work/src/fast-heating.md (design, numbers, limits); scratch and l
 - **Windows**: the K1's first run had one `--view` window of a private GUI copy; it closed when
   the printer was switched off for the next setting and was not reopened for the later K1 runs
   (they ran without a window - a slip); the SAF copy had its own window.
-- **Builds**: QEMU in ~/nocry-work/vm/build-fastheat (all four emulators built),
-  CLI in ~/nocry-work/vm/target-fastheat. Not installed: ~/nocry-work/vm/build and host/target
+- **Builds**: QEMU in ~/scribbler-work/vm/build-fastheat (all four emulators built),
+  CLI in ~/scribbler-work/vm/target-fastheat. Not installed: ~/scribbler-work/vm/build and host/target
   are as they were; the shared emulators get fast heating at the next install, the CLI at the
   next host build. Printers deleted.
 
@@ -4554,7 +4627,7 @@ messages), adb.rs (connections end when dropped). `cargo test`: snapshot (2), to
 adb (dropped_connections_end).
 
 **Job tooling** (command line; the core functions are there for the launcher too)
-- `nocry-vm wait ID running|ready|idle|printing|print-done|off [--timeout S] [--grace S] [--quiet]`:
+- `scribbler wait ID running|ready|idle|printing|print-done|off [--timeout S] [--grace S] [--quiet]`:
   exit 0 reached, 1 timed out, 2 an error state (Klipper shutdown/error, the printer off while
   waiting for a Klipper state) with the reason printed; 3 it could not wait (no such printer, bad
   words). An error state counts once it has lasted --grace (30 s): Klipper restarts itself while a
@@ -4575,7 +4648,7 @@ adb (dropped_connections_end).
 - klippy.log: Creality's Klipper logs every API client's disconnect as an ERROR ("webhooks ...
   process_received 4 not data Socket Closed"), Moonraker's too; the link leaves one such line
   when it ends (the first version, a new query every 5 s, left one each time).
-- `nocry-vm run-test ID FILE.gcode [--timeout S] [--logs DIR] [--start "START_PRINT ..."] [--gcode CMD]...`:
+- `scribbler run-test ID FILE.gcode [--timeout S] [--logs DIR] [--start "START_PRINT ..."] [--gcode CMD]...`:
   waits for idle, runs the --gcode commands, uploads (Moonraker, else Creality's upload) and starts
   the file - with --start in place of its first START_PRINT/PRINT_START line, or first - then waits
   until its own print has ended (it tells a new print from the last one's leftover state by file
@@ -4584,7 +4657,7 @@ adb (dropped_connections_end).
   print_seconds (Klipper's), errors (Klipper's "!!"/Error messages from gcode_store during the run,
   its shutdown reason, print_stats' message), the speed-up settings that were on (fast_heat,
   heat_scale). Exit 0 complete, 1 timeout/not-ready, 2 anything else, 3 could not start.
-- `nocry-vm logs ID DIR`: klippy.log and moonraker.log whole (Moonraker's file manager, else our adb,
+- `scribbler logs ID DIR`: klippy.log and moonraker.log whole (Moonraker's file manager, else our adb,
   else klippy.log out of the image), console.log, every run/*.err, motion.log, unit-console.log,
   shell.log, launch.log, machine.json, printer.json, status.json, messages.json (gcode_store), and
   manifest.json saying where each came from and what is missing. Running or off (then what the last
@@ -4595,7 +4668,7 @@ adb (dropped_connections_end).
   has it, else live from the Klipper link (this computer's receipt time, strictly increasing:
   the cursor), else klippy.log followed. FFI `nvm_klipper_messages_json(id, since)`; the window's
   Klipper tab (gui/klipperlog.h) polls it, says which way the lines come, and echoes its own
-  commands where there is no store. `nocry-vm messages ID [--follow]` the same.
+  commands where there is no store. `scribbler messages ID [--follow]` the same.
   SEEN on a stock K1C copy: G28's and Creality's print start (16-point probe, "Mesh Bed Leveling
   Complete", "File opened", "Done printing file") live in the tab and in --follow; on a SimpleAF
   copy the same through Moonraker.
@@ -4629,7 +4702,7 @@ adb (dropped_connections_end).
   shares the snapshot's identity (serial, MAC in its image): harmless with the user-mode network,
   but two such printers on the same Creality Cloud account would look alike.
 
-**The catalogue** (see `nocry-vm snapshots`; "saves" = what each printer made from it skips)
+**The catalogue** (see `scribbler snapshots`; "saves" = what each printer made from it skips)
 | Snapshot | Model | What it is | Took to make | From it to Klipper ready |
 | --- | --- | --- | --- | --- |
 | k1c-stock-selfchecked | K1C (1.3.3.5) | stock, first-start pages, self-check (input shaping ends in key:2000 as on every emulated K1C), home screen; Ethernet, adb, shell | 21 min (SEEN, no speed-ups) | 56 s (SEEN) |
@@ -4640,8 +4713,8 @@ adb (dropped_connections_end).
 | saf-k1-se | K1 SE | SimpleAF, Kalico (imported) | ~40 min (estimate) | - |
 | saf-k1c-cfs-kit-afc | K1C + CFS kit | saf-k1c with the K1 CFS kit, one box, AFC, a Spoolman tag (imported) | ~65 min (estimate) | - |
 
-The imported ones were copied (copy-on-write) from ~/nocry-work/src/k1-saf-work/snapshots/* and
-~/nocry-work/src/k1-cfs-kit-work/snapshots/*, which are untouched. No speed-ups were on while the
+The imported ones were copied (copy-on-write) from ~/scribbler-work/src/k1-saf-work/snapshots/* and
+~/scribbler-work/src/k1-cfs-kit-work/snapshots/*, which are untouched. No speed-ups were on while the
 stock ones were made: the installed emulators did not have fast heating yet. Each stock snapshot
 has its first-start pages done, so a test that is about those pages must make a new printer.
 
@@ -4680,9 +4753,9 @@ engine calls `tools::wait`, `snapshot::take` / `create_from`, `Machine::gcode` /
 `set_settings` / `start` / `stop`, `adbfiles::sh` and `Sync::send` as they are.
 
 **Commands**
-- `nocry-vm recipe list [--json]`, `recipe show ID`, `recipe run PRINTER ID [name=value ...] [--hidden] [--verbose]`.
-- `nocry-vm golden make ID [--model M] [--as NAME] [--replace] [--keep] [--with-base] [--adbd FILE] [name=value ...]`:
-  a new printer (create_with, `from.new` options; adb gets `--adbd`, else $NOCRY_VM_ADBD, else
+- `scribbler recipe list [--json]`, `recipe show ID`, `recipe run PRINTER ID [name=value ...] [--hidden] [--verbose]`.
+- `scribbler golden make ID [--model M] [--as NAME] [--replace] [--keep] [--with-base] [--adbd FILE] [name=value ...]`:
+  a new printer (create_with, `from.new` options; adb gets `--adbd`, else $SCRIBBLER_ADBD, else
   `<work>/tools/nocry-adbd-mipsel|arm` or beside the program) or one from the base recipe's
   golden printer (`from.recipe`; `--with-base` makes it first), the recipe's settings and
   speed-ups set, the steps run, the printer stopped, the speed-ups set back to off, the snapshot
@@ -4776,7 +4849,7 @@ The to-do item "A tweaks engine" above, step 1 (the agent on the printer is step
 host/core/src/tweaks.rs + tweaks.json (new), host/cli/src/tweaks.rs, host/ffi/src/tweaks.rs,
 gui/tweaks.h (new); small hooks in core lib.rs, machine.rs `set_settings` (two branches),
 runner.rs `run` (one line), tools.rs `speedups`, cli main.rs (arms, usage, create's dials), ffi
-lib.rs (`mod tweaks`) and nocry_vm.h (a block after nvm_klipper_messages_json), gui/main.cpp
+lib.rs (`mod tweaks`) and scribbler.h (a block after nvm_klipper_messages_json), gui/main.cpp
 (the tab, the create dialog's dials, Preferences > New printers, `--selftest-new` play words),
 gui/CMakeLists.txt.
 
@@ -4801,7 +4874,7 @@ gui/CMakeLists.txt.
   file names Bed_Warp_Stabilisation (`read_config`, kept a minute); else "stock". Tweaks for
   another firmware are left out of the tab.
 - **Live layer**: Moonraker at net_port+3 (no detection round). Changing a live tweak applies it
-  at once when Klipper is ready; `tweaks::keep_applied` (a thread of the printer's own `nocry-vm
+  at once when Klipper is ready; `tweaks::keep_applied` (a thread of the printer's own `scribbler
   run`) applies saved live settings again each time Klipper becomes ready, and when the saved
   value changes - not otherwise, so a hand-made SET_PIN is not fought. It asks only while such a
   setting is saved, only Moonraker (nothing in klippy.log), and logs "tweaks: heat_soak=off
@@ -4834,8 +4907,8 @@ gui/CMakeLists.txt.
   note, Advanced = every setting two to a line, "Custom" when edited; the dials used are kept
   as the next defaults (Preferences > New printers, QSettings `preferences/new-printer-print|
   hardware`, default accurate / mixed).
-- **SEEN** (screenshots on a private Xvfb, ~/nocry-work/src/tweaks-work/shots/; builds in
-  ~/nocry-work/vm/target-tweaks and ~/nocry-work/vm/gui-build-tweaks, nothing installed):
+- **SEEN** (screenshots on a private Xvfb, ~/scribbler-work/src/tweaks-work/shots/; builds in
+  ~/scribbler-work/vm/target-tweaks and ~/scribbler-work/vm/gui-build-tweaks, nothing installed):
   - a SimpleAF K1C from saf-k1c ("tw-saf", my CLI build's runner): the tab listed fast_heat,
     heat soak (on, read from Klipper) and skip mesh (no profile yet; disabled with the agent
     reason); heat soak off -> SET_PIN, read back off; fast_heat on -> "takes effect at the next
@@ -4863,7 +4936,7 @@ gui/CMakeLists.txt.
 
 ## 3D view: purges as coils that fall into the printer's chute and pile up in their colours (2026-12-02)
 
-Scratch, scripts and pictures: ~/nocry-work/src/purge-work/ (pics/pair-*.png: old view left, new
+Scratch, scripts and pictures: ~/scribbler-work/src/purge-work/ (pics/pair-*.png: old view left, new
 right; pics/seq/: grabs of the live printers; scripts/: synth.py (synthetic multi-colour logs),
 shoot.sh, fall.py, seq.sh, measure.sh, feed.py; fakework/machines/real-hi, real-k1c: the motion
 logs recorded below, replayable).
@@ -4905,7 +4978,7 @@ the gantry's line, in the air beside the bed): pics/pair-real-hi.png, pics/pair-
 
 **SEEN** (fast heating on in both; my printers, deleted):
 - Hi from golden hi-cfs-stock-selfchecked, cfs_slots 1A..1D red/blue/yellow/white, a four-colour
-  job (T1A, T1B, T1C, T1D; ~/nocry-work/src/purge-work/four-colour-hi.gcode) through run-test:
+  job (T1A, T1B, T1C, T1D; ~/scribbler-work/src/purge-work/four-colour-hi.gcode) through run-test:
   "complete", no errors (the key849 of the 3D job's run did not come). Creality flushes each
   colour in 2-4 pieces with a wipe between (104 + 70 + 70 mm for 1A, 39-71 mm for the others):
   13 coils, each hanging from the nozzle while it came out (pics/real-hi-1.png) and falling into
@@ -4924,7 +4997,7 @@ lie, old and new windows side by side): window process CPU the same within the n
 started the other way round). Frame time with forced frames, one window alone, corner view:
 2.3 -> 3.2 ms (13 coils); 5.0 ms with all 13 coils big on the bed (a look without chutes).
 
-**Found:** `nocry-vm run-test` on the Hi started the job while Creality's motor parameters were
+**Found:** `scribbler run-test` on the Hi started the job while Creality's motor parameters were
 still initializing ("The motor parameters are initializing, Please try again later..." in
 Klipper's messages): the print stayed in standby and run-test waited on; a second run-test a
 minute later went through. On the K1C a 7 mm standing extrusion at 86, 85 (Z 8) before any
@@ -4935,4 +5008,4 @@ plain plastic colour - the motion log cannot tell an empty nozzle.
 the coils beyond the newest 32 of a pile; the coil's shape does not depend on the material.
 Regression: cargo test (host, own target dir) all pass, motion 5 (1 new); no emulator, QEMU or
 description code touched (describe-all, stand-alone tests, chip-check not run). Builds in my own
-dirs (NVM_CARGO_TARGET); gui/build/nocry-vm-gui and host/target were not rebuilt.
+dirs (NVM_CARGO_TARGET); gui/build/scribbler-gui and host/target were not rebuilt.

@@ -6,8 +6,8 @@
  * This is a unit that answers the bus - what its firmware would say, not its firmware.  The
  * frames, the commands and the unit's behaviour are from Creality's programs on both ends:
  * the unit's own (cfs4_231_000 and cfs4_326_000, read statically) and the printer's
- * box_nano_wrapper; written up in ~/nocry-work/src/cfs-nano.md, what the running printer then
- * showed in ~/nocry-work/src/cfs-nano-bringup.md.  Nothing here was compared with a real unit.
+ * box_nano_wrapper; written up in ~/scribbler-work/src/cfs-nano.md, what the running printer then
+ * showed in ~/scribbler-work/src/cfs-nano-bringup.md.  Nothing here was compared with a real unit.
  * Where a number is not from those programs it says "chosen".
  *
  * A frame: f7, address, length (of what follows), a flag, the command, data, CRC-8

@@ -2,7 +2,7 @@
  * The DMA controller of Allwinner's T113 (sun8iw20; the same block as the D1's and H6's), as
  * far as the drivers of the SPI-NAND path use it: U-Boot 2018's drivers/dma/sunxi_dma.c
  * (polling) and the vendor kernel's sun6i-dma (interrupts).  Register and descriptor layout
- * from those two sources and from ~/nocry-work/src/hi-audio.md section 2, k3-board.md b.3.
+ * from those two sources and from ~/scribbler-work/src/hi-audio.md section 2, k3-board.md b.3.
  *
  *   0x00, 0x04   which ends interrupt: four bits a channel (channels 0-7, 8-15) - bit 0 half
  *                of a descriptor (never raised here), bit 1 a descriptor's end ("package"),

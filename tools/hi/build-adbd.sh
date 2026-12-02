@@ -1,6 +1,6 @@
 #!/bin/sh
 # build-adbd.sh [--mips] [SRC] OUT: the adb daemon for the ARM printers (Hi, K2, K3, ...: ARMv7,
-# static, musl), for `nocry-vm create NAME MODEL adb=OUT`; with --mips, for the Ingenic ones
+# static, musl), for `scribbler create NAME MODEL adb=OUT`; with --mips, for the Ingenic ones
 # (Nebula Pad: Ender-3 V3 KE, CR-10 SE; K1, K1 Max, K1C): MIPS32r5 little endian, hard float,
 # FP-XX, NaN-2008, static, musl. Their kernels refuse a legacy-NaN program, so a MIPS build is
 # checked here with readelf where there is one (the flags must name nan2008).

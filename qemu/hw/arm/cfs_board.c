@@ -18,7 +18,7 @@
  *   left LETTER MM               (store) what is on a slot's spool
  * control: cfs1a=out, =in, =empty, =jam, =ok (the frame: cfs1=off, =on); the launcher says cfsNa=...
  *
- * The pins, from the program (cfs0_000_152; ~/nocry-work/src/cfs.md 3.4 and units-firmware-rs485.md
+ * The pins, from the program (cfs0_000_152; ~/scribbler-work/src/cfs.md 3.4 and units-firmware-rs485.md
  * 1.2, its decompiled code) - and what of it was SEEN in the emulator is said in units-firmware-build.md:
  *   feed motors   AT8236 bridges on plain pins: slot 0 PD2 / PD3, 1 PD0 / PD1, 2 PD14 / PD15, 3 PD12 /
  *                 PD13; (1, 0) direction 0, (0, 1) direction 1, (1, 1) stop

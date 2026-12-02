@@ -44,7 +44,7 @@ ENV = {
 }
 
 SHELL_SERVICE = """#!/bin/sh /etc/rc.common
-# nocry-vm: a shell for development on the printer's unused second UART (tools/hi-image.py --shell;
+# scribbler: a shell for development on the printer's unused second UART (tools/hi-image.py --shell;
 # the emulator switches that UART on with -M creality-hi,debug-uart=on)
 START=11
 USE_PROCD=1
@@ -57,7 +57,7 @@ start_service() {
 """
 
 ADB_SERVICE = """#!/bin/sh /etc/rc.common
-# nocry-vm: adb over the network for development (tools/hi-image.py --adb).  This stands in
+# scribbler: adb over the network for development (tools/hi-image.py --adb).  This stands in
 # the place of the firmware's own /etc/init.d/adbd, which starts the same daemon for USB only;
 # two of them fight over a port, and the firmware's will not do anyway: its "adb shell" is a
 # login prompt.  The daemon is our own build (tools/hi/build-adbd.sh, nocry-adbd): its shell is /bin/sh,

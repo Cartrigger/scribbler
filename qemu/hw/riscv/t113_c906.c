@@ -9,7 +9,7 @@
  * usage: qemu-system-riscv64 -M t113-c906[,control=CHARDEV] -kernel amp_rv0.bin
  *        -icount shift=3,sleep=on,align=on -serial ... (the first -serial is UART2)
  *
- * What the program uses (read out of amp_rv0.bin 2.0.0.16, ~/nocry-work/src/i8-bringup.md B.1):
+ * What the program uses (read out of amp_rv0.bin 2.0.0.16, ~/scribbler-work/src/i8-bringup.md B.1):
  * - memory 0x42300000.. (code, data, its heap) and a stack page at 0x432fe000;
  * - T-Head's PLIC at 0x10000000 (sifive_plic's layout; only IRQ 20, UART2, is enabled) and
  *   the CLINT's machine timer at 0x14004000 (time by rdtime, 24 MHz);
@@ -24,7 +24,7 @@
  *   0x10): written values kept, inputs read 0 - nothing drives this core's pins yet;
  * - the general-purpose ADC (0x02009000; channel 0 = Klipper's ADC0, the bed's thermistor) and
  *   the touch-panel ADC (0x02009c00; ADC2-5): fixed readings for now, ADC0 a bed at about 25 C.
- *   The simulator does not reach this core yet (~/nocry-work/src/i8-bringup.md, part C).
+ *   The simulator does not reach this core yet (~/scribbler-work/src/i8-bringup.md, part C).
  * Anything else in 0x02000000-0x03ffffff reads 0 (-d unimp shows it); the program does not use
  * the message box, the vrings or 0x06010000.
  *

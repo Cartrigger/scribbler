@@ -2,7 +2,7 @@
  * A Realtek RTL8189FS Wi-Fi chip (RTL8189FTV; its driver calls it "8188F") as an SDIO card.
  *
  * Not a radio.  The chip is modelled at the level the printers' own driver talks to it
- * (8189fs.ko v5.15.17 of the K2's, K3's and mBox's firmware): ~/nocry-work/src/rtl8189fs.md
+ * (8189fs.ko v5.15.17 of the K2's, K3's and mBox's firmware): ~/scribbler-work/src/rtl8189fs.md
  * has what was read in that module, and what below is said to be "the study's".
  *
  *   SDIO card      CMD5/3/7/52/53, the card registers (CCCR, FBR, CIS); one function, whose

@@ -1,6 +1,6 @@
 # tap.py X Y [NAME]: touch the Hi's screen at X, Y (0..1 across the window), then save the screen as NAME.png
 import socket, json, sys, time, subprocess
-s = socket.socket(socket.AF_UNIX); s.connect('/tmp/nocry-hi/qmp.sock'); f = s.makefile('rw'); f.readline()
+s = socket.socket(socket.AF_UNIX); s.connect('/tmp/scribbler-hi/qmp.sock'); f = s.makefile('rw'); f.readline()
 def q(execute, **a):
     f.write(json.dumps({'execute': execute, 'arguments': a} if a else {'execute': execute}) + '\n'); f.flush()
     while True:
@@ -13,4 +13,4 @@ if len(sys.argv) > 2 and sys.argv[1] != '-':
     q('input-send-event', events=[{'type': 'btn', 'data': {'button': 'left', 'down': True}}]); time.sleep(0.2)
     q('input-send-event', events=[{'type': 'btn', 'data': {'button': 'left', 'down': False}}]); time.sleep(1.5)
 name = sys.argv[3] if len(sys.argv) > 3 else 'tap'
-print(q('screendump', filename='/tmp/nocry-hi/%s.png' % name, format='png'))
+print(q('screendump', filename='/tmp/scribbler-hi/%s.png' % name, format='png'))

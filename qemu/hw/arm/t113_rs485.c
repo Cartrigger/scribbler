@@ -28,7 +28,7 @@
  *   0c 0b           faults and warnings, 4 bytes each: none      0c 05  clear them
  *   11 DD           what the "stall" line says (1 end of travel, 2 protection): taken, said back
  *   0e 02           its address      0f DD  versions      05 04  enable state      08 DD  a value
- * and by the K2's newer module (the layouts from its struct formats; ~/nocry-work/src/k2-rs485.md):
+ * and by the K2's newer module (the layouts from its struct formats; ~/scribbler-work/src/k2-rs485.md):
  *   12 02           the drive's own number, 8 bytes     13 02  the record of a fault: 66 bytes
  *   and those of its kind      14 02  the record of a cut: 70 bytes      15 02, 16 02  a sample
  *   of position, of speed: 16 bytes.  All zeros here but the number.
@@ -542,7 +542,7 @@ static uint8_t rs485_tag_left(const Rs485Tag *t)
 
 /*
  * What the tag board says (from its program, rfd0_000_014 in the K3's firmware, decompiled;
- * ~/nocry-work/src/k3-rfid.md).  It takes frames to 11 and to ff whose flag is ff, of no more
+ * ~/scribbler-work/src/k3-rfid.md).  It takes frames to 11 and to ff whose flag is ff, of no more
  * than 100 data bytes; the answer comes from 11 with the status in the flag's place.  A wrong
  * CRC at 11: status 2.  Its commands - any other gets no answer:
  *   02 MASK       the tags: for each reader in the mask "A:" and the tag's 40 characters, or

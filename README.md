@@ -1,4 +1,9 @@
-# nocry-vm
+# scribbler
+
+Named after Adrian Bowyer's RepRap idea: scribble one layer, move up, scribble the next. Until
+December 2026 this project was called nocry-vm; nocry, the recovery software for these
+printers, is where it began (HANDOFF.md, "The rename", has what changed and what still reads
+the old names).
 
 An emulator for Creality's Linux-based 3D printers, for trying firmware without a printer:
 Creality's own, NebulaOS, SimpleAF, nocryboot and nocry-rescue. Two families of boards are
@@ -100,7 +105,7 @@ unless "Show untested printers" is ticked, and for those it cannot run yet it sa
     ./build.sh                                   # the emulators: fetches QEMU 11.1.3, adds the machines, builds
     (cd host && cargo build --release)           # the library and the command line
     cmake -S gui -B gui/build -DCMAKE_BUILD_TYPE=Release && cmake --build gui/build -j
-    gui/build/nocry-vm-gui                       # --show PRINTER: with that printer's window; --start PRINTER: switched on, too
+    gui/build/scribbler-gui                       # --show PRINTER: with that printer's window; --start PRINTER: switched on, too
 
 There is no release to download yet. `.github/workflows/release.yml` builds an AppImage, a
 Windows folder and a macOS disk image when it is run; until one is published, build as above.
@@ -118,11 +123,11 @@ ends, the i8's selector - follows the simulated machine. Qt Widgets on
 a Rust library, as [nocry](https://github.com/destinal/nocry)'s window is built: `host/core`
 knows the printers, `host/ffi` is its C interface, `gui/` the window. Needs Qt 6, CMake,
 cargo, the emulators (`build.sh`), and e2fsprogs' `debugfs` for reading and changing a
-printer's storage. `gui/build/nocry-vm-gui --selftest out.png [printer [tab]]` and
+printer's storage. `gui/build/scribbler-gui --selftest out.png [printer [tab]]` and
 `--selftest-window printer out.png` save pictures of the windows and exit (they work with
 `QT_QPA_PLATFORM=offscreen`).
 
-`host/target/release/nocry-vm` is the same from the command line (`nocry-vm help`); its
+`host/target/release/scribbler` is the same from the command line (`scribbler help`); its
 `run` is what a started printer is, in a process of its own, so printers go on running when
 the window is closed.
 
@@ -146,7 +151,7 @@ the window is closed.
   Shift+PageUp), marking with the mouse, Ctrl+Shift+C / Ctrl+Shift+V, Shift+Insert. A serial
   line is not told the window's size; the right-click menu's "Tell the far end this size"
   types `stty rows R cols C` when asked. With the printer off, a tab shows the end of the
-  last log, greyed. `nocry-vm console ID [shell]` is the same port in one's own terminal
+  last log, greyed. `scribbler console ID [shell]` is the same port in one's own terminal
   (Ctrl-] leaves). The emulator serves one terminal at a time on a port: the window takes a
   port when its tab is first opened and keeps it until it is closed, and whoever comes second
   is told who has it. Printers started before this was there get it at their next start.
@@ -155,9 +160,9 @@ the window is closed.
   K1C) also has an **adb** tab: a shell through that service in
   the same terminal, connected only when its "Connect" is pressed. The launcher speaks adb's
   protocol itself - no adb program is needed - and one's own `adb connect 127.0.0.1:PORT`
-  works beside it. `nocry-vm adb ID` is that shell in one's own terminal, `nocry-vm adb ID
+  works beside it. `scribbler adb ID` is that shell in one's own terminal, `scribbler adb ID
   COMMAND` a command's output, its errors on standard error and its exit status as
-  `nocry-vm`'s. The shell is told the window's size, and again whenever it changes.
+  `scribbler`'s. The shell is told the window's size, and again whenever it changes.
   ADBD is the daemon put on the printer: nocry-adbd, from the nocry repository's
   `tools/adbd`, built for the printers' ARM by `tools/hi/build-adbd.sh [NOCRY/tools/adbd]
   OUT`, and for the Ingenic printers' MIPS by `tools/hi/build-adbd.sh --mips [...] OUT` (it
@@ -167,7 +172,7 @@ the window is closed.
   listens only on the emulator's private network.
   On the Ingenic printers the emulator has no USB, so adb goes over the printer's own
   network: with Ethernet (`set ID network=ethernet`, on the K1 family) from about 20 s after
-  the start; with Wi-Fi only once the printer has joined the network "nocry-vm" on its
+  the start; with Wi-Fi only once the printer has joined the network "scribbler-open" (or "scribbler") on its
   screen (in the first-start pages, or later in its settings: it rejoins by itself after
   that); with no network not at all (the adb tab says which). Their daemon and its start-up
   script go into the system's overlay partition (rootfs_data) when the printer is made; a
@@ -177,8 +182,8 @@ the window is closed.
   Printers made before 2026-12 have android-tools' old adbd and keep it until they are made
   again: no window size, no exit status, and file copies at about a sixth of the speed. It
   can be replaced in place while such a printer runs - with the script's build in a file
-  named `nocry-adbd`: `nocry-vm push ID nocry-adbd /tmp`, then
-  `nocry-vm adb ID 'chmod 755 /tmp/nocry-adbd && mv /tmp/nocry-adbd /usr/bin/nocry-adbd'`
+  named `nocry-adbd`: `scribbler push ID nocry-adbd /tmp`, then
+  `scribbler adb ID 'chmod 755 /tmp/nocry-adbd && mv /tmp/nocry-adbd /usr/bin/nocry-adbd'`
   (on a K3 made with `adb_via=stick`: push it to `/mnt/exUDISK/.test` instead, its USB stick), then switch the printer
   off and on; the script's build listens on port 5555 by itself when the old service starts
   it without options.
@@ -193,7 +198,7 @@ the window is closed.
   (it counts first and asks) and Copy path work on the printer's side. Copies are listed
   below with their progress and can be cancelled; what was not copied stays in the list with
   the printer's own words ("Read-only file system"). A file that is there already is asked
-  about: replace, skip, the same for all, or stop. From a terminal: `nocry-vm ls ID [PATH]`,
+  about: replace, skip, the same for all, or stop. From a terminal: `scribbler ls ID [PATH]`,
   `push ID LOCAL... FOLDER`, `pull ID REMOTE... FOLDER` (`-n` leaves files that are there),
   `rm`, `mv`, `mkdir`. What to know: copies go at about 2-3 MiB a second through the
   emulated USB network adapter (20 MiB in 7-12 s; on the Ingenic printers through their own
@@ -210,10 +215,10 @@ the window is closed.
   and can show, stop and talk to them. "Power all off and close" switches them off first.
   A launcher that crashes or is killed takes the printers it started with it (they are tied
   to it until it is closed properly), so no emulators are left behind unasked; printers
-  started with `nocry-vm start` from a terminal are tied to nothing. There is one launcher
-  for a place of printers (`$NOCRY_VM_WORK`, see `nocry-vm where`): starting it again brings
+  started with `scribbler start` from a terminal are tied to nothing. There is one launcher
+  for a place of printers (`$SCRIBBLER_WORK`, see `scribbler where`): starting it again brings
   the open one to the front, and says so in a dialog if the open one is another build or
-  does not answer. `nocry-vm-gui --show ID` / `--start ID` from a script are handed to the
+  does not answer. `scribbler-gui --show ID` / `--start ID` from a script are handed to the
   open launcher; status 3 and a line on standard error if it does not answer.
 - **Network:** Ethernet on the boards that have the socket (K1 Max, the default there), and
   as a choice on the K1, whose firmware loads the same driver; Wi-Fi on the Nebula Pad. The
@@ -239,7 +244,7 @@ the reason. **Advanced** shows the settings for special cases too.
 | Fast heating (`fast_heat`: off, on = 20x, or a number) | any | the emulator: a heater at full power heats that many times faster, real again near its target | the next start ("takes effect at the next start" while it runs) |
 | Heat scale (`heat_scale` 1..10, advanced) | any | the emulator: every heater heats and cools that many times faster; Klipper's PID was not tuned for that - leave it at 1 when calibrating | the next start |
 | Heat soak before a print (`heat_soak` on/off) | SimpleAF | `SET_PIN PIN=Bed_Warp_Stabilisation VALUE=0/1` over Moonraker, now and again each time Klipper becomes ready (SimpleAF's configuration sets it back at every Klipper start) | nothing |
-| Skip the bed mesh (`skip_bed_mesh`) | SimpleAF | "Store the flat profile" runs BED_MESH_CALIBRATE and BED_MESH_PROFILE SAVE=flat; using it at every print start needs the printer agent (not built yet) - until then `nocry-vm run-test ... --start "START_PRINT ... BED_MESH_PROFILE=flat"` | a Klipper restart (SAVE_CONFIG) |
+| Skip the bed mesh (`skip_bed_mesh`) | SimpleAF | "Store the flat profile" runs BED_MESH_CALIBRATE and BED_MESH_PROFILE SAVE=flat; using it at every print start needs the printer agent (not built yet) - until then `scribbler run-test ... --start "START_PRINT ... BED_MESH_PROFILE=flat"` | a Klipper restart (SAVE_CONFIG) |
 
 The window caps fast heating at 30x: above it a bed overshoots its target by 4-10 C and a hot
 PID_CALIBRATE can pass max_temp, for about 3 s saved over 20x (the command line takes up to 100).
@@ -264,12 +269,12 @@ whether Klipper came back ready.
 **Custom** once its settings match none of its presets. The dials used last are the next new
 printer's (File > Preferences... > New printers). From a terminal:
 
-    nocry-vm create "My K1C" from=saf-k1c print=fast hardware=emulated
-    nocry-vm tweaks ID                         # the tweaks, their state, a staged restart
-    nocry-vm tweak ID heat_soak=off fast_heat=30
-    nocry-vm tweak ID --prepare skip_bed_mesh  # store the flat mesh profile (staged)
-    nocry-vm tweak ID --restart                # the staged Klipper restart; waits until it is back
-    nocry-vm set ID print=balanced             # a dial on an existing printer
+    scribbler create "My K1C" from=saf-k1c print=fast hardware=emulated
+    scribbler tweaks ID                         # the tweaks, their state, a staged restart
+    scribbler tweak ID heat_soak=off fast_heat=30
+    scribbler tweak ID --prepare skip_bed_mesh  # store the flat mesh profile (staged)
+    scribbler tweak ID --restart                # the staged Klipper restart; waits until it is back
+    scribbler set ID print=balanced             # a dial on an existing printer
 
 The catalogue is data: host/core/src/tweaks.json (id, label, description, firmware, layer,
 value, how to read, apply and undo it, what it needs afterwards).
@@ -278,19 +283,19 @@ value, how to read, apply and undo it, what it needs afterwards).
 
 A **golden printer** is a switched-off printer kept as a snapshot in a useful state: first-start
 pages done and the self-check run, or SimpleAF installed and calibrated. A new printer made from
-one (`nocry-vm create NAME from=SNAPSHOT`) starts there in seconds instead of half an hour or
-more. `nocry-vm snapshots` lists them; `snapshot`, `restore`, `snapshot-delete` keep them.
+one (`scribbler create NAME from=SNAPSHOT`) starts there in seconds instead of half an hour or
+more. `scribbler snapshots` lists them; `snapshot`, `restore`, `snapshot-delete` keep them.
 
 A snapshot holds the maker's firmware, so none can be shipped. **Recipes** are: scripted setup
 steps, shipped with this program (host/core/recipes/), that make the same golden printers from
 your own firmware, and make them again after an update of the emulators:
 
-    nocry-vm recipe list                          # the recipes, their models, what each starts from
-    nocry-vm golden make k1c-stock                # a new K1C, its first start and self-check -> k1c-stock (8 min)
-    nocry-vm golden make k1-simpleaf              # from k1c-stock: SimpleAF, calibrated -> k1c-simpleaf (12 min)
-    nocry-vm golden make k1c-simpleaf-cfs-afc     # from k1c-simpleaf: the K1 CFS kit with AFC (4 min)
-    nocry-vm golden make hi-cfs-stock             # a new Hi with a CFS box, first start and self-check (40-50 min)
-    nocry-vm create "My K1C" from=k1c-stock       # then: a printer from it, in seconds
+    scribbler recipe list                          # the recipes, their models, what each starts from
+    scribbler golden make k1c-stock                # a new K1C, its first start and self-check -> k1c-stock (8 min)
+    scribbler golden make k1-simpleaf              # from k1c-stock: SimpleAF, calibrated -> k1c-simpleaf (12 min)
+    scribbler golden make k1c-simpleaf-cfs-afc     # from k1c-simpleaf: the K1 CFS kit with AFC (4 min)
+    scribbler golden make hi-cfs-stock             # a new Hi with a CFS box, first start and self-check (40-50 min)
+    scribbler create "My K1C" from=k1c-stock       # then: a printer from it, in seconds
 
 `golden make` makes a printer of its own, runs the recipe on it (its window opens in the
 launcher when one is open), takes the snapshot and deletes the printer; the steps and how long
@@ -306,7 +311,7 @@ computer.
 
 What a recipe is: a JSON file with the models (and firmware) it is for, what it starts from (a
 new printer, another recipe, a snapshot), the settings it needs, its steps, and the golden
-printer's name and note. Steps: start, stop, power_cycle, wait (`ready`, `idle`, ... as `nocry-vm
+printer's name and note. Steps: start, stop, power_cycle, wait (`ready`, `idle`, ... as `scribbler
 wait`), gcode, adb (a command; `until` repeats it), adb_bg (a long one such as an installer, left
 running on the printer, its log followed), push, git, control, set, tap, wait_log, message,
 sleep. Screen taps are checked against what the printer's screen app writes in its own log
@@ -345,12 +350,12 @@ its settings (screen size and kind, the panel's identity, which serial port carr
 boards on the RS-485 line); `-M creality-hi` is the same with the Hi's. The launcher makes a
 printer from Creality's update as offered for download and starts board and chips together:
 
-    nocry-vm create "My Hi" hi          # or: k2, k2-pro
-    nocry-vm start my-hi                # gui/build/nocry-vm-gui --start my-hi: with its window
+    scribbler create "My Hi" hi          # or: k2, k2-pro
+    scribbler start my-hi                # gui/build/scribbler-gui --start my-hi: with its window
 
 An update does not carry the first loader, the partition table or U-Boot's environment: the
 image builder makes those up, and they have not been compared with a real printer. The
-printer's web pages are forwarded from its Wi-Fi network: join "nocry-vm" on its screen first.
+printer's web pages are forwarded from its Wi-Fi network: join "scribbler-open" (or "scribbler") on its screen first.
 (`tools/hi` holds the scripts the Hi was first brought up with; the launcher has taken over.)
 
 ### The Creality Hi (F018, firmware 1.1.0.79)
@@ -364,8 +369,8 @@ What works (2026-11-29):
   modelled for that.
 - Screen (240 x 320, mounted on its side) and touch (Goodix GT9xx): the mouse is the finger.
 - Wi-Fi: Creality's driver for the AIC8800DC chip finds the emulated chip, loads its firmware
-  and scans. Two networks are on the air: "nocry-vm" (open) and "nocry-vm-pass" (WPA2,
-  password `nocry111`), for trying what a program does with a right and a wrong password. The
+  and scans. Two networks are on the air: "scribbler" (WPA2,
+  password `scribbler`) and "scribbler-open" (open), for trying what a program does with a right and a wrong password. The
   first-start pages were gone through on Wi-Fi.
 - USB (OHCI/EHCI), the real-time clock, the IOMMU, the clock controller.
 - Three controller chips (mainboard, tool head, bed) run Creality's Klipper firmware; at power-on
@@ -385,8 +390,8 @@ the scripts.
 
 ### The Ender-3 V4 (F009), firmware 1.1.0.57
 
-    nocry-vm create "My V4" ender3-v4
-    nocry-vm start my-v4
+    scribbler create "My V4" ender3-v4
+    scribbler start my-v4
 
 The Hi's mainboard (the same device tree, byte for byte, the same three chips) in a bed slinger
 with ordinary stepper drivers on X and Y, one Z motor and no filament box. Seen in runs through
@@ -412,7 +417,7 @@ New in the simulated machine with it: the place the V4 purges at is found the wa
 is, by running X against the frame at the other end until the X driver says "stalled"; the
 switch at the cutter (its blade at rest, or the lever pushed in) works without a filament
 box; the filament switch and the hot-end fan read the way the V4's configuration has them.
-`nocry-vm control ID filament0=out` takes the filament out (the self-check wants none);
+`scribbler control ID filament0=out` takes the filament out (the self-check wants none);
 `=in` puts it back (for printing). Assumed: where the cutter's lever and the frame stand (in
 the middle of what the firmware accepts), how far the lever moves the switch, that the X switch
 gives a high level when pressed.
@@ -436,7 +441,7 @@ Seen in runs through the launcher (2026-11-30):
   run in which the cutter's lever stood 0.1 mm off; with that put right the cutter item
   passed in a second run, which was not taken to the end.
 
-Belt-tension modules are a part that can be fitted (`nocry-vm set k2 belt_modules=on`), left
+Belt-tension modules are a part that can be fitted (`scribbler set k2 belt_modules=on`), left
 off for the K2 and K2 Pro: their configuration names the modules, but they are, as far as we
 know, only on the K2 Plus. Without them the firmware starts and checks itself as above.
 
@@ -446,8 +451,8 @@ input shaping finds are the simulator's own, not a K2's.
 
 ### The K3 (F039), firmware 4.0.3.3.17
 
-    nocry-vm create "My K3" k3
-    nocry-vm gcode my-k3 NOZZLE_LOAD NOZZLE=1           # pick up the second hot end (needs its Wi-Fi joined)
+    scribbler create "My K3" k3
+    scribbler gcode my-k3 NOZZLE_LOAD NOZZLE=1           # pick up the second hot end (needs its Wi-Fi joined)
 
 Seen in runs through the launcher (2026-11-30):
 
@@ -487,19 +492,19 @@ Seen in runs through the launcher (2026-11-30):
 
 - Its feed unit, the CFS nano (the screen's "Filament Feed System": one motor and a selector
   for four separate filament paths, one to each hot end), is fitted unless switched off
-  (`nocry-vm set my-k3 feed_unit=off`). It is a model of the unit on the printer's RS-485 line -
+  (`scribbler set my-k3 feed_unit=off`). It is a model of the unit on the printer's RS-485 line -
   what it answers, four filaments each on its own way to a hot end, their odometers - not the
   unit's own processor. The printer finds it at power-on and the Filament page shows four
   spools. The unit has no tag reader; the K3's separate board that reads the spools' tags is
   emulated beside it, so a tagged spool shows with its colour and material when its filament is
-  pushed into the unit (`nocry-vm set my-k3 feed_unit_tags=A=petg/00FF00/40,B=none`), and a
+  pushed into the unit (`scribbler set my-k3 feed_unit_tags=A=petg/00FF00/40,B=none`), and a
   spool without a tag is set on the screen. Loading and
   unloading a slot from the screen ran to "completed", the cut included.
-  `nocry-vm control my-k3 nano_a=out` (in, empty, jam, ok; `nano=off`) is the person at the unit.
+  `scribbler control my-k3 nano_a=out` (in, empty, jam, ok; `nano=off`) is the person at the unit.
 
-- The feed unit can also run **its own program**: `nocry-vm set my-k3 feed_unit_emulation=firmware`
+- The feed unit can also run **its own program**: `scribbler set my-k3 feed_unit_emulation=firmware`
   (back with `=model`). Then the file your printer's firmware ships for the unit
-  (`cfs4_300_G31-cfs4_326_000.bin`; nocry-vm carries none of Creality's programs) runs in an
+  (`cfs4_300_G31-cfs4_326_000.bin`; scribbler carries none of Creality's programs) runs in an
   emulated chip of the unit's kind, in an emulator of its own on the printer's RS-485 line,
   behind a small boot loader that is ours (`firmware/unit-boot`: Creality's is in no firmware
   package). The unit's board is simulated on the chip's pins: its two motors, the selector
@@ -509,11 +514,11 @@ Seen in runs through the launcher (2026-11-30):
   loading, unloading and printing with nozzle changes work as with the model, and
   `feed_unit_program=blank` shows the printer writing the program into the unit at power-on.
   `feed_unit_hardware=200` is the other board the K3's firmware has a program for (no
-  buffers). `nocry-vm log my-k3 unit-console` is the program's own log. It is the real
+  buffers). `scribbler log my-k3 unit-console` is the program's own log. It is the real
   program in a pretend world: what the program says and does is its own; the mechanics and
   sensor levels around it, and the boot loader, are our assumptions. The model is the
   default and was corrected from what the program showed
-  (`~/nocry-work/src/cfs-nano-compare.md` has the comparison).
+  (`~/scribbler-work/src/cfs-nano-compare.md` has the comparison).
 
 - **Which units have a firmware option** (each the program of your printer's own firmware package,
   in an emulated chip behind our loader `firmware/unit-boot`; the model stays the default):
@@ -529,7 +534,7 @@ Seen in runs through the launcher (2026-11-30):
   spools show as without a tag ("?": set the filament on the screen before loading). Not yet:
   the CFS Pro, the tag boards.
 
-- **The K1 Series CFS Upgrade Kit, a fitted part** (`nocry-vm set ID cfs_kit=on` on a K1, K1C,
+- **The K1 Series CFS Upgrade Kit, a fitted part** (`scribbler set ID cfs_kit=on` on a K1, K1C,
   K1 Max or K1 SE, then `cfs=1..4`, `cfs_slots`, `cfs_emulation=model|firmware` as on the Hi). It
   is for SimpleAF with the AFC add-on (Creality's own kit firmware is not emulated), so the printer
   should be made with `hardware=stock`. What it fits: the kit's tool head in the simulated machine
@@ -556,8 +561,8 @@ go, where the head's switch and the gears are) and its timing. Not emulated: the
 
 ### The SPARKX i7 (F022), firmware 1.1.5.10
 
-    nocry-vm create "My i7" sparkx-i7
-    nocry-vm start my-i7
+    scribbler create "My i7" sparkx-i7
+    scribbler start my-i7
 
 The K2's kind of mainboard with a T113-S4 (256 MiB in the chip's package) and four things of
 its own: the touch chip and the board's small memory chip on each other's I2C buses, an LED
@@ -573,13 +578,13 @@ Seen in runs through the launcher:
 - `can0` comes up at 500 kbit/s; the printer's power-on tool looks for filament units (three
   frames, nobody answers) and is done in under four seconds; Klipper then polls the bus once
   a second. The bus acknowledges every frame, which a real bus with no unit on it would not.
-- With `nocry-vm set ID feed_unit=on` a CFS nano is on the bus (off by default; four inlets
+- With `scribbler set ID feed_unit=on` a CFS nano is on the bus (off by default; four inlets
   that join before the one tool head): the power-on tool and Klipper find it, the screen's
   "CFS nano" tab shows its four slots (to be set by hand), and from the screen a filament was
   loaded, changed for another slot's with the cut and the pull-back, and unloaded. A short
   hand-made job with three slots, started by G-code, changed filament twice and finished; the
   firmware ships no multi-colour job, and the screen refuses a file without the slicer's
-  colour table. `nocry-vm control ID nano_a=out` and the like are the person at the unit.
+  colour table. `scribbler control ID nano_a=out` and the like are the person at the unit.
 - With `set ID cfs=on` instead a CFS lite: found by the tool and by Klipper, the "CFS lite"
   tab with four spools and the humidity, one slot loaded and unloaded from the screen. Its
   way of feeding is assumed to be the filament box's, its slots have to be set by hand, and
@@ -607,8 +612,8 @@ the cutter's lever stands, and that the X switch gives a high level when pressed
 
 ### The SPARKX i8 (F030) on the i7's board
 
-    nocry-vm create "My i8" sparkx-i8
-    nocry-vm start my-i8
+    scribbler create "My i8" sparkx-i8
+    scribbler start my-i8
 
 The i8 comes on two boards. On the SPARKX i7's (board CR3CN250101C13) it runs the i7's firmware
 (1.1.5.10), which picks the i8's own configuration and chip firmware by the identity's model
@@ -619,7 +624,7 @@ emulated; a study with a plan is in the notes.
 New with it: the **four-way filament selector** on the tool head - a disc that a DC motor turns
 to one of four places, each shown to the tool head's chip by three light barriers; the chip's
 own firmware drives it, and the simulated disc answers as its firmware wants (only the next
-place's pattern counts). `nocry-vm status` shows the disc's angle and place;
+place's pattern counts). `scribbler status` shows the disc's angle and place;
 `control ID filament0=out` ... `filament3=in` are its four filament switches.
 
 **Homing X spans two chips**: X is homed on the tool head's switch while the mainboard's chip
@@ -653,7 +658,7 @@ Klipper, Moonraker and Mainsail, and two STM32F103 controller chips on USB. Mach
 **You supply the image.** Sovol publishes the eMMC image
 (`H616_2.3.3_debian_sovol-2.3.3.img`, 5.2 GB) in a Google Drive folder linked from
 wiki.sovol3d.com/en/SV08, which a program cannot fetch from. Download it and put it into the
-work directory's `firmware` folder; `nocry-vm create "My SV08" sovol-sv08` copies it for the
+work directory's `firmware` folder; `scribbler create "My SV08" sovol-sv08` copies it for the
 printer and gives the copy the size of the 8 GB eMMC module. The image is Sovol's and is not
 part of this project.
 
@@ -673,8 +678,8 @@ What was seen (2026-11-30), started from the launcher:
 - Wi-Fi (the RTL8189FS model of the K3) is joined the way Sovol documents: a USB stick with
   `wifi.cfg`. The launcher makes the stick for the emulator's network and puts it in once the
   printer is up - a stick that is in from power-on is read before the Wi-Fi is ready.
-- Mainsail (port 80) and Moonraker (7125) answer on the forwarded ports (`nocry-vm status`:
-  `net_port`, and three above it for Moonraker); `nocry-vm gcode` goes through Moonraker.
+- Mainsail (port 80) and Moonraker (7125) answer on the forwarded ports (`scribbler status`:
+  `net_port`, and three above it for Moonraker); `scribbler gcode` goes through Moonraker.
 - Speed: on an emulated core Klipper's own batch mode plans Sovol's sample Benchy about eight
   times faster than it prints. The board's emulator runs free on four host threads, as the
   T113's does; only controller chips count instructions.
@@ -742,13 +747,13 @@ Things the image does by itself, seen here and left as they are: `/etc/rc.local`
 directory points into the computer the image was made on) and takes the scripts rc.local
 started down with it; `hostapd` restarts every two seconds for want of a configuration.
 
-Notes: `~/nocry-work/src/sv08-board.md` (the study), `sv08-derisk.md` (speed, the 64-bit
+Notes: `~/scribbler-work/src/sv08-board.md` (the study), `sv08-derisk.md` (speed, the 64-bit
 build), `sv08-bringup.md` (the machine).
 
 ### The CFS filament box
 
-    nocry-vm set my-hi cfs=on                    # a box with four PLA colours; cfs=2: two boxes
-    nocry-vm control my-hi cfs1a=out             # at the box: a spool out, in, empty, jammed
+    scribbler set my-hi cfs=on                    # a box with four PLA colours; cfs=2: two boxes
+    scribbler control my-hi cfs1a=out             # at the box: a spool out, in, empty, jammed
 
 Creality's four-spool box can be fitted to a Hi, a K2 or a K2 Pro. It is a model of the box on
 the printer's RS-485 line - what it answers, its slots and tags, and the filament's way to the
@@ -771,7 +776,7 @@ Tested with one image: Ender-3 V3 KE firmware 1.1.0.12 on the `nebula` machine.
 - Creality's Linux 4.4.94 starts on both cores, mounts the root file system from the eMMC, formats
   and mounts the data partitions on first start, and loads its closed driver modules.
 - Wi-Fi: its driver (Broadcom dhd) finds the emulated chip, loads its firmware into it and brings
-  `wlan0` up. The network page lists one open network, "nocry-vm"; joining it (confirm the
+  `wlan0` up. The network page lists the open network, "scribbler-open"; joining it (confirm the
   empty password) gives the pad an address from the emulator's network and real traffic passes
   both ways (see "Network").
 - The firmware's start-up scripts run to the end and Creality's interface appears in the window
@@ -797,7 +802,7 @@ candleLight USB-to-CAN adapter on it, the kit's CAN bus, its box and its cutter-
 all inside the emulator; seen: both found and addressed by Klipper, four spools on the home page,
 load, unload with the module's cut, a two-colour test print. Creality's update check of the kit
 fails ("CFS-C upgrade failed" at start; the devices' loaders are not there) (HANDOFF;
-`~/nocry-work/src/k1c-cfsc.md`).
+`~/scribbler-work/src/k1c-cfsc.md`).
 
 The `k1` machine (K1 firmware 1.3.3.5, an image made with `nocry restore --model "CR-K1"
 --board CR4CU220812S12`): loader, boot-logo program, kernel and Creality's interface start;
@@ -865,7 +870,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/mips/x2000_dpu.c` | display controller: layers, pixel formats, "frame done" events, the window |
 | `qemu/hw/mips/x2000_touch.c` | the touch chips: the Nebula Pad's NS2009 and the K1's Goodix GT9xx, both on I2C4; the mouse is the finger |
 | `qemu/hw/mips/x2000_vpu.c` | the video unit's JPEG decoder (baseline, 4:2:0), which the boot animation is played with |
-| `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: one open network, "nocry-vm", bridged to the emulator's network backend |
+| `qemu/hw/mips/x2000_wifi.c` | the Wi-Fi chip (BCM43430 on SDIO) at the level its drivers talk to it: the networks "scribbler-open" (open) and "scribbler" (WPA2), bridged to the emulator's network backend |
 | `qemu/hw/mips/x2000_eeprom.c` | the printer's configuration memory (BL24C16F on I2C2) |
 | `qemu/hw/arm/t113.c` | the Allwinner T113 board (Hi, K2): what the first loader does, clock controller, pins, timer, real-time clock, IOMMU, display engine and panel timing with the window, the MIPI-DSI host and a panel that says what it is, Goodix touch, eMMC and SDIO hosts, USB, the video engine's JPEG decoder |
 | `qemu/hw/arm/stm32_usbfs.c` | the STM32F103 as the SV08's two controller chips: the GD32F303 model as a whole chip, with ST's USB full-speed device controller (double-buffered bulk endpoints as Klipper uses them), SPI2, the firmware from the start of flash |
@@ -883,8 +888,8 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/arm/t113_wifi.c` | the Hi's Wi-Fi chip (AIC8800DC on SDIO) at the level its driver talks to it |
 | `qemu/hw/arm/t113_rtl8189fs.c` | the K3's Wi-Fi chip (RTL8189FS on SDIO): registers, firmware download, and the air its driver expects |
 | `qemu/hw/arm/gd32h737.c` | the K3's main controller chip (GD32H737, Cortex-M7), on top of the GD32F303 model |
-| `qemu/hw/misc/nocry_wifi_ap.c` | the access points both Wi-Fi models offer: an open network and a WPA2 one, with the four-way handshake |
-| `qemu/hw/misc/nocry_jpeg.c` | a baseline JPEG decoder for the T113's video engine |
+| `qemu/hw/misc/scribbler_wifi_ap.c` | the access points both Wi-Fi models offer: an open network and a WPA2 one, with the four-way handshake |
+| `qemu/hw/misc/scribbler_jpeg.c` | a baseline JPEG decoder for the T113's video engine |
 | `qemu/hw/arm/gd32f303.c` | the printers' microcontrollers: GD32F303 (KE, K1 and Hi mainboards and tool heads) and GD32E230 (K1 bed) - clocks, GPIO, ADC, USART, timers; Creality's boot loader protocol where the printer asks for it |
 | `qemu/hw/arm/printer_boards.c` | the simulated printer on the chips' pins, from a description file made from the printer's own Klipper configuration: axes, end and limit switches, stepper drivers' serial lines, heaters and thermistors, fans with their speed signals, CR-Touch, strain gauges and load cells (HX711, CS1237), accelerometers (ADXL345, LIS2DW), the filament cutter's lever |
 | `patches/qemu-11.1.3.patch` | the changes to QEMU's own files: see "Changes to QEMU itself" |
@@ -963,18 +968,18 @@ has been offered to QEMU.
   process; QEMU emptied all its address caches each time. Now what the caches hold is
   tracked: a domain gaining access costs nothing, one losing it takes out only its few
   pages, and a change of process leaves the kernel's cache alone while it holds global
-  pages only. `NOCRY_DACR_STATS=1` counts the cases.
+  pages only. `SCRIBBLER_DACR_STATS=1` counts the cases.
 - *ARM, finding the next block* (`target/arm/tcg/translate.c`, `hflags.c`,
   `accel/tcg/cpu-exec.c`, `tcg/tcg-op.c`): a jump through a register - every return from a
   function - and every call to another page went through a helper that looks the next
   translated block up, tens of millions of times a second. The look in the processor's jump
-  cache is now in the translated code itself. `NOCRY_TB_INLINE=0` switches it off,
-  `NOCRY_TB_VERIFY=1` checks every prediction it makes.
+  cache is now in the translated code itself. `SCRIBBLER_TB_INLINE=0` switches it off,
+  `SCRIBBLER_TB_VERIFY=1` checks every prediction it makes.
 - *MIPS, position-independent translation* (`target/mips/tcg/translate.c` and others; see
   "The XBurst2 CPU" above).
 - *MIPS, the guest's TLB* (`target/mips/tcg/system/tlb_helper.c`): its 288 entries were
-  searched one by one for every address; now through an index. `NOCRY_TLB_INDEX=0` gives the
-  search back, `NOCRY_TLB_CHECK=1` compares the two.
+  searched one by one for every address; now through an index. `SCRIBBLER_TLB_INDEX=0` gives the
+  search back, `SCRIBBLER_TLB_CHECK=1` compares the two.
 - *Emptying the translation cache* (`tcg/region.c`, `util/qht.c`, `accel/tcg/tb-maint.c`):
   it is done with every processor stopped, and freeing the trees and the hash table of a
   full cache took 100 ms of that. They are replaced by new ones and freed elsewhere.
@@ -985,7 +990,7 @@ has been offered to QEMU.
 
 - *Slowed time* (`system/cpu-timers.c`, `util/qemu-timer.c`): the machine's clock can pass
   slower than the host's by a factor that may change while it runs and that several
-  emulators share through a file (`NOCRY_SLOW`, `NOCRY_CLOCK_FILE`) - a printer is several
+  emulators share through a file (`SCRIBBLER_SLOW`, `SCRIBBLER_CLOCK_FILE`) - a printer is several
   emulators with deadlines to keep against each other. The file must be the same one for
   all of them for as long as any runs.
 - *The XBurst2 CPU* (`target/mips/cpu-defs.c.inc` and others; described above).
@@ -1002,7 +1007,7 @@ the host, and is reached through forwarded ports. Any `-nic` option attaches to 
     ./run.sh nebula,rotate=90 board.img -nic user,hostfwd=tcp:127.0.0.1:8080-:80    # the pad's web page on localhost:8080
     ./run.sh nebula,rotate=90 board.img -nic bridge,br=br0                          # on the LAN, like VMware's bridged mode
                                                                                     # (needs a bridge and QEMU's bridge helper)
-    ./run.sh nebula,rotate=90 board.img -nic none                                   # no network behind "nocry-vm"
+    ./run.sh nebula,rotate=90 board.img -nic none                                   # no network behind "scribbler-open"
 
 Ports can also be forwarded while it runs, in the monitor: `hostfwd_add tcp:127.0.0.1:8080-:80`.
 Mind that a joined pad talks to Creality's servers as a real one does.
@@ -1035,9 +1040,9 @@ WebSocket on port 9999 and an upload on port 80; written down in
 
 It works the same against a real printer.
 
-`nocry-vm lan ID ...` and the printer window's Job menu do the same for an emulated printer,
+`scribbler lan ID ...` and the printer window's Job menu do the same for an emulated printer,
 through whichever service it really has: Moonraker (port 7125) first, else Creality's service on
-9999. While a printer runs, the launcher asks every so often what answers (`nocry-vm status ID`,
+9999. While a printer runs, the launcher asks every so often what answers (`scribbler status ID`,
 `"services"`): the job service, and the web page - Mainsail first, then Fluidd, then Creality's -
 recognised by its page, on the printer's port 80, 4409 (SimpleAF's Mainsail) or 4408. Ports 80,
 9999, 4408 and 7125 are at `net_port` and the three after it; 4409, added later, has a port of

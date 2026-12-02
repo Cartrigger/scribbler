@@ -1,7 +1,7 @@
 #!/bin/bash
 # measure.sh LABEL: on the running (quiet) Hi - when its shell first answers, then how busy it is at
 # rest and how long three small jobs take: reading the clock, plain arithmetic, a system call.
-cd /tmp/nocry-hi
+cd /tmp/scribbler-hi
 until python3 sh.py 'echo UP' 6 2>/dev/null | grep -q "^UP"; do sleep 2; done
 echo "== $1: shell answered at uptime $(python3 sh.py 'cut -d" " -f1 /proc/uptime' 10 | tail -1) s"
 sleep 25

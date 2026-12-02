@@ -36,7 +36,7 @@
  * h7_pages[] is reported with -d unimp.
  *
  * Register layouts: GigaDevice's GD32H7xx firmware library as far as known, and the firmware
- * itself (addresses in brackets are of its code as it runs, at 0; ~/nocry-work/src/
+ * itself (addresses in brackets are of its code as it runs, at 0; ~/scribbler-work/src/
  * k3-controller.md has the study).  What is inferred from the firmware's use alone says so.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later

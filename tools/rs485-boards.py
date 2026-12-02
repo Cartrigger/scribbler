@@ -9,7 +9,7 @@ host/core/src/rs485-*.txt and hands them out by host/core/src/boards.json).
 
 PARAMS.json is a study's table of the motor drives' parameters (as tools/hi/motor-params.json:
 number -> name, type, default, and the value the printer's configuration wants for each drive,
-"x", "y", "e"; ~/nocry-work/src/k2-rs485.md made ~/nocry-work/src/k2-motor-params.json).  A
+"x", "y", "e"; ~/scribbler-work/src/k2-rs485.md made ~/scribbler-work/src/k2-motor-params.json).  A
 drive answers a read with the wanted value where there is one, else its default, else 0, as
 the bytes on the line: two for the 16-bit kinds (low byte first), four for a float (low byte
 first) and for the 32-bit integers (high byte first).

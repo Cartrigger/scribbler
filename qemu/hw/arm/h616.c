@@ -1,6 +1,6 @@
 /*
  * sovol-sv08: the Linux side of the Sovol SV08's main board H616_JC_6Z_V1.2 - BigTreeTech's CB1
- * design around the Allwinner H616 (four Cortex-A53).  Study: ~/nocry-work/src/sv08-board.md,
+ * design around the Allwinner H616 (four Cortex-A53).  Study: ~/scribbler-work/src/sv08-board.md,
  * bring-up notes: sv08-bringup.md.
  *
  * What is modelled, at the H616's addresses (device tree: sun50i-h616-sovol-emmc):

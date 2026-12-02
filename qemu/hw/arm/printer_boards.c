@@ -2317,7 +2317,7 @@ static const double accel_hz[2] = { 52, 43 };
 /*
  * LSM6DSO / LSM6DSOE (ST): an accelerometer and a gyroscope with one queue for both.  The
  * registers Creality's lsm6dsoe.py, its imu_home_collision and the K3's tool head firmware use
- * (~/nocry-work/src/k3-work/toolhead-and-others-notes.md, B.2 and C):
+ * (~/scribbler-work/src/k3-work/toolhead-and-others-notes.md, B.2 and C):
  *   0x07 FIFO_CTRL1    the queue's fill level to flag ("watermark"), low 8 bits
  *   0x08 FIFO_CTRL2    bit 0 its ninth bit; bit 7: the queue holds no more than that level
  *   0x09 FIFO_CTRL3    how often each sensor's measurement is queued: bits 3-0 the
@@ -3119,7 +3119,7 @@ static void gauge_ready(void *opaque)
 
 /*
  * A CS1237 (the Hi's nozzle sensor, read by the tool head's chip for Creality's prtouch_v3;
- * ~/nocry-work/src/hi-prtouch-v3.md has what the firmware does with it, pulse by pulse).
+ * ~/scribbler-work/src/hi-prtouch-v3.md has what the firmware does with it, pulse by pulse).
  * As the HX711: "ready" is the data line low; 24 bits on rising clock edges, top bit first.
  * Three more pulses end the read: the line is high until the next conversion, 1/1280 s on -
  * the chip's firmware has no clock of its own for this, the line is its sample clock.
@@ -4550,7 +4550,7 @@ static void axis_stop_update(BoardState *s, int axis)
 /*
  * The filament cutter's lever stands at the end of X.  The Hi finds it with its closed-loop X
  * motor: the drive says "stalled" on a line of its own (high) when the carriage is held up,
- * and Creality's MOTOR_CHECK_CUT_POS (~/nocry-work/src/hi-cut-pos.md) goes at it from X 250
+ * and Creality's MOTOR_CHECK_CUT_POS (~/scribbler-work/src/hi-cut-pos.md) goes at it from X 250
  * a tenth of a millimetre further each time until that line rises.  Only the rise counts; the
  * line is held for as long as the carriage is against the lever (what a real drive does with
  * it, held or a pulse, is not known).
@@ -4654,7 +4654,7 @@ static void zlimit_update(BoardState *s)
  * ---- a nozzle changer (the K3) ----
  * Four hot ends, each in its place in a rack along the back of the printer; one tool head.
  * What Creality's nozzle_manager does with it, and what it wants to see, is written up in
- * ~/nocry-work/src/k3-controller.md, 4 (from its compiled module).  The mechanics below are
+ * ~/scribbler-work/src/k3-controller.md, 4 (from its compiled module).  The mechanics below are
  * inferred from that - nothing in the firmware describes them - and are what makes its
  * sequences come out:
  *   The head drives into a place from the front (Y up to place_y) and stands there on the
@@ -5041,7 +5041,7 @@ static void zmotor_step(BoardState *s, int n, int level)
  * ---- motors the mainboard's chip drives itself (the K3's X, Y and Z) ----
  * No driver chips: the chip switches each coil between its bridges and measures the coil's
  * current, 20000 times a second, and its firmware regulates the current to turn with the
- * angle Klipper's steps command (~/nocry-work/src/k3-controller.md, 2).  Here is the motor as
+ * angle Klipper's steps command (~/scribbler-work/src/k3-controller.md, 2).  Here is the motor as
  * those two see it: asked at every measurement (gd32h737.c) with the voltages the coils had
  * since the one before, it says what the two current-sense inputs read.
  *   A coil is a resistance and an inductance in a row with the voltage the turning rotor
@@ -5170,7 +5170,7 @@ static void board_motor_sense(void *opaque, int motor, bool driven, const double
  * The eddy-current sensor's frequency (the K3; gd32h737.c asks for it).  From the firmware and
  * Creality's xyz_offset module only what they accept is known: 1.0 to 1.5 MHz, and a change
  * of 8 to 100 kHz between "nozzle away" and "nozzle over the sensor" that has one smooth
- * maximum as the nozzle is passed across (~/nocry-work/src/k3-controller.md 4.6).  So, ours:
+ * maximum as the nozzle is passed across (~/scribbler-work/src/k3-controller.md 4.6).  So, ours:
  * the description's hz with nothing near, and with the nozzle's tip at distance r from the
  * coil's middle and height z over it, rise * exp(-r^2 / 2 width^2) * exp(-z / reach) more -
  * metal near the coil raises an oscillator's frequency.  Every hot end's tip is where the

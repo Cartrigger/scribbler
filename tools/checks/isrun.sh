@@ -9,6 +9,6 @@ until [ $((SECONDS-T)) -ge ${1:-840} ]; do
   r=$(python3 $HERE/klog.py 6000 'shutdown: |Internal error|Recommended shaper_type' | grep -v "Command request" | tail -1)
   case "$r" in *shutdown*|*Internal*|*shaper_type_y*|*"Recommended shaper_type_y"*) break;; esac
 done
-echo "after $((SECONDS-T)) s"; od -An -i /tmp/nocry-k1/clock
+echo "after $((SECONDS-T)) s"; od -An -i /tmp/scribbler-k1/clock
 python3 $HERE/klog.py 6000 'Testing freq|shutdown: |overflow|Internal|shaper|Shaper|axis|ERROR' | grep -v "Command request\|get_probed" | awk '!/Testing freq/ || /Testing frequency (5|133) Hz/' | tail -14 | cut -c1-210
 $t 400 20 isend 3

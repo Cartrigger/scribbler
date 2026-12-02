@@ -1,5 +1,5 @@
 //! Hardware fitted to a printer that its stock firmware does not know, as data
-//! (mods.json, the seed of the printer-mods framework of ~/nocry-work/src/k1-cfs-kit-simpleaf.md
+//! (mods.json, the seed of the printer-mods framework of ~/scribbler-work/src/k1-cfs-kit-simpleaf.md
 //! 7.2 - same file name and fields; the existing pin mods of mods.rs are to move into it): what the simulated machine gets (a tool head's sensors, a cutter lever,
 //! regions of the frame), which devices the board's emulator gets (a USB serial adapter with an
 //! RS-485 line behind it), and the filament boxes on that line. The principle: the machine is
@@ -8,7 +8,7 @@
 //! So far one: the K1 Series CFS Upgrade Kit (`k1-cfs-kit`), fitted by the setting `cfs_kit=on`
 //! on the K1 family. With it the printer can have boxes (`cfs=1..4`, `cfs_slots`,
 //! `cfs_emulation=model|firmware`), as the Hi and the K2 do, on the kit's CH340 cable.
-//! The shape is that of the printer-mods design (~/nocry-work/src/k1-cfs-kit-simpleaf.md 7.2),
+//! The shape is that of the printer-mods design (~/scribbler-work/src/k1-cfs-kit-simpleaf.md 7.2),
 //! so that the future mods framework can take this file over.
 
 use serde_json::{json, Value};

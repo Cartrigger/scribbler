@@ -1,17 +1,17 @@
 #!/bin/bash
 HERE=$(cd "$(dirname "$0")" && pwd)
 # crcheck.sh [max seconds]: press "Start detecting" on the CR-10 SE, watch until an error or the time is up; report
-cd /tmp/nocry-cr
+cd /tmp/scribbler-cr
 for p in $(ps -C qemu-system-arm -o pid=); do echo "$(tr '\0' ' ' < /proc/$p/cmdline | grep -o 'chip=[0-9]'): $(ps -o pcpu= -p $p)% average"; done
 $HERE/tc.sh 206 442 c0 6
-st(){ printf '{"execute":"qmp_capabilities"}\n{"execute":"qom-get","arguments":{"path":"/machine","property":"state"}}\n' | socat -t2 - unix-connect:/tmp/nocry-cr/mcu-qmp.sock | tail -1 | cut -c13-120; }
+st(){ printf '{"execute":"qmp_capabilities"}\n{"execute":"qom-get","arguments":{"path":"/machine","property":"state"}}\n' | socat -t2 - unix-connect:/tmp/scribbler-cr/mcu-qmp.sock | tail -1 | cut -c13-120; }
 T=$SECONDS; until [ $((SECONDS-T)) -ge ${1:-480} ]; do sleep 30; r=$(python3 $HERE/klogc.py 40000 'shutdown: |Internal error|"code": ?"key|Unable to' | grep -v "Command request" | tail -1); [ -n "$r" ] && break; st; done
 echo "after $((SECONDS-T)) s: $r" | cut -c1-200
 $HERE/tc.sh 136 5 c1 2
-for n in mcu nozzle; do python3 ~/my-projects/nocry-vm/tools/klipper-proto.py decode $n-dict.json < tap-$n.log > $n.dec 2>/dev/null; done
+for n in mcu nozzle; do python3 ~/my-projects/scribbler/tools/klipper-proto.py decode $n-dict.json < tap-$n.log > $n.dec 2>/dev/null; done
 python3 - <<'PY'
 # every homing across both chips: how long it ran, how it ended, and how well each chip's 10 ms reports kept to the host's time
-D={n:[l.split() for l in open('/tmp/nocry-cr/%s.dec'%n) if len(l.split())>2] for n in ('mcu','nozzle')}
+D={n:[l.split() for l in open('/tmp/scribbler-cr/%s.dec'%n) if len(l.split())>2] for n in ('mcu','nozzle')}
 kv=lambda l,k: int([x for x in l if x.startswith(k+'=')][0].split('=')[1])
 for n in D:
     starts=[float(l[0]) for l in D[n] if l[2]=='trsync_start']

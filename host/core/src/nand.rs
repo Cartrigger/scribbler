@@ -3,7 +3,7 @@
 //! laid out as Allwinner's "UBI on spinand" drivers of U-Boot and the kernel expect it. No
 //! outside program (no ubinize, no mkfs.ubifs).
 //!
-//! From the study of the K3's binaries and Allwinner's sources, ~/nocry-work/src/k3-board.md
+//! From the study of the K3's binaries and Allwinner's sources, ~/scribbler-work/src/k3-board.md
 //! section (c). In physical blocks of 64 pages of 2048 bytes (+ 64 spare bytes each):
 //! - 0-7 boot0 (not in an update: left erased; the emulator does boot0's work);
 //! - 8-31 the boot package, in as many whole copies as fit;

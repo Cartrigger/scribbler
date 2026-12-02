@@ -17,7 +17,7 @@
  * control: nano_a=out, =in, =empty, =jam, =clog, =ok (the frame: nano=off, =on).
  *
  * The board, from the program (cfs4_326_000 and cfs4_231_000, read statically;
- * ~/nocry-work/src/cfs-nano-firmware.md has the addresses):
+ * ~/scribbler-work/src/cfs-nano-firmware.md has the addresses):
  *   cam stepper    enable PB0 (low: on), direction PB1 (high: forward), step PB2; 24576 steps a turn
  *   feed stepper   enable PB5, direction PA10, step PC8; 12288 steps for 27.96 mm of filament
  *   cam's home     PC7 low while the cam's flag is in the sensor; the program takes as zero the

@@ -1,7 +1,7 @@
 import subprocess,sys,os
 n=int(sys.argv[1]) if len(sys.argv)>1 else 40
 pat=sys.argv[2] if len(sys.argv)>2 else ''
-img=os.path.expanduser('~/nocry-work/vm/images/cr10se.img')+'?offset=%d'%(0x052f00000)
+img=os.path.expanduser('~/scribbler-work/vm/images/cr10se.img')+'?offset=%d'%(0x052f00000)
 d=subprocess.run(['debugfs','-c','-R','cat /printer_data/logs/klippy.log',img],capture_output=True).stdout.decode('latin1')
 t=d[d.rfind('Starting Klippy'):]
 import re

@@ -2,7 +2,7 @@
 
 Creality's filament units (the CFS nano, the CFS box, the lite, the mini, the tag readers) have a
 GD32F303 whose first 12 or 16 KiB hold a boot loader; the unit's program, which the printer's
-firmware package ships, follows it. Creality's loaders are in no package. nocry-vm can run a unit's
+firmware package ships, follows it. Creality's loaders are in no package. scribbler can run a unit's
 real program in an emulated chip (`qemu/hw/arm/unit_frame.c` and the unit's board file; printer
 settings `feed_unit_emulation=firmware`, `cfs_emulation=firmware`, `cfs_mini=on`), and that needs a
 loader in front of it which the printer's power-on tool (`mcu_util_485`, `mcu_util_can`) can find,

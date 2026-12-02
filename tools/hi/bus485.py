@@ -17,7 +17,7 @@ def frame(addr, flag, cmd, data=b''):
 
 MOTORS = (0x81, 0x82)
 
-STORE = '/tmp/nocry-hi/drives.json'          # what each drive keeps: {address: {parameter: hex}}
+STORE = '/tmp/scribbler-hi/drives.json'          # what each drive keeps: {address: {parameter: hex}}
 try:
     import json
     kept = json.load(open(STORE))
@@ -25,7 +25,7 @@ except Exception:
     kept = {}
 
 # The boards' boot loaders, which the printer's /usr/bin/mcu_util_485 speaks to when it starts
-# (~/nocry-work/src/hi-rs485-bootloader.md, from that program): "who is there" to a class of
+# (~/scribbler-work/src/hi-rs485-bootloader.md, from that program): "who is there" to a class of
 # boards (motors fd, belts fc, RFID fb, filament box fe) is answered with kind, mode and a
 # 12-byte serial; each is then given an address, asked its version and told to start its
 # program.  Here: the two motors the tool looks for and the RFID board - the boards the
@@ -63,7 +63,7 @@ def boot(addr, cmd, data):
     return None
 
 # The closed-loop motors' own program, which Klipper speaks to (addresses 0x81 x, 0x82 y).
-# From ~/nocry-work/src/hi-motor-protocol.md (Creality's motor_control_wrapper, decompiled): an
+# From ~/scribbler-work/src/hi-motor-protocol.md (Creality's motor_control_wrapper, decompiled): an
 # answer has the same address and command and carries the answer only - never the question
 # again: Klipper takes the first frame with that address and command for the answer, and an
 # echo was read as faults (0c 0b back = "encoder jump, encoder read error, over-current").
@@ -121,11 +121,11 @@ def answer(addr, flag, cmd, data):
         reply = bytes(4)
     return frame(addr, 0, cmd, reply)
 
-p = '/tmp/nocry-hi/rs485.sock'
+p = '/tmp/scribbler-hi/rs485.sock'
 if os.path.exists(p):
     os.unlink(p)
 srv = socket.socket(socket.AF_UNIX); srv.bind(p); srv.listen(1)
-log = open('/tmp/nocry-hi/rs485.log', 'a', buffering=1)
+log = open('/tmp/scribbler-hi/rs485.log', 'a', buffering=1)
 while True:
     c, _ = srv.accept(); t0 = time.time(); log.write('--- connected\n'); buf = b''
     while True:

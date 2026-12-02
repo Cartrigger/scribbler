@@ -6,7 +6,7 @@
  * Both as far as the two drivers of that path go: U-Boot 2018's own SPI code for the NAND
  * (drivers/mtd/awnand/spinand/physic/spic_op.c) and the vendor kernel's spi-sunxi.c under
  * aw_spinand.  Written from those sources and from the study of the K3's binaries,
- * ~/nocry-work/src/k3-board.md sections b.2 to b.5.
+ * ~/scribbler-work/src/k3-board.md sections b.2 to b.5.
  *
  * The controller.  Registers (others keep what is written):
  *   0x04 GCR   bit 31: reset (clears itself; empties both FIFOs, ends a burst)

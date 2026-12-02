@@ -2,7 +2,7 @@
  * The K1 family's CFS-C kit on its CAN bus, behind the printer's USB-to-CAN adapter
  * (x2000_cfsc.c): the frame layer and the two devices, the filament box and the cutter-and-
  * buffer module.  What the frames are and what the printer expects of the devices is from
- * Creality's programs on both ends, written up in ~/nocry-work/src/cfs-c.md (3.3 the cutting,
+ * Creality's programs on both ends, written up in ~/scribbler-work/src/cfs-c.md (3.3 the cutting,
  * 3.4 the addressing, 4.2 the commands); nothing was compared with a real kit.  "Chosen"
  * marks what is not from them.
  *

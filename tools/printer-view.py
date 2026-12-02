@@ -122,7 +122,7 @@ def read_motion(path, pr):
 
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>nocry-vm: printer</title>
+<title>scribbler: printer</title>
 <style>
   :root { color-scheme: dark; }
   html, body { height: 100%; }

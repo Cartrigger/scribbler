@@ -1,6 +1,6 @@
 #!/bin/bash
 # clock2.sh: two processes reading the clock at the same time on the Hi, 200,000 reads each: the seconds each took
-cd /tmp/nocry-hi
+cd /tmp/scribbler-hi
 python3 sh.py 'P=/usr/share/klippy-env/bin/python; C="import time
 t=time.monotonic()
 for i in range(200000): time.monotonic()

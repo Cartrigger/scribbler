@@ -40,7 +40,9 @@ jobs:
       - uses: actions/cache@v4
         id: qemu
         with:
-          path: work/build/qemu-system-*
+          path: |
+            work/build/qemu-system-*
+            work/qemu/pc-bios/keymaps
           key: qemu-linux-${{ hashFiles('build.sh', 'patches/**', 'qemu/**', '.github/workflows/release.yml') }}
       - name: Emulators
         if: steps.qemu.outputs.cache-hit != 'true'
@@ -59,6 +61,10 @@ jobs:
           cp gui/build/scribbler-gui host/target/release/scribbler host/target/release/nocry-vm $A/usr/bin/
           cp work/build/qemu-system-mipsel work/build/qemu-system-arm work/build/qemu-system-aarch64 work/build/qemu-system-riscv64 $A/usr/bin/qemu/
           cp "$(command -v debugfs || echo /usr/sbin/debugfs)" $A/usr/bin/tools/
+          # QEMU's keyboard maps, where the emulators look for them (every VNC screen loads en-us)
+          K="$($A/usr/bin/qemu/qemu-system-arm -L help | tail -1)/keymaps"; mkdir -p "$K"
+          find work/qemu/pc-bios/keymaps -type f ! -name meson.build -exec cp {} "$K/" \;
+          ls "$K/en-us"
           cp gui/packaging/scribbler.desktop $A/usr/share/applications/
           cp gui/packaging/scribbler.png $A/usr/share/icons/hicolor/256x256/apps/
           cp LICENSE $A/usr/share/scribbler/
@@ -82,6 +88,9 @@ jobs:
           squashfs-root/usr/bin/qemu/qemu-system-riscv64 -M help | grep t113-c906
           squashfs-root/usr/bin/qemu/qemu-system-aarch64 -M help | grep sovol-sv08
           squashfs-root/usr/bin/scribbler models
+          # a VNC screen starts: the keyboard maps are found
+          timeout 5 squashfs-root/usr/bin/qemu/qemu-system-arm -M none -display none -vnc 127.0.0.1:91 -S > vnc.log 2>&1 || true
+          cat vnc.log; ! grep -q keymap vnc.log
       - uses: actions/upload-artifact@v4
         with: { name: linux, path: "scribbler-*.AppImage" }
 
@@ -117,6 +126,10 @@ jobs:
           for exe in qemu-stage/qemu/*.exe; do
             ntldd -R "$exe" | awk '$3 ~ /ucrt64/ { print $3 }' | tr '\\' '/' | while read -r dll; do cp -n "$(cygpath -u "$dll")" qemu-stage/qemu/; done
           done
+          # QEMU's keyboard maps, where the emulators look for them (every VNC screen loads en-us)
+          K="$(cygpath -u "$(qemu-stage/qemu/qemu-system-arm.exe -L help | tail -1 | tr -d '\r')")/keymaps"; mkdir -p "$K"
+          find /c/nvw/qemu/pc-bios/keymaps -type f ! -name meson.build -exec cp {} "$K/" \;
+          ls "$K/en-us"
           # no debugfs for Windows (MSYS2 has no e2fsprogs): there the manager cannot look into or
           # change a printer's storage yet (mods, files, Klipper's log)
           ls -l qemu-stage/qemu
@@ -141,7 +154,7 @@ jobs:
           New-Item -ItemType Directory $d | Out-Null
           # nocry-vm.exe: the old name of the command line tool, which says so and runs scribbler.exe (for a release or two)
           Copy-Item gui/build/scribbler-gui.exe, host/target/release/scribbler.exe, host/target/release/nocry-vm.exe, LICENSE $d/
-          Copy-Item -Recurse qemu-stage/qemu $d/qemu
+          Copy-Item -Recurse qemu-stage/* $d/
           windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw $d/scribbler-gui.exe
           # app-local C++ runtime: no separate (administrator) redistributable install
           Get-ChildItem "$env:VCToolsRedistDir\x64\Microsoft.VC*.CRT\*.dll" | Copy-Item -Destination $d/
@@ -155,6 +168,10 @@ jobs:
           $d = (Get-ChildItem -Directory scribbler-*-windows-x64).FullName
           $p = Start-Process "$d\scribbler-gui.exe" -ArgumentList '--selftest', "$PWD\shot.png" -PassThru -Wait
           if (-not (Test-Path shot.png)) { Write-Error "no picture (exit $($p.ExitCode))"; exit 1 }
+          # a VNC screen starts: the keyboard maps are found
+          $q = Start-Process "$d\qemu\qemu-system-arm.exe" -ArgumentList '-M', 'none', '-display', 'none', '-vnc', '127.0.0.1:91', '-S' -RedirectStandardError vnc.log -PassThru
+          Start-Sleep 5; if (-not $q.HasExited) { Stop-Process $q }
+          Get-Content vnc.log; if (Select-String -Quiet keymap vnc.log) { exit 1 }
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: "scribbler-*.zip" }
 
@@ -167,7 +184,9 @@ jobs:
       - uses: actions/cache@v4
         id: qemu
         with:
-          path: work/build/qemu-system-*
+          path: |
+            work/build/qemu-system-*
+            work/qemu/pc-bios/keymaps
           key: qemu-macos-${{ hashFiles('build.sh', 'patches/**', 'qemu/**', '.github/workflows/release.yml') }}
       - name: Emulators
         if: steps.qemu.outputs.cache-hit != 'true'
@@ -194,6 +213,10 @@ jobs:
           cp host/target/release/scribbler $APP/Contents/MacOS/scribbler-cli
           cp work/build/qemu-system-mipsel work/build/qemu-system-arm work/build/qemu-system-aarch64 work/build/qemu-system-riscv64 $APP/Contents/Resources/qemu/
           cp "$(brew --prefix e2fsprogs)/sbin/debugfs" $APP/Contents/Resources/tools/
+          # QEMU's keyboard maps, where the emulators look for them (every VNC screen loads en-us)
+          K="$($APP/Contents/Resources/qemu/qemu-system-arm -L help | tail -1)/keymaps"; mkdir -p "$K"
+          find work/qemu/pc-bios/keymaps -type f ! -name meson.build -exec cp {} "$K/" \;
+          ls "$K/en-us"
           # the libraries the emulators and debugfs need, into the bundle
           dylibbundler -of -b -cd -d $APP/Contents/libs -p @executable_path/../../libs/ \
             -x $APP/Contents/Resources/qemu/qemu-system-mipsel -x $APP/Contents/Resources/qemu/qemu-system-arm -x $APP/Contents/Resources/qemu/qemu-system-aarch64 -x $APP/Contents/Resources/qemu/qemu-system-riscv64 -x $APP/Contents/Resources/tools/debugfs
@@ -215,6 +238,10 @@ jobs:
           $APP/Contents/Resources/qemu/qemu-system-aarch64 -M help | grep sovol-sv08
           $APP/Contents/Resources/qemu/qemu-system-riscv64 -M help | grep t113-c906
           SCRIBBLER_WORK=$PWD/smoke $APP/Contents/MacOS/scribbler-cli models
+          # a VNC screen starts: the keyboard maps are found
+          $APP/Contents/Resources/qemu/qemu-system-arm -M none -display none -vnc 127.0.0.1:91 -S > vnc.log 2>&1 &
+          q=$!; sleep 5; kill $q 2>/dev/null || true
+          cat vnc.log; ! grep -q keymap vnc.log
           SCRIBBLER_WORK=$PWD/smoke QT_QPA_PLATFORM=offscreen $APP/Contents/MacOS/scribbler --selftest "$PWD/shot.png" &
           pid=$!; (sleep 60; kill $pid 2>/dev/null) & wait $pid || true
           ls -l shot.png

@@ -51,5 +51,8 @@ EXE=$([ "${OS:-}" = Windows_NT ] && echo .exe || true)
 ninja "qemu-system-mipsel$EXE" "qemu-system-arm$EXE" "qemu-system-aarch64$EXE" "qemu-system-riscv64$EXE"
 # QEMU's keyboard maps (the printers' VNC screens need en-us) and device trees: not dependencies of
 # the emulators, so a fresh build directory would otherwise have none
-ninja $(ninja -t targets all | grep -E '^pc-bios/(keymaps|dtb)/[^ /:]*:' | cut -d: -f1)
+# (none without libxkbcommon: then QEMU's ready-made ones in qemu/pc-bios/keymaps are used; a bare
+# "ninja" would build everything)
+DATA=$(ninja -t targets all | grep -E '^pc-bios/(keymaps|dtb)/[^ /:]*:' | cut -d: -f1 || true)
+[ -z "$DATA" ] || ninja $DATA
 echo "built: $WORK/build/qemu-system-mipsel, qemu-system-arm, qemu-system-aarch64 and qemu-system-riscv64"

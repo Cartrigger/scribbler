@@ -4219,3 +4219,73 @@ emulator MS ms every EVERY s; build/ arm only).
   - a stock Hi's chip emulator ends (exit status 0) when SIGSTOPped even 15 ms, and the runner stops the printer (the
     K1C's survive 300 ms) - so the stall test runs on the K1C;
   - key849 at the 1A -> 1C change of the two-colour job on a new Hi with the firmware box (no self-check done).
+
+## The K1's shell UART: the kernel oops, the stalls; IER in issue order, a terminal never waits for a reader that stopped (2026-12-01)
+
+Notes: ~/nocry-work/src/k1-shell-uart.md; scratch, scripts, disassembly and logs:
+~/nocry-work/src/k1-shell-work/. Printer "UART K1" (k1, 1.3.3.5, shell=on, adb), deleted.
+The stock 4.4.94 kernel was read with vmlinux-to-elf + llvm-objdump (kallsyms); its UART
+driver is Ingenic's own `serial_ingenic_*`, the KE's image has the same.
+- **The oops in `__uart_start` (the TMC job's 12 minutes at the 20x cap): Creality's kernel, not
+  fixed.** 4.4.94's `uart_tx_stopped()` dereferences `port->state->port.tty` without a check
+  (mainline later added `tty &&`); a hang-up or last close (the shell exiting) sets it NULL while
+  `flush_to_ldisc` is still taking in received bytes on the other core -> NULL+0x14c with the
+  port lock held -> a second oops inside `__schedule` -> both cores spin on a runqueue lock
+  with interrupts off (SEEN with HMP `info registers -a`), 2 host cores at 100 %, the lag
+  control at its cap. Reproduced twice: ^C at 64 bytes/ms and at 11 bytes/ms (about the line
+  rate) while the root shell exits and getty restarts it (`closeflood2.py`); a ^C flood at the
+  prompt alone (6.7 MB) did not. A real K1 would do the same (input into the console's getty
+  shell while it logs out); the firmware never arms the watchdog. Not related to the UART
+  model or the fixes below. Do not send input while the shell is exiting; use adb for scripts.
+- **The shell UART stopping for good: the driver's lockless interrupt handler, opened wide by
+  the emulation - fixed in x2000.c.** `serial_ingenic_irq` takes no port lock and keeps a copy
+  of IER in memory; its stop_tx (handler, one core) and the serial core's start_tx (locked,
+  other core) both read-modify-write the copy and then store it to IER. On the chip the
+  handler's two stores are back to back; here the IER store is a QEMU call of microseconds,
+  the other core's whole start_tx fits in between, and the older "THRI off" reached IER last.
+  The copy then says on, IER off, start_tx never writes IER again: output only 32 bytes per
+  received interrupt (seen: copy 0x17, IER 0x5, up to 4095 bytes stuck; a TCSANOW termios
+  change heals it). Reproduced in every stress run on the stock build (`txrace.py`: the
+  shell prints without end while keys come in) and in 2 of 52 open/stall/close cycles.
+  Fix: a front over each X2000E UART's registers counts the cores' accesses; a write that
+  clears THRI from core B, other bits equal to IER's, arriving after another core's
+  THRI-setting write that came after B's previous access to the UART, was made before it and
+  is taken in that order (THRI stays on). A driver that locks its handler never makes that
+  pair; for this one THRI on while the copy says off costs one empty interrupt. It is tied to
+  this driver's pattern. `NOCRY_X2000_UART_AS_WRITTEN=1` (the emulator's environment) turns it
+  off; repairs are counted on the board's stderr (run/pad.err) at most once in 10 s:
+  "x2000 uart 0x10033000: N IER writes clearing THRI taken before another core's that set it".
+  SEEN: no stall during 7 x 300 s, 14 x 40 s and 3 x 200 s of the stress with the fix (16-116
+  repairs a run, all on the shell's uart3, none on the chip lines; 10x the output); one check
+  right after a run's final ^C read "stuck" but was healed before it could be re-checked (the
+  checker now re-reads after 3 s). With the switch on it stalled again. Klipper ready (68-84 s),
+  G28, 48 moves + homing X Y, no shutdown/"Lost communication"/"Timer too close".
+  Single-threaded TCG (main's comparison) also avoids it but the K1 needed ~7 min to its
+  kernel and was not ready after 17 min: rejected. Tried and dropped: a per-UART mutex before
+  the BQL (TCG's MMIO path takes the BQL unconditionally; with cputlb honouring `lockless_io`
+  it was really lockless and still stalled).
+- **A terminal client that stops reading no longer holds the guest - serial.c.** QEMU's 16550
+  waited for a full socket's watch with no limit; a client connected to console.sock or
+  shell.sock that read nothing held the transmitter: output stopped mid-line, a second client
+  was never accepted, and the Ingenic console_putchar (10 ms per character for THRE) made 100
+  kernel messages take 151 s instead of 0.18 (lag control at 13). Now a UART that is not
+  lossless (consoles and shells, every board) drops what its reader has not taken for 1 s of
+  host time (QEMU_CLOCK_REALTIME timer beside the watch), and drops at once until a write
+  succeeds again; the chardev's log still gets every byte. SEEN after: 2.9 s, then 0.46 s; a
+  new client answers at once. The chip lines (lossless) are untouched.
+- **The X2000E UARTs' transmit FIFO is 64 bytes (x2000.c)**, as on the chip: the driver writes
+  32 at a time when it is half empty, QEMU's 16 lost the rest whenever the reader was a little
+  slow (208 of 3000 `seq` lines at 3 KB/s; none now, also at 1 and 50 KB/s).
+- The TMC job's "stopped mid-line" fits either the IER race or a stuck reader (its shell log
+  has nothing after the stop for 15 minutes, which leans to the stuck reader); both are fixed.
+- The launcher's readers (`term::Session`) read on their own thread whatever the window does;
+  `nocry-vm console` writes to its stdout in the reading thread (a frozen terminal stops it:
+  now harmless to the guest).
+- Other boards: T113 (Hi, K2, i7) and H616 (SV08) kernels lock their UART handlers (Allwinner
+  `sw_uart_irq`, mainline `serial8250_handle_irq`; read from their images): no IER race, no
+  change; their consoles and shells get the serial.c 1 s limit. KE and CR-10 SE: same driver
+  and serial core as the K1, same oops risk, the x2000.c fix applies.
+- Regression: qemu-system-mipsel built from a private copy of the tree
+  (~/nocry-work/src/k1-shell-work/build) and run as above; serial.c is compiled into all four
+  emulators but only built here for mipsel. Not installed into ~/nocry-work/vm/build (main
+  decides). cargo test / describe-all not affected (no host code changed).

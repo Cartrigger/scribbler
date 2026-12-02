@@ -616,13 +616,52 @@ index 0e0be26..a7ff860 100644
                           hwaddr base, int regshift,
                           qemu_irq irq, int baudbase,
 diff --git a/hw/char/serial.c b/hw/char/serial.c
-index 4339562..5197a60 100644
+index 4339562..6be8f13 100644
 --- a/hw/char/serial.c
 +++ b/hw/char/serial.c
-@@ -263,15 +263,25 @@ static void serial_xmit(SerialState *s)
+@@ -230,10 +230,34 @@ static gboolean serial_watch_cb(void *do_not_use, GIOCondition cond,
+ {
+     SerialState *s = opaque;
+     s->watch_tag = 0;
++    timer_del(s->stall_timer);
+     serial_xmit(s);
+     return G_SOURCE_REMOVE;
+ }
+ 
++/*
++ * nocry-vm: a terminal's UART (not lossless) whose far end has taken nothing for a second
++ * stops waiting for it: the byte and those after it are dropped while the far end takes
++ * nothing, as on a wire without flow control, where nobody listening never holds up the
++ * sender.  A client that connected to the console's or the shell's socket and stopped
++ * reading otherwise held the transmitter for good (QEMU counts retries only when the watch
++ * fires): the shell's output stopped mid-line, and the kernel's console output, which waits
++ * for THRE character by character, slowed the K1 to a crawl (100 messages: 151 s instead of
++ * 0.2).  The chardev's log still gets every byte.
++ */
++#define SERIAL_STALL_NS     NANOSECONDS_PER_SECOND
++
++static void serial_stall(void *opaque)
++{
++    SerialState *s = opaque;
++
++    if (s->watch_tag > 0) {
++        g_clear_handle_id(&s->watch_tag, g_source_remove);
++        s->stalled = true;
++        serial_xmit(s);
++    }
++}
++
+ static void serial_xmit(SerialState *s)
+ {
+     do {
+@@ -263,15 +287,32 @@ static void serial_xmit(SerialState *s)
          } else {
              int rc = qemu_chr_fe_write(&s->chr, &s->tsr, 1);
  
++            if (rc > 0) {
++                s->stalled = false;     /* nocry-vm: the far end takes bytes (again) */
++            }
++
 +            /*
 +             * nocry-vm: on a lossless UART (a chip's or a unit's line) a byte the other end
 +             * cannot take yet waits for it however long, as on a real line: QEMU drops it after
@@ -634,7 +673,7 @@ index 4339562..5197a60 100644
              if ((rc == 0 ||
                   (rc == -1 && errno == EAGAIN)) &&
 -                s->tsr_retry < MAX_XMIT_RETRY) {
-+                (s->tsr_retry < MAX_XMIT_RETRY || s->lossless)) {
++                (s->tsr_retry < MAX_XMIT_RETRY || s->lossless) && !s->stalled) {
                  assert(s->watch_tag == 0);
                  s->watch_tag =
                      qemu_chr_fe_add_watch(&s->chr, G_IO_OUT | G_IO_HUP,
@@ -644,9 +683,37 @@ index 4339562..5197a60 100644
 +                    if (s->tsr_retry < MAX_XMIT_RETRY) {
 +                        s->tsr_retry++;
 +                    }
++                    if (!s->lossless && !timer_pending(s->stall_timer)) {
++                        timer_mod(s->stall_timer, qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + SERIAL_STALL_NS);
++                    }
                      return;
                  }
              }
+@@ -869,6 +910,8 @@ static void serial_reset(void *opaque)
+     s->mcr = UART_MCR_OUT2;
+     s->scr = 0;
+     s->tsr_retry = 0;
++    timer_del(s->stall_timer);
++    s->stalled = false;
+     s->char_transmit_time = (NANOSECONDS_PER_SECOND / 9600) * 10;
+     s->poll_msl = 0;
+ 
+@@ -924,6 +967,7 @@ static void serial_realize(DeviceState *dev, Error **errp)
+     s->modem_status_poll = timer_new_ns(QEMU_CLOCK_VIRTUAL, (QEMUTimerCB *) serial_update_msl, s);
+ 
+     s->fifo_timeout_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, (QEMUTimerCB *) fifo_timeout_int, s);
++    s->stall_timer = timer_new_ns(QEMU_CLOCK_REALTIME, serial_stall, s);
+     qemu_register_reset(serial_reset, s);
+ 
+     qemu_chr_fe_set_handlers(&s->chr, serial_can_receive1, serial_receive1,
+@@ -942,6 +986,7 @@ static void serial_unrealize(DeviceState *dev)
+     timer_free(s->modem_status_poll);
+ 
+     timer_free(s->fifo_timeout_timer);
++    timer_free(s->stall_timer);
+ 
+     fifo8_destroy(&s->recv_fifo);
+     fifo8_destroy(&s->xmit_fifo);
 diff --git a/hw/i2c/allwinner-i2c.c b/hw/i2c/allwinner-i2c.c
 index c879e50..9d32e06 100644
 --- a/hw/i2c/allwinner-i2c.c
@@ -1429,7 +1496,7 @@ index 0076bdc..ff2c258 100644
                           hwaddr base, int regshift,
                           qemu_irq irq, int baudbase,
 diff --git a/include/hw/char/serial.h b/include/hw/char/serial.h
-index ea82ffa..1ad2d02 100644
+index ea82ffa..d3ba88f 100644
 --- a/include/hw/char/serial.h
 +++ b/include/hw/char/serial.h
 @@ -33,6 +33,7 @@
@@ -1440,11 +1507,13 @@ index ea82ffa..1ad2d02 100644
  
  struct SerialState {
      DeviceState parent;
-@@ -61,6 +62,7 @@ struct SerialState {
+@@ -61,6 +62,9 @@ struct SerialState {
      uint32_t tsr_retry;
      guint watch_tag;
      bool wakeup;
 +    bool lossless;      /* nocry-vm: a byte the other end cannot take yet waits, never dropped (serial_mm_set_lossless) */
++    bool stalled;       /* nocry-vm: not lossless, and the far end took nothing for a second: drop until it does */
++    QEMUTimer *stall_timer;
  
      /* Time when the last byte was successfully sent out of the tsr */
      uint64_t last_xmit_ts;

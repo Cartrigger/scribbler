@@ -11,6 +11,7 @@
 #include "qemu/units.h"
 #include "qemu/error-report.h"
 #include "qemu/datadir.h"
+#include "hw/core/cpu.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
 #include "hw/core/clock.h"
@@ -91,6 +92,122 @@ static void x2000_reset(void *opaque)
     }
 }
 
+/*
+ * The UARTs' IER, as the chip's bus would order the cores' writes.
+ *
+ * Ingenic's serial driver in the stock 4.4 kernels sends from its interrupt handler
+ * (serial_ingenic_irq) without the port's lock, and keeps a copy of IER in memory.  Its
+ * stop_tx, from the handler on one core, clears the transmit interrupt in the copy and then
+ * writes the copy to IER; the serial core's start_tx, under the port's lock on the other
+ * core, reads the copy and, if the bit is off, sets it there and in IER.  On the chip the
+ * handler's two stores follow each other at once and its IER write is on the bus before the
+ * other core can even see the new copy.  Here the IER write is a call into QEMU (behind its
+ * big lock) that can come microseconds later, and the other core's whole start_tx fits in
+ * between: its "on" reached IER first, the handler's older "off" last.  The copy then said
+ * on, IER said off, start_tx never wrote IER again, and the UART sent only 32 bytes for each
+ * interrupt it received - for good (seen on the K1's shell UART within minutes of steady
+ * output, at host load 6-20; the driver's IRQ handler takes no lock in the K1 and KE
+ * kernels, the Allwinner and mainline ones do).
+ *
+ * So the write that clears THRI and was made before another core's write that set it - the
+ * other core's write came after this core's last access to the UART, which the handler
+ * makes just before (LSR, THR) - is taken in the order it was made: before the other's, so
+ * THRI stays on.  Nothing else of the write changes.  A driver with a lock never gives such
+ * a pair.  For this one, an IER with THRI on while its copy says off costs one interrupt
+ * that finds nothing to send (QEMU's THR interrupt is not raised again until THRE rises).
+ * It is tied to this driver's pattern; NOCRY_X2000_UART_AS_WRITTEN=1 in the emulator's
+ * environment takes every write as it comes.  The repairs are counted on stderr (the
+ * board's .err file), at most once in 10 s.
+ */
+typedef struct X2000Uart {
+    MemoryRegion io;
+    MemoryRegion *regs;                     /* the 16550's (serial-mm) */
+    SerialState *serial;
+    hwaddr base;
+    uint64_t seq;                           /* accesses by the cores, counted */
+    uint64_t last[X2000_NCPU];              /* each core's last access */
+    uint64_t thri_seq;                      /* the last write that set THRI, */
+    int thri_by;                            /* and by which core */
+    uint64_t repairs;
+    int64_t said;
+    bool on;
+} X2000Uart;
+
+static void x2000_uart_access(X2000Uart *u, hwaddr addr, uint64_t *val, unsigned size, bool write)
+{
+    MemOp op = size_memop(size) | MO_LE;
+    int c = current_cpu ? current_cpu->cpu_index : -1;
+
+    if (u->on && c >= 0 && c < X2000_NCPU) {
+        u->seq++;
+        if (write && addr == 4 && !(u->serial->lcr & 0x80)) {
+            uint8_t ier = u->serial->ier, v = *val;
+
+            if (!(v & 2) && (ier & 2) && (v & 0xd) == (ier & 0xd) &&
+                u->thri_by >= 0 && u->thri_by != c && u->thri_seq > u->last[c]) {
+                int64_t now = get_clock_realtime();
+
+                u->repairs++;
+                if (now - u->said >= 10 * NANOSECONDS_PER_SECOND) {    /* told at most every 10 s */
+                    fprintf(stderr, "x2000 uart %#" HWADDR_PRIx ": %" PRIu64 " IER writes clearing THRI taken before another"
+                            " core's that set it (last: core %d's %#x before core %d's %#x)\n",
+                            u->base, u->repairs, c, v, u->thri_by, ier);
+                    u->said = now;
+                }
+                *val = v | 2;
+            }
+            if (*val & 2) {
+                u->thri_by = c;
+                u->thri_seq = u->seq;
+            }
+        }
+        u->last[c] = u->seq;
+    }
+    if (write) {
+        memory_region_dispatch_write(u->regs, addr, *val, op, MEMTXATTRS_UNSPECIFIED);
+    } else {
+        memory_region_dispatch_read(u->regs, addr, val, op, MEMTXATTRS_UNSPECIFIED);
+    }
+}
+
+static uint64_t x2000_uart_read(void *opaque, hwaddr addr, unsigned size)
+{
+    uint64_t val = 0;
+
+    x2000_uart_access(opaque, addr, &val, size, false);
+    return val;
+}
+
+static void x2000_uart_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    x2000_uart_access(opaque, addr, &val, size, true);
+}
+
+static const MemoryRegionOps x2000_uart_ops = {
+    .read = x2000_uart_read,
+    .write = x2000_uart_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.max_access_size = 4,
+    .impl.max_access_size = 4,
+};
+
+/* puts the UART's registers behind the front that orders IER (same place, same size) */
+static void x2000_uart_ordered(MemoryRegion *sysmem, SerialMM *uart, hwaddr base)
+{
+    X2000Uart *u = g_new0(X2000Uart, 1);
+
+    u->regs = sysbus_mmio_get_region(SYS_BUS_DEVICE(uart), 0);
+    u->serial = &uart->serial;
+    u->base = base;
+    u->thri_by = -1;
+    u->on = !getenv("NOCRY_X2000_UART_AS_WRITTEN");
+    u->said = INT64_MIN / 2;
+    memory_region_del_subregion(sysmem, u->regs);
+    memory_region_init_io(&u->io, OBJECT(uart), &x2000_uart_ops, u, "x2000.uart", memory_region_size(u->regs));
+    u->io.disable_reentrancy_guard = true;  /* a front: the 16550's own region keeps the guard */
+    memory_region_add_subregion(sysmem, base, &u->io);
+}
+
 static void x2000_init(MachineState *ms)
 {
     X2000State *s = X2000_MACHINE(ms);
@@ -131,6 +248,16 @@ static void x2000_init(MachineState *ms)
 
         /* every UART but the console and the shell is a chip's line (or nothing): nothing sent is lost */
         serial_mm_set_lossless(uart, n != xc->console_uart && chr && strcmp(chr->label, "shell") != 0);
+        if (fifo8_num_free(&uart->serial.xmit_fifo) < 64) {
+            /*
+             * The X2000E's transmit FIFO is 64 bytes, and Ingenic's driver writes 32 at a time
+             * whenever it is half empty; QEMU's 16 lost the rest of each 32 while a terminal's
+             * reader was a little slow (seen: 208 of 3000 lines of `seq` read at 3 KB/s).
+             */
+            fifo8_destroy(&uart->serial.xmit_fifo);
+            fifo8_create(&uart->serial.xmit_fifo, 64);
+        }
+        x2000_uart_ordered(sysmem, uart, X2000_UART + n * 0x1000);
     }
 
     /* MSC0: the eMMC.  MSC1: Wi-Fi.  MSC2 has nothing connected. */

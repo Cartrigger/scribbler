@@ -310,6 +310,7 @@ static void x2000_init(MachineState *ms)
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, X2000_GMAC0);
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->irq[X2000_IRQ_GMAC0]);
+        x2000_eth_init(s, NPCM_GMAC(dev));      /* its PHY, a Realtek RTL8201F */
     }
 
     /*
@@ -392,6 +393,10 @@ X2000_STR_PROP("cfs-link", cfs_link)
 X2000_STR_PROP("cfs-store", cfs_store)
 X2000_STR_PROP("cfs-usb", cfs_usb)
 X2000_STR_PROP("rs485-unit", rs485_unit)
+X2000_STR_PROP("eth-trace", eth_trace)
+X2000_STR_PROP("eth-trace-pins", eth_trace_pins)
+X2000_STR_PROP("eth-phy-reset", eth_phy_reset)
+X2000_STR_PROP("eth-phy-power", eth_phy_power)
 
 static void x2000_machine_class_init(ObjectClass *oc, const void *data)
 {
@@ -413,6 +418,18 @@ static void x2000_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "ethernet", x2000_get_ethernet, x2000_set_ethernet);
     object_class_property_set_description(oc, "ethernet",
         "The board has an Ethernet socket (K1 Max): the network is on it instead of on the Wi-Fi chip");
+    object_class_property_add_str(oc, "eth-trace", x2000_get_eth_trace, x2000_set_eth_trace);
+    object_class_property_set_description(oc, "eth-trace",
+        "With ethernet=on: a file to record, with the virtual time, pin function and level changes, clock gates, "
+        "MDIO and the PHY's resets and link (also $SCRIBBLER_ETH_TRACE; likewise SCRIBBLER_ETH_TRACE_PINS, SCRIBBLER_ETH_PHY_POWER)");
+    object_class_property_add_str(oc, "eth-trace-pins", x2000_get_eth_trace_pins, x2000_set_eth_trace_pins);
+    object_class_property_set_description(oc, "eth-trace-pins",
+        "The pins whose changes the trace records: all (default), ports (PC) or pins (PB28), comma-separated");
+    object_class_property_add_str(oc, "eth-phy-reset", x2000_get_eth_phy_reset, x2000_set_eth_phy_reset);
+    object_class_property_set_description(oc, "eth-phy-reset", "The pin wired to the PHY's reset, active low (default PC05)");
+    object_class_property_add_str(oc, "eth-phy-power", x2000_get_eth_phy_power, x2000_set_eth_phy_power);
+    object_class_property_set_description(oc, "eth-phy-power",
+        "A what-if for tests: the PHY's supply follows this output pin (high: on); no board is known to be wired so");
 
     object_class_property_add(oc, "rotate", "uint32", x2000_get_rotate, x2000_set_rotate, NULL, NULL);
     object_class_property_set_description(oc, "rotate",

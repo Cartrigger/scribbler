@@ -136,6 +136,10 @@ struct X2000State {
     char *cfs, *cfs_link, *cfs_store;  /* the CFS-C kit's USB-to-CAN adapter on it, with box and cutter module (x2000_cfsc.c) */
     char *cfs_usb;                  /* "ch341": instead, the K1 CFS kit's CH340 cable with an RS-485 line (x2000_ch341.c) */
     char *rs485_unit;               /* ... and the units at its far end in emulators of their own (ID:ID...) */
+    struct X2000Eth *eth;           /* the Ethernet PHY and its trace (x2000_eth.c), with ethernet=on */
+    char *eth_trace;                /* file the trace goes to (none: no trace) */
+    char *eth_trace_pins;           /* pins whose changes it records: "all", ports "PC", pins "PB28", comma-separated */
+    char *eth_phy_reset, *eth_phy_power;   /* the PHY's reset pin (default PC05); a pin its supply follows (what-if) */
 };
 
 struct USBBus;
@@ -158,6 +162,13 @@ void x2000_gt9xx_init(X2000State *s, I2CBus *bus);
 
 /* x2000_wifi.c */
 void x2000_wifi_init(X2000State *s, BusState *sdbus);
+
+/* x2000_eth.c */
+struct NPCMGMACState;
+int x2000_pin_number(const char *name);
+void x2000_eth_init(X2000State *s, struct NPCMGMACState *gmac);
+void x2000_eth_gpio(X2000State *s, int port);
+void x2000_eth_cpm(X2000State *s, hwaddr reg, uint32_t old, uint32_t val);
 
 /* x2000_dpu.c */
 void x2000_dpu_init(X2000State *s, MemoryRegion *sysmem);

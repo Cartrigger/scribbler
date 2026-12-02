@@ -95,8 +95,12 @@ static uint64_t cpm_read(void *opaque, hwaddr addr, unsigned size)
 static void cpm_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
     X2000State *s = opaque;
+    uint32_t old = s->cpm[addr >> 2];
 
     s->cpm[addr >> 2] = deposit64(s->cpm[addr >> 2], (addr & 3) * 8, size * 8, val);
+    if (s->eth) {
+        x2000_eth_cpm(s, addr & ~3, old, s->cpm[addr >> 2]);     /* the Ethernet trace */
+    }
 }
 
 static const MemoryRegionOps cpm_ops = {
@@ -564,6 +568,9 @@ static void gpio_update(X2000State *s, int p)
         }
     }
     qemu_set_irq(s->irq[X2000_IRQ_GPIO0 - p], !!(g->flag & ~g->mask));
+    if (s->eth) {
+        x2000_eth_gpio(s, p);           /* the Ethernet PHY's lines, and the trace */
+    }
 }
 
 static void x2000_gpio_set(void *opaque, int n, int level)

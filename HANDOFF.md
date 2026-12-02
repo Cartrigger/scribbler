@@ -3875,3 +3875,118 @@ at 9000 baud), and took the bit time from the start bit alone.
   UART path. Not chased.
 - Klipper warns "Stepper stepper_x phase change (was 5 now 38)" after homing: the model's MSCNT
   does not follow the steps. Harmless here; not changed.
+
+## SimpleAF on the K1 family; the K1 SE; chip loaders that take programs; a lossless chip line (2026-12-01)
+
+Milestone A of ~/nocry-work/src/k1-cfs-kit-simpleaf.md (order items 1-4): SimpleAF (pellcorp's community
+firmware, Kalico) installed on emulated K1C, K1 Max and K1 SE exactly as a user does on hardware. Two jobs (the
+first was interrupted after the K1C). Notes, step by step with log lines: ~/nocry-work/src/k1-simpleaf-bringup.md.
+Scratch and helpers: ~/nocry-work/src/k1-saf-work/ (scripts/: tap.sh, shot.sh - the pad's screen through the
+monitor, no window -, k1-firststart.sh, saf-install.sh, saf-after.sh, saf-home.sh, printsq.sh, waitprint.sh,
+mr.sh / mq.sh - G-code and queries through Moonraker's forwarded port, failtest.sh - a flash broken on purpose,
+stalltest.sh; tools/: loadertest.py - mcu_util's protocol to one chip, also a dropped transfer -, taploss.py -
+where bytes went missing in a transfer -, one-chip.sh, cc.sh, square.py - a SimpleAF test print -, hunkpick.py).
+
+**SEEN**
+| Printer | Install (upstream) | Flash to Kalico | Load cells | G28 | PROBE_ACCURACY | Mesh 5 x 5 | Test print |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| K1C (saf-k1c) | EXIT=0, 7 min (25c9fc3) | 3 chips, first time | 80.001 counts/g | xyz | range 0.0033 mm | +-0.0034 mm | START_PRINT ... END_PRINT, 10 layers, 106 mm |
+| K1 Max (saf-k1-max) | EXIT=0, 12 min (6232a75) | broke twice (below); fixed: 4 of 4 clean | 80.0005 | xyz | range 0.0016 mm | within 0.0025 mm | the same print: "complete", 106 mm |
+| K1 SE (saf-k1-se) | EXIT=0, 14.5 min (6232a75) | 3 chips, first time | 80.0002 | xyz | range 0.0031 mm | within 0.0019 mm | the same: "complete", 106 mm |
+The K1 SE also first-started from the screen on Creality's 1.3.3.46 (first run of the model): first-start
+pages, self-check heating and both fans passed, input shaping "Move queue overflow" (the K1C's known one),
+"Self-check completed", home page.
+
+**How SimpleAF is installed** (for a later "install SimpleAF" launcher step; scripts saf-install.sh,
+saf-after.sh):
+1. `nocry-vm create "SAF <model>" <k1c|k1-max|k1-se> adb=<nocry-adbd mipsel> shell=on`,
+   `nocry-vm set ID network=ethernet hardware=stock` (Ethernet: adb at once without joining Wi-Fi;
+   hardware=stock: the machine described from the stock configuration, which SimpleAF replaces).
+2. Start, first-start pages (English, screws Ok, welcome Ok, privacy tick + Next, network Skip, time zone
+   Next, cloud Next), self-check "Start detecting" (input shaping fails as on stock: Ok, Restart,
+   "Self-check completed" Ok), "New version is found" Cancel. A SimpleAF install does not need the
+   self-check; it is what a user's printer has been through.
+3. Root from the screen: Settings (40,335) -> Root account information (400,458) -> tick (128,359) -> 30 s
+   -> OK (531,430) -> the root account shown -> OK (400,329).
+4. Through our adb (root anyway; never ssh, never the password): `git clone https://github.com/pellcorp/creality.git
+   /usr/data/pellcorp`, then `/usr/data/pellcorp/installer.sh --install loadcells` (nohup, logged to
+   /usr/data/saf-install.log; 7-15 min). Warnings only: "No webcams found!", "MCU Firmware updates are
+   pending you need to power cycle your printer!".
+5. Power cycle (adb sync, stop, start): SimpleAF's S13mcu_update writes Kalico into the three chips through
+   Creality's loader (/tmp/mcu_update.log "fw_update success" x3); Kalico "Printer is ready".
+6. LOAD_CELL_CALIBRATE, TARE, `nocry-vm control ID bed_weight=6000`, CALIBRATE GRAMS=6000, ACCEPT,
+   bed_weight=0, SAVE_CONFIG; then G28, PROBE_ACCURACY, BED_MESH_CALIBRATE, a print (START_PRINT
+   EXTRUDER_TEMP=220 BED_TEMP=60 ... END_PRINT, uploaded with print=true through Moonraker).
+**SimpleAF needed no change** for the emulator (no branch made in the SimpleAF fork).
+
+**Built**
+- **models.json `k1-se`**: Creality's K1-family update CR4CU220812S11_ota_img_V1.3.3.46.img on the 1.3.3.5
+  .ingenic's boot loader; config K1_SE_CR4CU220812S12. State now "works" (first run above).
+- **Creality's chip boot loader takes a program** (gd32f303.c boot_receive/boot_install, first job): 03 fc,
+  01 fe, length + sum, 1 KiB chunks + sum (75 / 20 at the end / 1f), 02 fd starts it; kept in
+  <printer>/chip-flash/<chip>.bin. Version = the loader's half (`boot-hw=`) + the program's 12 characters at
+  0x200. boards.json `k1` chips start in the loader, writable.
+- **Kalico on our GD32 models** (first job): TIMER2 with CH0CV on F303/E230; icount_idle_catch_up.
+- **`hardware=stock`**, **`control ID bed_weight=GRAMS`** (80 counts a gram), **the stall watch** (first job;
+  committed in ced948d, 551f520, c04fc40).
+- **A half-written program** (this job, gd32f303.c): a transfer that began and did not all come (2 s of the
+  chip's own time without a byte - QEMU_CLOCK_VIRTUAL, no longer the host's) leaves the chip with no program,
+  as a real loader that has written over the old one: 02 fd answered 21 de ("usart_rec_Process: start_app
+  fail"), Klipper's bytes do not start the old program, 00 ff says "<hw>-mcu0_000_000" so the next
+  S13mcu_update writes it again. Kept across power cycles: <chip>.bin.partial beside the program file
+  ("boot loader: a program was half-written when the chip was switched off: no program to start").
+- **Lossless chip lines** (this job, QEMU's 16550, hw/char/serial.c + serial-mm.c, own hunk of the patch;
+  x2000.c, t113.c, h616.c): `serial_mm_set_lossless()` on every non-console UART whose chardev is a plain
+  -serial ("serialN": the runner's chip lines) and on the T113's RS-485 UART: at EAGAIN the byte waits
+  however long (QEMU dropped it after 4 tries), and the transmit FIFO is 64 bytes (QEMU's 16 overwrote the
+  oldest while it waited; Ingenic's driver writes more at a time). Consoles and shells keep QEMU's
+  behaviour: a peer that stops reading must not stop a guest's kernel.
+
+**Found**: the K1 Max's first SimpleAF power cycle left Creality's firmware in the mainboard chip while
+mcu_util wrote "fw_update success" (Kalico then ran with "Loaded MCU 'mcu' ... 1.3.0.40-5-g6977eaff"). The
+loader: "a program stopped coming after 13312 of 18064 bytes"; again after 4096; by hand after 2048
+("usart_rec_Process: timeout", rc=1). taploss.py: 11, 12, 4 bytes missing in the middle of a chunk, each
+right after a 278-byte piece in the tap log - the pad's socket full (a byte per write, ~280 fill a Unix
+socket) when the runner's tap thread was a few ms late at host load 9-23. Two QEMU 16550 behaviours lost
+them (above); the watch-wait alone still lost 12 bytes. With both fixes: 4 of 4 K1 Max flashes and the K1 SE's
+three chips clean, one of them through a full socket (a 299-byte piece) with nothing lost.
+**Flash broken on purpose** (failtest.sh, K1 Max, fixed build) - what a user sees:
+- pad frozen 10 s mid-transfer: loader "a program stopped coming after 6144 of 18064 bytes"; Creality's
+  mcu_util retried by itself, the program was written whole, "fw_update success" (true), Kalico ready.
+- printer switched off mid-transfer: next start "a program was half-written ...", /tmp/mcu_update.log
+  "get_version mcu0_120_G32-mcu0_000_000", "old version: mcu0_120_G32-mcu0_000_000, will update:
+  /usr/share/klipper/fw/K1/mcu0_120_G32-mcu0_021_000.bin", "fw_update success", Kalico ready.
+- mcu_util ended mid-transfer (by hand): rc=143; `mcu_util -g` "mcu0_120_G32-mcu0_000_000"; `-s`
+  "usart_rec_Process: start_app fail" / "usart_rec_Process: error", rc=2; Kalico: "Printer is not ready /
+  The klippy host software is attempting to connect", klippy.log "mcu 'mcu': Timeout on connect";
+  GrumpyScreen "Waiting for Klipper to start..."; the next power cycle wrote Kalico and it was ready.
+- S13mcu_update writes "fw_update /dev/ttyS7 fail, <file>, ret=N" only when mcu_util returns non-zero;
+  SimpleAF's own comment says mcu_util returns 0 in some failures, and on the unfixed build it wrote
+  "fw_update success" for a transfer the chip never completed: a hardware tester should check
+  /usr/data/mcu.versions against `mcu_util -i /dev/ttyS7 -g`, and klippy.log's "Loaded MCU 'mcu'" line.
+
+**The TMC fix (another job's, uncommitted at the time) proven under Kalico**: on HEAD + this job's hunks
+G28 on the K1 Max and K1 SE ended 3 of 3 in "Unable to read tmc uart 'stepper_x' register IFCNT"; on the
+working tree with that job's printer_boards.c both homed xyz, then probe accuracy, mesh and the print.
+
+**Snapshots** (printers off, for milestone B): ~/nocry-work/src/k1-saf-work/snapshots/saf-k1c-installed,
+saf-k1-max-installed, saf-k1-se-installed (each: disk.img, chip-flash/ with the Kalico programs, cfg*, fw,
+machine.json, printer.json; copies with `cp --reflink`). To use: stop the printer, copy back into
+~/nocry-work/vm/machines/<id>/.
+
+**Open**
+- The owner's open launcher (built 2026-11-30) knows neither hardware=stock nor adb on the Ingenic boards:
+  the SAF printers were started with `nocry-vm start` and one `--view` window of a private GUI copy.
+- Input shaping on the K1C / K1 SE at full speed ("Move queue overflow", known).
+- REAL UART FIFO sizes (64 bytes on Ingenic X-series and Allwinner T113/H616) from memory, not checked
+  against a manual here; the guest's Ingenic driver was seen to write more than 16 bytes at a time.
+- The partial-program marker models the loader refusing an incomplete program by knowing it was cut, not
+  by the real loader's check value at 0x20c (still not worked out).
+- Regression: four emulators build (in a directory of this job's; installed by main at 18:20 from the
+  shared tree); cargo test 81 passed; stand-alone tests all passed (printer_boards 44, RS-485, unit_bus,
+  bxcan); chip-check basics PASS on the K1's GD32F303 (0.9974) and the SV08's STM32F103 (1.0000);
+  describe-all not affected (no host code changed; models.json text only); a stock K1C ready and G28 on
+  the shared 18:20 build and on the final one; an Ender-3 V4 (T113 chip lines, lossless) Klipper ready and
+  G28. The K1 Max and K1 SE restarted whole on the shared 18:20 build: Kalico ready, G28 xyz.
+- The lossless UARTs are chosen by role (every one but the console and the runner's "shell"); the first
+  choice by the label "serialN" missed the T113's chip lines (its runner names them "uartN"): d6e969b.

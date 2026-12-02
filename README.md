@@ -5,7 +5,7 @@ Creality's own, NebulaOS, SimpleAF, nocryboot and nocry-rescue. Two families of 
 modelled, each as a QEMU machine:
 
 - **Ingenic X2000E** (MIPS): the Nebula Pad and the K1 mainboards - Ender-3 V3 KE, CR-10 SE,
-  K1, K1 Max, K1C.
+  K1, K1 Max, K1C, K1 SE.
 - **Allwinner T113** (ARM): the Creality Hi, the Ender-3 V4, the K2, the K2 Pro, the K3 with
   its nozzle changer, the SPARKX i7 and the SPARKX i8 (on the i7's board, and on its own board,
   whose main controller is the T113's own RISC-V core).
@@ -32,6 +32,8 @@ and "Not tested" below it.
 | K1 | Ingenic X2000E | works (re-tested 2026-12-01) | Wi-Fi joined from the screen (new: the chip's interrupt pin), G28 and heating over the LAN protocol, the whole first-start self-check, Creality's 7-minute test print to its end; input shaping only with time slowed by hand (`busy_slow=3`): at full speed it ended in "Move queue overflow" twice |
 | K1 Max | Ingenic X2000E | works (2026-12-01) | G28 and heating over the LAN protocol on Ethernet, the whole first-start self-check (input shaping with `busy_slow=3`), Creality's sample Benchy (16 min) started from the screen to "Print complete" |
 | K1C | Ingenic X2000E | partly: input shaping fails (first run 2026-12-01) | Klipper ready with all four controllers, the first-start pages, Auto Leveling, Creality's 7-minute test print to "Print complete"; input shaping ended in "Move queue overflow" at full speed and twice with `busy_slow=3` on a busy host |
+| K1 SE | Ingenic X2000E | works, as the K1C (first run 2026-12-01) | Creality's update 1.3.3.46 on the 1.3.3.5 boot loader: Klipper ready with its three chips, the first-start pages and the self-check from the screen - heating, both fans passed; input shaping "Move queue overflow" (the K1C's known one) |
+| K1C, K1 Max, K1 SE with **SimpleAF** (pellcorp's community firmware, Kalico) | Ingenic X2000E | **works** (2026-12-01) | installed as a user does: rooted from the screen, `git clone` and `installer.sh --install loadcells` on the printer (through our adb), a power cycle - SimpleAF's updater writes Kalico into all three chips through Creality's boot loader; Kalico ready, load cells calibrated, G28 on the load cells, probe accuracy, bed mesh, a test print (START_PRINT with heat soak and mesh, 10 layers, END_PRINT) to "complete" |
 | K1C on Creality's CFS-C firmware line (X2000E build 1.1.0.27) | Ingenic X2000E | works | boots to Creality's interface (Linux 5.10, on the K1 package's boot loader); Klipper ready with the three chips; the first-start pages and the whole self-check from the screen (heating, both fans, input shaping, 7 x 7 levelling on the bed's four pressure sensors: "Self-Check Completed"); a two-layer test print by G-code to its end. With the CFS-C kit (`set cfs=on`: its USB-to-CAN adapter, box and cutter module, all in the emulator): the box and module found and addressed, four spools on the home page, a load, an unload with the module's cut, a two-colour test print. Not working: Creality's update check of the kit ("CFS-C upgrade failed", the devices' loaders are not emulated) |
 | **Creality Hi (F018)** | **Allwinner T113** | **works** | first start, Wi-Fi, the whole self-check except the camera; a CFS box fitted: load, change, unload, a two-colour job |
 | **Ender-3 V4 (F009)** | **Allwinner T113 (the Hi's mainboard)** | **works** | interface, Wi-Fi, three controller chips, Klipper ready, the first-start pages and the whole self-check except the camera, Creality's sample "Wheel logo" to "Print complete" |
@@ -837,6 +839,13 @@ has been offered to QEMU.
 - *The GMAC's PHY* (`hw/net/npcm_gmac.c`, also made buildable apart from the board it came
   with): after auto-negotiation the other end was said to offer nothing; it now offers 10 and
   100 Mbit/s, both duplexes.
+- *16550 UART* (`hw/char/serial.c`, `serial-mm.c`): a byte the other end could not take yet
+  was dropped after four tries, and while it waited the guest's further bytes overwrote the
+  oldest in a 16-byte transmit FIFO (Ingenic's driver writes more at a time). A pad's line to a
+  chip is a Unix socket that ~280 one-byte writes fill when the reader is a few ms late, and
+  SimpleAF's firmware transfer to the K1's mainboard chip lost bytes in the middle. Opt-in per
+  UART (`serial_mm_set_lossless`, set by the boards on their chips' and units' lines, not on
+  consoles): the byte waits however long, and the transmit FIFO is 64 bytes.
 
 **Speed**
 

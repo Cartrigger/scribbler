@@ -190,9 +190,28 @@ impl Shared {
     }
 }
 
-/// A connection to a printer's adb daemon.
+/// A connection to a printer's adb daemon. It ends when the last clone of it and the last
+/// stream opened on it are dropped (or at `close`): its reader holds only the shared part.
 #[derive(Clone)]
-pub struct Connection(Arc<Shared>);
+pub struct Connection(Arc<Users>);
+
+/// What the connection's users hold (`Connection` and every `AdbStream` on it); its drop, the
+/// last, ends the connection: the socket shut, the reader thread done, the daemon's slot free
+/// (nocry-adbd takes 16 hosts at a time).
+struct Users(Arc<Shared>);
+
+impl std::ops::Deref for Users {
+    type Target = Shared;
+    fn deref(&self) -> &Shared {
+        &self.0
+    }
+}
+
+impl Drop for Users {
+    fn drop(&mut self) {
+        self.0.end("closed here");
+    }
+}
 
 impl Connection {
     /// To the daemon behind `port` of this computer.
@@ -278,7 +297,7 @@ impl Connection {
             };
             me.end(&why);
         });
-        Ok(Connection(shared))
+        Ok(Connection(Arc::new(Users(shared))))
     }
 
     /// Of a printer: its forwarded port, if it was made with the adb service.
@@ -362,7 +381,7 @@ impl Connection {
             bail!("the adb service refused \"{}\"", service.split(':').next().unwrap_or(service));
         }
         drop(st);
-        Ok(AdbStream { shared: self.0.clone(), pipe })
+        Ok(AdbStream { shared: self.0 .0.clone(), pipe, _users: self.0.clone() })
     }
 
     /// Whether the daemon has the shell protocol (nocry-adbd; not android-tools 4.2.2).
@@ -431,6 +450,8 @@ pub fn features(banner: &str) -> Vec<String> {
 pub struct AdbStream {
     shared: Arc<Shared>,
     pipe: Arc<Pipe>,
+    /// (keeps the connection while the stream is used, its Connection dropped or not)
+    _users: Arc<Users>,
 }
 
 impl AdbStream {
@@ -441,7 +462,7 @@ impl AdbStream {
 
     /// Another handle on the same stream (the stream is closed when the last goes).
     pub fn another(&self) -> AdbStream {
-        AdbStream { shared: self.shared.clone(), pipe: self.pipe.clone() }
+        AdbStream { shared: self.shared.clone(), pipe: self.pipe.clone(), _users: self._users.clone() }
     }
 
     /// Bytes that arrived and were not read yet (reading that many will not wait).
@@ -839,6 +860,60 @@ impl Link {
 pub(crate) mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    /// Connections dropped end at once (not when this program ends): nocry-adbd takes 16 hosts
+    /// at a time, and a launcher or a wait that connects again and again would run out. A
+    /// stream keeps its connection after the Connection is dropped.
+    #[test]
+    fn dropped_connections_end() {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let live = Arc::new(AtomicU32::new(0));
+        let live2 = live.clone();
+        std::thread::spawn(move || {
+            while let Ok((mut s, _)) = l.accept() {
+                let live = live2.clone();
+                live.fetch_add(1, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    if Message::read(&mut s).is_ok() && Message::new(A_CNXN, VERSION, MAX_PAYLOAD, b"device::\0").write(&mut s).is_ok() {
+                        while let Ok((m, _)) = Message::read_unchecked(&mut s) {
+                            if m.command == A_OPEN {
+                                // "shell:" streams stay open; their data is echoed
+                                let _ = Message::new(A_OKAY, 7, m.arg0, b"").write_with(&mut s, false);
+                            } else if m.command == A_WRTE {
+                                let _ = Message::new(A_OKAY, 7, m.arg0, b"").write_with(&mut s, false);
+                                let _ = Message::new(A_WRTE, 7, m.arg0, &m.data).write_with(&mut s, false);
+                            }
+                        }
+                    }
+                    live.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+        let settle = |want: u32| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while live.load(Ordering::SeqCst) != want && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            live.load(Ordering::SeqCst)
+        };
+        for _ in 0..40 {
+            let c = Connection::connect(port).unwrap();
+            let c2 = c.clone();
+            drop(c);
+            assert!(c2.alive());
+        }
+        assert_eq!(settle(0), 0, "connections left open after their drop");
+        // a stream outlives its Connection, and ends the connection when it goes
+        let mut s = Connection::connect(port).unwrap().open("shell:").unwrap();
+        assert_eq!(settle(1), 1);
+        s.write_all(b"hi").unwrap();
+        let mut b = [0u8; 2];
+        s.read_exact(&mut b).unwrap();
+        assert_eq!(&b, b"hi");
+        drop(s);
+        assert_eq!(settle(0), 0);
+    }
 
     #[test]
     fn a_message_and_its_header() {

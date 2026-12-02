@@ -325,6 +325,9 @@ struct Run<'a> {
     shot: PathBuf,
 }
 
+/// Beside a printer: where its logs ended when a recipe last switched it off.
+const CURSORS: &str = "recipe-cursors.json";
+
 /// The run's log files: `<work>/recipe-logs/`.
 pub fn logs_dir() -> PathBuf {
     paths::work().join("recipe-logs")
@@ -421,6 +424,43 @@ impl<'a> Run<'a> {
         let p = self.log_path(name)?;
         let out = self.sh(&format!("if [ -f {p} ]; then wc -l < {p}; else echo 0; fi"), Duration::from_secs(30), Duration::from_secs(600))?;
         Ok(out.trim().parse().unwrap_or(0))
+    }
+
+    /// Where the printer's logs end now, kept beside the printer (`CURSORS`, by path), so that a
+    /// later run - on this printer or one made from its snapshot - reads only what comes after.
+    fn keep_cursors(&mut self) {
+        let names: Vec<String> = self.r.v["logs"].as_object().into_iter().flatten().map(|(k, _)| k.clone()).collect();
+        let Ok(m) = self.m() else { return };
+        let file = m.dir.join(CURSORS);
+        let mut kept: Value = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
+        for n in names {
+            if let (Ok(path), Ok(lines)) = (self.log_path(&n), self.log_lines(&n)) {
+                kept[path] = json!(lines);
+            }
+        }
+        let _ = std::fs::write(&file, serde_json::to_vec_pretty(&kept).unwrap_or_default());
+    }
+
+    /// At the start of a run: a running printer's logs are read from where they end now; a
+    /// switched-off one's from where they ended when a recipe last switched it off (a new
+    /// printer's from their start).
+    fn first_cursors(&mut self) {
+        let names: Vec<String> = self.r.v["logs"].as_object().into_iter().flatten().map(|(k, _)| k.clone()).collect();
+        let Ok(m) = self.m() else { return };
+        if m.running() {
+            for n in names {
+                if self.mark(&n).is_err() {
+                    self.quiet(&format!("(the {n} log could not be read yet: read from its start)"));
+                }
+            }
+            return;
+        }
+        let kept: Value = std::fs::read(m.dir.join(CURSORS)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_else(|| json!({}));
+        for n in names {
+            if let Some(c) = self.log_path(&n).ok().and_then(|p| kept[&p].as_u64()) {
+                self.cursors.insert(n, c);
+            }
+        }
     }
 
     fn mark(&mut self, name: &str) -> Result<()> {
@@ -690,6 +730,7 @@ impl<'a> Run<'a> {
         }
         // what the printer has written reaches its storage first, as a person waits before pulling the plug
         if crate::adb::port(&m).is_some() {
+            self.keep_cursors();
             if let Err(e) = self.sh("sync", Duration::from_secs(60), Duration::from_secs(10)) {
                 self.quiet(&format!("(sync: {e:#})"));
             }
@@ -989,6 +1030,7 @@ pub fn run_on(id: &str, r: &Recipe, o: &Options, say: &dyn Fn(&str)) -> Result<D
         o: o.clone(), shot: std::env::temp_dir().join(format!("nocry-vm-recipe-{}.ppm", std::process::id())),
     };
     run.line(&format!("recipe {} ({}) on {id}; its log: {}", r.id, r.title(), log_path.display()));
+    run.first_cursors();
     let steps = r.v["steps"].as_array().cloned().unwrap_or_default();
     for (i, s) in steps.iter().enumerate() {
         if let Err(e) = run.step(i, steps.len(), s) {

@@ -5814,7 +5814,8 @@ stand-in: one window (Esmart0), XRGB8888, a line 480 words long.
   and the scan direction (0x36 = 0xe8: the 320 x 480 glass mounted turned; the VOP sends 480 x 320
   and that is shown as it is). **Backlight**: PWM5 (0xff700010) as plain registers; "lit" = enabled
   with a lit part. The console is black while the panel is off or asleep, the port in standby or
-  the backlight dark - so the screen's own time-out shows as on the printer.
+  the backlight dark (seen: brightness 0 in sysfs blacks the console, 200 brings the picture back;
+  the screen program's own time-out was not waited for).
 - **Refresh** as on the T113 boards: on the window's request the picture is read and compared
   with the console's, and only changed rows are told of.
 - Not modelled: scaling, colour keys, blending between windows, YUV, a window's regions 2-4,

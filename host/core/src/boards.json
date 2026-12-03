@@ -25,7 +25,7 @@
   "emulator": "qemu-system-arm", "machine": "creality-t113",
   "uarts": 5, "console": 0, "rotate": null, "tb_size": null,
   "image": "creality-allwinner", "bios": "uboot",
-  "data": {"partition": "UDISK", "overlay": "rootfs_data", "journal_guard": true},
+  "data": {"partition": "UDISK", "overlay": "rootfs_data"},
   "networks": {"wifi": {"nic": "user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15"}},
   "wifi": {"option": "wifi", "chips": ["aic8800dc", "rtl8189fs", "none"],
            "networks": {"wifi": {"nic": "user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15"}}},
@@ -63,7 +63,7 @@
   "emulator": "qemu-system-aarch64", "machine": "sovol-sv08",
   "uarts": 4, "console": 0, "rotate": null, "tb_size": 1024,
   "image": "sovol-disk",
-  "data": {"dir": "/home/sovol", "mbr_partition": 2, "journal_guard": true},
+  "data": {"dir": "/home/sovol", "mbr_partition": 2},
   "networks": {"wifi": {"nic": "user,model=sv08-wifi", "stick": "wifi-stick.img"}},
   "shell": {"uart": 3, "option": ""},
   "chips": {"reconnect_ms": 500, "usb": {"bus": "usb-bus.5", "order": ["extra_mcu", "mcu"]}, "screen": "mcu"}

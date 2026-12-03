@@ -5168,3 +5168,60 @@ through adb (`Run::sh`), and the CFS-C line has no adb yet; left for the job tha
 Typing into the serial console while the kernel is still starting (about 26 s, before its getty)
 panicked the kernel once in `serial_ingenic_irq` (BadVA 0x244): wait for the boot before using
 the console.
+
+## Writing into a switched-off printer's ext4: the journal first (2026-12-02)
+
+**The bug.** `stop` pulls the plug (QMP quit), so every ext4 file system of a stopped printer is
+left with needs_recovery set and its last transactions only in the journal. debugfs neither
+applies nor heeds them; at the next start Linux replays them over whatever was written in the
+meantime. SEEN on a K1 Max (CFS-C) after a hard stop and a plain debugfs write of a G-code
+(what `upload` did): e2fsck's replay finds the new inode "in group 32's unused inodes area", and
+the printer's kernel says `EXT4-fs error (mmcblk0p10): ext4_validate_block_bitmap: bg 0: bad
+block bitmap checksum` and `Corrupt inode bitmap - block_group = 32`. Only the Hi and the SV08
+had a guard (refusal, `journal_guard`); the K1 family (overlay, and the K1 Max/CFS-C userdata)
+had none. Golden printers' images are always left so (recipes `sync`, then pull the plug).
+
+**The fix (`jbd2.rs`, `disk::Fs::settle`).** Before any write through `disk::Fs` (`write`,
+`script`, `mkdirs`) the journal is replayed in Rust, as Linux's fs/jbd2/recovery.c does: the
+committed transactions in order, revoked blocks skipped, escaped blocks restored, checksums
+checked (v1 CRC32, v2/v3 CRC32C; nothing written if one of a committed transaction is wrong),
+then the journal marked empty and needs_recovery cleared (with the superblock's checksum).
+Where it cannot replay, nothing is written and the message says why. `Machine::may_write` now
+refuses while the printer runs and settles otherwise; `prepare` settles the data file system
+before reading printer.cfg (it could read an old one); `add_klippy_files` before listing.
+`journal_guard` is gone from boards.json. Not e2fsprogs: e2fsck -E journal_only and debugfs
+journal_run both replay but then reopen the file system by its bare name, without
+`?offset=`, and fail before clearing the flag (1.47.4) - and Windows has neither.
+Test: `jbd2::tests::replays_as_e2fsck_does` - nine journals made with debugfs (none, v1, v2, v3
+checksums; 1/4 KiB blocks; 64-bit or not), replayed here and by e2fsck: identical block for
+block (but the superblock's); also identical on the K1 Max's real 6.6 GB userdata.
+`SCRIBBLER_JBD2_IMAGE=FILE cargo test -- --ignored replay_a_file` replays a file by hand.
+
+**A second corruption, found on the way: debugfs's mkdir of a directory that exists**
+(1.47.4) leaves a directory inode and block of its own that no directory and no bitmap
+holds; the next file written gets that block too (e2fsck: "multiply-claimed block"). Every
+`upload` did it (`mkdirs` printer_data/gcodes), and every `add_klippy_files` after the first
+file; the Hi's development services call it on existing folders too (`mkdirs /upper/etc/rc.d`
+after `/upper/etc/init.d`), not checked on an image there.
+`Fs::mkdirs` now makes only what is not there. Test `ext4::tests::a_directory_made_again_is_left_alone`.
+
+**Not done: a clean stop.** The X2000 machine has no power-off for its guest, the K1 family's
+CFS-C line has no adb, and a guest shutdown at every Power off would be slow on a slowed
+emulator and unlike the real power switch. Crashes and killed launchers leave the same state
+anyway, so the replay is what makes offline writes safe; a clean stop remains a to-do.
+
+**Mind:** the launcher's own `prepare` and `upload` run in its process (ffi): a launcher built
+before this still writes without the replay (SEEN: a K1C started with a mod from the open
+launcher got a looped /upper/usr/share/klipper after the new `scribbler run` replayed the
+journal over the old launcher's writes). Rebuild and restart the launcher.
+Also: the neopixel mod's led.py (Klipper 0.11) imports extras.display, which the K1C's 1.3.3.5
+firmware does not have - Klipper halts with "No module named 'extras.display'" (unrelated).
+
+**SEEN** (printers jguard-k1max (k1max-cfsc, fresh), jguard-k1c (from k1c-stock), jguard-copy;
+no speed-ups, nothing heated or printed): after a hard stop with 1988 journal blocks pending,
+`scribbler upload` - offline e2fsck -fn clean; started, no ext4 error; stopped hard again, e2fsck
+(its own replay) clean and the file there. `mod runout` on both (K1C: in the guest's printer.cfg,
+Klipper ready; K1 Max: Klipper says "Filament Sensor spool_runout: filament detected");
+overlay and userdata e2fsck clean after. `snapshot` + `create from=` + `upload`: the copy
+replayed and clean, the snapshot's image untouched. `cargo test` passes; `cargo check` for
+x86_64-pc-windows-gnu passes.

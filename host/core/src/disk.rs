@@ -150,11 +150,32 @@ impl<'a> Fs<'a> {
         Vec::new()
     }
 
+    /// Before anything is written: what the file system's journal holds is put in its place, as
+    /// Linux does when it mounts it (`jbd2`). A printer here is switched off, not shut down, so
+    /// its file systems are left with their last changes only in their journals; debugfs neither
+    /// applies nor heeds them, and Linux replays them at the next start over whatever was
+    /// written in the meantime - that is lost, and the file system damaged (block bitmaps with
+    /// bad checksums, seen on a K1 Max and the Hi). Where the journal cannot be replayed, nothing
+    /// is written. Never while the printer runs: its Linux has the file system mounted
+    /// (`Machine::may_write`).
+    pub fn settle(&self) -> Result<()> {
+        if !crate::ext4::needs_recovery(self.image, self.offset) {
+            return Ok(());
+        }
+        if let Err(e) = crate::jbd2::replay(self.image, self.offset) {
+            bail!("The printer was switched off while its storage was in use: its last changes are still only in the \
+                   file system's journal, and they could not be put in place first ({e:#}). Nothing was written into \
+                   its storage, as the printer would undo it at its next start and damage the file system.");
+        }
+        Ok(())
+    }
+
     /// Stores a file, in place of one of that name.
     pub fn write(&self, path: &str, from: &Path) -> Result<()> {
         if path.contains(char::is_whitespace) || from.to_string_lossy().contains('"') {
             bail!("file names with spaces cannot be stored yet: {path}");
         }
+        self.settle()?;
         self.run(&format!("rm {path}"), true)?;
         self.run(&format!("write \"{}\" {path}", from.display()), true)?;
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -170,6 +191,7 @@ impl<'a> Fs<'a> {
         if !self.usable() {
             bail!("debugfs (from e2fsprogs) is needed to put files into a printer's storage and was not found");
         }
+        self.settle()?;
         let file = std::env::temp_dir().join(format!("scribbler-debugfs-{}-{:x}.txt", std::process::id(), self.offset));
         std::fs::write(&file, commands.join("\n") + "\n")?;
         let mut c = Command::new(crate::paths::tool("debugfs"));
@@ -185,13 +207,19 @@ impl<'a> Fs<'a> {
         !self.list("/").is_empty()
     }
 
-    /// Makes a directory and those above it.
+    /// Makes a directory and those above it, those that are not there. (debugfs's mkdir of a name
+    /// that is there already - 1.47.4 - leaves a directory of its own behind that is in no
+    /// directory and no bitmap: the next file written got its block too, and both were damaged.)
     pub fn mkdirs(&self, path: &str) -> Result<()> {
+        self.settle()?;
         let mut at = String::new();
         for part in path.split('/').filter(|p| !p.is_empty()) {
+            let there = self.list(if at.is_empty() { "/" } else { &at }).iter().any(|e| e.name == part);
             at.push('/');
             at.push_str(part);
-            self.run(&format!("mkdir {at}"), true)?;
+            if !there {
+                self.run(&format!("mkdir {at}"), true)?;
+            }
         }
         Ok(())
     }

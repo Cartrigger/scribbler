@@ -39,8 +39,7 @@
 //!   what is left of the chip (UDISK); "env", values of U-Boot's environment (the console);
 //!   "card": "blank" for an SD card the firmware partitions itself.
 //! - "data": "partition" with printer_data on it, "overlay" with what was changed over the
-//!   system; "journal_guard": nothing is written into a file system that was not unmounted.
-//!   Or "dir" and "mbr_partition": printer_data is in that directory of the system itself,
+//!   system. Or "dir" and "mbr_partition": printer_data is in that directory of the system itself,
 //!   the partition of that number of an MBR disk (the "sovol-disk" image, `sovol`).
 //! - "networks": for each kind the board can have, the -nic it is ("nic") and a machine
 //!   option it needs ("option"); "stick": a USB stick's image in the printer's directory that
@@ -251,10 +250,6 @@ impl Board {
     /// On a NAND board: the UBIFS volume laid over the system (rootfs_data).
     pub fn overlay_volume(&self) -> Option<&str> {
         self.v["data"]["overlay_volume"].as_str()
-    }
-
-    pub fn journal_guard(&self) -> bool {
-        self.v["data"]["journal_guard"] == true
     }
 
     /// The kinds of network this board can have, besides none.

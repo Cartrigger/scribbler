@@ -5,7 +5,7 @@
 
 use crate::board::Board;
 use crate::qmp::{ask, Endpoints, Qmp};
-use crate::{allwinner, cfg, cfs, disk, ext4, firmware, mods, nano, paths, proto};
+use crate::{allwinner, cfg, cfs, disk, firmware, mods, nano, paths, proto};
 use anyhow::{anyhow, bail, Context, Result};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
@@ -234,14 +234,16 @@ impl Machine {
         self.board().map(|b| b.data_partition().to_string()).unwrap_or_else(|_| "userdata".into())
     }
 
-    /// Before anything is written into one of the image's file systems. A printer here is
-    /// switched off, never shut down; where its storage then holds changes only in its journal,
-    /// writing into it from outside damages it (seen on the Hi).
+    /// Before anything is written into, or read for writing back from, one of the image's file
+    /// systems: only while the printer is off, and with what the file system's journal holds put
+    /// in its place first (`disk::Fs::settle`: a printer here is switched off, never shut down,
+    /// and its Linux would replay the journal over what is written now - seen on a K1 Max and
+    /// the Hi).
     fn may_write(&self, fs: &disk::Fs) -> Result<()> {
-        if (self.board().map(|b| b.journal_guard()).unwrap_or(false) || !self.data_dir().is_empty()) && ext4::needs_recovery(fs.image, fs.offset) {
-            bail!("This printer was switched off with changes to its storage not yet in their place (they are in its journal, and it puts them right at its next start). Nothing can be put into its storage from outside in this state.");
+        if self.running() {
+            bail!("The printer is on: its storage is changed from outside only while it is off.");
         }
-        Ok(())
+        fs.settle()
     }
 
     pub fn image(&self) -> PathBuf {
@@ -353,13 +355,16 @@ impl Machine {
         let overlay = self.board().map(|b| b.overlay_partition().to_string()).unwrap_or_else(|_| "rootfs_data".into());
         let Some(fs) = disk::Fs::open(&image, &overlay) else { return Ok(()) };
         let dir = "/upper/usr/share/klipper/klippy/extras";
+        if !files.is_empty() {
+            // (what is there is read from the file system as the printer left it)
+            self.may_write(&fs)?;
+        }
         let there: Vec<String> = fs.list(dir).into_iter().map(|e| e.name).collect();
         for (name, url) in files {
             if there.iter().any(|n| n == name) {
                 continue;
             }
             let src = firmware::fetched(name, url).with_context(|| format!("Klipper's {name} is needed for this mod"))?;
-            self.may_write(&fs)?;
             fs.mkdirs(dir)?;
             fs.write(&format!("{dir}/{name}"), &src)?;
         }
@@ -511,6 +516,15 @@ impl Machine {
     /// Before a start: the configuration with its mods, into the printer if it changed; the
     /// description. Returns something the user should know, if anything.
     pub fn prepare(&self) -> Result<Option<String>> {
+        if self.config_volume().is_none() && !self.running() {
+            // printer.cfg as the printer left it: what it saved last may be only in the journal
+            // of a file system it did not unmount (`disk::Fs::settle`; a failure there stops
+            // the writing below, not the start)
+            let image = self.data_image();
+            if let Some(fs) = self.data_fs(&image) {
+                let _ = fs.settle();
+            }
+        }
         let (mut files, own) = self.read_config();
         let text = files.get("printer.cfg").cloned().unwrap_or_default();
         if text.is_empty() {

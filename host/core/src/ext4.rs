@@ -295,6 +295,9 @@ mod tests {
             std::fs::write(&src, b"hello\n").unwrap();
             fs.mkdirs("/upper/etc/init.d").unwrap();
             fs.write("/upper/etc/init.d/x", &src).unwrap();
+            // made again, as each upload does: what is there stays as it is
+            fs.mkdirs("/upper/etc/init.d").unwrap();
+            fs.write("/upper/etc/init.d/y", &src).unwrap();
             fs.script(&["sif /upper/etc/init.d/x mode 0100755".into(), "mkdir /upper/etc/rc.d".into(),
                         "symlink /upper/etc/rc.d/S11x ../init.d/x".into(), "cd /upper/etc/rc.d".into(), "mknod S99app c 0 0".into()]).unwrap();
             assert_eq!(fs.read("/upper/etc/init.d/x"), b"hello\n");
@@ -315,6 +318,94 @@ mod tests {
         check(512 << 20); // its rootfs_data
         check(5_300_000_000 / 4096 * 4096 + 512); // like its UDISK: many groups, a short last one
         check((128 << 20) * 3 + (2 << 20)); // a last group too small to keep
+    }
+
+    /// A printer switched off while its file system was mounted: the last changes to its
+    /// metadata only in the journal. A file put in from outside must still be there once Linux
+    /// has replayed the journal (e2fsck replays it as the kernel does), and the file system be
+    /// sound. Without the replay before the write (`disk::Fs::settle`) the file was lost and
+    /// e2fsck found the bitmaps wrong (seen with this test, and on a K1 Max).
+    #[test]
+    fn a_write_survives_the_journal_replay() {
+        let (Some(debugfs), Some(fsck)) = (tool("debugfs"), tool("e2fsck")) else {
+            eprintln!("no debugfs or e2fsck here: not tried");
+            return;
+        };
+        let at: u64 = 1 << 20; // a partition of an image, as on the printers
+        let bytes: u64 = 64 << 20;
+        let path = std::env::temp_dir().join(format!("scribbler-journal-test-{}.img", std::process::id()));
+        let mut f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        f.set_len(at + bytes).unwrap();
+        make(&mut f, at, bytes, "test").unwrap();
+        drop(f);
+        let dev = format!("{}?offset={at}", path.display());
+        let fs = crate::disk::Fs { image: &path, offset: at };
+        let src = path.with_extension("txt");
+        std::fs::write(&src, b"kept\n").unwrap();
+        fs.write("/kept", &src).unwrap();
+        // the blocks a new file changes, as they are now, into the journal as one committed
+        // transaction not yet written to its place (what a pulled plug leaves)
+        let ask = |cmd: &str| String::from_utf8_lossy(&Command::new(&debugfs).args(["-c", "-R", cmd, &dev]).output().unwrap().stdout).to_string();
+        let stats = ask("stats");
+        let bs: u64 = stats.lines().find_map(|l| l.strip_prefix("Block size:")).unwrap().trim().parse().unwrap();
+        let g0 = stats.lines().find(|l| l.trim_start().starts_with("Group  0:")).unwrap();
+        let mut blocks: Vec<u64> = ["block bitmap at ", "inode bitmap at ", "inode table at "]
+            .iter()
+            .map(|k| g0.split(k).nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap())
+            .collect();
+        blocks.push(ask("blocks /").split_whitespace().next().unwrap().parse().unwrap());
+        let image = std::fs::read(&path).unwrap();
+        let old: Vec<u8> = blocks.iter().flat_map(|b| image[(at + b * bs) as usize..(at + (b + 1) * bs) as usize].to_vec()).collect();
+        let journaled = path.with_extension("blocks");
+        std::fs::write(&journaled, old).unwrap();
+        let list: Vec<String> = blocks.iter().map(u64::to_string).collect();
+        let script = path.with_extension("debugfs");
+        std::fs::write(&script, format!("jo\njw -b {} {}\njc\n", list.join(","), journaled.display())).unwrap();
+        Command::new(&debugfs).arg("-w").arg("-f").arg(&script).arg(&dev).output().unwrap();
+        assert!(needs_recovery(&path, at), "the journal was not left with a transaction to replay");
+        // the launcher's write, then the printer's next start
+        std::fs::write(&src, b"new\n").unwrap();
+        fs.write("/new", &src).unwrap();
+        assert!(!needs_recovery(&path, at));
+        let replay = Command::new(&fsck).arg("-fy").arg(&dev).output().unwrap();
+        let check = Command::new(&fsck).arg("-fn").arg(&dev).output().unwrap();
+        let (new, kept) = (fs.read("/new"), fs.read("/kept"));
+        for p in [&path, &src, &journaled, &script] {
+            let _ = std::fs::remove_file(p);
+        }
+        assert!(replay.status.success() && check.status.success(), "e2fsck: {}{}", String::from_utf8_lossy(&replay.stdout), String::from_utf8_lossy(&check.stdout));
+        assert_eq!(new, b"new\n");
+        assert_eq!(kept, b"kept\n");
+    }
+
+    /// `disk::Fs::mkdirs` of directories that are there (each upload makes printer_data/gcodes),
+    /// on a file system as the printers' mke2fs makes them: debugfs's own mkdir would leave a
+    /// directory behind in no bitmap, and the file written next would share its block.
+    #[test]
+    fn a_directory_made_again_is_left_alone() {
+        let (Some(mkfs), Some(fsck), Some(_)) = (tool("mke2fs"), tool("e2fsck"), tool("debugfs")) else {
+            eprintln!("no e2fsprogs here: not tried");
+            return;
+        };
+        let path = std::env::temp_dir().join(format!("scribbler-mkdirs-test-{}.img", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let made = Command::new(mkfs).args(["-q", "-F", "-t", "ext4"]).arg(&path).arg("16M").output().unwrap();
+        assert!(made.status.success());
+        let fs = crate::disk::Fs { image: &path, offset: 0 };
+        let src = path.with_extension("txt");
+        std::fs::write(&src, b"G28\n").unwrap();
+        // (checked before a file is written: in a file system this small the file may take the
+        // left directory's inode as well as its block, which hides it; on a printer's it did not)
+        fs.mkdirs("/printer_data/gcodes").unwrap();
+        fs.mkdirs("/printer_data/gcodes").unwrap();
+        let first = Command::new(&fsck).arg("-fn").arg(&path).output().unwrap();
+        fs.write("/printer_data/gcodes/a.gcode", &src).unwrap();
+        let then = Command::new(&fsck).arg("-fn").arg(&path).output().unwrap();
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&src);
+        for out in [first, then] {
+            assert!(out.status.success(), "e2fsck: {}", String::from_utf8_lossy(&out.stdout));
+        }
     }
 
     #[test]

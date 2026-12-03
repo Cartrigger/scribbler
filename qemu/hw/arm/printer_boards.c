@@ -4321,7 +4321,7 @@ static void *stall_beat(void *opaque)
 
     for (;;) {
         qatomic_set(&s->w->beat_rt[s->chip], get_clock_realtime());
-        g_usleep(1000);
+        qemu_sleep_ns_precise(SCALE_MS);        /* (g_usleep() but on Windows: 1 ms there, not 1 to 2 - or 15.6, every beat a "stall") */
     }
     return NULL;
 }

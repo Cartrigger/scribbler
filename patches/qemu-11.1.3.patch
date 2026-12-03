@@ -1,5 +1,5 @@
 diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
-index b2f4c80..0a2bbed 100644
+index b2f4c80..917133d 100644
 --- a/accel/tcg/cpu-exec.c
 +++ b/accel/tcg/cpu-exec.c
 @@ -37,6 +37,7 @@
@@ -23,7 +23,7 @@ index b2f4c80..0a2bbed 100644
  
  static void align_clocks(SyncClocks *sc, CPUState *cpu)
  {
-@@ -83,13 +90,15 @@ static void align_clocks(SyncClocks *sc, CPUState *cpu)
+@@ -83,18 +90,24 @@ static void align_clocks(SyncClocks *sc, CPUState *cpu)
      sc->diff_clk += icount_to_ns(sc->last_cpu_icount - cpu_icount);
      sc->last_cpu_icount = cpu_icount;
  
@@ -43,7 +43,17 @@ index b2f4c80..0a2bbed 100644
          } else {
              sc->diff_clk = 0;
          }
-@@ -374,10 +383,30 @@ static inline bool check_for_breakpoints(CPUState *cpu, vaddr pc,
+ #else
+-        Sleep(sc->diff_clk / SCALE_MS);
++        /*
++         * scribbler: as above - in the host's time when the guest's is slowed, and for the time
++         * asked: Sleep() takes whole milliseconds (250 us: none at all) and ends at a clock tick
++         */
++        qemu_sleep_ns_precise(sc->diff_clk / 100 * cpu_clock_slow_pct);
+         sc->diff_clk = 0;
+ #endif
+     }
+@@ -374,10 +387,30 @@ static inline bool check_for_breakpoints(CPUState *cpu, vaddr pc,
   * If found, return the code pointer.  If not found, return
   * the tcg epilogue so that we return into cpu_tb_exec.
   */
@@ -74,7 +84,7 @@ index b2f4c80..0a2bbed 100644
  
      /*
       * By definition we've just finished a TB, so I/O is OK.
-@@ -389,22 +418,30 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+@@ -389,22 +422,30 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
      cpu->neg.can_do_io = true;
  
      TCGTBCPUState s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
@@ -1765,6 +1775,20 @@ index 758c7ac..c04f627 100644
  /**
   * qht_resize - resize a QHT
   * @ht: QHT to be resized
+diff --git a/include/qemu/timer.h b/include/qemu/timer.h
+index 9a62ac8..46b4a3e 100644
+--- a/include/qemu/timer.h
++++ b/include/qemu/timer.h
+@@ -767,6 +767,9 @@ int qemu_timeout_ns_to_ms(int64_t ns);
+  */
+ int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout);
+ 
++/* scribbler: a thread's sleep; g_usleep() but on Windows, where it keeps to the time asked (util/qemu-timer.c) */
++void qemu_sleep_ns_precise(int64_t ns);
++
+ /**
+  * qemu_soonest_timeout:
+  * @timeout1: first timeout in nanoseconds (or -1 for infinite)
 diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
 index a1abed0..054a5f8 100644
 --- a/include/system/cpu-timers.h
@@ -1820,6 +1844,48 @@ index c7d1529..d1ed0e2 100644
  
  void tcg_gen_plugin_cb(unsigned from);
  void tcg_gen_plugin_mem_cb(TCGv_i64 addr, unsigned meminfo);
+diff --git a/os-win32.c b/os-win32.c
+index c1bff80..1165911 100644
+--- a/os-win32.c
++++ b/os-win32.c
+@@ -47,12 +47,37 @@ static void os_undo_timer_resolution(void)
+     timeEndPeriod(mm_tc.wPeriodMin);
+ }
+ 
++/*
++ * scribbler: not throttled.  Windows 11 may ignore a program's request for a fine clock tick (the
++ * timeBeginPeriod below) while the program has no window a person can see - an emulator here
++ * never has one - and may run such a program at "efficiency" speed, on a hybrid processor's
++ * small cores.  A printer's emulators keep deadlines of milliseconds against each other, seen or
++ * not: both are declined (ProcessPowerThrottling: the execution-speed and timer-resolution
++ * bits under control and off).  Windows 10 knows the first bit only and refuses the pair; a
++ * Windows without the call is left as it is.  The numbers are spelt out: older headers lack them.
++ */
++static void os_decline_throttling(void)
++{
++    typedef BOOL (WINAPI *SetInfo)(HANDLE, int, void *, DWORD);
++    struct {
++        ULONG version, control, state;
++    } t = { 1, 0x1 | 0x4, 0 };      /* EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, neither applied */
++    HMODULE k = GetModuleHandleA("kernel32.dll");
++    SetInfo set = k ? (SetInfo)(void *)GetProcAddress(k, "SetProcessInformation") : NULL;
++
++    if (set && !set(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &t, sizeof(t))) {
++        t.control = 0x1;
++        set(GetCurrentProcess(), 4, &t, sizeof(t));
++    }
++}
++
+ void os_setup_early_signal_handling(void)
+ {
+     SetConsoleCtrlHandler(qemu_ctrl_handler, TRUE);
+     timeGetDevCaps(&mm_tc, sizeof(mm_tc));
+     timeBeginPeriod(mm_tc.wPeriodMin);
+     atexit(os_undo_timer_resolution);
++    os_decline_throttling();
+ }
+ 
+ void os_set_line_buffering(void)
 diff --git a/stubs/cpu-get-clock.c b/stubs/cpu-get-clock.c
 index 53b9c83..3365525 100644
 --- a/stubs/cpu-get-clock.c
@@ -1845,7 +1911,7 @@ index 53b9c83..3365525 100644
 +    return &none;
 +}
 diff --git a/system/cpu-timers.c b/system/cpu-timers.c
-index 9919b46..6e8171c 100644
+index 9919b46..c54746d 100644
 --- a/system/cpu-timers.c
 +++ b/system/cpu-timers.c
 @@ -23,6 +23,9 @@
@@ -2122,7 +2188,7 @@ index 9919b46..6e8171c 100644
 +    }
 +    start = get_clock();
 +    for (;;) {
-+        g_usleep(WATCH_TICK_US);
++        qemu_sleep_ns_precise(WATCH_TICK_US * 1000);    /* (g_usleep() but on Windows: 1 ms there, not 1 to 2 or 15.6) */
 +        if (runstate_is_running()) {
 +            WITH_RCU_READ_LOCK_GUARD() {
 +                CPU_FOREACH(cpu) {
@@ -3941,7 +4007,7 @@ index 4d15d1a..4a3898b 100644
  {
      TCGv_ptr ptr;
 diff --git a/util/qemu-timer.c b/util/qemu-timer.c
-index d93a020..ff73cad 100644
+index d93a020..3b4f5c3 100644
 --- a/util/qemu-timer.c
 +++ b/util/qemu-timer.c
 @@ -240,6 +240,11 @@ int64_t timerlist_deadline_ns(QEMUTimerList *timer_list)
@@ -3955,6 +4021,104 @@ index d93a020..ff73cad 100644
 +    }
  
      return delta;
+ }
+@@ -321,6 +326,68 @@ int qemu_timeout_ns_to_ms(int64_t ns)
+ }
+ 
+ 
++#ifdef _WIN32
++/*
++ * scribbler: waits finer than Windows' clock tick.  A wait there ends at a tick of the system's
++ * clock - every 15.6 ms, or every millisecond once a program has asked (timeBeginPeriod, which
++ * os-win32.c does) - and is given in whole milliseconds: a main loop that wants 0.2 ms asks for
++ * 1 and gets 1 to 2.  A printer's chip sleeps between timers a millisecond and less apart, so
++ * its emulator woke up to 2 ms late every time, which the printer's emulators take for a busy
++ * host and slow time for ("keeping chips in sync": printer_boards.c lag_tick(), over 1.5 ms
++ * behind).  A high-resolution waitable timer (Windows 10 1803 and later) ends when asked, to a
++ * fraction of a millisecond, whatever the tick; where there is none, the whole milliseconds
++ * as before.  One timer a thread, kept.
++ */
++#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
++#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
++#endif
++#define HIRES_WAIT_BELOW_NS     NANOSECONDS_PER_SECOND  /* longer waits can be a tick late */
++#define HIRES_WAIT_MAX_FDS      (MAXIMUM_WAIT_OBJECTS - 4)
++
++static HANDLE hires_timer(void)
++{
++    static __thread HANDLE timer;
++    static __thread bool tried;
++
++    if (!tried) {
++        tried = true;
++        timer = g_getenv("SCRIBBLER_HIRES_WAIT") && !strcmp(g_getenv("SCRIBBLER_HIRES_WAIT"), "0") ? NULL :
++                CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
++    }
++    return timer;
++}
++
++static bool hires_arm(HANDLE timer, int64_t ns)
++{
++    LARGE_INTEGER due;
++
++    due.QuadPart = -MAX(ns / 100, 1);       /* from now, in 100 ns */
++    return SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
++}
++#endif
++
++/*
++ * scribbler: a thread's sleep of so many nanoseconds.  g_usleep() elsewhere; on Windows, where
++ * that is Sleep() in whole milliseconds ending at a clock tick (1 ms asked: 1 to 2, and 15.6
++ * when the tick is the system's own), the high-resolution timer above.
++ */
++void qemu_sleep_ns_precise(int64_t ns)
++{
++#ifdef _WIN32
++    HANDLE timer = hires_timer();
++
++    if (ns <= 0) {
++        return;
++    }
++    if (timer && hires_arm(timer, ns) && WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0) {
++        return;
++    }
++    Sleep((ns + SCALE_MS - 1) / SCALE_MS);
++#else
++    g_usleep(ns / 1000);
++#endif
++}
++
+ /* qemu implementation of g_poll which uses a nanosecond timeout but is
+  * otherwise identical to g_poll
+  */
+@@ -343,6 +410,28 @@ int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout)
+         return ppoll((struct pollfd *)fds, nfds, &ts, NULL);
+     }
+ #else
++#ifdef _WIN32
++    /* scribbler: the time to wait as a timer among what is waited for, not as g_poll()'s whole milliseconds */
++    if (timeout > 0 && timeout < HIRES_WAIT_BELOW_NS && nfds < HIRES_WAIT_MAX_FDS) {
++        HANDLE timer = hires_timer();
++
++        if (timer && hires_arm(timer, timeout)) {
++            GPollFD *all = g_newa(GPollFD, nfds + 1);
++            int ret;
++
++            memcpy(all, fds, nfds * sizeof(GPollFD));
++            all[nfds] = (GPollFD){ .fd = (gintptr)timer, .events = G_IO_IN };
++            /* (g_poll()'s own time only in case the timer never ends) */
++            ret = g_poll(all, nfds + 1, qemu_timeout_ns_to_ms(timeout) + 100);
++            CancelWaitableTimer(timer);
++            if (ret > 0 && all[nfds].revents) {
++                ret--;
++            }
++            memcpy(fds, all, nfds * sizeof(GPollFD));
++            return ret;
++        }
++    }
++#endif
+     return g_poll(fds, nfds, qemu_timeout_ns_to_ms(timeout));
+ #endif
  }
 diff --git a/util/qht.c b/util/qht.c
 index 208c2f4..68d582d 100644

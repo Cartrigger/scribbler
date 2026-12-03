@@ -12,6 +12,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 indexmap = "2"
 regex = "1"
 flate2 = "1"
+# XZ for the CFS-C kernels' initramfs (`kimage`): its encoder (pure Rust), already here through sevenz-rust2; the XZ container is kimage's own
+lzma-rust2 = { version = "0.16", default-features = false, features = ["std", "encoder", "optimization"] }
 # LZO as Linux compresses it, for the UBIFS volumes of NAND printers (already used by backhand)
 rust-lzo = "0.6"
 ureq = "2"

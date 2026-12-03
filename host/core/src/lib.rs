@@ -18,6 +18,7 @@ pub mod firmware;
 pub mod hardware_mods;
 pub mod ingenic;
 pub mod jbd2;
+pub mod kimage;
 pub mod lan;
 pub mod machine;
 pub mod mods;

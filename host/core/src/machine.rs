@@ -1580,9 +1580,9 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         bail!("adb_via: {} on a printer that starts from NAND", crate::nand::ADB_VIA.join(" or "));
     }
     if dev.shell || dev.adb.is_some() || !dev.without.is_empty() {
-        if let Some(why) = m["no_development"].as_str() {
-            // a firmware line of a board that has them, which has no place for them (the K1C's CFS-C line)
-            bail!("the {} can have no development services: {why}", m["name"].as_str().unwrap_or("model"));
+        if m["development"] == "initramfs" && !dev.without.is_empty() {
+            // the K1 family's CFS-C line (`ingenic::initramfs_development`)
+            bail!("without=: the {}'s start-up scripts are in its read-only squashfs; none can be switched off", m["name"].as_str().unwrap_or("model"));
         }
         if !(allwinner || nand || whole || ingenic) || (dev.shell && board.shell().is_none()) || (dev.adb.is_some() && board.adb().is_none())
             || (whole && !dev.without.is_empty()) {
@@ -1628,7 +1628,12 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
                 let boot = firmware::boot_area(&m, boot_loader.as_deref().unwrap_or("factory"), &os, say)?;
                 firmware::new_image(&image, &os, boot, opt("--model").as_deref(), opt("--board").as_deref(), say)?;
                 if ingenic && (dev.shell || dev.adb.is_some() || !dev.without.is_empty()) {
-                    crate::ingenic::development(&image, &dev, &board, say)?;
+                    if m["development"] == "initramfs" {
+                        // the K1 family's CFS-C line: its system is the kernel's initramfs
+                        crate::ingenic::initramfs_development(&image, &dev, &board, say)?;
+                    } else {
+                        crate::ingenic::development(&image, &dev, &board, say)?;
+                    }
                 }
             }
         }

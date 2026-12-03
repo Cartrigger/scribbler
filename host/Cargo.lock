@@ -1318,6 +1318,7 @@ dependencies = [
  "flate2",
  "indexmap",
  "libc",
+ "lzma-rust2",
  "nocry-core",
  "regex",
  "rust-lzo",

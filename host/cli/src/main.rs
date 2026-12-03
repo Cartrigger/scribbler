@@ -236,7 +236,8 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
                                      restarts into it, and the emulator starts every printer from the first slot.
                                      A FILE that was not built by Snapmaker is said so in one line (\"note: this update
                                      file says it is ... It was not built by Snapmaker; scribbler goes on with it as it
-                                     is.\") and installed all the same - by create too; status then has firmware_says.
+                                     is.\") and installed all the same - by create too, which adds that a printer made
+                                     straight from such a file may not start; status then has firmware_says.
                                      It is told by what the file says of itself (the version in its header, its packer,
                                      the version files in its root file system): no proof either way - an update file
                                      carries nothing that could prove who built it.

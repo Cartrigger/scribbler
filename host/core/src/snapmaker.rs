@@ -821,6 +821,10 @@ impl Origin {
         }
     }
 
+    /// Added to `warning` when a new printer is made straight from such a file (`create NAME
+    /// MODEL FILE`), not when it is installed over a printer that has run the maker's firmware.
+    pub const NEW_PRINTER_NOTE: &'static str = "A printer made straight from such a file may not start: make one from Snapmaker's own update first and put this file on it with install-update, or use a recipe that does (`scribbler recipe list`).";
+
     /// Whether the file has the marks of the maker's own builds and none of another's.
     pub fn makers(&self) -> bool {
         self.signs.is_empty()
@@ -992,7 +996,12 @@ fn unpack(update: &Path, dir: &Path, fresh: bool, say: &dyn Fn(&str)) -> Result<
     // said before anything is written: a file that is not the maker's own build (gone on with)
     let origin = origin_of(update, &w, &rk)?;
     if let Some(warning) = origin.warning() {
-        say(&warning);
+        if fresh {
+            // (a new printer straight from it: firmware built by others expects one that has run the maker's)
+            say(&format!("{warning} {}", Origin::NEW_PRINTER_NOTE));
+        } else {
+            say(&warning);
+        }
     }
     let (parts, root) = parameter(&rk.parameter)?;
     let total = EMMC_BYTES / 512;

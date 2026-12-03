@@ -188,9 +188,6 @@ jobs:
 
   macos:
     name: macOS dmg (Apple silicon)
-    # held back from tagged releases while the macOS package is being fixed; still built by a
-    # manual run (Actions, "Run workflow") for testing
-    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -282,14 +279,14 @@ jobs:
   publish:
     name: Publish pre-release
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [linux, windows]
+    needs: [linux, windows, macos]
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v4
         with: { path: dl }
       - run: |
           mkdir out
-          cp dl/linux/* dl/windows/* out/
+          cp dl/linux/* dl/windows/* dl/macos/* out/
           (cd out && sha256sum * > SHA256SUMS)
           ls -l out
       - uses: softprops/action-gh-release@v2
@@ -297,11 +294,12 @@ jobs:
           prerelease: true
           files: out/*
           body: |
-            **Early.** The manager and the emulators for Linux and Windows. Run on Linux by its author; the Windows package is built and started by this workflow and has not yet been used much by a person. The macOS package is held back while it is being fixed.
+            **Early.** The manager and the emulators for Linux, Windows and macOS (Apple silicon). Run on Linux by its author, and built from source and run on macOS; the Windows and macOS packages themselves are built and started by this workflow and have not yet been used much by a person.
 
             This project was called nocry-vm until December 2026; it is scribbler now (earlier releases were removed).
 
             - Linux: `scribbler-*-x86_64.AppImage` (make it executable)
             - Windows: `scribbler-*-windows-x64.zip` (unzip anywhere and run `scribbler-gui.exe`; nothing is installed)
+            - macOS: `scribbler-*-macos-arm64.dmg` (not signed by an Apple developer: the first start is refused; allow it under System Settings, Privacy & Security, "Open Anyway")
 
             No firmware of Creality's is in these packages: making a printer fetches it from Creality, or takes a file you have.

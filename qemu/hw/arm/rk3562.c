@@ -1177,6 +1177,9 @@ static void rk_init(MachineState *machine)
         s->gpio[i] = qdev_new(TYPE_RK_GPIO);
         if (i == 0) {
             qdev_prop_set_uint32(s->gpio[i], "in-reset", 1u << 3);      /* the power chip's interrupt line rests high */
+        } else if (i == 3) {
+            /* "power-detection" (GPIO3 B5, active low: the 24 V supply is failing): the supply is there */
+            qdev_prop_set_uint32(s->gpio[i], "in-reset", 1u << 13);
         }
         object_property_add_child(OBJECT(machine), g_strdup_printf("gpio%d", i), OBJECT(s->gpio[i]));
         sysbus_realize_and_unref(SYS_BUS_DEVICE(s->gpio[i]), &error_fatal);

@@ -5348,3 +5348,73 @@ nothing was heated, probed or printed):
 - Not run on macOS or Windows (slirp and the code are the same there; nothing host-specific added).
 - Wi-Fi's DHCP on the CFS-C line does not unconfigure wlan0 when the network is left (it kept
   10.0.3.15 after the disconnect): Creality's, harmless here.
+
+## The Snapmaker U1: its Linux board starts (machine snapmaker-u1, Rockchip RK3562) (2026-12-02)
+
+Study, web findings and the plan's phases: ~/scribbler-work/src/snapmaker-u1.md (sections 5, 9,
+10). Scratch, scripts and logs: ~/scribbler-work/src/snapmaker-u1-work/ (`u1unpack.py` update file
+-> parts, `u1mkimg.py` parts -> a GPT eMMC image with the A/B slots, `run/boot.sh`, `run/start.sh`,
+`run/shell.py`; `rk-kernel/` = the files of Rockchip's public 6.1 tree the register semantics were
+read from). Nothing of Snapmaker's is in the repository. **The launcher does not know the printer
+yet**: no model, board or image kind (phase 1's last item, below).
+
+- **qemu/hw/arm/rk3562.c**, machine `snapmaker-u1` (aarch64 emulator only; Kconfig
+  `SNAPMAKER_U1` in the patch). Started with `-kernel Image -dtb u1.dtb -append ... -drive
+  if=sd,file=emmc.img,format=raw -smp 4 -m 1G`: Snapmaker's own kernel (Linux 6.1.99; the FIT in
+  boot.img holds it LZ4-packed - QEMU wants it unpacked) and device tree. No boot ROM, DDR blob,
+  BL31, OP-TEE or U-Boot is run. What U-Boot does to the tree is done in memory: memory from
+  2 MiB (below it are places Linux must not count as its own: with memory from 0 the SCMI
+  driver's shared page was refused), the command line, and `rockchip,serial-id = 0` in
+  /fiq-debugger (without it there is no console at all).
+- **Secure world:** QEMU's PSCI (SMC). Every other SMC returns -1, which Rockchip's SIP callers,
+  SCMI ("unable to communicate", so no cpufreq) and OP-TEE ("api uid mismatch") all take as
+  absent. No QEMU core change was needed for it.
+- **Modelled:** GIC-400, generic timer (cntfrq as on the SV08); ten DesignWare UARTs (QEMU's
+  16550 at shift 2; the status register 0x7c the FIQ debugger polls reads "room"); console =
+  UART0 = ttyFIQ0, the FIQ debugger in its interrupt mode, 1 500 000 baud; CRU with PMUCRU,
+  the GRFs, PMU: masked writes (upper half names the bits), PLLs preset as the loader leaves
+  them and always locked, power domain status follows the request; five GPIO banks (v2, with
+  interrupts; QOM `/machine/gpioN` property `in`); six rk3x I2C controllers with the RK809
+  power chip on I2C0 (identity, registers kept); SARADC with the hardware-version ladder on
+  channel 2 (machine property `hwver`, default 1 = hwver.sh's "V1"); OTP (chip name, a made-up
+  serial); **timer 0** - Linux's wake-up timer for processors in the idle state that stops
+  their own timer on the board: as plain registers, every sleep begun on an idle system never
+  ended (seen as the camera sensor's probe hanging in usleep_range); the eMMC on QEMU's
+  generic SDHCI behind a small shim (`rk_sdhci_ops`): the vendor pointer at 0xe8, and **auto
+  CMD23** - this kernel hands the block count to the host to send whatever version the host
+  claims; QEMU's host does not send it, the card stayed in its data state and transfers failed
+  at random; the shim sends CMD23 as the command register is written; a DesignWare SD host
+  (dw-mshc 2.70a, internal DMA descriptors, SDIO interrupt input) at the Wi-Fi port, with no
+  card on it; DWC3 as xHCI with a four-port hub on its first port (so the heads' by-path names
+  will be `xhci-hcd.0.auto-usb-0:1.N`), and an EHCI/OHCI pair. The rest of 0xfe000000-4 GiB
+  reads back what was written (`-d unimp`), 8-byte accesses allowed (the display driver copies
+  its registers that way).
+- **SEEN** (private build, console only, image made by u1mkimg.py from update 2.1.2.159, run
+  with `-snapshot`): the kernel mounts the squashfs root from system_a (PARTUUID 614e0000-0000
+  given to that partition), first-start resize of oem and userdata to their partitions without
+  an I/O error, init's scripts run, the shell on the console answers `uname -a` ("Linux lava
+  6.1.99 #1 SMP PREEMPT Tue Nov 10 10:56:00 CST 2026 aarch64"), `hwver.sh` says V1, `sleep 5`
+  takes 5.04 s, `reboot` starts the kernel again. Running after 75 s: crond, syslogd, klogd,
+  udevd, dbus, bluetoothd, chronyd, mosquitto (1883/1884/8883), nginx (80), Klipper's host
+  (after 20 s of "Main MCU offline" and a DFU revert attempt that finds no chips; started with
+  printer.cfg), Moonraker (7125), dnsmasq, lmd with unisrv, gui, flow_calc_server and
+  sysinfo_collector. /dev/fb0 exists: rockchip-drm binds the VOP2 on plain registers.
+- **Fails, and why:** Wi-Fi ("Failed to detect Wi-Fi/BT chip!": no SDIO card; S40network waits
+  15 s for wlan0 and fails) - so no network at all, the ports are not reachable; the touch
+  driver's I2C transfers are not acknowledged (no CHSC6540 model; no /dev/input); every display
+  commit ends in "flip_done timed out" after 10 s and the IOMMU's "FORCE_RESET command timed
+  out" (no VOP2, no IOMMU: phase 2); camera, ISP, NPU absent; thermal zone reads fail (TSADC is
+  plain registers); deferred for ever: the PL330 DMA controller (its AMBA identity reads 0) and
+  with it SPI2 (the NFC readers), the random number generator, cpufreq, DDR frequency, NPU;
+  adbd and dropbear do not start on a "rel" build (by Snapmaker's design).
+- **Open in QEMU's card model:** the eMMC has no erase commands (35/36/38 answer nothing; Linux
+  waits seconds for each), and its SD erase writes 0xff block by block. Not met in a normal
+  start (the first-start resize is online); `mkfs` with discard or `fstrim` on the guest would
+  crawl and fill the sparse image. A hunk for hw/sd/sd.c, not written.
+- **Next:** (1) the Wi-Fi card: the Broadcom model of hw/mips/x2000_wifi.c moved to a shared
+  place and put on `rk3562-dw-mshc`'s bus (the firmware accepts 02d0:a9a6 = AP6212A and loads
+  bcmdhd.ko; real boards more likely carry the Realtek) - not started because that file was
+  being edited by another job; (2) the launcher: board "rk3562", model, image kind
+  "snapmaker-update" (SNMK -> RKFW -> RKAF, GPT writer, kernel and tree out of boot.img's FIT
+  with an LZ4 unpacker), console and shell on UART0; (3) phase 2, the screen: VOP2 vblank and
+  the IOMMU, the CHSC6540; (4) the chips. The machine has no migration state.

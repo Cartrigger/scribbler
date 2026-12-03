@@ -9,7 +9,12 @@ Worked out from two sides and then tried against the emulated printer (firmware 
 - the printer: its program `/usr/bin/web-server` is the other end of all of it.
 
 `tools/creality-lan.py` speaks this protocol; what is marked **tried** below was done with it.
-The rest is what Creality Print sends, not yet tried here.
+The rest is what Creality Print sends, not yet tried here. The launcher's own client is
+`host/core/src/lan.rs` (`scribbler lan ID ...`).
+
+The same service runs on the K1 family and on the printers with Creality OS (the Hi, the K2
+family, the K3). What they do differently from the KE is in "Other firmware" at the end; a
+client for all of them has to follow that section.
 
 ## The three channels
 
@@ -76,8 +81,15 @@ Always one of two shapes:
     {"method": "set", "params": {KEY: VALUE, ...}}      do or change something
     {"method": "get", "params": {KEY: 1, ...}}          ask for something
 
-The printer answers a `set` with the text `ok` at most; its effect shows in the status. A
-`get` is answered with a JSON object that has other keys than the status (below).
+The printer does not answer a `set`: its acknowledgement is the status message with the keys
+the `set` changed. `set {"lightSw": 0}` is followed by `{"lightSw": 0}` (0.1 s later on a K1C,
+0.4 s on a Hi), `set {"nozzleTempControl": 40}` by `{"targetNozzleTemp": 40}`,
+`set {"bedTempControl": {"num": 0, "val": 30}}` by `{"targetBedTemp0": 30}` (up to 1.3 s later
+on a Hi, in one message with a temperature), a started job by `{"deviceState": 1, "state": 1}`.
+A `set` to the value the printer has already, and one that changes nothing in the status
+(`gcodeCmd`), is followed by nothing at all - no `ok` either, on the K1C (1.3.3.5) and the Hi
+(1.1.0.79). A `get` is answered with a JSON object that has other keys than the status
+(below): `retGcodeFileInfo`, `retGcodeFileInfo2`, the history's.
 
 ### Files and jobs
 
@@ -155,6 +167,90 @@ it and keeps the connection open (read the announced length, do not wait for the
 | `/downloads/humbnail/NAME.png` | its preview picture - spelt like that (**tried**) |
 | `/downloads/original/current_print_image.png` | the running job's picture |
 | `/downloads/video/NAME` | time-lapse films |
+
+## Other firmware: the K1 family and Creality OS
+
+Seen on emulated printers on 2026-12-03 with `scribbler lan` and a recorder of the WebSocket's
+messages: a K1C (firmware 1.3.3.5), a Hi (1.1.0.79) and a K3 (4.0.3.3.17). The Hi and the K3
+stand for the printers with Creality OS here; no K2 was run.
+
+| | KE, K1 family | Creality OS (Hi, K2 family, K3) |
+| --- | --- | --- |
+| on connecting | one message: the whole status | two: the whole status (which has `connectionCount` too) and `{"connectionCount": N}` - the count first on the Hi, the status first on the K3 |
+| later | what changed | what changed; and `{"connectionCount": N}` to every client whenever another connects or leaves |
+| `get {"reqGcodeFile": 1}` | `retGcodeFileInfo`: one text | `retGcodeFileInfo2`: a list of objects |
+| G-code folder | `/usr/data/printer_data/gcodes/` | `/mnt/UDISK/printer_data/gcodes/` on the Hi, `/mnt/SDCARD/cxsw/printer_data/gcodes/` on the K3 |
+| `model` in the status and `/info` | `K1C` on the K1 family, `F005` on the KE | the board's number: `F018` on the Hi, `F039` on the K3 |
+| ports of `web-server` | 80, 9999 | 80, 9999, and with TLS 443 and 9998 |
+| other services | none on the stock firmware | Moonraker on 7125, Fluidd on 4408 (nginx) |
+
+**The status in two messages.** A client that takes the first message for the status has a
+status of one key on a Hi; one that takes the second has it on a K3 (whose whole status says
+`"connectionCount": 0`, the count before this client). The whole status is the first message
+with `state` in it.
+The count of connections changes under every client (the launcher looks at the port every few
+seconds), so it must not be taken for an answer to anything.
+
+**The list of files on Creality OS** (the first of a Hi's five; **tried**):
+
+    { "retGcodeFileInfo2": [ { "custom_types": 1, "type": 8, "name": "block_PLA_17m.gcode",
+        "path": "/mnt/UDISK/printer_data/gcodes/block_PLA_17m.gcode", "file_size": 610666,
+        "create_time": 1750325216, "timeCost": 1078, "consumables": 3326, "floorHeight": 20,
+        "modelX": 0, "modelY": 0, "modelZ": 0, "material": "PLA", "nozzleTemp": 22000,
+        "bedTemp": 6000, "software": "Creality",
+        "thumbnail": "/mnt/UDISK/creality/local_gcode/humbnail/block_PLA_17m.png",
+        "preview": "/mnt/UDISK/creality/local_gcode/original/block_PLA_17m.png",
+        "startPixel": 0, "endPixel": 0, "modelHeight": 0, "layerHeight": 0,
+        "materialColors": "#ffffff", "materialIds": "01001", "filamentWeight": "4.96",
+        "materialUsed": "1663.23", "fileCheckResult": 0, "validation_completed": true,
+        "match": "T1A=T1D ", ... }, ... ] }
+
+`file_size` in bytes, `create_time` Unix, `timeCost` the slicer's seconds, `materialUsed`
+millimetres of filament (as text), `filamentWeight` grams, `nozzleTemp` and `bedTemp` in
+hundredths of a degree, `floorHeight` in hundredths of a millimetre, `match` which slot of
+the filament box each tool of the file gets. On the K3 the values of its four tools come in
+one text: `"materialUsed": "3749.92,0.00,0.00,0.00"`, `"material": "PLA;PLA;PLA;PLA"`, and
+`path` is in its own folder (`/mnt/SDCARD/cxsw/printer_data/gcodes/Benchy_PLA.gcode`).
+
+On the K1C the list comes as on the KE (`retGcodeFileInfo`). A file's name may hold spaces and
+`:`; the four numbers after it tell where it ends. Both firmwares also send the list unasked
+to every client when a file was uploaded, so an answer to something else may come with lists
+around it.
+
+**The folder.** `opGcodeFile` takes the whole path, so `printprt:` and `deleteprt:` need
+`/mnt/UDISK/printer_data/gcodes/NAME` on a Hi and `/mnt/SDCARD/cxsw/printer_data/gcodes/NAME`
+on a K3. `POST /upload/NAME` needs no folder on
+either. A client can take a file's path from the list (`path`, or the directory and the name
+of the K1's text) and need not know the folder at all; `host/core/src/lan.rs` does, and falls
+back to the firmware's folder (the K3 by its `model`; else Creality OS: the status has
+`connectionCount`) when the printer lists nothing.
+
+**A job on a K1C** (**tried**): `printprt:` is followed within 0.5 s by `printStartTime` and
+`printFileName` (the whole path), then `{"deviceState": 1, "state": 1}`. With `enableSelfTest`
+0 the K1C still prepares as its screen's setting says: `withSelfTest` counts 2, 3, 4, 5 while
+it homes, wipes the nozzle and probes the bed (minutes), `state` 1 all the while; the file's
+own lines start after that.
+
+**A job on a Hi** (**tried**, through `scribbler lan ID --via creality`): `printprt:` is
+followed by `state` 9 after 0.7 s and 1 five seconds later; then the Hi prepares for about
+ten minutes (homing, its bed mesh), `state` 1, while its Moonraker still says `standby`.
+`state` has more values than on the KE: **6** pausing (then 5 after 6 s), **8** going on (then
+1 after 18 s, the nozzle hot again), **7** stopping (then 4 a second later), **9** starting.
+Where the KE and the K1 family say 0 on the way, Creality OS says which way. The error
+`{"errcode": 500, "key": 116}` ("rackMaterial blanking" in the firmware's log: no filament on
+the spool holder) came up in the status during the preparation and did not stop the job.
+
+**A job on a K1C, paused** (**tried**): `pause` 1 -> `state` 0 at once, 5 when the head is
+parked (44 s later while the printer was heating, with `targetNozzleTemp` 140); `pause` 0 ->
+0, then 1 after 17 s; `stop` -> 0, the targets 0, then 4 after 18 s with `deviceState` 0.
+
+**Ports 443 and 9998** (Creality OS only; looked at on the Hi from inside the printer, as
+neither is forwarded to this computer). 443 is the same HTTP server with TLS: `GET /info`
+over TLS 1.3 gave the answer of port 80 (`Server: libhv/1.3.3`). 9998 is opened by the same
+program where it logs "start wss websocket port": the WebSocket with TLS. It answers a TLS
+greeting with a TLS alert (handshake failure at TLS 1.2, protocol version at TLS 1.3 only)
+and resets a plain WebSocket request, so on this firmware nothing was got out of it. Neither
+is needed: 80 and 9999 carry the same without TLS, and that is what Creality Print uses.
 
 ## Not looked at
 

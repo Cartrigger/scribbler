@@ -12,6 +12,7 @@
 #include "files.h"
 #include "klipperlog.h"
 #include "tweaks.h"
+#include "usb.h"
 #include "sound.h"
 
 static QString human(double bytes)
@@ -473,6 +474,10 @@ public:
         tweaksPage = new TweaksPage(id);
         pages->addTab(tweaksPage, tr("Tweaks"));
         pages->setTabToolTip(pages->count() - 1, tr("Settings that speed the printer up or change how it is emulated, saved with the printer: each with its state, read from the printer"));
+        // USB sticks in the printer's socket: an image file, a folder of this computer, a blank one
+        usbPage = new UsbPage(id);
+        pages->addTab(usbPage, tr("USB"));
+        pages->setTabToolTip(pages->count() - 1, tr("Plug a USB stick into the printer - an image file, a folder of this computer, a new blank stick - while it runs or for its next start"));
         pages->setTabToolTip(0, tr("The printer's touch screen"));
         for (int i = 0; i < terminals.size(); i++)
             pages->setTabToolTip(i + 1, terminals[i]->port() == "adb" ? tr("A shell through the printer's adb service (the printer was made with it): connected when asked")
@@ -527,6 +532,10 @@ public:
             pages->setCurrentWidget(tweaksPage);
             tweaksPage->fetchSoon();
         }
+        if (page == "usb" && usbPage) {
+            pages->setCurrentWidget(usbPage);
+            usbPage->fetchSoon();
+        }
     }
     // For the selftest: "sound" click|volume N|say (the speaker button); on the terminal in front: "type" TEXT (with \r for Enter, \e Escape, \cX Ctrl+X),
     // "size" (tell the far end the window's size), "scroll" LINES, "page" NAME, "grab" FILE.png; "attach" /
@@ -543,6 +552,8 @@ public:
             soundButton->play(arg);
         } else if (tweaksPage && tweaksPage->play(what, arg)) {
             // (the Tweaks page's own words: tweak ID VALUE, prepare ID, restart, advanced on|off)
+        } else if (usbPage && usbPage->play(what, arg)) {
+            // (the USB page's own words: usbplug PATH, usbro on|off, usbnew SIZE, usbunplug SLOT)
         } else if (filesPage && filesPage->play(what, arg)) {
             // (the Files page's own words: remote, local, select, upload, download, drop, fill, press, ...)
         } else if ((what == "attach" || what == "detach") && pages->currentIndex() >= 1) {
@@ -1283,6 +1294,7 @@ private:
     QTabWidget *pages = nullptr;
     KlipperLog *klipperLog = nullptr;
     TweaksPage *tweaksPage = nullptr;
+    UsbPage *usbPage = nullptr;
     QList<TerminalView *> terminals;
     QList<SerialPage *> serialPages;    // the console's and the shell's, attached only when asked
     AdbPage *adbPage = nullptr;
@@ -2670,7 +2682,7 @@ private:
         } else if (w == modTree->parentWidget()->parentWidget() && fresh("mods")) {
             async(this, [i] { return take(nvm_mods_json(i.constData())); }, [this, asked](const QJsonObject &r) { if (asked == current) showMods(r); });
         } else if (w == files->parentWidget() && fresh("files")) {
-            filesLead->setText(runningNow ? tr("The printer is running: files can be put on it only while it is off, as with a USB stick one cannot plug in yet.") : tr("Files put here are on the printer's own storage when it starts, as if copied from a USB stick."));
+            filesLead->setText(runningNow ? tr("The printer is running: files can be put on its own storage here only while it is off. A USB stick can be plugged in while it runs: the USB page of the printer's window.") : tr("Files put here are on the printer's own storage when it starts, as if copied from a USB stick."));
             addFile->setEnabled(!runningNow);
             async(this, [i] { return take(nvm_files_json(i.constData())); }, [this, asked](const QJsonObject &r) {
                 if (asked != current)

@@ -12,6 +12,7 @@
 #include "files.h"
 #include "klipperlog.h"
 #include "tweaks.h"
+#include "u1hands.h"
 #include "usb.h"
 #include "sound.h"
 
@@ -766,6 +767,8 @@ private:
         QByteArray i = id.toUtf8(), a = action.toUtf8(), g = arg.toUtf8();
         async(this, [i, a, g] { return take(nvm_lan_json(i.constData(), a.constData(), g.constData())); }, [this, loud](const QJsonObject &r) {
             jobBusy = false;
+            if (u1Hands)        // (what the firmware waits for a hand to do, where it says so)
+                u1Hands->asked(r["asks"].toObject());
             if (loud)
                 statusBar()->clearMessage();
             if (!r["ok"].toBool()) {
@@ -869,6 +872,11 @@ private:
     void buildHands(const QJsonObject &p)
     {
         const QJsonArray filament = p["filament"].toArray(), fans = p["fans"].toArray();
+        if (p["docks"].isObject()) {    // tool heads that each have a dock (the Snapmaker U1): u1hands.h
+            heading(tr("Tool heads and build plate"));
+            u1Hands = new U1Hands(int(p["docks"].toObject()["at"].toArray().size()), [this](const QString &words) { control(words); }, hands);
+            handsLayout->addWidget(u1Hands);
+        }
         for (qsizetype i = 0; i < filament.size(); i++) {
             if (i == 0)
                 heading(tr("Filament"));
@@ -1162,6 +1170,8 @@ private:
             buildHands(p);
         syncBoxes();
         syncUnit();
+        if (u1Hands)
+            u1Hands->sync(p);
         {
             // the checkboxes follow the actions' toggled(); block only the triggering
             auto sync = [](const QList<QAction *> &acts, const QJsonArray &v, bool invert) {
@@ -1294,6 +1304,7 @@ private:
     QTabWidget *pages = nullptr;
     KlipperLog *klipperLog = nullptr;
     TweaksPage *tweaksPage = nullptr;
+    U1Hands *u1Hands = nullptr;         // a printer with docks: its heads, plate and mains by hand
     UsbPage *usbPage = nullptr;
     QList<TerminalView *> terminals;
     QList<SerialPage *> serialPages;    // the console's and the shell's, attached only when asked

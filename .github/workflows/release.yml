@@ -202,8 +202,8 @@ jobs:
           K="$(cygpath -u "$(qemu-stage/qemu/qemu-system-arm.exe -L help | tail -1 | tr -d '\r')")/keymaps"; mkdir -p "$K"
           find /c/nvw/qemu/pc-bios/keymaps -type f ! -name meson.build -exec cp {} "$K/" \;
           ls "$K/en-us"
-          # no debugfs for Windows (MSYS2 has no e2fsprogs): there the manager cannot look into or
-          # change a printer's storage yet (mods, files, Klipper's log)
+          # no debugfs for Windows (MSYS2 has no e2fsprogs), and none needed: a printer's storage is
+          # read and changed by the library's own ext4 code (host/ext4fs)
           ls -l qemu-stage/qemu
           qemu-stage/qemu/qemu-system-arm.exe -M help | grep printer-boards
           qemu-stage/qemu/qemu-system-mipsel.exe -M help | grep -E "nebula|k1"

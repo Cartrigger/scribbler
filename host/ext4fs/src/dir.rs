@@ -351,7 +351,9 @@ impl Fs {
         let mut map = self.map(dir)?;
         let old_meta = std::mem::take(&mut map.meta);
         let n = blocks.len() as u64;
-        map.runs.retain(|r| r.lblk < n); // (blocks behind the directory's end are not carried over; none are made here)
+        if map.runs.iter().any(|r| r.lblk + r.len > n) {
+            fail!(Unsupported, "directory {} has blocks beyond its end", dir.ino);
+        }
         map.runs.push(crate::map::Run { lblk: n, len: 1, pblk: at, uninit: false });
         let built = self.build_map(dir.ino, dir.generation(), &mut map, dir.flags() & EXTENTS_FL != 0, goal)?;
         self.flush_meta()?;

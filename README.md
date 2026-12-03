@@ -141,8 +141,9 @@ printing inside stays in sight); what moves - head, bed or gantry, a nozzle chan
 ends, the i8's selector - follows the simulated machine. Qt Widgets on
 a Rust library, as [nocry](https://github.com/destinal/nocry)'s window is built: `host/core`
 knows the printers, `host/ffi` is its C interface, `gui/` the window. Needs Qt 6, CMake,
-cargo, the emulators (`build.sh`), and e2fsprogs' `debugfs` for reading and changing a
-printer's storage. `gui/build/scribbler-gui --selftest out.png [printer [tab]]` and
+cargo and the emulators (`build.sh`). A printer's ext4 storage is read and changed by the
+library's own code (`host/ext4fs`, a crate of its own); e2fsprogs is only used by the tests,
+where it is installed. `gui/build/scribbler-gui --selftest out.png [printer [tab]]` and
 `--selftest-window printer out.png` save pictures of the windows and exit (they work with
 `QT_QPA_PLATFORM=offscreen`).
 
@@ -196,9 +197,8 @@ the window is closed.
   macOS bundle `Contents/Resources/tools`), with `nocry-adbd.txt` naming the nocry commit
   and the zig they were built with, and the licences - and `adb=on` takes the one for the
   model: nothing to build, no file to name. `scribbler where --tools` lists the ones it
-  would use and where it looks. On Windows the package has no `debugfs` yet, which puts the
-  services into a printer's storage: there only the K3 (its storage is written without it)
-  can have developer access.
+  would use and where it looks. The services are put into a printer's storage by the library
+  itself, on Windows as elsewhere.
   The alternative is a build of one's own, named as `adb=FILE` (or `$SCRIBBLER_ADBD`), or put
   into `<work>/tools/` under those names, where a build from source looks:
   `tools/hi/build-adbd.sh [NOCRY/tools/adbd] OUT` for the printers' ARM, `--mips` for the
@@ -264,8 +264,9 @@ the window is closed.
 - **Windows and macOS:** the window, the library and the emulators are written for them
   (sockets as local ports on Windows, the emulators' shared files through one portable
   helper), and `.github/workflows/release.yml` builds an AppImage, a Windows folder and a
-  macOS disk image. Beyond that workflow's smoke test nothing has been run there; on Windows
-  there is no `debugfs`, so no mods and no reading of a printer's storage.
+  macOS disk image. Beyond that workflow's smoke test nothing has been run there. (Mods,
+  uploads, developer access and reading a switched-off printer's storage no longer need
+  `debugfs`, which Windows never had: `host/ext4fs`.)
 - **A printer that is slow on Windows:** `scribbler timing --emulators` (about half a minute, no
   firmware needed) prints how exact the computer's waits are, what a message between two
   emulators costs, and how two chips' emulators keep time at rest; send that table with a

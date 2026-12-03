@@ -2000,6 +2000,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(BoardState, BOARDS_MACHINE)
 #define NLEVEL          16
 #define NPLACE          4           /* places in a nozzle changer's rack */
 #define NBUTTON         3
+#define NANALOG         32          /* analogue inputs that are held at a level */
 #define P(mcu, port, n) ((mcu) << 8 | GD32_PIN(port, n))    /* a pin of one of the printer's chips */
 #define NOPIN           (-1)
 
@@ -2088,6 +2089,10 @@ typedef struct BoardDesc {
         int tx_pin, rx_pin;         /* the serial line: one wire (the same pin twice) or two */
         int diag_pin;
         uint8_t version;            /* 0x20: TMC2208 and the like, 0x21: TMC2209 */
+        /* a driver on an SPI bus of its chip instead (a TMC2240, version 0x40: the Snapmaker U1's X and Y): the
+           bus's number there, the pin that selects it (NOPIN: on a serial line, as above) */
+        int spi_bus, cs_pin;
+        bool diag_low;              /* its stall line is low while it says "stalled" (Klipper's "!" before diag0_pin) */
     } driver[NDRIVER];
     Heater hotend, bed;
     Heater hotend_more[NHOTEND_MORE];   /* further hot ends, each with a heater and a thermistor of its own */
@@ -2139,6 +2144,10 @@ typedef struct BoardDesc {
     struct {                        /* thermistors that only feel the room, or mcu -1 */
         int mcu, channel;
     } extra_adc[4];
+    struct {                        /* analogue inputs something on the board holds at a level ("analog"): 0 to 4095 */
+        int mcu, channel, value;
+    } analog[NANALOG];
+    int nanalog;
     struct {                        /* a probe that is a switch: closed with the nozzle at z and lower; or pin NOPIN */
         int pin;
         bool invert;                /* low when closed */
@@ -2292,6 +2301,11 @@ typedef struct Driver {
     int nbits, sent;
     uint64_t bit_cycles, reply_at;
     QEMUTimer *timer, *stall_timer;
+    /* on an SPI bus (driver_spi_byte()): the datagram coming in, and the one going out with it */
+    int spi_bus, cs_pin;
+    bool diag_low;
+    uint8_t spi_in[5], spi_out[5];
+    int spi_n;
 } Driver;
 
 typedef struct Gauge {
@@ -2805,6 +2819,11 @@ static unsigned board_adc_read(void *opaque, int channel)
             return thermistor_adc(s->room + (s->bed.temp - s->room) * 0.1);
         }
     }
+    for (i = 0; i < s->d->nanalog; i++) {
+        if (s->d->analog[i].mcu == l->index && s->d->analog[i].channel == channel) {
+            return s->d->analog[i].value;
+        }
+    }
     if (s->d->chamber_mcu == l->index && s->d->chamber_channel == channel) {
         heater_advance(s, &s->bed);             /* the chamber: the room, a little warmed by the bed */
         return thermistor_adc(s->room + (s->bed.temp - s->room) * 0.15);
@@ -3030,7 +3049,7 @@ static void driver_pin(Driver *d, int level)
 /* a motor driven against the end of its travel: its driver's DIAG pin says "stalled" for a while */
 static void driver_stall(Driver *d)
 {
-    pin_set(d->board, d->diag_pin, 1);
+    pin_set(d->board, d->diag_pin, !d->diag_low);
     timer_mod(d->stall_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 50 * SCALE_MS);
 }
 
@@ -3038,7 +3057,60 @@ static void driver_stall_end(void *opaque)
 {
     Driver *d = opaque;
 
-    pin_set(d->board, d->diag_pin, 0);
+    pin_set(d->board, d->diag_pin, d->diag_low);
+}
+
+/*
+ * A stepper driver on an SPI bus (Trinamic's TMC2240, as Klipper's tmc2240.py speaks to it; the
+ * TMC2130 and TMC5160 speak the same way).  A datagram is 40 bits while the driver is selected:
+ * the register's address, its top bit set to write, and four bytes of data.  What comes back
+ * with it is the answer to the datagram BEFORE: a status byte, and the data of the register
+ * that one read (or the data it wrote) - so Klipper reads a register by asking twice.
+ * IOIN (0x04) has the chip's version in its top byte (0x40); DRV_STATUS (0x6f) says "standing
+ * still".  A stall is told on the DIAG0 pin (driver_stall()), not here.
+ */
+#define TMC2240_IOIN    0x04
+
+static uint8_t driver_spi_byte(Driver *d, uint8_t out)
+{
+    uint8_t back = d->spi_out[d->spi_n];
+
+    d->spi_in[d->spi_n++] = out;
+    if (d->spi_n == 5) {
+        int reg = d->spi_in[0] & 0x7f;
+        uint32_t v;
+
+        d->spi_n = 0;
+        if (d->spi_in[0] & 0x80) {
+            d->reg[reg] = ldl_be_p(d->spi_in + 1);
+        }
+        v = d->reg[reg];
+        if (reg == TMC2240_IOIN) {
+            v = (uint32_t)d->version << 24;
+        } else if (reg == DRV_STATUS) {
+            v = 0x80000000 | (d->reg[0x10] & 0x1f) << 16;       /* standing still, the hold current */
+        }
+        d->spi_out[0] = 0x08;                   /* status: standing still, no error, no reset since */
+        stl_be_p(d->spi_out + 1, v);
+    }
+    return back;
+}
+
+/* a byte on SPI bus `bus` of a chip: what the device selected there sends back with it (none: the line idles high) */
+static uint8_t board_spi_bus_byte(void *opaque, int bus, uint8_t out)
+{
+    McuLink *l = opaque;
+    BoardState *s = l->board;
+    int i;
+
+    for (i = 0; i < s->d->ndriver; i++) {
+        Driver *d = &s->driver[i];
+
+        if (d->cs_pin != NOPIN && d->cs_pin >> 8 == l->index && d->spi_bus == bus && !pin_get(s, d->cs_pin)) {
+            return driver_spi_byte(d, out);
+        }
+    }
+    return 0xff;
 }
 
 /* ---- CR-Touch ---- */
@@ -5764,6 +5836,17 @@ static void board_init(BoardState *s)
         dr->rx_pin = d->driver[i].rx_pin;
         dr->diag_pin = d->driver[i].diag_pin;
         dr->version = d->driver[i].version;
+        dr->spi_bus = d->driver[i].spi_bus;
+        dr->cs_pin = d->driver[i].cs_pin;
+        dr->diag_low = d->driver[i].diag_low;
+        if (dr->cs_pin != NOPIN) {
+            /* on an SPI bus: no serial line to listen on */
+            if (pin_here(s, dr->cs_pin)) {
+                dr->stall_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, driver_stall_end, dr);
+                pin_set(s, dr->diag_pin, dr->diag_low);
+            }
+            continue;
+        }
         if (!pin_here(s, dr->tx_pin)) {
             continue;
         }
@@ -5978,6 +6061,10 @@ static char *boards_get_description(Object *obj, Error **errp)
         desc_put_pin(o, "tx", d->driver[i].tx_pin);
         desc_put_pin(o, "rx", d->driver[i].rx_pin);
         desc_put_pin(o, "diag", d->driver[i].diag_pin);
+        if (d->driver[i].cs_pin != NOPIN) {
+            desc_put_pin(o, "cs", d->driver[i].cs_pin);
+            g_string_append_printf(o, "\"spi\": %d, \"diag_low\": %s, ", d->driver[i].spi_bus, d->driver[i].diag_low ? "true" : "false");
+        }
         g_string_append_printf(o, "\"version\": %d}", d->driver[i].version);
     }
     g_string_append(o, "], ");
@@ -6311,6 +6398,9 @@ static const BoardDesc *desc_load(const char *path)
                 d->driver[d->ndriver].tx_pin = desc_pin(sub, "tx");
                 d->driver[d->ndriver].rx_pin = desc_pin(sub, "rx");
                 d->driver[d->ndriver].diag_pin = desc_pin(sub, "diag");
+                d->driver[d->ndriver].cs_pin = desc_pin(sub, "cs");
+                d->driver[d->ndriver].spi_bus = desc_num(sub, "spi", 0);
+                d->driver[d->ndriver].diag_low = qdict_get_try_bool(sub, "diag_low", false);
                 d->driver[d->ndriver++].version = desc_num(sub, "version", 0x21);
             }
         }
@@ -6572,6 +6662,17 @@ static const BoardDesc *desc_load(const char *path)
             }
         }
     }
+    l = qdict_get_qlist(o, "analog");
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && d->nanalog < NANALOG) {
+                d->analog[d->nanalog].mcu = desc_num(sub, "mcu", -1);
+                d->analog[d->nanalog].channel = desc_num(sub, "channel", 0);
+                d->analog[d->nanalog++].value = MAX(0, MIN(4095, desc_num(sub, "value", 0)));
+            }
+        }
+    }
     sub = qdict_get_qdict(o, "probe");
     d->probe.pin = desc_pin(sub, "pin");
     d->probe.invert = sub && qdict_get_try_bool(sub, "invert", false);
@@ -6691,6 +6792,7 @@ static void boards_init(MachineState *machine)
     mcu->adc_read = board_adc_read;
     mcu->motor_sense = board_motor_sense;
     mcu->capture_hz = board_capture_hz;
+    mcu->spi_bus_byte = board_spi_bus_byte;
     mcu->line_bytes = board_line_bytes;
     if (d->stm32[s->chip]) {
         /* its line to the printer is its USB port: the first "serial" is that cable (usb_chip_link.h), no UART */

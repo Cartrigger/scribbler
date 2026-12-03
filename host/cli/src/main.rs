@@ -198,7 +198,7 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
                                      ask the running printer over its network: through Moonraker where it has it
                                      (as Mainsail would), else Creality's service (as Creality Print would); which
                                      answers is in status's services, with its web page (Mainsail, Fluidd, Creality's)
-  describe PRINTER.CFG [FW-DIR] [CHIP=DONOR ...]
+  describe PRINTER.CFG [FW-DIR] [model=MODEL] [CHIP=DONOR ...]
                                      the simulator's description of a Klipper configuration; bed_mcu=nozzle_mcu:
                                      a chip without firmware of its own runs another's (as the Hi's does)
   delete ID
@@ -340,6 +340,13 @@ fn go(args: &[String]) -> Result<()> {
             let mut fw = None;
             for a in &args[2..] {
                 match a.split_once('=') {
+                    // what a model knows besides (its chips' firmware files and families, fan signals ...)
+                    Some(("model", id)) if !Path::new(a).exists() => {
+                        let Some(model) = scribbler_core::machine::model(id) else { bail!("no model \"{id}\"") };
+                        let stand_in = std::mem::take(&mut hints.stand_in);
+                        hints = scribbler_core::cfg::Hints::of_model(&model);
+                        hints.stand_in.extend(stand_in);
+                    }
                     Some((chip, donor)) if !Path::new(a).exists() => drop(hints.stand_in.insert(chip.to_string(), donor.to_string())),
                     _ => fw = Some(Path::new(a)),
                 }

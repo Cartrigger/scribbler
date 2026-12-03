@@ -304,6 +304,11 @@ pub struct Hints {
     /// let go at the lever: key866 "Cut switch error" otherwise). Other printers have it only
     /// with boxes fitted, as they have passed their self-checks.
     pub cut_switch: bool,
+    /// Chips whose firmware file does not name them and whose dictionary does not say what they
+    /// are (models.json "chips": {"mcu": {"firmware": "at32f403a.bin", "family": "at32f403a"},
+    /// "e*": {...}} - the Snapmaker U1's Artery chips, whose builds call themselves STM32s): the
+    /// chip's name in the configuration, or a pattern of it -> (firmware file, family).
+    pub chips: IndexMap<String, (String, String)>,
 }
 
 impl Hints {
@@ -311,8 +316,10 @@ impl Hints {
     pub fn of_model(model: &Value) -> Hints {
         let stand_in = model["stand_in"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
         let fans = model["fan_signals"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+        let chips = model["chips"].as_object().into_iter().flatten()
+            .filter_map(|(k, v)| Some((k.clone(), (v["firmware"].as_str()?.to_string(), v["family"].as_str()?.to_string())))).collect();
         Hints { stand_in, fans, x_stop_direct: model["x_stop"] == "direct", chip_firmware: model["chip_firmware"].as_str().map(str::to_string),
-                cut_switch: model["cut_switch"] == true }
+                cut_switch: model["cut_switch"] == true, chips }
     }
 }
 
@@ -357,6 +364,14 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         m.insert("family".into(), json!("gd32f303"));
         m.insert("serial".into(), json!(cfg.get(&section).and_then(|s| s.get("serial"))));
         if let Some(fw) = fw {
+            // a chip the model names with its firmware file and what it is
+            let named = hints.chips.iter().find(|(pattern, _)| wildcard(pattern, name)).map(|(_, v)| v).filter(|(file, _)| fw.join(file).is_file());
+            if let Some((file, family)) = named {
+                m.insert("family".into(), json!(family));
+                m.insert("firmware".into(), json!(file));
+                chips.push(Value::Object(m));
+                continue;
+            }
             let mut found = newest_firmware(fw, prefix);
             if found.is_none() && prefix.ends_with("0_") {
                 // a later board's files count on: the K3's tool head is "noz1_..."
@@ -477,6 +492,14 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             drivers.push(json!({"tx": p.pin(t.get("tx_pin")).unwrap_or_else(|| rx.clone()), "rx": rx,
                                 "diag": pin_json(p.pin(t.get("diag_pin"))), "version": version}));
         }
+        // a driver on an SPI bus of its chip ([tmc2240 stepper_x] cs_pin, spi_bus: spi2 - the Snapmaker U1's X and Y)
+        if let Some((t, cs)) = p.sec(&format!("tmc2240 {name}")).and_then(|t| Some((t, p.pin(t.get("cs_pin"))?))) {
+            let bus = t.get("spi_bus").and_then(|b| b.trim().trim_start_matches("spi").chars().take_while(char::is_ascii_digit).collect::<String>().parse::<i64>().ok());
+            if let Some(bus) = bus {
+                driver = drivers.len() as i64;
+                drivers.push(json!({"cs": cs, "spi": bus, "diag": pin_json(p.pin(t.get("diag0_pin"))), "diag_low": p.inverted(t.get("diag0_pin")), "version": 0x40}));
+            }
+        }
         axes.push(json!({"step": pin_json(p.pin(get("step_pin"))), "dir": pin_json(p.pin(get("dir_pin"))), "stop": stop,
                          "dir_low_is_up": p.inverted(get("dir_pin")), "steps_per_mm": steps, "driver": driver, "stop_at": stop_at,
                          // Klipper's "!" before the pin: the switch pulls its line low; without, high (the Hi's Y)
@@ -521,7 +544,8 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     // A second (third, ...) motor on an axis - the Hi's bed hangs on two - moves nothing of its
     // own in the simulation, but its driver chip is there and is asked: Creality's self-check
     // reads each Z motor's driver and shuts Klipper down when one does not answer.
-    for name in ["stepper_z1", "stepper_z2", "stepper_z3", "stepper_x1", "stepper_y1"] {
+    // ... and so are the further extruders' ([extruder1] ...: each of the Snapmaker U1's tool heads has its own)
+    for name in ["stepper_z1", "stepper_z2", "stepper_z3", "stepper_x1", "stepper_y1", "extruder1", "extruder2", "extruder3"] {
         for (kind, version) in [("tmc2209", 0x21), ("tmc2208", 0x20), ("tmc2225", 0x20), ("tmc2226", 0x21)] {
             let Some(t) = p.sec(&format!("{kind} {name}")) else { continue };
             let Some(rx) = p.pin(t.get("uart_pin")) else { continue };
@@ -595,6 +619,21 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         }
     }
     d.insert("thermistors".into(), Value::Array(thermistors));
+    // Analogue inputs that say where a tool head is ([park_detector NAME], the Snapmaker U1: a
+    // resistance against a pull-up, "pressed" inside its analog_range): every head in its dock -
+    // the dock's sensor closed (0), the head's own "on the carriage" and "latched" ones open.
+    let mut analog = Vec::new();
+    for (name, s) in cfg.iter().filter(|(n, _)| n.starts_with("park_detector ")) {
+        for (key, value, what) in [("pin", 0, "dock"), ("active_pin", 4095, "on the carriage"), ("grab_valid_pin", 4095, "latched")] {
+            if let (Some(adc), true) = (p.adc(s.get(key)), s.contains_key(&format!("{}analog_range", key.strip_suffix("pin").unwrap_or("")))) {
+                analog.push(json!({"mcu": adc.0, "channel": adc.1, "value": value, "name": format!("{} {what}", name.split_whitespace().last().unwrap_or(name))}));
+            }
+        }
+    }
+    if !analog.is_empty() {
+        guesses.push(format!("{} tool heads, each in its dock (the dock's sensor closed, the head's two open)", cfg.keys().filter(|n| n.starts_with("park_detector ")).count()));
+        d.insert("analog".into(), Value::Array(analog));
+    }
 
     // probes
     if let Some(t) = p.sec("bltouch") {

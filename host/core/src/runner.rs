@@ -56,6 +56,8 @@ pub const NO_UART: u32 = u32::MAX;
 /// Klipper's name for a chip on USB: the kernel's own (ttyACM<n>) or udev's by the chip's number.
 fn usb_serial(serial: &str) -> bool {
     serial.strip_prefix("/dev/ttyACM").is_some_and(|n| n.parse::<u32>().is_ok()) || serial.starts_with("/dev/serial/by-id/usb-")
+        // ... or by the port it is plugged into (the Snapmaker U1's tool heads)
+        || (serial.starts_with("/dev/serial/by-path/") && serial.contains("-usb-"))
 }
 
 pub fn chips(desc: &Value) -> Result<Vec<Chip>> {
@@ -483,6 +485,15 @@ pub fn chip_args_with(board: &Board, settings: &Value, c: &Chip, kernel: &Path, 
         add("-serial");
         add(&ends.get("motion").qemu_server());
     }
+    if board.usb_also().iter().any(|(chip, _, _)| *chip == c.name) {
+        // a chip on a UART whose USB port is plugged into the board too: that cable is its third "serial"
+        if c.n != 0 {
+            add("-serial");
+            add("null");
+        }
+        add("-serial");
+        add(&ends.get(&usb_also_end(c)).qemu_server());
+    }
     add("-monitor");
     add(&ends.get(&format!("{}-mon", c.name)).qemu_server());
     add("-qmp");
@@ -493,6 +504,11 @@ pub fn chip_args_with(board: &Board, settings: &Value, c: &Chip, kernel: &Path, 
         add(&vnc_arg(ends, end));
     }
     a
+}
+
+/// The endpoint of the USB cable of a chip that is on a UART as well (`Board::usb_also`).
+fn usb_also_end(c: &Chip) -> String {
+    format!("{}-usb", c.name)
 }
 
 /// The endpoint of the SV08's HDMI touch screen when the knob LCD is the printer's screen beside it (screen=both).
@@ -788,8 +804,16 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
             add("-chardev");
             add(&ends.get(&format!("pad-{}", c.name)).qemu_chardev(&format!("usb-{}", c.name), board.chips_reconnect_ms().unwrap_or(500)));
             add("-device");
-            add(&format!("scribbler-usb-chip,chardev=usb-{},bus={bus},port={}", c.name, port + 1));
+            let port = board.usb_port(&c.name).map(str::to_string).unwrap_or_else(|| (port + 1).to_string());
+            add(&format!("scribbler-usb-chip,chardev=usb-{},bus={bus},port={port}", c.name));
         }
+    }
+    for (chip, bus, port) in board.usb_also() {
+        let Some(c) = s.chips.iter().find(|c| c.name == chip) else { continue };
+        add("-chardev");
+        add(&ends.get(&usb_also_end(c)).qemu_chardev(&format!("usb-{}", c.name), board.chips_reconnect_ms().unwrap_or(500)));
+        add("-device");
+        add(&format!("scribbler-usb-chip,chardev=usb-{},bus={bus},port={port}", c.name));
     }
     add("-monitor");
     add(&ends.get("pad-mon").qemu_server());
@@ -1338,7 +1362,7 @@ mod tests {
 
     #[test]
     fn snapmaker_u1_command_line() {
-        // a board started with its kernel (no boot chain yet), no chips yet, Wi-Fi on the machine's one network
+        // a board started with its kernel (no boot chain yet), Wi-Fi on the machine's one network; first without its chips
         let mut ends = Endpoints::new(Path::new("/run/x"));
         let u1 = Board::of_model(&crate::machine::model("snapmaker-u1").unwrap()).unwrap();
         assert_eq!((u1.emulator(), u1.image_kind(), u1.data_partition(), u1.console()), ("qemu-system-aarch64", crate::snapmaker::KIND, "oem", 0));
@@ -1351,8 +1375,29 @@ mod tests {
         let l = line(&args);
         assert!(l.starts_with("-M snapmaker-u1,hwver=1 -kernel /m/kernel.img -dtb /m/board.dtb -append earlycon=uart8250,mmio32,0xff210000 root=PARTUUID=614e0000-0000 rootfstype=squashfs ro rootwait "), "{l}");
         assert!(l.contains(" vertype=rel androidboot.fwver=ddr-v1.07-6e9ae14bbb,bl31-v1.21,bl32-v1.07,uboot-scribbler -accel tcg,tb-size=1024 -name scribbler: U1 -drive file=/m/disk.img,format=raw,if=sd,cache=writeback "), "{l}");
-        // the console (UART0, the firmware's own root shell), UART1 with nothing on it
-        assert!(l.contains("-serial chardev:console -serial null -monitor"), "{l}");
+        // the console (UART0, the firmware's own root shell), UART1 to UART6 with nothing on them
+        assert!(l.contains("-serial chardev:console -serial null -serial null -serial null -serial null -serial null -serial null -monitor"), "{l}");
+        // with its chips: the main one on UART6 and, by its USB port, in the full-speed host's port; the four
+        // tool heads behind the xHCI's hub, each in the port Klipper's configuration finds it by
+        let by_path = |port: u32| format!("/dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.{port}:1.0");
+        let five = chips(&json!({"mcus": [{"name": "mcu", "firmware": "at32f403a.bin", "serial": "/dev/ttyS6"},
+            {"name": "e0", "firmware": "at32f415.bin", "serial": by_path(3)}, {"name": "e1", "firmware": "at32f415.bin", "serial": by_path(4)},
+            {"name": "e2", "firmware": "at32f415.bin", "serial": by_path(2)}, {"name": "e3", "firmware": "at32f415.bin", "serial": by_path(1)}]})).unwrap();
+        assert_eq!(five.iter().map(|c| (c.uart, c.usb)).collect::<Vec<_>>(), [(6, false), (NO_UART, true), (NO_UART, true), (NO_UART, true), (NO_UART, true)]);
+        let (_, args) = board_args(&u1, &BoardStart { name: "U1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                      net_port: Some(8401), net_more: &[], adb_port: None, chips: &five, unwired: &[] }, &mut ends);
+        let l = line(&args);
+        assert!(l.contains("-serial null -chardev socket,id=uart6,path=pad-mcu.sock,reconnect-ms=500 -serial chardev:uart6 \
+                            -chardev socket,id=usb-e3,path=pad-e3.sock,reconnect-ms=500 -device scribbler-usb-chip,chardev=usb-e3,bus=usb-bus.0,port=1.1 \
+                            -chardev socket,id=usb-e2,path=pad-e2.sock,reconnect-ms=500 -device scribbler-usb-chip,chardev=usb-e2,bus=usb-bus.0,port=1.2 \
+                            -chardev socket,id=usb-e0,path=pad-e0.sock,reconnect-ms=500 -device scribbler-usb-chip,chardev=usb-e0,bus=usb-bus.0,port=1.3 \
+                            -chardev socket,id=usb-e1,path=pad-e1.sock,reconnect-ms=500 -device scribbler-usb-chip,chardev=usb-e1,bus=usb-bus.0,port=1.4 \
+                            -chardev socket,id=usb-mcu,path=mcu-usb.sock,reconnect-ms=500 -device scribbler-usb-chip,chardev=usb-mcu,bus=usb-bus.2,port=1 -monitor"), "{l}");
+        // the main chip's emulator: its line, the motion, and its USB cable as the third serial; a head's: its cable alone
+        let main = line(&chip_args(&u1, &settings, &five[0], Path::new("/m/fw/at32f403a.bin"), &mut ends));
+        assert!(main.contains("-serial unix:mcu.sock,server=on,wait=off -serial unix:motion.sock,server=on,wait=off -serial unix:mcu-usb.sock,server=on,wait=off -monitor"), "{main}");
+        let head = line(&chip_args(&u1, &settings, &five[1], Path::new("/m/fw/at32f415.bin"), &mut ends));
+        assert!(head.contains("chip=1,world=world -kernel /m/fw/at32f415.bin -serial unix:e0.sock,server=on,wait=off -monitor"), "{head}");
         assert!(l.ends_with("-nic user,hostfwd=tcp:127.0.0.1:8401-:80,hostfwd=tcp:127.0.0.1:8402-:9999,hostfwd=tcp:127.0.0.1:8403-:4408,hostfwd=tcp:127.0.0.1:8404-:7125"), "{l}");
         let none = json!({"network": "none"});
         let (_, args) = board_args(&u1, &BoardStart { name: "U1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &none,

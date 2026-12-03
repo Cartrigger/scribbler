@@ -1907,6 +1907,8 @@ static void rk_init(MachineState *machine)
     s->dwc3 = qdev_new(TYPE_USB_DWC3);
     qdev_prop_set_uint32(DEVICE(&USB_DWC3(s->dwc3)->sysbus_xhci), "p2", 1);
     qdev_prop_set_uint32(DEVICE(&USB_DWC3(s->dwc3)->sysbus_xhci), "p3", 1);
+    /* device slots: the hub, the four tool heads' chips, and room to spare (left alone it would be one: the hub's) */
+    qdev_prop_set_uint32(DEVICE(&USB_DWC3(s->dwc3)->sysbus_xhci), "slots", 8);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(s->dwc3), &error_fatal);
     sysbus_mmio_map(SYS_BUS_DEVICE(s->dwc3), 0, RK_DWC3);
     sysbus_connect_irq(SYS_BUS_DEVICE(&USB_DWC3(s->dwc3)->sysbus_xhci), 0, qdev_get_gpio_in(s->gic, RK_IRQ_DWC3));
@@ -1915,6 +1917,12 @@ static void rk_init(MachineState *machine)
     usb_realize_and_unref(USB_DEVICE(s->hub), USB_BUS(QLIST_FIRST(&DEVICE(&USB_DWC3(s->dwc3)->sysbus_xhci)->child_bus)),
                           &error_fatal);
     sysbus_create_simple(TYPE_PLATFORM_EHCI, RK_EHCI, qdev_get_gpio_in(s->gic, RK_IRQ_EHCI));
+    /*
+     * (The main chip's USB port goes into the full-speed host's first port.  On the printer the
+     * main board's own hub, a WCH CH334P, is between them - systemUpgrade.sh's "show-topo" has the
+     * chip on its port 4 - but the firmware finds the chip by its USB identity alone, and a second
+     * hub of QEMU's cannot be made here: both would be saved under one name.)
+     */
     sysbus_create_simple(TYPE_SYSBUS_OHCI, RK_OHCI, qdev_get_gpio_in(s->gic, RK_IRQ_OHCI));
 
     rk_binfo.loader_start = RK_KERNEL_RAM;

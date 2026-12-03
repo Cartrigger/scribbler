@@ -344,6 +344,21 @@ impl Board {
         Some((u["bus"].as_str()?, u["order"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect()))
     }
 
+    /// The port a chip on USB is plugged into, where the board names it ("chips": {"usb": {"ports":
+    /// {"e0": "1.3"}}}: the Snapmaker U1's tool heads behind its hub, by whose ports Klipper finds
+    /// them); else the chips take the ports from 1 in `usb_chips`' order.
+    pub fn usb_port(&self, chip: &str) -> Option<&str> {
+        self.v["chips"]["usb"]["ports"][chip].as_str()
+    }
+
+    /// Chips whose line to Klipper is a UART and that have their USB port plugged into the board
+    /// as well ("chips": {"usb_also": {"mcu": {"bus": ..., "port": ...}}}: the U1's main chip, whose
+    /// USB port says which firmware it has): (chip, bus, port).
+    pub fn usb_also(&self) -> Vec<(&str, &str, &str)> {
+        self.v["chips"]["usb_also"].as_object().into_iter().flatten()
+            .filter_map(|(chip, u)| Some((chip.as_str(), u["bus"].as_str()?, u["port"].as_str()?))).collect()
+    }
+
     /// Machine options that name a file in the printer's directory: (option, file).
     pub fn file_options(&self) -> Vec<(String, String)> {
         self.v["options"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()

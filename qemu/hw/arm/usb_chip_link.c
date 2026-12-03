@@ -24,6 +24,13 @@
  *   controllers find a device by the address its model holds.
  *   A chip that does not go through with a request within a second (of the machine's time)
  *   has stalled it.
+ * - A host controller that hands over a whole transfer of more than one packet to send (an
+ *   xHCI does; an OHCI sends packet by packet): held, and sent on packet by packet as the chip
+ *   has room, then completed.
+ * - On an xHCI host the address is the controller's business ("address device"): it sends
+ *   SET_ADDRESS itself and wants it done on the spot.  So there that one request is answered at
+ *   once and played to the chip afterwards with no packet of the core's behind it; a request
+ *   that comes before the chip is through with it waits its turn.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -66,6 +73,16 @@ struct UsbChipLink {
     uint8_t *ctl_data;              /* the core's buffer */
     unsigned ctl_len, ctl_at;
     unsigned mps0;                  /* endpoint 0's packet size */
+    bool ctl_own;                   /* the transfer being played has no packet of the core's (an xHCI's SET_ADDRESS) */
+    USBPacket *ctl_next;            /* a request that came while that one was being played: it is next */
+    uint8_t ctl_next_setup[8];
+    uint8_t *ctl_next_data;
+    unsigned ctl_next_len;
+    bool xhci;                      /* the host controller is an xHCI */
+    /* an OUT transfer of more than one packet, being sent on packet by packet (out_step()) */
+    USBPacket *out_p;
+    unsigned out_ep, out_len, out_at;
+    uint8_t out_buf[4096];
     QEMUTimer *ctl_timer;
     unsigned stalled, timed_out;    /* counted, for "info qtree"-less debugging through the log */
 };
@@ -83,6 +100,8 @@ static void link_send(UsbChipLink *s, char type, unsigned ep, const uint8_t *bod
 
 /* ---- control transfers ---- */
 
+static void ctl_start(UsbChipLink *s, USBPacket *p, const uint8_t *setup, uint8_t *data, unsigned length);
+
 static void ctl_finish(UsbChipLink *s, int status)
 {
     USBPacket *p = s->ctl_p;
@@ -90,6 +109,16 @@ static void ctl_finish(UsbChipLink *s, int status)
     timer_del(s->ctl_timer);
     s->ctl_phase = CTL_IDLE;
     s->ctl_p = NULL;
+    if (s->ctl_own) {
+        /* our own (an xHCI's SET_ADDRESS, answered long ago): the request that waited behind it goes now */
+        s->ctl_own = false;
+        if (s->ctl_next) {
+            p = s->ctl_next;
+            s->ctl_next = NULL;
+            ctl_start(s, p, s->ctl_next_setup, s->ctl_next_data, s->ctl_next_len);
+        }
+        return;
+    }
     if (!p) {
         return;
     }
@@ -187,35 +216,62 @@ static void ctl_timeout(void *opaque)
 {
     UsbChipLink *s = opaque;
 
-    if (s->ctl_p) {
+    if (s->ctl_p || s->ctl_own) {
         s->timed_out++;
         ctl_finish(s, USB_RET_STALL);
     }
+}
+
+static void ctl_start(UsbChipLink *s, USBPacket *p, const uint8_t *setup, uint8_t *data, unsigned length)
+{
+    memcpy(s->ctl_setup, setup, 8);
+    s->ctl_p = p;
+    s->ctl_data = data;
+    s->ctl_len = length;
+    s->ctl_at = 0;
+    s->ctl_phase = !length ? CTL_STATUS_IN : s->ctl_setup[0] & USB_DIR_IN ? CTL_DATA_IN : CTL_DATA_OUT;
+    link_send(s, 'S', 0, s->ctl_setup, 8);
+    timer_mod(s->ctl_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + CTL_TIMEOUT_NS);
 }
 
 static void link_handle_control(USBDevice *dev, USBPacket *p, int request, int value, int index, int length, uint8_t *data)
 {
     UsbChipLink *s = USB_CHIP_LINK(dev);
 
-    if (!s->alive || s->ctl_p) {
+    if (!s->alive || s->ctl_p || s->ctl_next) {
         p->status = USB_RET_STALL;
         return;
     }
-    memcpy(s->ctl_setup, dev->setup_buf, 8);
-    s->ctl_p = p;
-    s->ctl_data = data;
-    s->ctl_len = length;
-    s->ctl_at = 0;
-    s->ctl_phase = !length ? CTL_STATUS_IN : s->ctl_setup[0] & USB_DIR_IN ? CTL_DATA_IN : CTL_DATA_OUT;
+    if (s->ctl_own) {
+        /* the chip is still at our own request: this one after it */
+        s->ctl_next = p;
+        memcpy(s->ctl_next_setup, dev->setup_buf, 8);
+        s->ctl_next_data = data;
+        s->ctl_next_len = length;
+        p->status = USB_RET_ASYNC;
+        return;
+    }
+    if (s->xhci && request == (DeviceOutRequest | USB_REQ_SET_ADDRESS)) {
+        /* an xHCI's "address device": done as far as the controller goes, the chip is told in its own time */
+        s->dev.addr = value;
+        s->ctl_own = true;
+        ctl_start(s, NULL, dev->setup_buf, NULL, 0);
+        return;
+    }
     p->status = USB_RET_ASYNC;
-    link_send(s, 'S', 0, s->ctl_setup, 8);
-    timer_mod(s->ctl_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + CTL_TIMEOUT_NS);
+    ctl_start(s, p, dev->setup_buf, data, length);
 }
 
 static void link_cancel_packet(USBDevice *dev, USBPacket *p)
 {
     UsbChipLink *s = USB_CHIP_LINK(dev);
 
+    if (s->ctl_next == p) {
+        s->ctl_next = NULL;
+    }
+    if (s->out_p == p) {
+        s->out_p = NULL;
+    }
     if (s->ctl_p == p) {
         timer_del(s->ctl_timer);
         s->ctl_p = NULL;
@@ -224,6 +280,38 @@ static void link_cancel_packet(USBDevice *dev, USBPacket *p)
 }
 
 /* ---- the other endpoints ---- */
+
+/* the transfer held: its next packet if the chip takes one now; after the last, the transfer is done */
+static void out_step(UsbChipLink *s)
+{
+    UsbChipEp *e = &s->ep[s->out_ep];
+    USBPacket *p = s->out_p;
+
+    if (!p || !e->known) {
+        return;
+    }
+    if (e->rx == UCL_STALL) {
+        s->out_p = NULL;
+        p->status = USB_RET_STALL;
+        usb_packet_complete(&s->dev, p);
+        return;
+    }
+    if (s->out_at < s->out_len) {
+        unsigned n = MIN(UCL_MAX_PACKET, s->out_len - s->out_at);
+
+        if (e->rx != UCL_VALID) {
+            return;
+        }
+        link_send(s, 'O', s->out_ep, s->out_buf + s->out_at, n);
+        s->out_at += n;
+    }
+    if (s->out_at >= s->out_len) {
+        s->out_p = NULL;
+        p->status = USB_RET_SUCCESS;
+        p->actual_length = s->out_len;
+        usb_packet_complete(&s->dev, p);
+    }
+}
 
 static void link_handle_data(USBDevice *dev, USBPacket *p)
 {
@@ -253,7 +341,20 @@ static void link_handle_data(USBDevice *dev, USBPacket *p)
         } else if (e->rx != UCL_VALID) {
             p->status = USB_RET_NAK;
         } else if (p->iov.size > UCL_MAX_PACKET) {
-            p->status = USB_RET_BABBLE;         /* the host controller sends packets, not transfers: not seen */
+            /* a whole transfer (an xHCI's): its first packet now, the others as the chip takes them */
+            if (s->out_p || p->iov.size > sizeof(s->out_buf)) {
+                p->status = s->out_p ? USB_RET_NAK : USB_RET_BABBLE;
+                break;
+            }
+            s->out_len = p->iov.size;
+            s->out_at = 0;
+            s->out_ep = p->ep->nr & 15;
+            usb_packet_copy(p, s->out_buf, s->out_len);
+            p->actual_length = 0;
+            link_send(s, 'O', s->out_ep, s->out_buf, UCL_MAX_PACKET);
+            s->out_at = UCL_MAX_PACKET;
+            s->out_p = p;
+            p->status = USB_RET_ASYNC;
         } else {
             uint8_t buf[UCL_MAX_PACKET];
             unsigned n = p->iov.size;
@@ -274,7 +375,7 @@ static void link_forget(UsbChipLink *s)
 {
     memset(s->ep, 0, sizeof(s->ep));
     s->mps0 = 8;
-    if (s->ctl_p) {
+    if (s->ctl_p || s->ctl_own) {
         /* the request in flight is over; said to the host controller from the main loop, not from in here */
         s->ctl_phase = CTL_END;
         timer_mod(s->ctl_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
@@ -325,6 +426,8 @@ static void link_message(UsbChipLink *s, char type, unsigned ep, const uint8_t *
         e->known = true;
         if ((ep & 15) == 0) {
             ctl_step(s);
+        } else if (s->out_p && s->out_ep == (ep & 15)) {
+            out_step(s);
         } else if (s->dev.attached) {
             /* something the guest may be waiting for: its controller need not wait for its next frame to ask again */
             if (e->tx != UCL_NAK) {
@@ -375,6 +478,8 @@ static void link_realize(USBDevice *dev, Error **errp)
     dev->speed = USB_SPEED_FULL;
     dev->speedmask = USB_SPEED_MASK_FULL;
     s->mps0 = 8;
+    s->xhci = object_dynamic_cast(OBJECT(usb_bus_from_device(dev)->qbus.parent), "sysbus-xhci") ||
+              object_dynamic_cast(OBJECT(usb_bus_from_device(dev)->qbus.parent), "pci-xhci");
     s->ctl_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, ctl_timeout, s);
     qemu_chr_fe_set_handlers(&s->chr, link_can_receive, link_receive, link_event, NULL, s, NULL, true);
 }

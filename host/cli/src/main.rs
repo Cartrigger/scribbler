@@ -200,10 +200,14 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
                                      switched off. --adbd: the adb daemon for a new printer (nocry-adbd; else
                                      $SCRIBBLER_ADBD or <work>/tools/nocry-adbd-ARCH). Each run's log in <work>/recipe-logs
   golden list                        each recipe's golden printer and whether it has been made
-  lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N
+  lan ID [--via creality|moonraker] status | files | send FILE | upload FILE | print NAME | pause | resume | stop |
+         gcode CMD | nozzle N | bed N
                                      ask the running printer over its network: through Moonraker where it has it
                                      (as Mainsail would), else Creality's service (as Creality Print would); which
-                                     answers is in status's services, with its web page (Mainsail, Fluidd, Creality's)
+                                     answers is in status's services, with its web page (Mainsail, Fluidd, Creality's).
+                                     --via (or $SCRIBBLER_LAN_VIA): that service on a printer with both (the Hi, the K2
+                                     family, the K3). Through Creality's a change says in ack whether the printer
+                                     reported it done
   describe PRINTER.CFG [FW-DIR] [model=MODEL] [CHIP=DONOR ...]
                                      the simulator's description of a Klipper configuration; bed_mcu=nozzle_mcu:
                                      a chip without firmware of its own runs another's (as the Hi's does)
@@ -337,8 +341,16 @@ fn go(args: &[String]) -> Result<()> {
         }
         "messages" => jobs::messages(&id()?.id, args.iter().any(|a| a == "--follow"))?,
         "lan" => {
-            let Some(action) = args.get(2) else { bail!("lan ID status|send FILE|upload FILE|print NAME|pause|resume|stop|gcode CMD|nozzle N|bed N") };
-            show(&id()?.lan(action, &args[3.min(args.len())..].join(" "))?);
+            // --via creality|moonraker: that service, whatever else the printer has (as $SCRIBBLER_LAN_VIA)
+            let mut rest: Vec<String> = args[2.min(args.len())..].to_vec();
+            let mut via = std::env::var("SCRIBBLER_LAN_VIA").unwrap_or_default();
+            if let Some(i) = rest.iter().position(|a| a == "--via") {
+                let Some(v) = rest.get(i + 1) else { bail!("lan ID --via creality|moonraker ...") };
+                via = v.clone();
+                rest.drain(i..i + 2);
+            }
+            let Some(action) = rest.first() else { bail!("lan ID [--via creality|moonraker] status|files|send FILE|upload FILE|print NAME|pause|resume|stop|gcode CMD|nozzle N|bed N") };
+            show(&id()?.lan_via(action, &rest[1..].join(" "), &via)?);
         }
         "describe" => {
             let Some(cfg) = args.get(1) else { bail!("describe PRINTER.CFG [FW-DIR]") };

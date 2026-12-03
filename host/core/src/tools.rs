@@ -485,10 +485,10 @@ fn from_creality(m: &Machine, s: &mut Seen) -> bool {
     let j = p.summary();
     s.via = "creality".into();
     // Creality's service answers before Klipper is ready behind it; temperatures come from Klipper once it is
-    let temp = |k: &str| p.state.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.parse().ok()))).unwrap_or(0.0);
+    let temp = |k: &str| p.status.state.get(k).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|t| t.parse().ok()))).unwrap_or(0.0);
     s.klippy = Some(if temp("nozzleTemp") > 0.0 || temp("bedTemp0") > 0.0 { "ready" } else { "startup" }.into());
     s.print = Some(match j["state"].as_str().unwrap_or("") {
-        "printing" => "printing",
+        "printing" | "starting" | "pausing" | "resuming" | "stopping" => "printing",
         "paused" => "paused",
         "finished" => "complete",
         "stopped" => "cancelled",

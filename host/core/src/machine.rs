@@ -1323,21 +1323,33 @@ impl Machine {
 
     /// Something asked of the running printer over its network, as Mainsail or Creality Print
     /// would: through Moonraker where it has it, else through Creality's LAN service
-    /// (`services`). "status"; "send" (arg: a G-code file of this computer; it is put on the
-    /// printer and printed); "upload" (the same without printing); "print" (arg: a file on the
-    /// printer); "pause", "resume", "stop"; "gcode" (arg: a command); "nozzle", "bed" (arg:
-    /// degrees, 0: off). Always answers with the job's state after it ("job") and which
-    /// service it went through ("via": "moonraker" | "creality").
+    /// (`services`). "status"; "files" (the G-code files on it: "files"); "send" (arg: a G-code
+    /// file of this computer; it is put on the printer and printed); "upload" (the same without
+    /// printing); "print" (arg: a file on the printer); "pause", "resume", "stop"; "gcode" (arg:
+    /// a command); "nozzle", "bed" (arg: degrees, 0: off). Always answers with the job's state
+    /// after it ("job") and which service it went through ("via": "moonraker" | "creality");
+    /// through Creality's, what was changed has "ack": whether the printer reported it done
+    /// (`lan::Printer::set_within`). $SCRIBBLER_LAN_VIA (creality | moonraker) asks that service
+    /// whatever else the printer has: the Hi, the K2 family and the K3 have both.
     pub fn lan(&self, action: &str, arg: &str) -> Result<Value> {
+        self.lan_via(action, arg, &std::env::var("SCRIBBLER_LAN_VIA").unwrap_or_default())
+    }
+
+    /// `lan` through the service `via` ("creality" | "moonraker"), or the one chosen as ever ("").
+    pub fn lan_via(&self, action: &str, arg: &str, via: &str) -> Result<Value> {
         let network = self.meta["settings"]["network"].as_str().unwrap_or("none");
         let Some(port) = self.meta["net_port"].as_u64().filter(|_| network != "none") else {
             bail!("This printer has no network (Settings), so nothing can be sent to it while it runs.");
         };
+        let via = via.trim().to_lowercase();
+        if !["", "creality", "moonraker"].contains(&via.as_str()) {
+            bail!("no service \"{via}\" to ask (creality, moonraker)");
+        }
         let mut found = self.services(false).unwrap_or(Value::Null);
         if found["job"].is_null() && action != "status" {
             found = self.services(true).unwrap_or(Value::Null);
         }
-        if found["job"] == "moonraker" {
+        if via == "moonraker" || (via.is_empty() && found["job"] == "moonraker") {
             let r = self.moonraker_lan(port as u16 + 3, action, arg);
             if r.is_err() && action == "status" {
                 // gone since it was found (a restart, SimpleAF taken off): asked again next time
@@ -1345,27 +1357,34 @@ impl Machine {
             }
             return r;
         }
-        if found["job"].is_null() {
+        if via.is_empty() && found["job"].is_null() {
             bail!("Neither Moonraker (the printer's port 7125, here {}) nor Creality's service (its 9999, here {}) answers on the printer's network yet.", port + 3, port + 1);
         }
         let mut p = crate::lan::Printer::connect(port as u16 + 1, port as u16)?;
         let mut out = json!({"via": "creality"});
+        let degrees = || arg.trim().parse::<f64>().map(|v| v.max(0.0).round() as i64).unwrap_or(0);
         match action {
             "status" => {}
+            "files" => out["files"] = json!(p.files()?),
             "send" | "upload" => {
                 let name = p.upload(Path::new(arg))?;
                 if action == "send" {
-                    p.print(&name)?;
+                    out["ack"] = p.print(&name)?;
                 }
                 out["name"] = json!(name);
             }
-            "print" => p.print(arg)?,
-            "pause" => drop(p.set(json!({"pause": 1}))?),
-            "resume" => drop(p.set(json!({"pause": 0}))?),
-            "stop" => drop(p.set(json!({"stop": 1}))?),
-            "gcode" => out["answers"] = json!(p.set(json!({"gcodeCmd": arg}))?),
-            "nozzle" => drop(p.set(json!({"nozzleTempControl": arg.trim().parse::<i64>().unwrap_or(0)}))?),
-            "bed" => drop(p.set(json!({"bedTempControl": {"num": 0, "val": arg.trim().parse::<i64>().unwrap_or(0)}}))?),
+            "print" => out["ack"] = p.print(arg)?,
+            // as through Moonraker: until the printer says it has (it parks the head, heats again;
+            // 44 s for a pause while a K1C was heating), 2 minutes at most
+            "pause" => out["ack"] = p.set_within(json!({"pause": 1}), Duration::from_secs(120))?,
+            "resume" => out["ack"] = p.set_within(json!({"pause": 0}), Duration::from_secs(120))?,
+            "stop" => out["ack"] = p.set_within(json!({"stop": 1}), Duration::from_secs(120))?,
+            "gcode" => {
+                out["ack"] = p.set(json!({"gcodeCmd": arg}))?;
+                out["answers"] = out["ack"]["answers"].clone();
+            }
+            "nozzle" => out["ack"] = p.set(json!({"nozzleTempControl": degrees()}))?,
+            "bed" => out["ack"] = p.set(json!({"bedTempControl": {"num": 0, "val": degrees()}}))?,
             _ => bail!("unknown request: {action}"),
         }
         out["job"] = p.summary();
@@ -1379,6 +1398,7 @@ impl Machine {
         let degrees = || arg.trim().parse::<f64>().map(|v| v.max(0.0)).unwrap_or(0.0);
         match action {
             "status" => {}
+            "files" => out["files"] = m.files()?,
             "send" | "upload" => out["name"] = json!(m.upload(Path::new(arg), action == "send")?),
             "print" => m.start(arg)?,
             "pause" => m.pause()?,

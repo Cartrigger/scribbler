@@ -136,9 +136,19 @@ impl Moonraker {
         Ok(v["item"]["path"].as_str().map(str::to_string).unwrap_or(name))
     }
 
+    /// The G-code files on the printer, as `lan::files_of` gives Creality's: each {"name" (its
+    /// path in the gcodes folder), "path", "size", "modified" (Unix time)}.
+    pub fn files(&self) -> Result<Value> {
+        let list = self.get("/server/files/list?root=gcodes", Duration::from_secs(30))?;
+        Ok(list.as_array().into_iter().flatten().filter_map(|f| {
+            let path = f["path"].as_str()?;
+            Some(json!({"name": path, "path": path, "size": f["size"].as_u64().unwrap_or(0), "modified": f["modified"].as_f64().unwrap_or(0.0) as u64}))
+        }).collect())
+    }
+
     /// Starts printing a file that is in the printer's gcodes folder.
     pub fn start(&self, name: &str) -> Result<()> {
-        let name = name.trim_start_matches("/usr/data/printer_data/gcodes/").trim_start_matches('/');
+        let name = name.trim_start_matches("/usr/data/printer_data/gcodes/").trim_start_matches("/mnt/UDISK/printer_data/gcodes/").trim_start_matches('/');
         self.post(&format!("/printer/print/start?filename={}", query(name)), None, Duration::from_secs(30)).map(drop)
     }
 

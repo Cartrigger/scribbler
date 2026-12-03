@@ -7491,3 +7491,124 @@ launcher; no speed tweaks; nothing printed; the printers were deleted afterwards
 - Regression for the later commits: cargo test (core 164 + attach's 3) and the Windows check
   before the window's commit; the window built from exactly the committed files in a clean
   copy. describe-all not run again (cfg.rs untouched since it was identical).
+
+## USB: sticks from a file or a folder, and this computer's own USB devices - `scribbler usb` (2026-12-03)
+
+Work files (not in the repo): `~/scribbler-work/usb-job/` - shots/ (screenshots), logs/
+(cycle logs, the K1C console with the oops), cycle.sh / tap.sh / shot.sh, qemu-build/ (an
+emulator build of its own with the DWC2 fixes and libusb; only qemu-system-mipsel built).
+
+**Part A - sticks** (`host/core/src/usb.rs`, `fat.rs`; `cli/src/usb.rs`; `ffi/src/usb.rs`; `gui/usb.h`)
+- `scribbler usb ID` / `plug FILE|FOLDER [ro] [name=] [size=]` / `new SIZE` / `unplug WHAT`.
+  machine.json "usb": {"sticks": [{slot usb1..usb8, kind file|folder, path, ro, name, size}]}.
+  QEMU ids: drive `usbN`, device `usbNdev`, serial `SCRIBBLERUSBN` (how the guest's disk is
+  found again for unmounting). Hot-plug: HMP `drive_add` (so `snapshot=on` can be had for a
+  read-only FILE) + QMP `device_add usb-storage,removable=on` on the board's "usb.stick.bus",
+  NO port= (QEMU chains a hub where the bus has one port: the DWC2). At a start: the same as
+  -drive/-device, from `runner::start` (not `board_args`: the runner's command-line tests are
+  untouched), with the board's "usb.option" (usb=on for nebula/k1).
+- fat.rs: FAT32 writer (MBR + one 0x0C partition at sector 2048, 2 FATs, LFN, UTC times) and
+  reader/checker (any FAT32 volume; chains walked against the table with each cluster owned
+  once; dirty flags read). `fsck.fat -n` and mtools agree with what it writes (checked by hand,
+  not a cargo test). A file >= 4 GiB, a name FAT cannot hold, a second name differing only in
+  case, a link to a folder: left out and said (`Built::left_out`). exFAT: not made (said).
+- Copy-back rule: at the top of usb.rs, and in README "USB sticks". Unplug asks the guest to
+  unmount through our adb (`let_go`: finds the disk by the USB serial in /sys, sync, umount of
+  every mount of it); `Machine::stop` does the same first (`before_stop`), the runner copies
+  back after the emulators ended (`stopped`). A folder stick's image and list live in
+  `<printer>/usb/usbN.img|.json`; the list (manifest: path, size, mtime, sha256) is what
+  "changed" is judged by; a list left by a run that died is copied back at the next start
+  before the stick is made anew. An inconsistent image is kept as `usb/usbN-kept.img`.
+- **QEMU's DWC2 model had two faults** (patch section hw/usb/hcd-dwc2.c; README "Changes to
+  QEMU itself"): remote wake-up of a suspended port, and packets of disabled channels /
+  removed devices carried out later (DMA into freed kernel memory). **A source build with an
+  existing QEMU tree does not get them from build.sh** (it applies patches/ only to an
+  untouched tree): `build.sh --clean`, or apply that section by hand. The shared tree
+  ~/scribbler-work/vm/qemu has them edited in place; the installed build (v0.1.5) has NOT.
+  Could a released version have met them? Fault 1 needs a hub with nothing active behind it
+  (a stick unplugged again): no released version plugged anything into a K1 at run time, and
+  the CFS kit's adapter is never idle-suspended while Klipper holds it - not met. Fault 2
+  needs a channel disabled with a transfer pending and the buffer freed: possible in principle
+  with the kit's adapter at a Klipper restart (ttyUSB closed), never seen or reported.
+  adb_via=stick is the K3 (EHCI/OHCI, not the DWC2): not affected.
+- usb=on on every K1-family and Nebula start: idle cost not measurable (board emulator 55.6 %
+  of a core without, 46-62 % with, four samples, host load 10-19); the guest's interrupt count
+  for the controller stays 0 with nothing plugged in; kernel log: "hub 1-0:1.0: USB hub found",
+  usb1 autosuspended; no change on the screen. One "IRQ Error, cpu: N Cause:..." line at 1.6 s
+  of boot and one during a write to a stick were seen with usb=on; whether the first is there
+  without usb=on was not checked (harmless message of Ingenic's irq dispatch).
+- On the K1 family every device behind QEMU's hub runs at full speed (12 Mb/s): QEMU's
+  usb-hub is a USB 1.1 hub. Fine for G-code; a 130 MB update file takes its time.
+- The K1's sd letters go up at each plug-in (sda, sdb, ...): its automount script tries the
+  whole disk as exFAT first, and Creality's exFAT driver keeps a reference when that fails.
+  The firmware mounts whichever letter; nothing of ours.
+
+**SEEN (all from golden snapshots; fast heating on for the prints; host load 10-40 throughout, so
+the seconds below are upper bounds)**
+- **K1C** (k1c-stock, own emulator build with the DWC2 fixes): hot-plug -> /tmp/udisk/sda1, the
+  screen's Files > "USB drive" tab lists the stick (shots/k1c-05, k1c-06); the file opened and
+  printed from the screen: "Starting SD card print" ... "Finished SD card print" (k1c-07);
+  files the printer wrote (cp over adb, a new folder, an appended file) back in the folder on
+  unplug; 20 of 20 plug/unplug cycles (seen mounted after 3-4 s, gone after), no oops,
+  Klipper ready; an update file on the stick FOUND: "New version is found ... 1.3.3.46 ...
+  Upgrade" (k1c-10; cancelled, not installed). Before the fixes: the second plug-in hung the
+  board in interrupts; one oops in ubusd (logs/k1c-oops-console.log).
+- **Hi** (hi-cfs-stock, the installed emulator): a folder plugged while off is in at the start
+  (/mnt/exUDISK, on usb-bus.2; the adb adapter on bus 3); "USB drive" tab (hi-03); the screen
+  copies the file to its storage and starts it (work_handler start print; it then paused for
+  filament - "Enable CFS" had been switched off on a printer whose filament is in the CFS;
+  cancelled); printer-written files back in the folder; 20 of 20 cycles (7 s at first, 21 s
+  at the end, under load 30-40). An update file on the stick was NOT offered by the Hi's
+  screen (same version, and renamed to 1.1.0.99): its trigger is unknown.
+- **U1** (u1-stock, the installed emulator): hot-plug -> usb 3-1 (the EHCI socket, usb-bus.1;
+  the four heads stay on 1-1.1..4), /mnt/udisk, Moonraker lists ".udisk/usb u1 square.gcode";
+  printer-written files back in the folder; 20 of 20 cycles. NOT done: a print from the stick
+  and a picture of its screen's file page (Klipper had shut down with "Timer too close" at
+  that start, before any stick, host load 27; then the owner asked for a lighter load).
+- The window: gui-usb-page-hi.png (a folder plugged in from the page), gui-usb-page-pc.png.
+- NOT run: SV08 (usb-bus.0 is a guess from the code), Nebula/KE, K2, K3, i7/i8; Windows and
+  macOS (the HMP quoting of a Windows path in drive_add is written from the documentation).
+
+**Part B - this computer's devices** (`host/core/src/usbhost.rs`; the same CLI/FFI/page)
+- `usb ID pc` (list), `usb ID plug pc:VID:PID|pc:BUS.PORT [keep] [--force]`, `usb ID unplug pcN`
+  ("attach" is the attachments job's word). QMP `device_add usb-host,hostbus=,hostport=` on
+  the same socket bus; machine.json "usb": {"pc": [...]}; an entry without keep counts only
+  while its device is in the running emulator; kept ones are given at each start
+  (`usbhost::start`, one that is not there or not permitted is left out, said).
+- Linux: everything from /sys, nothing opened: classes, drivers, disks and their mounts,
+  network adapters and whether up; permission by access() on /dev/bus/usb/BBB/DDD; the udev
+  rule printed for a device without it. Windows: QEMU's `info usbhost` (an emulator started
+  with -M none for the question) + `reg query ...Enum\USB\VID_&PID_ /v Service` for the
+  driver (WinUSB or not; Zadig named). macOS: `info usbhost` + the truth about root.
+- release.yml: --enable-libusb, the libusb packages for Windows (msys2) and macOS (brew),
+  packaging/licences/libusb-LGPL-2.1.txt into each package, libusb-1.0.so copied into the
+  AppDir by hand (it is on the AppImage exclude list), checks in each Smoke test.
+- **SEEN (Linux, the one device the owner named, a USB 3 stick; K1C on the own build)**: listed
+  as "can be plugged in" (the others: refused or "no permission" with their udev rule - read
+  from /sys only); plugged in: the host's driver goes from usb-storage to usbfs, the K1C
+  enumerates it (full speed behind QEMU's hub, "invalid maxpacket 1024, setting to 64"),
+  usb-storage binds, SCSI inquiry answers; given back: usb-storage has it again, same device
+  number. keep: released when the printer stopped, taken again at the next start, seen by the
+  guest. **The stick's medium was not there** (it had been ejected on the host: size 0, "No
+  medium found"), so no file was listed, read or written - nothing was written to it at all.
+- NOT proven: reading/writing a real stick's files; whether a SuperSpeed stick's 1024-byte
+  endpoints work at full speed behind the K1's hub (the kernel clamps them to 64); any device
+  on the Hi/U1 (EHCI: high speed); the refusal paths by running them (unit tests and the
+  listing only - plugging a refused device in was not tried); Windows, macOS.
+- **What the next trial workflow run must show**: (1) all three jobs configure QEMU with libusb
+  ("libusb" in configure's summary; the emulators' cache is built anew since release.yml
+  changed); (2) each Smoke test's new lines pass: `-device help` has "usb-host" (Linux: the
+  three emulators), libusb is in the package (squashfs-root .../libusb-1.0.so*, and `ldd`
+  resolves it INSIDE squashfs-root; Windows qemu\libusb-1.0.dll; macOS Contents/libs/
+  libusb-1.0*.dylib) with libusb-LGPL-2.1.txt beside; `info usbhost` runs on Windows and
+  macOS without an error; (3) the AppImage's size change (libusb is ~100 KB); (4) macOS:
+  dylibbundler and the codesign loop take the new dylib (the signing step may need it named);
+  (5) Windows: the pwsh line piping "info usbhost" into qemu is untested syntax-wise.
+  libudev.so.1 is libusb's own dependency on Linux and is left to the system.
+
+**Left / mind**
+- `scribbler usb ID pc` on Windows/macOS needs a libusb emulator; with an older one it says so.
+- The GUI offers no --force; the State column is narrow (its tooltip has the whole reason).
+- A stick's label is not checked against what the firmware shows; `new` makes FAT32 only.
+- Copy-back of a very large folder runs inside `stop`'s tidy-up: a start right after may wait.
+- `Machine::stop` now asks the guest to unmount rw sticks first (up to 30 s if adb hangs).

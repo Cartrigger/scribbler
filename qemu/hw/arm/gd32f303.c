@@ -887,6 +887,7 @@ void gd32_boot_loader_writable(GD32State *s, const char *hw, const char *flash_p
 }
 
 static void usart_hold_run(GD32State *s);
+static void usart_hold_soon(GD32State *s);
 
 /*
  * A whole chip's USART1 takes what comes from the other end at once and keeps it: the bytes
@@ -1089,6 +1090,24 @@ static void usart_hold_timer(void *opaque)
     usart_hold_run(opaque);
 }
 
+/*
+ * The firmware has read a byte: the next one that waits here comes half a byte's time later,
+ * not within the read.  (A handler that reads the byte and then clears the flag - the K1's bed
+ * chip - would clear the next byte's flag with it: seen as that chip's line losing a byte in
+ * every few, "Lost communication with MCU 'leveling_mcu'".  Taken straight from the socket, as
+ * it was before bytes were kept here, the next byte came with the main loop's next turn.)
+ */
+static void usart_hold_soon(GD32State *s)
+{
+    if (s->hq_len) {
+        int64_t bit = s->us_baud && s->us_clk ? (int64_t)(s->us_baud & 0xffff) * NANOSECONDS_PER_SECOND / s->us_clk : 4340;
+
+        timer_mod(s->hq_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 5 * bit);
+    } else {
+        qemu_chr_fe_accept_input(&s->chr);
+    }
+}
+
 static int usart_can_receive(void *opaque)
 {
     GD32State *s = opaque;
@@ -1147,7 +1166,7 @@ static uint32_t usart_read(GD32State *s, unsigned reg)
                 s->us_rx_free_at = MAX(s->us_rx_free_at, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 5 * bit);
                 usart_feed(s);
             } else {
-                usart_hold_run(s);
+                usart_hold_soon(s);
             }
             return byte;
         }
@@ -1245,7 +1264,7 @@ uint32_t gd32_usart_e230_read(GD32State *s, unsigned reg)
     case 0x24:
         s->us_stat &= ~US_RBNE;
         usart_update(s);
-        usart_hold_run(s);
+        usart_hold_soon(s);
         return s->us_rx;
     }
     return 0;

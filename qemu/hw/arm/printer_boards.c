@@ -1769,6 +1769,12 @@ int main(void)
         kw_test_send(&k, 0, 2600000000, "\x16", 1, 1200, 10, 10);
         CHECK(k.step_last[1] == 312000000u + 120000 + 12000 + 450, "kw: queue_step reckoned as the chip does (last step at %u)", k.step_last[1]);
         CHECK(llabs(kw_step_ahead(&k, 2600000000) - 1103750) < 1000, "kw: the steps reach %.3f ms ahead", kw_step_ahead(&k, 2600000000) / 1e6);
+        /* the chip's queue of moves: the first move begins at once, the second waits until the first's last step, 1 ms on */
+        kw_format(&k, false, 10, "config is_config=%c crc=%u is_shutdown=%c move_count=%hu");
+        kw_test_send(&k, 1, 2600000000, "\x0a", 1, 5, 0, 1024);
+        CHECK(k.mv_room == 1024, "kw: the chip's room for moves from its config answer (%d)", k.mv_room);
+        CHECK(kw_moves(&k, 2600000000, NULL) == 1, "kw: one move waits in the chip's queue (%d)", kw_moves(&k, 2600000000, NULL));
+        CHECK(kw_moves(&k, 2601100000, NULL) == 0, "kw: ... and none once the stepper has begun it (%d)", kw_moves(&k, 2601100000, NULL));
     }
     {
         /*
@@ -7545,6 +7551,11 @@ static char *boards_get_state(Object *obj, Error **errp)
         if (s->kw.known) {
             g_string_append_printf(out, " steps_ahead=%.0fms", kw_step_ahead(&s->kw, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)) / 1e6);
         }
+        /* this chip's queue of moves (kw_moves(): now, the most so far, of how many), and the bytes that waited for its time (gd32f303.c) */
+        if (s->kw.mv_room) {
+            g_string_append_printf(out, " moves=%d/%d/%d", kw_moves(&s->kw, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), NULL), s->kw.mv_peak, s->kw.mv_room);
+        }
+        g_string_append_printf(out, " held=%" PRIu64 "/%.1fms", s->mcu[s->chip].hq_held, s->mcu[s->chip].hq_longest / 1e6);
     }
     return g_string_free(out, false);
 }

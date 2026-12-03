@@ -1105,6 +1105,10 @@ impl Machine {
                 self.meta["settings"].as_object_mut().unwrap().remove(k);
             } else if crate::simchips::is_setting(k) {
                 // a controller chip as our model of it, or as its firmware in emulation; from the next start
+                // (a printer just made has no description yet: it is made now, as a start would)
+                if !self.desc()["mcus"].is_array() {
+                    let _ = self.prepare();
+                }
                 let set = crate::simchips::check_setting(&self.desc(), &self.meta["settings"], k, v).map_err(|e| anyhow!(e))?;
                 for (key, value) in set.as_object().into_iter().flatten() {
                     if value.is_null() {

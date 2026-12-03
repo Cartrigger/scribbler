@@ -31,6 +31,59 @@ inline QIcon themed(const char *name, QStyle::StandardPixmap fallback)
     return QIcon::fromTheme(QString::fromLatin1(name), qApp->style()->standardIcon(fallback));
 }
 
+// Windows keeps time for timers and waits by a clock tick of 15.6 ms unless a program asks for a
+// finer one, and Windows 11 may ignore the request for a window that is covered or minimised.
+// While a printer's screen or 3D view exists, this program asks for 1 ms and declines that
+// (and the "efficiency" speed that goes with it); the views' own timers are exact ones there
+// (a 33 ms timer by the tick comes every 47 ms). Nothing on Linux or macOS.
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <mmsystem.h>
+#endif
+class FineTimers
+{
+public:
+    FineTimers() { hold(1); }
+    ~FineTimers() { hold(-1); }
+    FineTimers(const FineTimers &) = delete;
+    FineTimers &operator=(const FineTimers &) = delete;
+    static void exact(QTimer *t)
+    {
+#ifdef Q_OS_WIN
+        t->setTimerType(Qt::PreciseTimer);
+#else
+        Q_UNUSED(t);
+#endif
+    }
+
+private:
+    static void hold(int by)
+    {
+#ifdef Q_OS_WIN
+        static int held = 0;
+        const bool was = held > 0;
+        held += by;
+        if (!was && held > 0) {
+            // ProcessPowerThrottling (4): execution speed (1) and timer resolution (4) under this
+            // program's control and off; Windows 10 knows the first only and refuses the pair
+            struct { ULONG version, control, state; } t = { 1, 0x1 | 0x4, 0 };
+            typedef BOOL (WINAPI *SetInfo)(HANDLE, int, void *, DWORD);
+            HMODULE k = GetModuleHandleW(L"kernel32.dll");
+            auto set = k ? reinterpret_cast<SetInfo>(reinterpret_cast<void *>(GetProcAddress(k, "SetProcessInformation"))) : nullptr;
+            if (set && !set(GetCurrentProcess(), 4, &t, sizeof(t))) {
+                t.control = 0x1;
+                set(GetCurrentProcess(), 4, &t, sizeof(t));
+            }
+            timeBeginPeriod(1);
+        } else if (was && held <= 0) {
+            timeEndPeriod(1);
+        }
+#else
+        Q_UNUSED(by);
+#endif
+    }
+};
+
 // The printer's touch screen, live; the mouse is the finger.
 class ScreenView : public QWidget
 {
@@ -43,6 +96,7 @@ public:
         setMinimumSize(160, 120);
         setCursor(Qt::PointingHandCursor);
         auto *t = new QTimer(this);
+        FineTimers::exact(t);
         connect(t, &QTimer::timeout, this, [this] { refresh(); });
         t->start(33);
     }
@@ -341,6 +395,7 @@ protected:
     }
 
 private:
+    FineTimers fine;
     nvm_screen *screen;
     QImage img;
     QString note;                       // said in the picture's place (setNote)

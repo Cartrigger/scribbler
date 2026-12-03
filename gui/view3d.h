@@ -44,6 +44,9 @@ public:
         setToolTip(tr("Drag: turn. Shift-drag or right button: move. Wheel: nearer, farther."));
         reshape();
         auto *t = new QTimer(this);
+#ifdef Q_OS_WIN
+        t->setTimerType(Qt::PreciseTimer);      // (by Windows' clock tick a 40 ms timer comes every 47 ms: widgets.h FineTimers)
+#endif
         connect(t, &QTimer::timeout, this, [this] { poll(); });
         t->start(40);
     }

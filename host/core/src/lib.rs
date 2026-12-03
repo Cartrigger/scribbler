@@ -15,12 +15,14 @@ pub mod developer;
 pub mod nano;
 pub mod units;
 pub mod disk;
-pub mod ext4;
+/// Making an empty ext4 file system (the `ext4fs` crate's).
+pub use ext4fs::mkfs as ext4;
 pub mod fdt;
 pub mod firmware;
 pub mod hardware_mods;
 pub mod ingenic;
-pub mod jbd2;
+/// Replaying an ext4 journal (the `ext4fs` crate's).
+pub use ext4fs::jbd2;
 pub mod kimage;
 pub mod lan;
 pub mod machine;

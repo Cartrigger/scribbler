@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+# ext2/ext3/ext4 read and written without the kernel or e2fsprogs: printers' storage (`disk::Fs`)
+ext4fs = { path = "../ext4fs" }
 serde_json = { version = "1", features = ["preserve_order"] }
 indexmap = "2"
 regex = "1"

@@ -1319,6 +1319,7 @@ version = "0.1.4"
 dependencies = [
  "anyhow",
  "backhand",
+ "ext4fs",
  "flate2",
  "indexmap",
  "libc",

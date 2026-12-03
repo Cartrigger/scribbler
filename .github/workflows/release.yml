@@ -81,7 +81,7 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y qt6-base-dev libqt6opengl6-dev qt6-multimedia-dev qt6-wayland qt6-gtk-platformtheme libgl1-mesa-dev libusb-1.0-0-dev libudev-dev cmake ninja-build libfuse2 file \
-            libglib2.0-dev libpixman-1-dev libslirp-dev python3-venv flex bison e2fsprogs
+            libglib2.0-dev libpixman-1-dev libslirp-dev python3-venv flex bison e2fsprogs patchelf
       - uses: actions/cache@v4
         id: qemu
         with:
@@ -125,8 +125,18 @@ jobs:
           export QMAKE=/usr/bin/qmake6 APPIMAGE_EXTRACT_AND_RUN=1 LDAI_OUTPUT=scribbler-$V-x86_64.AppImage
           # (said outright: with the printers' ARM and MIPS programs inside, appimagetool finds several architectures and refuses to choose)
           export ARCH=x86_64
-          ./linuxdeploy-x86_64.AppImage --appdir $A --plugin qt --output appimage \
+          ./linuxdeploy-x86_64.AppImage --appdir $A --plugin qt \
             --executable $A/usr/bin/qemu/qemu-system-mipsel --executable $A/usr/bin/qemu/qemu-system-arm --executable $A/usr/bin/qemu/qemu-system-aarch64 --executable $A/usr/bin/qemu/qemu-system-riscv64 --executable $A/usr/bin/tools/debugfs \
+            --desktop-file $A/usr/share/applications/scribbler.desktop --icon-file $A/usr/share/icons/hicolor/256x256/apps/scribbler.png
+          # linuxdeploy copies each --executable into usr/bin and points THAT copy at the package's libraries;
+          # the launcher starts the ones in usr/bin/qemu and usr/bin/tools, which it left looking at the system's
+          # (every package up to 0.1.5: the emulators ran on whatever glib, pixman and libslirp the computer had,
+          # or not at all without them). Point those at usr/lib and drop the second copies.
+          for f in qemu/qemu-system-mipsel qemu/qemu-system-arm qemu/qemu-system-aarch64 qemu/qemu-system-riscv64 tools/debugfs; do
+            patchelf --set-rpath '$ORIGIN/../../lib' $A/usr/bin/$f
+            rm -f $A/usr/bin/$(basename $f)
+          done
+          ./linuxdeploy-x86_64.AppImage --appdir $A --output appimage \
             --desktop-file $A/usr/share/applications/scribbler.desktop --icon-file $A/usr/share/icons/hicolor/256x256/apps/scribbler.png
           ls -l scribbler-*.AppImage
       - name: Smoke test
@@ -141,6 +151,14 @@ jobs:
           find squashfs-root -name 'libusb-1.0*' | grep . && ls -l squashfs-root/usr/share/scribbler/libusb-LGPL-2.1.txt
           # ... and it is the package's own libusb they load, not this machine's
           LD_LIBRARY_PATH= ldd squashfs-root/usr/bin/qemu/qemu-system-arm | grep libusb-1.0 | tee /dev/stderr | grep -q squashfs-root
+          # ... as with every library the package carries: none of those may come from this machine
+          for e in mipsel arm aarch64 riscv64; do
+            LD_LIBRARY_PATH= ldd squashfs-root/usr/bin/qemu/qemu-system-$e > ldd.txt
+            for l in $(ls squashfs-root/usr/lib | grep '\.so'); do
+              if grep -F "$l => " ldd.txt | grep -v squashfs-root; then echo "qemu-system-$e takes $l from this machine, not from the package"; exit 1; fi
+            done
+          done
+          test ! -e squashfs-root/usr/bin/qemu-system-arm
           squashfs-root/usr/bin/qemu/qemu-system-mipsel -M help | grep -E "nebula|k1"
           squashfs-root/usr/bin/qemu/qemu-system-riscv64 -M help | grep t113-c906
           squashfs-root/usr/bin/qemu/qemu-system-aarch64 -M help | grep sovol-sv08

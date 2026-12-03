@@ -32,6 +32,7 @@
 #include "system/reset.h"
 #include "system/system.h"
 #include "x2000.h"
+#include "../misc/scribbler_bcm43430.h"
 
 #define SPL_EMMC_OFFSET 0x4400      /* where the boot ROM looks for the loader on the eMMC */
 #define SPL_MAX         0x6000      /* 24 KiB: what the boot memory holds besides the ROM's own data */
@@ -346,7 +347,8 @@ static void x2000_init(MachineState *ms)
     }
 
     /* MSC1: the Wi-Fi chip */
-    x2000_wifi_init(s, qdev_get_child_bus(DEVICE(s->msc[1]), "sd-bus"));
+    scribbler_bcm43430_init(qdev_get_child_bus(DEVICE(s->msc[1]), "sd-bus"),
+                            &s->gpio_in[X2000_MACHINE_GET_CLASS(s)->wifi_wake_gpio], TYPE_X2000_WIFI, false);
 
     qemu_register_reset(x2000_reset, s);
 }
@@ -398,7 +400,7 @@ static void x2000_set_ethernet(Object *obj, bool value, Error **errp)
 static char *x2000_get_net_links(Object *obj, Error **errp)
 {
     return g_strdup_printf("{\"ethernet\": %s, \"wifi\": %s}", x2000_eth_up(X2000_MACHINE(obj)) ? "true" : "false",
-                           x2000_wifi_up() ? "true" : "false");
+                           scribbler_bcm43430_up() ? "true" : "false");
 }
 
 #define X2000_STR_PROP(name, field) \

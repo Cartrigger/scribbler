@@ -1,5 +1,7 @@
 /*
- * The boards' Wi-Fi chip: a Broadcom BCM43430 (module AP6212A) on the SDIO bus of MSC1.
+ * A Wi-Fi chip several of the boards have: a Broadcom BCM43430 / BCM43438 (the modules AP6212
+ * and AP6212A), as an SDIO card.  On the Ingenic X2000 boards it is on MSC1's bus
+ * (../mips/x2000.c), on the Snapmaker U1's RK3562 on the DesignWare host's (../arm/rk3562.c).
  *
  * Not a radio.  The chip is modelled at the level its drivers talk to it (Broadcom's "dhd" in
  * Creality's firmware, brcmfmac in mainline kernels):
@@ -11,7 +13,7 @@
  *                  commands and their answers, events, and network packets
  *
  * The firmware the driver downloads is stored and never run; this file plays its part.  A scan
- * finds the networks of ../misc/scribbler_wifi_ap.c: "scribbler-open", open, and "scribbler" with the
+ * finds the networks of scribbler_wifi_ap.c: "scribbler-open", open, and "scribbler" with the
  * password "scribbler" (WPA2, AES).  The key agreement for that one is between the system's
  * wpa_supplicant and that file's access point, in packets through here (the driver is told
  * that the chip does not do it by itself: "sup_wpa" reads 0); a wrong password ends as on a
@@ -20,9 +22,15 @@
  * a network without any other network hardware.
  *
  * Layouts and numbers: the kernel's brcmfmac driver (chip.c, sdio.c, bcdc.c, fweh.h, fwil_types.h).
- * Two drivers talk to it: the K1 family's 1.3.x line (Linux 4.4, Broadcom's dhd 1.363) and the
+ * Three drivers talk to it: the K1 family's 1.3.x line (Linux 4.4, Broadcom's dhd 1.363), its
  * CFS-C line (Linux 5.10, Cypress's dhd 101.10, the module cywdhd.ko), which wants more of a chip:
- * the extended event mask, events of exactly their stated length, and station records.
+ * the extended event mask, events of exactly their stated length, and station records; and the
+ * Snapmaker U1's (Linux 6.1, Rockchip's build of dhd 101.10.591, bcmdhd.ko).
+ *
+ * Two lines beside the bus, each the board's to connect: the chip's interrupt to the host
+ * ("host wake", level, high while the chip has something to say) and, where the board
+ * switches the chip, its enable line WL_REG_ON: low holds the chip in reset, and it then
+ * answers nothing on the bus (scribbler_bcm43430_reg_on).
  * SCRIBBLER_WIFI_DEBUG=1 prints every command and the status of its answer.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
@@ -34,9 +42,11 @@
 #include "net/net.h"
 #include "hw/sd/sd.h"
 #include "hw/sd/sdmmc-internal.h"
-#include "x2000.h"
+#include "hw/core/irq.h"
+#include "hw/core/qdev.h"
 #include "qemu/timer.h"
-#include "../misc/scribbler_wifi_ap.h"
+#include "scribbler_wifi_ap.h"
+#include "scribbler_bcm43430.h"
 
 #define WIFI_RAM_SIZE   0x80000
 #define CORE_CC         0x18000000      /* chip common, with the power management registers */
@@ -57,9 +67,10 @@
 #define BCME_NOTASSOCIATED  (-38)
 #define BCME_UNSUPPORTED    (-23)
 
-typedef struct X2000Wifi {
-    X2000State *m;
-    int wake;                       /* the chip's interrupt line to the SoC: the board's GPIO (wifi_wake_gpio) */
+typedef struct Bcm43430 {
+    qemu_irq *wake;                 /* the chip's interrupt line to the SoC: a GPIO input of the board's */
+    bool has_reg_on, powered;       /* the board switches the chip (WL_REG_ON); the line's level */
+    const char *nic_model;
     NICState *nic;
     NICConf conf;
     uint8_t mac[6];
@@ -97,12 +108,12 @@ typedef struct X2000Wifi {
     bool joined;
     int64_t join_ms;                /* when (virtual clock) */
     int debug;                      /* SCRIBBLER_WIFI_DEBUG: every command and its answer's status on stderr */
-} X2000Wifi;
+} Bcm43430;
 
-static X2000Wifi *the_wifi;         /* one chip per board; the card object carries no state of its own */
+static Bcm43430 *the_wifi;         /* one chip per board; the card object carries no state of its own */
 
 /* Joined to a network and past its key agreement: the frames go through (the machine's "net-links") */
-bool x2000_wifi_up(void)
+bool scribbler_bcm43430_up(void)
 {
     return the_wifi && the_wifi->on_air && the_wifi->joined && the_wifi->link.state == 3;
 }
@@ -112,15 +123,15 @@ bool x2000_wifi_up(void)
 
 /* ---- frames to the host ---- */
 
-static void wifi_irq(X2000Wifi *w)
+static void wifi_irq(Bcm43430 *w)
 {
     if (!g_queue_is_empty(&w->rxq)) {
         w->intstatus |= I_HMB_FRAME_IND;
     }
-    qemu_set_irq(w->m->gpio_in[w->wake], !!(w->intstatus & w->hostintmask));
+    qemu_set_irq(*w->wake, !!(w->intstatus & w->hostintmask));
 }
 
-static void wifi_queue(X2000Wifi *w, int channel, const void *data, size_t len)
+static void wifi_queue(Bcm43430 *w, int channel, const void *data, size_t len)
 {
     GByteArray *f = g_byte_array_sized_new(12 + len);
     uint8_t h[12] = { 0 };
@@ -137,7 +148,7 @@ static void wifi_queue(X2000Wifi *w, int channel, const void *data, size_t len)
     wifi_irq(w);
 }
 
-static void wifi_event(X2000Wifi *w, uint32_t type, uint32_t status, uint16_t flags,
+static void wifi_event(Bcm43430 *w, uint32_t type, uint32_t status, uint16_t flags,
                        const void *data, size_t len)
 {
     /*
@@ -229,7 +240,7 @@ static size_t wifi_bss_info(const ScribblerAP *ap, uint8_t *out)
  * time-out ten seconds later with nothing found ("wl_scan_timeout : scanned AP count (0)"):
  * now and then with networks, every time without (a printer with network "none").
  */
-static void wifi_scan(X2000Wifi *w, uint16_t sync_id)
+static void wifi_scan(Bcm43430 *w, uint16_t sync_id)
 {
     w->scan_sync = sync_id;
     timer_mod(w->scan_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 300);
@@ -237,7 +248,7 @@ static void wifi_scan(X2000Wifi *w, uint16_t sync_id)
 
 static void wifi_scan_done(void *opaque)
 {
-    X2000Wifi *w = opaque;
+    Bcm43430 *w = opaque;
     uint16_t sync_id = w->scan_sync;
     uint8_t r[12 + 256];
     int i;
@@ -265,7 +276,7 @@ static void wifi_scan_done(void *opaque)
 
 static void wifi_eapol_out(void *opaque, const uint8_t *eapol, size_t len)
 {
-    X2000Wifi *w = opaque;
+    Bcm43430 *w = opaque;
     g_autofree uint8_t *p = g_malloc0(4 + 14 + len);
 
     p[0] = 0x20;
@@ -278,14 +289,14 @@ static void wifi_eapol_out(void *opaque, const uint8_t *eapol, size_t len)
 
 static void wifi_eapol_start(void *opaque)
 {
-    X2000Wifi *w = opaque;
+    Bcm43430 *w = opaque;
 
     if (w->joined) {
         scribbler_ap_link_start(&w->link, w->ap, w->mac, wifi_eapol_out, w);
     }
 }
 
-static void wifi_join(X2000Wifi *w, bool up)
+static void wifi_join(Bcm43430 *w, bool up)
 {
     if (up && !w->want) {
         /* no network of that name here */
@@ -322,7 +333,7 @@ static void wifi_join(X2000Wifi *w, bool up)
 /* ---- commands ---- */
 
 /* Answers to "get variable NAME".  -1: no such variable; other negative values: that error. */
-static int wifi_getvar(X2000Wifi *w, const char *name, uint8_t *out, size_t max)
+static int wifi_getvar(Bcm43430 *w, const char *name, uint8_t *out, size_t max)
 {
     static const char *const ones[] = { "mpc", "nmode", "rxchain", "txchain", "ampdu_ba_wsize" };
     static const char *const zeros[] = {
@@ -406,7 +417,7 @@ static int wifi_getvar(X2000Wifi *w, const char *name, uint8_t *out, size_t max)
     return 0;
 }
 
-static void wifi_command(X2000Wifi *w, const uint8_t *req, size_t reqlen)
+static void wifi_command(Bcm43430 *w, const uint8_t *req, size_t reqlen)
 {
     uint32_t cmd = ldl_le_p(req), len = MIN(ldl_le_p(req + 4), 8192u), flags = ldl_le_p(req + 8);
     bool set = flags & 2;
@@ -489,7 +500,7 @@ static void wifi_command(X2000Wifi *w, const uint8_t *req, size_t reqlen)
             int r = wifi_getvar(w, name, out, len);
 
             if (r == -1) {
-                qemu_log_mask(LOG_UNIMP, "x2000-wifi: get of unknown variable '%s'\n", name);
+                qemu_log_mask(LOG_UNIMP, "bcm43430: get of unknown variable '%s'\n", name);
                 status = BCME_UNSUPPORTED;
             } else if (r < 0) {
                 status = r;
@@ -524,16 +535,16 @@ static void wifi_command(X2000Wifi *w, const uint8_t *req, size_t reqlen)
         } else if (!strcmp(name, "bus:txglom") || !strcmp(name, "bus:rxglom")) {
             status = BCME_UNSUPPORTED;                          /* frames are sent one by one */
         } else {
-            qemu_log_mask(LOG_UNIMP, "x2000-wifi: set of variable '%s' ignored\n", name);
+            qemu_log_mask(LOG_UNIMP, "bcm43430: set of variable '%s' ignored\n", name);
         }
         break;
     default:
         if (!set) {
-            qemu_log_mask(LOG_UNIMP, "x2000-wifi: command %u answered with zeros\n", cmd);
+            qemu_log_mask(LOG_UNIMP, "bcm43430: command %u answered with zeros\n", cmd);
         }
     }
     if (w->debug) {
-        fprintf(stderr, "x2000-wifi: %s %u%s%s -> %d\n", set ? "set" : "get", cmd,
+        fprintf(stderr, "bcm43430: %s %u%s%s -> %d\n", set ? "set" : "get", cmd,
                 cmd == 262 || cmd == 263 ? " " : "", cmd == 262 || cmd == 263 ? name : "", status);
     }
     stl_le_p(rsp, cmd);
@@ -550,7 +561,7 @@ static void wifi_command(X2000Wifi *w, const uint8_t *req, size_t reqlen)
 }
 
 /* A frame from the host on function 2. */
-static void wifi_frame(X2000Wifi *w, const uint8_t *f, size_t len)
+static void wifi_frame(Bcm43430 *w, const uint8_t *f, size_t len)
 {
     unsigned flen = lduw_le_p(f), doff;
 
@@ -594,14 +605,14 @@ static void wifi_frame(X2000Wifi *w, const uint8_t *f, size_t len)
 
 static bool wifi_can_receive(NetClientState *nc)
 {
-    X2000Wifi *w = qemu_get_nic_opaque(nc);
+    Bcm43430 *w = qemu_get_nic_opaque(nc);
 
     return w->joined && w->link.state == 3 && g_queue_get_length(&w->rxq) < 64;
 }
 
 static ssize_t wifi_receive(NetClientState *nc, const uint8_t *buf, size_t size)
 {
-    X2000Wifi *w = qemu_get_nic_opaque(nc);
+    Bcm43430 *w = qemu_get_nic_opaque(nc);
     g_autofree uint8_t *p = g_malloc0(4 + size);
 
     if (!w->joined || w->link.state != 3 || size > 2000) {
@@ -622,7 +633,7 @@ static NetClientInfo wifi_net_info = {
 
 /* ---- the chip's internal bus ---- */
 
-static void wifi_boot(X2000Wifi *w)
+static void wifi_boot(Bcm43430 *w)
 {
     w->running = true;
     w->rx_seq = w->tx_seq = 0;
@@ -632,7 +643,7 @@ static void wifi_boot(X2000Wifi *w)
     wifi_irq(w);
 }
 
-static uint32_t reg_read(X2000Wifi *w, uint32_t a)
+static uint32_t reg_read(Bcm43430 *w, uint32_t a)
 {
     uint32_t v = GPOINTER_TO_UINT(g_hash_table_lookup(w->regs, GUINT_TO_POINTER(a)));
 
@@ -657,7 +668,7 @@ static uint32_t reg_read(X2000Wifi *w, uint32_t a)
     return v;
 }
 
-static void reg_write(X2000Wifi *w, uint32_t a, uint32_t v)
+static void reg_write(Bcm43430 *w, uint32_t a, uint32_t v)
 {
     uint32_t old = GPOINTER_TO_UINT(g_hash_table_lookup(w->regs, GUINT_TO_POINTER(a)));
 
@@ -681,7 +692,7 @@ static void reg_write(X2000Wifi *w, uint32_t a, uint32_t v)
     }
 }
 
-static void bp_read(X2000Wifi *w, uint32_t a, uint8_t *buf, size_t len)
+static void bp_read(Bcm43430 *w, uint32_t a, uint8_t *buf, size_t len)
 {
     size_t i;
 
@@ -690,7 +701,7 @@ static void bp_read(X2000Wifi *w, uint32_t a, uint8_t *buf, size_t len)
     }
 }
 
-static void bp_write(X2000Wifi *w, uint32_t a, const uint8_t *buf, size_t len)
+static void bp_write(Bcm43430 *w, uint32_t a, const uint8_t *buf, size_t len)
 {
     size_t i = 0;
 
@@ -713,7 +724,7 @@ static void bp_write(X2000Wifi *w, uint32_t a, const uint8_t *buf, size_t len)
 
 /* The core table as the drivers' parsers expect it: for each core two words that name it, its
  * master port, the address of its registers and the address of its wrapper. */
-static void wifi_build_erom(X2000Wifi *w)
+static void wifi_build_erom(Bcm43430 *w)
 {
     static const struct { uint16_t id; uint8_t rev; uint32_t base; } cores[] = {
         { 0x800, 39, CORE_CC }, { 0x812, 39, CORE_D11 }, { 0x829, 21, CORE_SDIO },
@@ -734,12 +745,12 @@ static void wifi_build_erom(X2000Wifi *w)
 
 /* ---- SDIO ---- */
 
-static uint32_t f1_window(X2000Wifi *w)
+static uint32_t f1_window(Bcm43430 *w)
 {
     return (w->f1misc[0xa] & 0x80) << 8 | w->f1misc[0xb] << 16 | (uint32_t)w->f1misc[0xc] << 24;
 }
 
-static uint8_t io_read(X2000Wifi *w, unsigned func, unsigned a)
+static uint8_t io_read(Bcm43430 *w, unsigned func, unsigned a)
 {
     uint8_t v = 0;
 
@@ -764,7 +775,7 @@ static uint8_t io_read(X2000Wifi *w, unsigned func, unsigned a)
     return v;
 }
 
-static void wifi_drop_frame(X2000Wifi *w)
+static void wifi_drop_frame(Bcm43430 *w)
 {
     GByteArray *f = g_queue_pop_head(&w->rxq);
 
@@ -779,7 +790,7 @@ static void wifi_drop_frame(X2000Wifi *w)
     w->rd_off = 0;
 }
 
-static void io_write(X2000Wifi *w, unsigned func, unsigned a, uint8_t v)
+static void io_write(Bcm43430 *w, unsigned func, unsigned a, uint8_t v)
 {
     if (func == 0) {
         if (a == 0x06) {                        /* abort: the frame being read is given up */
@@ -806,7 +817,7 @@ static void io_write(X2000Wifi *w, unsigned func, unsigned a, uint8_t v)
 }
 
 /* Function 2, read: the bytes of the frame at the head of the queue, then zeros. */
-static void f2_read(X2000Wifi *w, uint8_t *buf, size_t len)
+static void f2_read(Bcm43430 *w, uint8_t *buf, size_t len)
 {
     GByteArray *f = g_queue_peek_head(&w->rxq);
     size_t n;
@@ -824,7 +835,7 @@ static void f2_read(X2000Wifi *w, uint8_t *buf, size_t len)
     wifi_irq(w);
 }
 
-static void xfer_start(X2000Wifi *w, uint32_t arg)
+static void xfer_start(Bcm43430 *w, uint32_t arg)
 {
     unsigned func = (arg >> 28) & 7, count = arg & 0x1ff, a = (arg >> 9) & 0x1ffff, i;
     unsigned blk = func ? lduw_le_p(w->f0 + func * 0x100 + 0x10) : lduw_le_p(w->f0 + 0x10);
@@ -851,7 +862,7 @@ static void xfer_start(X2000Wifi *w, uint32_t arg)
     }
 }
 
-static void xfer_written(X2000Wifi *w)
+static void xfer_written(Bcm43430 *w)
 {
     unsigned a = w->xfer.addr, i;
 
@@ -870,10 +881,13 @@ static void xfer_written(X2000Wifi *w)
 
 static size_t wifi_do_command(SDState *sd, SDRequest *req, uint8_t *resp, size_t respsz)
 {
-    X2000Wifi *w = the_wifi;
+    Bcm43430 *w = the_wifi;
     unsigned func = (req->arg >> 28) & 7, a = (req->arg >> 9) & 0x1ffff;
     uint32_t r;
 
+    if (!w->powered) {
+        return 0;                               /* held in reset by its enable line */
+    }
     switch (req->cmd) {
     case 5:                                     /* SDIO card, two functions, 3.3 V */
         r = 0x80000000 | 2 << 28 | 0x00ff8000;
@@ -904,7 +918,7 @@ static size_t wifi_do_command(SDState *sd, SDRequest *req, uint8_t *resp, size_t
 
 static size_t wifi_write_data(SDState *sd, const void *buf, size_t len)
 {
-    X2000Wifi *w = the_wifi;
+    Bcm43430 *w = the_wifi;
     size_t n = MIN(len, w->xfer.len - w->xfer.pos);
 
     if (!w->xfer.active || !w->xfer.write || !n) {
@@ -921,7 +935,7 @@ static size_t wifi_write_data(SDState *sd, const void *buf, size_t len)
 
 static size_t wifi_read_data(SDState *sd, void *buf, size_t len)
 {
-    X2000Wifi *w = the_wifi;
+    Bcm43430 *w = the_wifi;
     size_t n = w->xfer.active && !w->xfer.write ? MIN(len, w->xfer.len - w->xfer.pos) : 0;
 
     memset(buf, 0, len);
@@ -949,9 +963,8 @@ static bool wifi_inserted(SDState *sd) { return true; }
 static bool wifi_readonly(SDState *sd) { return false; }
 static void wifi_set_voltage(SDState *sd, uint16_t mv) { }
 
-static void wifi_reset(DeviceState *dev)
+static void wifi_chip_reset(Bcm43430 *w)
 {
-    X2000Wifi *w = the_wifi;
     static const uint8_t cis0[] = { 0x20, 4, 0xd0, 0x02, 0xa6, 0xa9,       /* maker Broadcom, card 0xa9a6 */
                                     0x22, 4, 0x00, 0x20, 0x00, 0x32, 0xff };
     uint8_t *c;
@@ -977,7 +990,27 @@ static void wifi_reset(DeviceState *dev)
     c[0] = 0x22; c[1] = 0x2a; c[2] = 1;         /* function description, 42 bytes */
     stw_le_p(c + 2 + 12, 512);                  /* largest block */
     c[2 + 0x2a] = 0xff;
-    qemu_set_irq(w->m->gpio_in[w->wake], 0);
+    qemu_set_irq(*w->wake, 0);
+}
+
+static void wifi_reset(DeviceState *dev)
+{
+    Bcm43430 *w = the_wifi;
+
+    w->powered = !w->has_reg_on;                /* (a line the board drives rests low) */
+    wifi_chip_reset(w);
+}
+
+/* The chip's enable line (WL_REG_ON), for a board that has it on a GPIO: a qemu_irq handler. */
+void scribbler_bcm43430_reg_on(void *opaque, int n, int level)
+{
+    Bcm43430 *w = the_wifi;
+
+    if (!w || !w->has_reg_on || w->powered == (level != 0)) {
+        return;
+    }
+    w->powered = level != 0;
+    wifi_chip_reset(w);
 }
 
 static void wifi_realize(DeviceState *dev, Error **errp)
@@ -1007,7 +1040,7 @@ static void wifi_class_init(ObjectClass *klass, const void *data)
 
 static const TypeInfo wifi_types[] = {
     {
-        .name = TYPE_X2000_WIFI,
+        .name = TYPE_SCRIBBLER_BCM43430,
         .parent = TYPE_SDMMC_COMMON,
         .class_init = wifi_class_init,
     },
@@ -1015,17 +1048,25 @@ static const TypeInfo wifi_types[] = {
 
 DEFINE_TYPES(wifi_types)
 
-void x2000_wifi_init(X2000State *m, BusState *sdbus)
+/*
+ * The chip, as a card on SDBUS.  WAKE: where the board keeps the line its interrupt goes to
+ * (looked at when it changes).  NIC_MODEL: the name a -nic of the command line gives the chip
+ * its network by ("x2000-wifi" on the X2000 boards; a -nic without a model is taken too).
+ * HAS_REG_ON: the board drives the chip's enable line (scribbler_bcm43430_reg_on).
+ */
+void scribbler_bcm43430_init(BusState *sdbus, qemu_irq *wake, const char *nic_model, bool has_reg_on)
 {
-    X2000Wifi *w = g_new0(X2000Wifi, 1);
-    NICInfo *nd = qemu_find_nic_info(TYPE_X2000_WIFI, true, NULL);
+    Bcm43430 *w = g_new0(Bcm43430, 1);
+    NICInfo *nd = qemu_find_nic_info(nic_model, true, NULL);
     const char *debug = scribbler_getenv("WIFI_DEBUG");
     DeviceState *card;
 
     the_wifi = w;
-    w->m = m;
+    w->wake = wake;
+    w->nic_model = nic_model;
+    w->has_reg_on = has_reg_on;
+    w->powered = !has_reg_on;
     w->debug = debug ? MAX(1, atoi(debug)) : 0;
-    w->wake = X2000_MACHINE_GET_CLASS(m)->wifi_wake_gpio;
     w->regs = g_hash_table_new(NULL, NULL);
     g_queue_init(&w->rxq);
     wifi_build_erom(w);
@@ -1040,9 +1081,9 @@ void x2000_wifi_init(X2000State *m, BusState *sdbus)
     }
     qemu_macaddr_default_if_unset(&w->conf.macaddr);
     memcpy(w->mac, w->conf.macaddr.a, 6);
-    card = qdev_new(TYPE_X2000_WIFI);
+    card = qdev_new(TYPE_SCRIBBLER_BCM43430);
     /* the device's guard: QEMU's network code looks at it for every packet it delivers */
-    w->nic = qemu_new_nic(&wifi_net_info, &w->conf, TYPE_X2000_WIFI, "wifi",
+    w->nic = qemu_new_nic(&wifi_net_info, &w->conf, nic_model, "wifi",
                           &card->mem_reentrancy_guard, w);
     qemu_format_nic_info_str(qemu_get_queue(w->nic), w->conf.macaddr.a);
     qdev_realize_and_unref(card, sdbus, &error_fatal);

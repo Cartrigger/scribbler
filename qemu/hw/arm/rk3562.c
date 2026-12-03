@@ -27,7 +27,10 @@
  *   six I2C controllers (rk3x: 0xff200000, 0xffa00000..0xffa40000); on I2C0 the RK809 power
  *   chip at 0x20 (regulators and clock: registers kept as written)
  *   SARADC 0xff730000: channel 2 is the board's hardware version ladder (property "hwver")
- *   the DesignWare SD host of the Wi-Fi module's SDIO port (0xff890000), with nothing on it
+ *   the DesignWare SD host of the Wi-Fi module's SDIO port (0xff890000) with the module on
+ *   it, an AMPAK AP6212 (Broadcom BCM43438: ../misc/scribbler_bcm43430.c); its enable line is
+ *   GPIO0 A7, its interrupt to the host GPIO0 B0.  The module's Bluetooth side (a UART) is not
+ *   modelled.  The machine's "net-links" says whether Wi-Fi has joined a network
  *   timer 0 (0xffa50000): Linux's wake-up timer for idle processors
  *   the chip's one-time memory (OTP 0xff930000): its name and a made-up serial number
  *   USB: the DesignWare USB3 host (xHCI, 0xfe500000) with the board's four-port hub on its
@@ -68,6 +71,7 @@
 #include "system/runstate.h"
 #include "target/arm/gtimer.h"
 #include <libfdt.h>
+#include "../misc/scribbler_bcm43430.h"
 
 #define RK_NCPU         4
 #define RK_NSPI         256
@@ -571,11 +575,15 @@ static void rk809_class_init(ObjectClass *oc, const void *data)
 /*
  * ---- The DesignWare SD/SDIO host (dw-mshc, version 2.70a), as Linux's dw_mmc drives it ----
  *
- * Commands go to the card on the bus at once; data moves through the internal DMA
- * controller's descriptor chain (32-bit descriptors), all of it when the command is written.
- * There is no FIFO for the processor to fill or empty by hand: the block says "internal DMA"
- * in its configuration register and Linux uses nothing else.  Without a card every command
- * ends with "no response" at once.
+ * Commands go to the card on the bus at once.  Data moves either through the internal DMA
+ * controller's descriptor chain (32-bit descriptors), all of it when the command is written,
+ * or - what Linux does with transfers under 16 bytes or of odd sizes, most of an SDIO card's -
+ * through the FIFO register by hand: a read's data is fetched from the card when the command
+ * is written and waits here ("data over" at once; the status register counts the words left),
+ * a write's is gathered word by word ("transmit data request" stays up until all of it has
+ * come) and then given to the card.  Without a card every command ends with "no response".
+ * The card's interrupt is bit 24 here, as on every Rockchip chip; the Wi-Fi module of this
+ * board uses a line of its own instead.
  */
 #define TYPE_RK_DWMMC "rk3562-dw-mshc"
 OBJECT_DECLARE_SIMPLE_TYPE(RkDwmmc, RK_DWMMC)
@@ -595,7 +603,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(RkDwmmc, RK_DWMMC)
 #define DWMMC_INT_RESP_TIMEOUT  (1u << 8)
 #define DWMMC_INT_DATA_TIMEOUT  (1u << 9)
 #define DWMMC_INT_AUTO_DONE     (1u << 14)
-#define DWMMC_INT_SDIO          (1u << 16)
+#define DWMMC_INT_TXDR          (1u << 4)
+#define DWMMC_INT_RXDR          (1u << 5)
+#define DWMMC_INT_SDIO          (1u << 24)
+#define DWMMC_FIFO              0x200
+#define DWMMC_FIFO_DEPTH        256
 #define DWMMC_IDMAC_OWN         (1u << 31)
 #define DWMMC_IDMAC_LAST        (1u << 2)
 #define DWMMC_IDMAC_CHAINED     (1u << 4)
@@ -611,6 +623,10 @@ struct RkDwmmc {
     qemu_irq irq;
     uint32_t reg[0x100 / 4];
     bool sdio_level;
+    /* a transfer by hand: a read's data waiting to be taken, or a write's being gathered */
+    uint8_t *pio;
+    uint32_t pio_len, pio_pos;
+    bool pio_write;
 };
 
 enum {
@@ -620,9 +636,15 @@ enum {
     DW_BMOD = 0x80 / 4, DW_DBADDR = 0x88 / 4, DW_IDSTS = 0x8c / 4, DW_IDINTEN = 0x90 / 4,
 };
 
+static uint32_t rk_dwmmc_raw(RkDwmmc *s)
+{
+    return s->reg[DW_RINTSTS] | (s->sdio_level ? DWMMC_INT_SDIO : 0) |
+           (s->pio && s->pio_write ? DWMMC_INT_TXDR : 0);
+}
+
 static void rk_dwmmc_update(RkDwmmc *s)
 {
-    uint32_t raw = s->reg[DW_RINTSTS] | (s->sdio_level ? DWMMC_INT_SDIO : 0);
+    uint32_t raw = rk_dwmmc_raw(s);
 
     qemu_set_irq(s->irq, ((raw & s->reg[DW_INTMASK]) && (s->reg[DW_CTRL] & DWMMC_CTRL_INT_ENABLE)) ||
                          (s->reg[DW_IDSTS] & s->reg[DW_IDINTEN] & 0x3ff));
@@ -677,6 +699,51 @@ static bool rk_dwmmc_data(RkDwmmc *s, bool write)
     return left == 0;
 }
 
+static void rk_dwmmc_pio_end(RkDwmmc *s)
+{
+    g_free(s->pio);
+    s->pio = NULL;
+    s->pio_len = s->pio_pos = 0;
+}
+
+/* a word read from the FIFO: the next of the data the card gave */
+static uint32_t rk_dwmmc_fifo_read(RkDwmmc *s)
+{
+    uint8_t word[4] = { 0 };
+
+    if (s->pio && !s->pio_write) {
+        uint32_t n = MIN(4, s->pio_len - s->pio_pos);
+
+        memcpy(word, s->pio + s->pio_pos, n);
+        s->pio_pos += n;
+        if (s->pio_pos >= s->pio_len) {
+            rk_dwmmc_pio_end(s);
+        }
+    }
+    return ldl_le_p(word);
+}
+
+/* a word written to the FIFO: with the last one the data goes to the card */
+static void rk_dwmmc_fifo_write(RkDwmmc *s, uint32_t value)
+{
+    uint8_t word[4];
+    uint32_t n;
+
+    if (!s->pio || !s->pio_write) {
+        return;
+    }
+    stl_le_p(word, value);
+    n = MIN(4, s->pio_len - s->pio_pos);
+    memcpy(s->pio + s->pio_pos, word, n);
+    s->pio_pos += n;
+    if (s->pio_pos >= s->pio_len) {
+        sdbus_write_data(&s->sdbus, s->pio, s->pio_len);
+        s->reg[DW_TCBCNT] = s->reg[DW_TBBCNT] = s->pio_len;
+        rk_dwmmc_pio_end(s);
+        s->reg[DW_RINTSTS] |= DWMMC_INT_DATA_OVER;
+    }
+}
+
 static void rk_dwmmc_command(RkDwmmc *s, uint32_t cmd)
 {
     SDRequest request = { .cmd = cmd & 0x3f, .arg = s->reg[DW_CMDARG] };
@@ -704,9 +771,20 @@ static void rk_dwmmc_command(RkDwmmc *s, uint32_t cmd)
     if (cmd & DWMMC_CMD_DATA) {
         bool use_dma = (s->reg[DW_CTRL] & DWMMC_CTRL_USE_IDMAC) && (s->reg[DW_BMOD] & (1u << 7));
 
+        rk_dwmmc_pio_end(s);
         if (use_dma && rk_dwmmc_data(s, cmd & DWMMC_CMD_WRITE)) {
             s->reg[DW_RINTSTS] |= DWMMC_INT_DATA_OVER;
             s->reg[DW_IDSTS] |= ((cmd & DWMMC_CMD_WRITE) ? DWMMC_IDSTS_TI : DWMMC_IDSTS_RI) | DWMMC_IDSTS_NIS;
+        } else if (!use_dma && s->reg[DW_BYTCNT] && s->reg[DW_BYTCNT] <= 512 * 512) {
+            /* by hand, through the FIFO */
+            s->pio_len = s->reg[DW_BYTCNT];
+            s->pio = g_malloc0(s->pio_len);
+            s->pio_write = cmd & DWMMC_CMD_WRITE;
+            if (!s->pio_write) {
+                sdbus_read_data(&s->sdbus, s->pio, s->pio_len);
+                s->reg[DW_TCBCNT] = s->reg[DW_TBBCNT] = s->pio_len;
+                s->reg[DW_RINTSTS] |= DWMMC_INT_DATA_OVER;
+            }
         } else {
             qemu_log_mask(LOG_UNIMP, "rk3562 dw-mshc: data of command %u without a usable descriptor chain\n",
                           request.cmd);
@@ -726,14 +804,21 @@ static uint64_t rk_dwmmc_read(void *opaque, hwaddr addr, unsigned size)
     RkDwmmc *s = opaque;
 
     if (addr >= 0x100) {
-        return 0;                       /* (the FIFO: never used, see above) */
+        uint32_t v = addr >= DWMMC_FIFO ? rk_dwmmc_fifo_read(s) : 0;
+
+        rk_dwmmc_update(s);
+        return v;
     }
     switch (addr >> 2) {
     case DW_MINTSTS:
-        return (s->reg[DW_RINTSTS] | (s->sdio_level ? DWMMC_INT_SDIO : 0)) & s->reg[DW_INTMASK];
+        return rk_dwmmc_raw(s) & s->reg[DW_INTMASK];
     case DW_RINTSTS:
-        return s->reg[DW_RINTSTS] | (s->sdio_level ? DWMMC_INT_SDIO : 0);
+        return rk_dwmmc_raw(s);
     case DW_STATUS:
+        if (s->pio && !s->pio_write) {
+            /* words of a read still to take (bits 17-29), at most a FIFO full; the card not busy */
+            return MIN(DIV_ROUND_UP(s->pio_len - s->pio_pos, 4), DWMMC_FIFO_DEPTH) << 17;
+        }
         return 1u << 2;                 /* FIFO empty, the card not busy */
     case DW_CDETECT:
         return sdbus_get_inserted(&s->sdbus) ? 0 : 1;
@@ -750,6 +835,10 @@ static void rk_dwmmc_write(void *opaque, hwaddr addr, uint64_t value, unsigned s
     RkDwmmc *s = opaque;
 
     if (addr >= 0x100) {
+        if (addr >= DWMMC_FIFO) {
+            rk_dwmmc_fifo_write(s, value);
+            rk_dwmmc_update(s);
+        }
         return;
     }
     switch (addr >> 2) {
@@ -793,6 +882,7 @@ static void rk_dwmmc_reset(DeviceState *dev)
     RkDwmmc *s = RK_DWMMC(dev);
 
     memset(s->reg, 0, sizeof(s->reg));
+    rk_dwmmc_pio_end(s);
 }
 
 static void rk_dwmmc_init(Object *obj)
@@ -829,6 +919,7 @@ typedef struct RkState {
     bool adc_done, adc_irq_en;
     uint8_t otp[0x80];          /* the chip's one-time memory, as the non-secure read-out gives it */
     DeviceState *dwc3, *hub, *sdio;
+    qemu_irq wifi_wake;         /* the Wi-Fi module's interrupt line: GPIO0 B0 */
     QEMUTimer *timer0;          /* the chip's timer 0: see rk_timer0_control() */
     bool timer0_irq;
 } RkState;
@@ -1224,8 +1315,16 @@ static void rk_init(MachineState *machine)
         qdev_realize_and_unref(card, qdev_get_child_bus(mmc, "sd-bus"), &error_fatal);
     }
 
-    /* the Wi-Fi module's SDIO host: no card model on it yet */
+    /*
+     * The Wi-Fi module on its SDIO host.  The device tree's "sdio-pwrseq" drives the module's
+     * enable line (GPIO0 A7, low = held in reset), "wireless-wlan" names its interrupt to the
+     * host (WIFI,host_wake_irq: GPIO0 B0, high while the chip has something to say).  The
+     * module gets the machine's network (-nic); with none, a scan finds no network.
+     */
     s->sdio = sysbus_create_simple(TYPE_RK_DWMMC, RK_SDMMC1, qdev_get_gpio_in(s->gic, RK_IRQ_SDMMC1));
+    s->wifi_wake = qdev_get_gpio_in(s->gpio[0], 8);
+    scribbler_bcm43430_init(qdev_get_child_bus(s->sdio, "sd-bus"), &s->wifi_wake, "bcm43430", true);
+    qdev_connect_gpio_out(s->gpio[0], 7, qemu_allocate_irq(scribbler_bcm43430_reg_on, NULL, 0));
 
     /*
      * USB: the DesignWare USB3 controller as a host (xHCI), whose first port has the board's
@@ -1265,6 +1364,12 @@ static void rk_set_hwver(Object *obj, Visitor *v, const char *name, void *opaque
     visit_type_uint32(v, name, &RK_MACHINE(obj)->hwver, errp);
 }
 
+/* Which of the board's networks are in use, as JSON (as the X2000 boards' property): Wi-Fi is all it has. */
+static char *rk_get_net_links(Object *obj, Error **errp)
+{
+    return g_strdup_printf("{\"wifi\": %s}", scribbler_bcm43430_up() ? "true" : "false");
+}
+
 static void rk_instance_init(Object *obj)
 {
     RK_MACHINE(obj)->hwver = 1;
@@ -1287,6 +1392,8 @@ static void rk_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add(oc, "hwver", "uint32", rk_get_hwver, rk_set_hwver, NULL, NULL);
     object_class_property_set_description(oc, "hwver", "The board's hardware version, 0..7 (1): the resistor ladder "
                                           "on SARADC channel 2 that the firmware's hwver.sh reads");
+    object_class_property_add_str(oc, "net-links", rk_get_net_links, NULL);
+    object_class_property_set_description(oc, "net-links", "Read only: which networks are in use, as JSON (wifi: joined)");
 }
 
 static const TypeInfo rk_types[] = {

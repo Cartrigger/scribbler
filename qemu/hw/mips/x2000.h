@@ -147,7 +147,7 @@ struct USBBus;
 void x2000_ch341_plug(Object *machine, struct USBBus *bus, const char *cfs, const char *link, const char *store, const char *units);
 
 #define TYPE_X2000_MSC "x2000-msc"
-#define TYPE_X2000_WIFI "x2000-wifi"
+#define TYPE_X2000_WIFI "x2000-wifi"         /* the Wi-Fi chip's -nic model (../misc/scribbler_bcm43430.c) */
 
 /* x2000_soc.c */
 void x2000_soc_init(X2000State *s, MemoryRegion *sysmem);
@@ -161,9 +161,6 @@ void x2000_bl24c16_init(X2000State *s, I2CBus *bus);
 void x2000_ns2009_init(X2000State *s, I2CBus *bus);
 void x2000_gt9xx_init(X2000State *s, I2CBus *bus);
 
-/* x2000_wifi.c */
-void x2000_wifi_init(X2000State *s, BusState *sdbus);
-bool x2000_wifi_up(void);
 
 /* x2000_eth.c */
 struct NPCMGMACState;

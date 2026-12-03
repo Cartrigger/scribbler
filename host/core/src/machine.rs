@@ -836,6 +836,10 @@ impl Machine {
         if self.meta["usb"]["sticks"].as_array().is_some_and(|s| !s.is_empty()) {
             s["usb"] = crate::usb::list(self);
         }
+        // adapters and units the user attached (`attach`)
+        if self.meta["attachments"].is_object() {
+            s["attachments"] = crate::attach::tree(self, false);
+        }
         // firmware that was not built by the printer's maker: what it says it is
         if let Some(f) = self.meta["firmware_says"].as_str() {
             s["firmware_says"] = json!(f);
@@ -940,6 +944,8 @@ impl Machine {
                     s["cfs"]["at_toolhead"] = json!(st["at_toolhead"].as_i64().unwrap_or(0) + 4 * at as i64);
                 }
             }
+            // boxes the user attached (`attach`): after the printer's own
+            crate::attach::status(self, &mut s);
             if nano::firmware(&model, &self.meta["settings"]) {
                 // the unit runs its own program in an emulator of its own: the same words from there
                 s["feed_unit"] = self.endpoints().find("unit-qmp")
@@ -976,6 +982,8 @@ impl Machine {
             }
             words = rest;
         }
+        // ... and for the boxes the user attached (`attach`): to their bus or their emulator
+        let words = crate::attach::control(self, &words)?;
         if words.trim().is_empty() {
             return Ok(());
         }

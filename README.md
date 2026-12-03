@@ -316,6 +316,86 @@ Sticks are remembered with the printer until they are unplugged, and are in `sta
   (`usb=on`) at every start for this.
 - exFAT sticks are not made here; an exFAT image of your own can be plugged in as a file.
 
+## Adapters and filament units on any printer
+
+A printer here can be given hardware its maker never sold it with: a **USB-to-RS-485 adapter**
+in its USB socket, and a **Creality CFS** filament box on that adapter's line - on any model.
+This is for people who write the software for such a combination: scribbler provides the
+hardware (the adapter as the printer's kernel sees a real one, the box answering on the bus);
+the program on the printer that speaks to the box is yours.
+
+    scribbler attach ID                            what is plugged in, and what the printer's Linux made of it
+    scribbler attach ID usb-rs485 [chip=ch340|cdc-acm|ft232r|cp2102] [name=NAME]
+    scribbler attach ID cfs [to=NAME] [kind=model|firmware] [slots=A=pla/FF0000/80,B=none]
+    scribbler detach ID NAME                       an adapter (with its units) or one unit
+    scribbler attach --list                        adapters, chips, units, each printer family's kernel drivers
+
+- **The adapter** is one of the chips real adapters are built with, with its USB identity and
+  its vendor's protocol: CH340 (1a86:7523), CDC ACM (1a86:55d3), FT232R (0403:6001), CP2102
+  (10c4:ea60). Plugged into a running printer its kernel sees the cable at once; else at the
+  next start. Without `chip=` it is the first chip the printer's kernel has a driver for; a chip
+  it has none for is refused with what it has (`force` plugs it in all the same):
+
+  | Printers | Kernel | Drivers for adapters |
+  |---|---|---|
+  | K1, K1C, K1 Max, K1 SE (stock) | Linux 4.4.94 | ch341, cdc_acm |
+  | K1C / K1 Max on the CFS-C firmware | Linux 5.10.186 | cdc_acm (no ch341) |
+  | Hi, K2, K3, Ender-3 V4, SPARKX (T113) | Linux 5.4.61 | ch341 (no cdc_acm) |
+  | Sovol SV08 | Linux 5.16.17 | ch341, cdc_acm, ftdi_sio, cp210x (modules) |
+  | Snapmaker U1 | Linux 6.1.99 | ch341, cdc_acm, ftdi_sio, cp210x |
+
+- **The box** is `kind=model` (our model of a CFS answers the bus; attached to a running
+  printer at once - the adapter is pulled and put back) or `kind=firmware` (Creality's own box
+  program in an emulated chip, from the next start; the program is taken from a Creality Hi's
+  or K2's firmware package unpacked on this computer - make such a printer once). Up to four on
+  one line. A CFS has no address switch: whoever speaks to the boxes hands out addresses.
+- **The person at the box**: boxes are numbered after the printer's own, so
+  `scribbler control ID cfs1a=out|in|empty|jam|ok`, `cfs1=off|on` and the `"cfs"` of
+  `scribbler status ID` work as for a Hi's box.
+- **Watching the bus**: every byte on the line, with the machine's time and its direction
+  (`>` from the printer, `<` to it), is in `run/NAME.tap` in the printer's folder; a firmware
+  box's own console is `run/aboxN-console.log`.
+- **Filament**: a box on a printer whose simulated machine has no path from a box to a tool
+  head (every model but the Hi, the K2s and a K1 with the CFS kit) runs electrically only -
+  motors, switches, tags, its own state. What it feeds reaches no head. `attach` says so.
+
+### A worked example: a CFS on a Snapmaker U1
+
+    scribbler attach u1 usb-rs485          # rs485a: a CH340, the U1's kernel has ch341
+    scribbler attach u1 cfs                # cfsa: box 1, our model of it
+    scribbler start u1
+    scribbler attach u1                    # ... the printer's Linux: /dev/ttyUSB0
+
+The U1's kernel says `ch341-uart converter now attached to ttyUSB0`, and
+`/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0` is there. A frame on the line is `f7`, an
+address, the length of what follows, a flag, a command, data, and a CRC-8 (polynomial 7) from
+the length on. This asks every filament box (class `fe`) "who is there" (`a1`) and prints the
+answer - on the printer, for instance through `scribbler push u1 who.py /tmp/` and
+`scribbler adb u1 'python3 /tmp/who.py'`:
+
+```python
+import os, termios, time
+fd = os.open("/dev/ttyUSB0", os.O_RDWR | os.O_NOCTTY)
+a = termios.tcgetattr(fd)
+a[0] = a[1] = a[3] = 0; a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+a[4] = a[5] = termios.B230400; a[6][termios.VMIN] = 0; a[6][termios.VTIME] = 5
+termios.tcsetattr(fd, termios.TCSANOW, a)
+os.write(fd, bytes.fromhex("f7fe0500a1fefef8"))   # "who is there?" to the class of filament boxes
+time.sleep(1)
+print("reply:", os.read(fd, 64).hex() or "(nothing)")
+```
+
+    reply: f7fe1100a1010043465341000000000000000a11
+
+That is the box: kind 01, mode 00 (its program runs), and the twelve bytes of its chip's
+number. The same exchange in `run/rs485a.tap`:
+
+    126.153464 > f7 fe 05 00 a1 fe fe f8
+    126.965054 < f7 fe 11 00 a1 01 00 43 46 53 41 00 00 00 00 00 00 00 0a 11
+
+The line runs at 230400 baud; at another rate nothing passes, as on a real line. The snippet
+is here to show the box is alive, not as a driver.
+
 ## Tweaks and presets
 
 Settings that speed a printer up or change how it is emulated, saved with the printer (its
@@ -1036,6 +1116,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/misc/scribbler_jpeg.c` | a baseline JPEG decoder for the T113's video engine |
 | `qemu/hw/arm/gd32f303.c` | the printers' microcontrollers: GD32F303 (KE, K1 and Hi mainboards and tool heads) and GD32E230 (K1 bed) - clocks, GPIO, ADC, USART, timers; Creality's boot loader protocol where the printer asks for it |
 | `qemu/hw/arm/printer_boards.c` | the simulated printer on the chips' pins, from a description file made from the printer's own Klipper configuration: axes, end and limit switches, stepper drivers' serial lines, heaters and thermistors, fans with their speed signals, CR-Touch, strain gauges and load cells (HX711, CS1237), accelerometers (ADXL345, LIS2DW), the filament cutter's lever |
+| `qemu/hw/arm/usb_adapter.c` | a USB serial adapter a user plugs into any printer's USB socket (CH340, CDC ACM, FT232R or CP2102) with an RS-485 line of filament units behind it, and a tap of the line |
 | `patches/qemu-11.1.3.patch` | the changes to QEMU's own files: see "Changes to QEMU itself" |
 
 ### The XBurst2 CPU

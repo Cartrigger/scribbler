@@ -329,6 +329,17 @@ void nvm_copy_free(nvm_copy *c);
 char *nvm_usb_json(const char *id);
 char *nvm_usb_do_json(const char *id, const char *what, const char *a, const char *options_json);
 
+/* Adapters and units a user attached to a printer (host/core attach.rs): the USB page's second part.
+ * nvm_attach_json: {"ok", "running", "socket", "kernel" {"kernel", "drivers", "unknown"}, "adapters"
+ * [{"name", "type", "chip", "chip_name", "usb", "driver", "driven", "plugged", "node", "node_note",
+ * "line", "tap", "units" [{"name", "type", "kind", "number", "control", "slots", "console"}]}],
+ * "catalogue" (attachments.json)}; ask_printer: also what the running printer's Linux made of each
+ * adapter (through adb: seconds).
+ * nvm_attach_do_json: what = an adapter or unit of the catalogue ("usb-rs485", "cfs") with the
+ * command line's words ("chip=ch340 name=x", "to=rs485a kind=model"), or "detach" with a name:
+ * {"ok", "result", "lines"}. */
+char *nvm_attach_json(const char *id, int ask_printer);
+char *nvm_attach_do_json(const char *id, const char *what, const char *words);
 
 #ifdef __cplusplus
 }

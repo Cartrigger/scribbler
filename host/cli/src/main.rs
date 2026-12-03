@@ -11,6 +11,7 @@ mod jobs;
 mod recipes;
 mod tweaks;
 mod usb;
+mod attach;
 
 const USAGE: &str = "usage: scribbler <command>
   list                               the printers
@@ -176,6 +177,25 @@ const USAGE: &str = "usage: scribbler <command>
                                      the stick are copied into the folder, files the printer changed replace the
                                      folder's if those are as they were; where both changed, the printer's is put
                                      beside as \"NAME (from the printer).EXT\"; nothing in the folder is ever deleted
+  attach ID                          what is plugged into the printer: its USB socket's sticks and adapters, each adapter's
+                                     bus and the units on it, and what the printer's Linux made of each (/dev/ttyUSB0 ...)
+  attach ID usb-rs485 [chip=ch340|cdc-acm|ft232r|cp2102] [name=NAME] [baud=230400] [force]
+                                     plug a USB-to-RS-485 adapter into the printer's USB socket - any printer: into a
+                                     running one now (its Linux sees the cable), else at its next start. Without chip=
+                                     the first chip this printer's kernel has a driver for; a chip it has none for is
+                                     refused with what it has (force: plugged in all the same). The printer gets the
+                                     hardware only: the program on it that speaks to the bus is yours. Every byte on the
+                                     line is written to run/NAME.tap (time, > from the printer, < to it, hex)
+  attach ID cfs [to=NAME] [kind=model|firmware] [slots=A=pla/FF0000/80,B=none,...] [name=NAME]
+                                     a Creality CFS box on that adapter's bus (up to four): kind=model is our model of
+                                     the box (now, the adapter is pulled and put back), kind=firmware Creality's own
+                                     program in an emulated chip (from the next start; the program comes from a Hi's or
+                                     K2's firmware package unpacked on this computer). Boxes are numbered after the
+                                     printer's own: `control ID cfs1a=out|in|empty|jam|ok`, `cfs1=off|on` and the
+                                     status's \"cfs\" are theirs too. Where the printer has no filament path from a box
+                                     (any but the Hi, the K2s and a K1 with the CFS kit) the box runs electrically only
+  detach ID NAME                     take an adapter (with its units) or one unit away
+  attach --list                      what can be attached: adapters, their chips, units; each printer family's kernel drivers
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
   gcode ID COMMAND                   a G-code command to the running printer's Klipper (over its network), and its answer
   messages ID [--follow]             what Klipper said and was told lately, as a console shows it (through Moonraker);
@@ -471,6 +491,7 @@ fn go(args: &[String]) -> Result<()> {
         "mv" => files::mv(&id()?, &args[2.min(args.len())..])?,
         "mkdir" => files::mkdir(&id()?, &args[2.min(args.len())..])?,
         "usb" => usb::run(args)?,
+        "attach" | "detach" => attach::run(args)?,
         "sound" => {
             // the tones the printer's buzzers have made since it was switched on; --follow: and those to come;
             // --wav FILE: the same as a sound file (the silences between them cut to a quarter second)

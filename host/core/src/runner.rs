@@ -1132,6 +1132,21 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         }
         args[1] = machine.clone().into();
     }
+    // what the user attached (`attach`): firmware units' emulators first, then the lines to them and the
+    // adapters' devices for the board
+    for (u, program) in crate::attach::start_units(m, run)? {
+        let mut cmd = emulator("qemu-system-arm", run)?;
+        cmd.args(crate::units::args(&u, &m.dir, run, Some(program.as_path()), ends))
+            .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
+            .env("SCRIBBLER_CLOCK_FILE", run.join("clock"))
+            .stdout(Stdio::null())
+            .stderr(File::create(run.join(format!("{}.err", u.id)))?);
+        ends.save()?;
+        children.push(cmd.spawn().context("starting the emulator of an attached unit")?);
+        let qmp = ends.get(&format!("{}-qmp", u.id));
+        wait_for("an attached unit", 30, children.last_mut().unwrap(), || Qmp::connect(&qmp, Duration::from_secs(1)).is_ok())?;
+    }
+    args.extend(crate::attach::start_args(m, &m.board()?, run, ends, &|l| eprintln!("{l}")));
     let board = machine;
     let mut cmd = emulator(m.board()?.emulator(), run)?;
     cmd.args(args);

@@ -1,0 +1,38 @@
+{
+ "adapters": {
+  "usb-rs485": {
+   "name": "USB to RS-485 adapter",
+   "port": "usb", "bus": "rs485", "baud": 230400,
+   "chips": ["ch340", "cdc-acm", "ft232r", "cp2102"],
+   "about": "A USB serial adapter with an RS-485 transceiver: two wires, half duplex. The printer's Linux sees a serial port."
+  }
+ },
+ "chips": {
+  "ch340":   {"name": "QinHeng CH340", "usb": "1a86:7523", "driver": "ch341", "config": "CONFIG_USB_SERIAL_CH341", "node": "ttyUSB",
+              "by_id": "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"},
+  "cdc-acm": {"name": "CDC ACM (QinHeng CH343)", "usb": "1a86:55d3", "driver": "cdc_acm", "config": "CONFIG_USB_ACM", "node": "ttyACM"},
+  "ft232r":  {"name": "FTDI FT232R", "usb": "0403:6001", "driver": "ftdi_sio", "config": "CONFIG_USB_SERIAL_FTDI_SIO", "node": "ttyUSB"},
+  "cp2102":  {"name": "Silicon Labs CP2102", "usb": "10c4:ea60", "driver": "cp210x", "config": "CONFIG_USB_SERIAL_CP210X", "node": "ttyUSB"}
+ },
+ "units": {
+  "cfs": {
+   "name": "Creality CFS (the first four-spool box)",
+   "bus": "rs485", "baud": 230400, "max_on_bus": 4, "slots": 4,
+   "kinds": ["model", "firmware"],
+   "version": "cfs0_050_G30-cfs0_000_152", "self_start_s": 5,
+   "firmware": {"board": "cfs", "package_dir": "cfs", "hardware": "cfs0_050_G30",
+                "from": "the box program of a Creality Hi's or K2's firmware package (unpacked here once such a printer was made)"},
+   "about": "Addresses are handed out by whoever speaks to the boxes (a1 to class fe, then a0): there is no address switch."
+  }
+ },
+ "kernels": {
+  "nebula": {"kernel": "Linux 4.4.94 (Creality's X2000 build)", "drivers": ["ch341", "cdc_acm"], "how": "the K1's kernel line; this pad's image was not looked at"},
+  "k1":     {"kernel": "Linux 4.4.94 (Creality's X2000E build)", "drivers": ["ch341", "cdc_acm"], "how": "the drivers' strings in the kernel image of K1C 1.3.3.5",
+             "lines": [{"models": ["k1c-cfsc", "k1max-cfsc"], "kernel": "Linux 5.10.186 (Creality's CFS-C firmware line)",
+                        "drivers": ["cdc_acm", "gs_usb", "slcan"], "how": "the drivers' strings in the kernel image of the K1 Max CFS-C firmware"}]},
+  "t113":   {"kernel": "Linux 5.4.61 (Creality's T113 build)", "drivers": ["ch341"], "how": "the drivers' strings in the Hi's kernel image (1.1.0.79); the K3's and the SPARKX i7's kernel configurations say the same"},
+  "h616":   {"kernel": "Linux 5.16.17 (Sovol's H616 build)", "drivers": ["ch341", "cdc_acm", "ftdi_sio", "cp210x", "gs_usb", "slcan"], "how": "the modules (ch341.ko, cdc-acm.ko, ftdi_sio.ko, cp210x.ko, gs_usb.ko, slcan.ko) in the SV08's image 2.3.3; loaded by its udev when the adapter appears"},
+  "rk3562": {"kernel": "Linux 6.1.99 (Snapmaker's RK3562 build)", "drivers": ["ch341", "cdc_acm", "ftdi_sio", "cp210x", "gs_usb", "slcan"], "how": "the drivers' strings in the U1's kernel image"}
+ },
+ "full_speed_bus": {"t113": "usb-bus.3", "rk3562": "usb-bus.2", "h616": "usb-bus.1"}
+}

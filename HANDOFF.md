@@ -7235,3 +7235,79 @@ heated or printed; all deleted afterwards):
 - Work files (not in the repo): `~/scribbler-work/src/ext4-work/scripts` - survey.py (the
   superblock flags of every partition of an image), real.sh (the two-way comparison on
   copies of real images), hunks.py.
+
+## Attachments: a USB-RS485 adapter and a CFS on any printer - `scribbler attach` (2026-12-03)
+
+The owner's aim: reconfigure an emulated printer's hardware in ways its maker never shipped -
+an adapter in any printer's USB socket, a filament unit on that bus - for people who write the
+printer-side software (the first: a Creality CFS on a Snapmaker U1). scribbler gives the
+hardware only. Design: ~/scribbler-work/src/attachments.md. Scratch (private QEMU build
+qbuild/, private launcher target/, scripts/kdrivers.py, scripts/whoisthere.py):
+~/scribbler-work/src/attach-work/.
+
+- **Model**: port -> adapter -> bus -> unit, as data in `host/core/src/attachments.json`
+  (adapters, chips with USB identity and Linux driver, units, each board's kernel drivers, the
+  full-speed bus of each board's user socket). Kept in machine.json `"attachments":
+  {"adapters": [{name, type, chip, port, baud}], "units": [{name, type, to, kind, slots}]}`,
+  beside the USB job's `"usb": {"sticks"}`; snapshots copy machine.json, so they carry them.
+- **Commands** (`host/core/src/attach.rs`, `host/cli/src/attach.rs`): `attach ID` (the tree,
+  with the device node read through adb), `attach ID usb-rs485 [chip=] [name=] [baud=] [force]`,
+  `attach ID cfs [to=] [kind=model|firmware] [slots=] [name=]`, `detach ID NAME`,
+  `attach --list`. The owner chose attach/detach; `usb plug` stays for sticks (and later real
+  PC devices). `simulated`/`emulated` are taken as model/firmware.
+- **Emulator**: `qemu/hw/arm/usb_adapter.c`, device `scribbler-usb-serial`: chip=ch340 |
+  ft232r | cp2102 | cdc-acm (descriptors at full and high speed; each driver's probe/open
+  requests; the rate each sets is worked out, and bytes pass only at the line's 230400 within
+  2 %, line-baud=0: any). It makes the line of t113_rs485.c behind itself under the name
+  "<id>-bus" (`t113_rs485_new_named`; QOM /chardevs/<id>-bus has cfs-control / cfs-status) with
+  boxes=FILE (model boxes, creality_cfs.c), store=FILE, units=ID:ID (sockets to unit emulators),
+  or takes chardev=ID (anything; not used by the launcher yet). tap=FILE. Properties `status`
+  (JSON, with the USB address the launcher matches against sysfs's devnum) and `control`
+  cable=off|on. Built into the arm/aarch64 and mipsel emulators (two build-list lines in the
+  patch).
+- **Where it is plugged**: the board's user socket (`boards.json` usb.stick.bus), but on its
+  full-speed side where the board has an EHCI/OHCI pair (attachments.json "full_speed_bus":
+  t113 usb-bus.3, rk3562 usb-bus.2, h616 usb-bus.1), as a full-speed device lands on a real
+  port. QEMU chains its own hub when a bus's last port would be taken.
+- **Runner** (one block before the board's start): `attach::start_units` (firmware units:
+  description, loader, program - of the printer's own package, else of any package unpacked in
+  the cache that has cfs0_050_G30, i.e. a Hi's or K2's; emulators `abox1..4`, clock index after
+  the printer's own boxes) and `attach::start_args` (-chardev for each, -device for each
+  adapter). Running printer: `device_add` / `device_del` through pad-qmp; a model unit added or
+  removed pulls the adapter and puts it back; a firmware unit comes with the next start.
+- **Numbering**: attached boxes come after the printer's own (`cfs=N`); `Machine::control`
+  hands `cfsN...` words to `attach::control` first (model: the bus's cfs-control with the box's
+  number on that bus; firmware: the unit's emulator), `status` gets them in "cfs" boxes
+  (`attach::status`, each with "attached": NAME) and the tree in "attachments".
+- **Kernel drivers** (the drivers' strings in each kernel image, scripts/kdrivers.py; the
+  SV08's by the .ko files in its image): K1 stock 4.4.94 ch341 + cdc_acm; K1 CFS-C 5.10.186
+  cdc_acm, gs_usb, slcan (no ch341); T113 5.4.61 ch341 only (no cdc_acm, no CAN); SV08 5.16.17
+  and U1 6.1.99 all of ch341, cdc_acm, ftdi_sio, cp210x, gs_usb, slcan. The Nebula Pad's was
+  not looked at (taken as the K1's line).
+- **SEEN** (printer "attach U1" from golden u1-stock, 2.1.2.159; this job's emulators and
+  launcher; no speed tweaks, nothing printed):
+  - `attach ID usb-rs485`: dmesg "ch341 2-2:1.0: ch341-uart converter detected", "now attached
+    to ttyUSB0"; /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0; a frame sent on the printer
+    is in run/rs485a.tap; with no unit nothing answers.
+  - `attach ID cfs` on the running printer (model): the adapter re-enumerates; the README's
+    snippet over adb sends f7fe0500a1fefef8 and reads f7fe1100a1010043465341000000000000000a11;
+    `control ID cfs1a=out` takes the spool out (status "cfs").
+  - two boxes kind=firmware on the one bus (Creality's cfs0 152 in two emulators, after a
+    restart): both answer "who is there" (uids ..41..0a and ..42..0b, 11 ms apart); their
+    RT-Thread consoles in run/abox1-console.log, run/abox2-console.log; the first answer after
+    a start can take 0.8 s (the box is busy pre-loading its spools).
+  - Refusal: on a stock K1C `attach ID usb-rs485 chip=ft232r` -> "this printer's kernel (Linux
+    4.4.94 ...) has no driver for ft232r (ftdi_sio); it has ch340, cdc-acm".
+- **Not modelled**: the filament path from an attached box on a printer whose description has
+  no "box" (all but the Hi, K2s, the K1 kit): the box runs electrically; `attach` says so. A
+  setting naming which head each slot feeds is a later step.
+- Regression: cargo test (164 in core) passes; `cargo check --target x86_64-pc-windows-gnu`
+  clean; describe-all byte-identical; the patch applies to a pristine QEMU 11.1.3 tree; the
+  arm, aarch64 and mipsel emulators built from the shared tree in a private build directory.
+  The stand-alone C tests and chip-check were not run (only a constructor's name changed in
+  t113_rs485.c). Nothing installed into ~/scribbler-work/vm/build.
+- **Left** (this job goes on): the same on a K1C without the kit, a T113 printer and the SV08
+  as SEEN; ft232r / cp2102 / cdc-acm seen on a kernel that has them; USB-CAN (gs_usb); the
+  window's section (gui/attach.h, in the USB page under the sticks); twenty attach/detach;
+  a snapshot with attachments; the K1 kit and the built-in boxes shown in the tree as fitted;
+  native ports (the U1's CAN connector); the tap in `scribbler logs`.

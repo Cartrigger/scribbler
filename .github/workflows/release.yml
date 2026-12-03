@@ -90,6 +90,11 @@ jobs:
           # a VNC screen starts: the keyboard maps are found
           timeout 5 squashfs-root/usr/bin/qemu/qemu-system-arm -M none -display none -vnc 127.0.0.1:91 -S > vnc.log 2>&1 || true
           cat vnc.log; ! grep -q keymap vnc.log
+          # a first start as a person's: no folder for the printers yet, no --selftest (which
+          # skips the launcher's lock). The launcher makes the folder, takes the lock and stays up.
+          SCRIBBLER_WORK=$PWD/first ./scribbler-*.AppImage > first.log 2>&1 &
+          pid=$!; sleep 15
+          cat first.log; kill -0 $pid; ls -l first/launcher.lock; kill $pid
       - uses: actions/upload-artifact@v4
         with: { name: linux, path: "scribbler-*.AppImage" }
 
@@ -170,6 +175,14 @@ jobs:
           $q = Start-Process "$d\qemu\qemu-system-arm.exe" -ArgumentList '-M', 'none', '-display', 'none', '-vnc', '127.0.0.1:91', '-S' -RedirectStandardError vnc.log -PassThru
           Start-Sleep 5; if (-not $q.HasExited) { Stop-Process $q }
           Get-Content vnc.log; if (Select-String -Quiet keymap vnc.log) { exit 1 }
+          # a first start as a person's: no folder for the printers yet, no --selftest (which
+          # skips the launcher's lock). The launcher makes the folder, takes the lock and stays up.
+          $env:SCRIBBLER_WORK = "$PWD\first"
+          $l = Start-Process "$d\scribbler-gui.exe" -PassThru
+          Start-Sleep 15
+          if ($l.HasExited) { Write-Error "the launcher ended at its first start (exit $($l.ExitCode))"; exit 1 }
+          Stop-Process $l
+          if (-not (Test-Path first\launcher.lock) -and -not (Test-Path first\launcher.info)) { Write-Error "no lock in a new folder"; exit 1 }
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: "scribbler-*.zip" }
 
@@ -246,6 +259,11 @@ jobs:
           SCRIBBLER_WORK=$PWD/smoke QT_QPA_PLATFORM=offscreen $APP/Contents/MacOS/scribbler --selftest "$PWD/shot.png" &
           pid=$!; (sleep 60; kill $pid 2>/dev/null) & wait $pid || true
           ls -l shot.png
+          # a first start as a person's: no folder for the printers yet, no --selftest (which
+          # skips the launcher's lock). The launcher makes the folder, takes the lock and stays up.
+          SCRIBBLER_WORK=$PWD/first QT_QPA_PLATFORM=offscreen $APP/Contents/MacOS/scribbler > first.log 2>&1 &
+          pid=$!; sleep 15
+          cat first.log; kill -0 $pid; ls -l first/launcher.lock; kill $pid
       - name: Disk image
         run: |
           V=${GITHUB_REF_NAME#v}; [[ "$GITHUB_REF" == refs/tags/* ]] || V=dev

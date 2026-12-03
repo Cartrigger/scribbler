@@ -2619,6 +2619,10 @@ int main(int argc, char **argv)
     const QStringList args0 = app.arguments();
     const QString work = take(nvm_about_json())["work"].toString();
     const QString requestFile = work + "/launcher-request";
+    // The place may not be there yet (the first start of a package): the lock below is a file
+    // in it, and a lock that cannot be made must not read as "another launcher is open".
+    if (!work.isEmpty())
+        QDir().mkpath(work);
     QLockFile only(work + "/launcher.lock");
     only.setStaleLockTime(0);
     // "--view ID": only that printer's window, beside whatever launcher is open - a second
@@ -2629,6 +2633,23 @@ int main(int argc, char **argv)
     const QString build = QStringLiteral(SCRIBBLER_VERSION " (built " __DATE__ " " __TIME__ ")");
     const QString infoFile = work + "/launcher.info";
     while (!work.isEmpty() && !viewer && !args0.value(1).startsWith("--selftest") && !only.tryLock(0)) {
+        if (only.error() != QLockFile::LockFailedError) {
+            // no other launcher: the lock file itself could not be made (the folder is missing
+            // or cannot be written)
+            const QString why = QObject::tr("The folder for the printers cannot be written: %1").arg(QDir::toNativeSeparators(work));
+            fprintf(stderr, "scribbler: %s\n", qPrintable(why));
+            if (args0.size() <= 1) {
+                QMessageBox box(QMessageBox::Critical, QObject::tr("scribbler"), why);
+                box.setInformativeText(QObject::tr("Make it, or give write access to it, and start the launcher again. Another folder can be named in the environment variable SCRIBBLER_WORK."));
+                if (envSet("DIALOG_GRAB"))
+                    QTimer::singleShot(1000, &box, [&box] {
+                        box.grab().save(envValue("DIALOG_GRAB"));
+                        box.reject();
+                    });
+                box.exec();
+            }
+            return 4;
+        }
         qint64 pid = 0;
         QString host, program;
         only.getLockInfo(&pid, &host, &program);

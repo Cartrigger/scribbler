@@ -389,6 +389,22 @@ pub unsafe extern "C" fn nvm_motion_feed_now(m: *const nvm_motion) -> u32 {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn nvm_motion_head(m: *const nvm_motion, carried: *mut c_int, dock: *mut c_int) -> c_int {
+    match (*m).0.head {
+        Some((c, d)) => {
+            if !carried.is_null() {
+                *carried = c;
+            }
+            if !dock.is_null() {
+                *dock = d;
+            }
+            1
+        }
+        None => 0,
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn nvm_motion_purge_count(m: *const nvm_motion) -> u64 {
     (*m).0.purges.len() as u64
 }

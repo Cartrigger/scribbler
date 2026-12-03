@@ -199,12 +199,15 @@ fn tap(listen: Endpoint, chip: Endpoint, log: std::path::PathBuf) -> Result<()> 
 
 /// Writes down where the first chip's emulator says the axes are: lines of
 /// "ms x y z e hotend bed". While nothing moves, one line a second is enough.
+/// A printer whose tool heads each have a dock also says "head ms carried dock" (motion.rs):
+/// written when it changes, with a "tool" line for the carried head's filament and its colour.
 fn record_motion(from: Endpoint, log: std::path::PathBuf, id: String) {
     std::thread::spawn(move || {
         let Ok(mut out) = File::create(&log) else { return };
         // the filament that reaches the nozzle, as "tool" lines between the axes' (motion.rs)
         let link = log.with_file_name(crate::cfs::LINK);
         let mut feed = FeedWatch::default();
+        let mut heads = HeadWatch::default();
         loop {
             let Ok(s) = from.connect() else {
                 std::thread::sleep(Duration::from_millis(500));
@@ -214,6 +217,13 @@ fn record_motion(from: Endpoint, log: std::path::PathBuf, id: String) {
             let mut last_ms = 0.0;
             for line in BufReader::new(s).lines() {
                 let Ok(line) = line else { break };
+                if line.starts_with("head ") {
+                    for l in heads.line(&line, &id) {
+                        let _ = writeln!(out, "{l}");
+                    }
+                    last.clear();           // (the axes' next line is written: where the head changed hands)
+                    continue;
+                }
                 let Some((ms, rest)) = line.split_once(' ') else { continue };
                 let ms: f64 = ms.parse().unwrap_or(0.0);
                 // the temperatures at the end change all the time; the place does not
@@ -266,6 +276,55 @@ impl FeedWatch {
         }
         self.said = Some(fed);
         Some(format!("tool {ms:.0} {} {}", fed.0, fed.1.map(|c| format!("{c:06X}")).unwrap_or_else(|| "-".into())))
+    }
+}
+
+/// Tool heads that each have a dock (the Snapmaker U1): the simulator's "head" lines, said on
+/// every change and again every second. Written when they change; with them the carried head's
+/// filament as a "tool" line (feed 65 + head), its colour as the printer itself has it
+/// (motion::head_colours, asked of its Moonraker every 10 s beside this) - again when that changes.
+#[derive(Default)]
+struct HeadWatch {
+    said: Option<(i32, i32)>,
+    tool: Option<(u32, Option<u32>)>,
+    colours: Option<std::sync::Arc<std::sync::Mutex<Vec<Option<u32>>>>>,
+}
+
+impl HeadWatch {
+    /// The lines to write for the simulator's `line`.
+    fn line(&mut self, line: &str, id: &str) -> Vec<String> {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let (Some(ms), Some(carried), Some(dock)) = (w.get(1), w.get(2).and_then(|n| n.parse::<i32>().ok()), w.get(3).and_then(|n| n.parse::<i32>().ok())) else {
+            return Vec::new();
+        };
+        let colours = self.colours.get_or_insert_with(|| {
+            let colours = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (theirs, id) = (colours.clone(), id.to_string());
+            std::thread::spawn(move || while !STOP.load(Ordering::SeqCst) {
+                let port = Machine::open(&id).ok().and_then(|m| {
+                    m.meta["net_port"].as_u64().filter(|_| m.meta["settings"]["network"].as_str().unwrap_or("none") != "none")
+                });
+                // the fourth of the forwarded ports is Moonraker's (GUEST_PORTS)
+                if let Some(o) = port.and_then(|p| crate::moonraker::Moonraker::at(p as u16 + 3).objects(&["print_task_config"]).ok()) {
+                    *theirs.lock().unwrap() = crate::motion::head_colours(&o);
+                }
+                std::thread::sleep(Duration::from_secs(10));
+            });
+            colours
+        });
+        let mut out = Vec::new();
+        if self.said != Some((carried, dock)) {
+            self.said = Some((carried, dock));
+            out.push(format!("head {ms} {carried} {dock}"));
+        }
+        if (0..16).contains(&carried) {
+            let fed = (65 + carried as u32, colours.lock().unwrap().get(carried as usize).copied().flatten());
+            if self.tool != Some(fed) {
+                self.tool = Some(fed);
+                out.push(format!("tool {ms} {} {}", fed.0, fed.1.map(|c| format!("{c:06X}")).unwrap_or_else(|| "-".into())));
+            }
+        }
+        out
     }
 }
 

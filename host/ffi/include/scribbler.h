@@ -178,6 +178,10 @@ void nvm_motion_clear(nvm_motion *m);
 uint64_t nvm_motion_feeds(const nvm_motion *m, uint64_t from, uint64_t count, uint32_t *to);
 /* The filament in the nozzle now (of the strand being laid), as nvm_motion_feeds gives it. */
 uint32_t nvm_motion_feed_now(const nvm_motion *m);
+/* Tool heads that each have a dock (the Snapmaker U1): the head the carriage carries now and
+ * the dock the carriage stands in, each -1 for none, as the record says (its `head` lines).
+ * 0 if the record does not say (another kind of printer, or an older emulator's record). */
+int nvm_motion_head(const nvm_motion *m, int *carried, int *dock);
 /* Filament pushed out with the nozzle standing still (purges, as into a filament box's chute):
  * how many there are, and from..from+count of them, 4 floats each (x, y, z of the nozzle, mm of
  * filament) and, if feeds is not NULL, a feed word each. Returns how many were copied. */

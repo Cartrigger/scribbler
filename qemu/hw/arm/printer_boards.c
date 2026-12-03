@@ -2670,6 +2670,8 @@ struct BoardState {
     CharFrontend motion;
     QEMUTimer *motion_timer;
     int64_t motion_pos[NAXIS], motion_at;
+    int32_t motion_head;            /* motion_report(): tool_on and dock_in as last said, + 1 (0: not said yet) */
+    int64_t motion_head_at;
 
     /* filament boxes: see box_tick() */
     CfsLink *box_link;
@@ -6278,6 +6280,24 @@ static void motion_report(void *opaque)
     for (i = 0; i < NAXIS; i++) {
         moved |= s->w->pos[i] != s->motion_pos[i];
         s->motion_pos[i] = s->w->pos[i];
+    }
+    if (s->d->dock.n) {
+        /*
+         * Tool heads with docks: which head the carriage carries (-1: none) and which dock it
+         * stands in (-1: none), as a line of its own, "head <ms> <carried> <dock>", before the
+         * axes' line of the moment it changed - the axes' lines do not say whose filament E is.
+         * Said again every second: a listener that came late learns it.
+         */
+        int32_t head = 1 + s->w->tool_on + (s->w->dock_in << 8);
+
+        if (head != s->motion_head || now - s->motion_head_at >= NANOSECONDS_PER_SECOND) {
+            g_autofree char *line = g_strdup_printf("head %" PRId64 " %d %d\n", now / SCALE_MS, s->w->tool_on - 1, s->w->dock_in - 1);
+
+            moved |= head != s->motion_head;    /* (with the axes' line, even if the latch took it standing) */
+            qemu_chr_fe_write(&s->motion, (const uint8_t *)line, strlen(line));
+            s->motion_head = head;
+            s->motion_head_at = now;
+        }
     }
     if (moved || now - s->motion_at >= NANOSECONDS_PER_SECOND) {
         g_autofree char *line = NULL;

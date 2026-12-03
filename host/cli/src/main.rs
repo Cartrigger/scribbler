@@ -192,8 +192,8 @@ const USAGE: &str = "usage: scribbler <command>
                                      program in an emulated chip (from the next start; the program comes from a Hi's or
                                      K2's firmware package unpacked on this computer). Boxes are numbered after the
                                      printer's own: `control ID cfs1a=out|in|empty|jam|ok`, `cfs1=off|on` and the
-                                     status's \"cfs\" are theirs too. Where the printer has no filament path from a box
-                                     (any but the Hi, the K2s and a K1 with the CFS kit) the box runs electrically only
+                                     status's \"cfs\" are theirs too. An attached box runs electrically only: it is not
+                                     joined to the simulated machine, what it feeds reaches no tool head
   detach ID NAME                     take an adapter (with its units) or one unit away
   attach --list                      what can be attached: adapters, their chips, units; each printer family's kernel drivers
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)

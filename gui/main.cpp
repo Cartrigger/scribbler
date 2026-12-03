@@ -14,6 +14,7 @@
 #include "tweaks.h"
 #include "u1hands.h"
 #include "usb.h"
+#include "attach.h"
 #include "sound.h"
 
 static QString human(double bytes)
@@ -477,6 +478,8 @@ public:
         pages->setTabToolTip(pages->count() - 1, tr("Settings that speed the printer up or change how it is emulated, saved with the printer: each with its state, read from the printer"));
         // USB sticks in the printer's socket: an image file, a folder of this computer, a blank one
         usbPage = new UsbPage(id);
+        attachSection = new AttachSection(id);     // adapters and units, under the sticks
+        usbPage->addSection(attachSection);
         pages->addTab(usbPage, tr("USB"));
         pages->setTabToolTip(pages->count() - 1, tr("Plug a USB stick into the printer - an image file, a folder of this computer, a new blank stick - while it runs or for its next start"));
         pages->setTabToolTip(0, tr("The printer's touch screen"));
@@ -553,6 +556,7 @@ public:
             soundButton->play(arg);
         } else if (tweaksPage && tweaksPage->play(what, arg)) {
             // (the Tweaks page's own words: tweak ID VALUE, prepare ID, restart, advanced on|off)
+        } else if (attachSection && attachSection->play(what, arg)) {
         } else if (usbPage && usbPage->play(what, arg)) {
             // (the USB page's own words: usbplug PATH, usbro on|off, usbnew SIZE, usbunplug SLOT)
         } else if (filesPage && filesPage->play(what, arg)) {
@@ -1307,6 +1311,7 @@ private:
     TweaksPage *tweaksPage = nullptr;
     U1Hands *u1Hands = nullptr;         // a printer with docks: its heads, plate and mains by hand
     UsbPage *usbPage = nullptr;
+    AttachSection *attachSection = nullptr;
     QList<TerminalView *> terminals;
     QList<SerialPage *> serialPages;    // the console's and the shell's, attached only when asked
     AdbPage *adbPage = nullptr;

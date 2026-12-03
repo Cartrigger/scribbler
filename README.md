@@ -355,9 +355,13 @@ the program on the printer that speaks to the box is yours.
 - **Watching the bus**: every byte on the line, with the machine's time and its direction
   (`>` from the printer, `<` to it), is in `run/NAME.tap` in the printer's folder; a firmware
   box's own console is `run/aboxN-console.log`.
-- **Filament**: a box on a printer whose simulated machine has no path from a box to a tool
-  head (every model but the Hi, the K2s and a K1 with the CFS kit) runs electrically only -
-  motors, switches, tags, its own state. What it feeds reaches no head. `attach` says so.
+- **Filament**: an attached box runs electrically only - motors, switches, tags, its own
+  state. It is not joined to the simulated machine: what it feeds reaches no tool head, on any
+  printer (a printer's own boxes, `cfs=`, are joined). `attach` says so.
+- **In the window**: the USB page, under the sticks - "Add adapter…" (the chips this
+  printer's kernel drives first), "Plug in a unit…" on the chosen adapter, "Remove", and the
+  device the printer's Linux made of each adapter. An attached box's slots and spools are in
+  "At the printer", as a built-in box's.
 
 ### A worked example: a CFS on a Snapmaker U1
 

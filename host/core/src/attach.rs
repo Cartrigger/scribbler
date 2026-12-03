@@ -420,9 +420,8 @@ pub fn attach(m: &mut Machine, what: &str, words: &[&str], say: &dyn Fn(&str)) -
     }
     say(&format!("{name}: a {} on {to} ({}), box {number} of this printer: `scribbler control ID cfs{number}a=out` and the like are the person at it",
                  text(&unit, "name"), if kind == "model" { "our model of it" } else { "its own program in an emulated chip" }));
-    if !m.box_member().is_some() {
-        say("filament path: none on this printer - the unit runs electrically (motors, switches, tags), what it feeds reaches no head of the simulated machine");
-    }
+    // (an attached box is not joined to the simulated machine yet, even where the printer's own boxes are)
+    say("filament path: none - an attached unit runs electrically (motors, switches, tags); what it feeds reaches no head of the simulated machine");
     if m.running() {
         replug(m, &adapter, say)?;
     }
@@ -518,7 +517,7 @@ pub fn tree(m: &Machine, ask_printer: bool) -> Value {
     let all = placed(m);
     let adapters = stored(m, "adapters");
     let sees = if ask_printer && ids.is_some() && !adapters.is_empty() { Some(kernel_sees(m)) } else { None };
-    let path = m.box_member().is_some();
+    let path = false;
     let adapters: Vec<Value> = adapters.into_iter().map(|mut a| {
         let name = text(&a, "name").to_string();
         let chip = cat["chips"][text(&a, "chip")].clone();
@@ -609,7 +608,7 @@ pub fn tree_lines(m: &Machine, t: &Value, sticks: &Value) -> Vec<String> {
             out.push(format!("      {}  {} as {}, box {} (control words {}a=out ...){}{}", text(&u, "name"), text(&u, "type"),
                              if u["kind"] == "firmware" { "its own program" } else { "our model" }, u["number"], text(&u, "control"),
                              if text(&u, "slots").is_empty() { String::new() } else { format!(", slots {}", text(&u, "slots")) },
-                             if u["filament_path"] == true { "" } else { "; filament path: none on this printer" }));
+                             if u["filament_path"] == true { "" } else { "; filament path: none" }));
             if let Some(c) = u["console"].as_str() {
                 out.push(format!("          its console: {c}{}", if u["running"] == true { "" } else { " (not running)" }));
             }

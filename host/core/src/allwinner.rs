@@ -90,8 +90,37 @@ os.execv(\"/bin/sh\", [\"/bin/sh\"])
 ";
 
 /// A start-up script of the adb daemon, with the serial line it serves besides (`adblink`).
-pub(crate) fn with_tty(service: &str, uart: Option<u32>) -> String {
-    service.replace("--tcp 0.0.0.0:5555", &format!("--tcp 0.0.0.0:5555{}", crate::ingenic::tty_option(uart)))
+/// `keep`: the script's own shell opens the line first and holds it for as long as it runs,
+/// starting the daemon again under it when the daemon ends (nocry's docs/serial.md: "the
+/// daemon's own parent may hold the line open, and should"). A daemon that ends then leaves no
+/// UART that nobody has open - on which the next bytes of a host that has not noticed would
+/// arrive, the crash case of some of these kernels. Only for a daemon that takes such a line
+/// (`ingenic::adbd_keeps_line`): an older one refuses a line anybody else has open.
+pub(crate) fn with_tty(service: &str, uart: Option<u32>, keep: bool) -> String {
+    let s = service.replace("--tcp 0.0.0.0:5555", &format!("--tcp 0.0.0.0:5555{}", crate::ingenic::tty_option(uart)));
+    let Some(hold) = uart.filter(|_| keep).map(hold_line) else { return s };
+    // a script with a loop of its own around the daemon: the line is opened before the loop
+    for begin in ["while :; do ", "while true; do "] {
+        if s.contains(begin) {
+            return s.replacen(begin, &format!("{hold}{begin}"), 1);
+        }
+    }
+    // procd's service, which starts the daemon again by itself: a shell with such a loop in the daemon's place
+    let command = "procd_set_param command ";
+    match s.find(command).map(|at| at + command.len()) {
+        Some(at) => {
+            let end = at + s[at..].find('\n').unwrap_or(s.len() - at);
+            format!("{}/bin/sh -c '{hold}while :; do {}; sleep 1; done'{}", &s[..at], &s[at..end], &s[end..])
+        }
+        None => s,
+    }
+}
+
+/// What a service's shell runs before its loop around the daemon to hold the daemon's serial
+/// line open: it waits for the device (a script may run before the kernel has it), then opens it
+/// as its descriptor 3, which stays open until that shell ends.
+pub(crate) fn hold_line(uart: u32) -> String {
+    format!("while ! [ -c /dev/ttyS{uart} ]; do sleep 1; done; exec 3<>/dev/ttyS{uart}; ")
 }
 
 /// ... and what is said of that when the printer is made.
@@ -342,6 +371,8 @@ pub struct Options {
     pub adb: Option<PathBuf>,
     /// ... and on this UART of the board's too (`adblink`; a daemon that serves a serial line)
     pub adb_uart: Option<u32>,
+    /// ... which the daemon's service holds open across the daemon's restarts (`with_tty`)
+    pub adb_keep: bool,
     /// the node of that UART in the device tree inside the kernel's boot image, where it is to be switched on there (`fdt`)
     pub adb_uart_node: Option<String>,
     /// start-up services of the firmware switched off: the names of their links in /etc/rc.d
@@ -513,7 +544,7 @@ fn development(image: &Path, o: &Options, say: &dyn Fn(&str)) -> Result<()> {
         fs.mkdirs("/upper/usr/bin")?;
         fs.write("/upper/usr/bin/nocry-adbd", adbd)?;
         fs.script(&["sif /upper/usr/bin/nocry-adbd mode 0100755".to_string()])?;
-        service("adbd", 80, &with_tty(ADB_SERVICE, o.adb_uart))?;
+        service("adbd", 80, &with_tty(ADB_SERVICE, o.adb_uart, o.adb_keep))?;
         say(&format!("adb: a service on the printer runs adb on port 5555 of its USB network adapter{}", said_tty(o.adb_uart)));
     }
     Ok(())
@@ -530,6 +561,23 @@ pub(crate) mod tests {
         assert!(ADB_SERVICE.contains(line));
         // tools/hi-image.py, which makes such an image by hand, has the same
         assert!(include_str!("../../../tools/hi-image.py").contains(line));
+    }
+
+    #[test]
+    fn the_adb_service_holds_its_serial_line() {
+        // without a line, or with a daemon that refuses a line its parent holds: as it was
+        assert_eq!(with_tty(ADB_SERVICE, None, true), ADB_SERVICE);
+        assert!(with_tty(ADB_SERVICE, Some(1), false).contains("\tprocd_set_param command /usr/bin/nocry-adbd --tcp 0.0.0.0:5555 --tty /dev/ttyS1\n"));
+        // procd's service: a shell that opens the line, then the daemon again and again under it
+        let s = with_tty(ADB_SERVICE, Some(1), true);
+        assert!(s.contains("\tprocd_set_param command /bin/sh -c 'while ! [ -c /dev/ttyS1 ]; do sleep 1; done; exec 3<>/dev/ttyS1; \
+                            while :; do /usr/bin/nocry-adbd --tcp 0.0.0.0:5555 --tty /dev/ttyS1; sleep 1; done'\n\tprocd_set_param stdout 1\n"), "{s}");
+        // a script with its own loop: the line is opened once, before the loop
+        let s = with_tty(crate::ingenic::ADB_SERVICE, Some(5), true);
+        assert!(s.contains("2>&1; while ! [ -c /dev/ttyS5 ]; do sleep 1; done; exec 3<>/dev/ttyS5; while :; do /usr/bin/nocry-adbd --tcp 0.0.0.0:5555 --tty /dev/ttyS5; sleep 2; done'\n"), "{s}");
+        let s = with_tty(crate::ingenic::INITRAMFS_ADB_SERVICE, Some(5), true);
+        assert!(s.contains("\t\twhile ! [ -c /dev/ttyS5 ]; do sleep 1; done; exec 3<>/dev/ttyS5; while :; do $d/nocry-adbd --tcp 0.0.0.0:5555 --tty /dev/ttyS5; sleep 2; done'\n"), "{s}");
+        assert_eq!(s.matches("exec 3<>").count(), 1);
     }
 
     #[test]

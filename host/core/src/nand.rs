@@ -858,7 +858,7 @@ fn development_stick(stick: &Path, o: &allwinner::Options, say: &dyn Fn(&str)) -
         bail!("the development services need debugfs (from e2fsprogs) to be put on their USB stick, and it was not found");
     }
     let script = stick.with_extension("script.tmp");
-    let auto_exec = allwinner::with_tty(AUTO_EXEC, o.adb_uart);
+    let auto_exec = allwinner::with_tty(AUTO_EXEC, o.adb_uart, o.adb_keep);
     std::fs::write(&script, &auto_exec)?;
     let made = (|| -> Result<()> {
         fs.mkdirs("/.test")?;
@@ -919,7 +919,7 @@ fn development_overlay(image: &Path, o: &allwinner::Options, say: &dyn Fn(&str))
         t.mkdirs("/work", 0o755)?;
         if let Some(adbd) = &adbd {
             t.write_file("/upper/usr/bin/nocry-adbd", adbd, 0o755)?;
-            t.write_file("/upper/etc/init.d/adbd", allwinner::with_tty(allwinner::ADB_SERVICE, o.adb_uart).as_bytes(), 0o755)?;
+            t.write_file("/upper/etc/init.d/adbd", allwinner::with_tty(allwinner::ADB_SERVICE, o.adb_uart, o.adb_keep).as_bytes(), 0o755)?;
             t.symlink("/upper/etc/rc.d/S80adbd", "../init.d/adbd")?;
         }
         // switched off as deleting the links on the printer would: a mark (a character device

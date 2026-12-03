@@ -1596,6 +1596,7 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         shell: chosen(&options["shell"]),
         adb: options["adb"].as_str().filter(|a| !a.is_empty()).map(PathBuf::from),
         adb_uart: None,
+        adb_keep: false,
         adb_uart_node: None,
         without,
     };
@@ -1608,6 +1609,11 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         } else if crate::ingenic::adbd_serves_tty(adbd) {
             dev.adb_uart = Some(uart);
             dev.adb_uart_node = board.adb_uart_node().map(str::to_string);
+            // its service holds the line open across the daemon's restarts, where the daemon lets it
+            dev.adb_keep = crate::ingenic::adbd_keeps_line(adbd);
+            if !dev.adb_keep {
+                say("adb: this daemon refuses a serial line its service holds open (nocry-adbd before nocry 9ecca0f): the line closes whenever the daemon is restarted");
+            }
         } else if board.adb().is_none() {
             bail!("{}: this adb daemon serves no serial line (--tty), and that is this printer's only way to it; build nocry-adbd 0.2.0 or newer (tools/hi/build-adbd.sh)", adbd.display());
         } else {
@@ -1723,7 +1729,7 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
                 say("a development shell on the board's spare serial port");
             }
             if let Some(adbd) = &dev.adb {
-                crate::sovol::add_adb(&image, &dir, adbd, dev.adb_uart)?;
+                crate::sovol::add_adb(&image, &dir, adbd, dev.adb_uart, dev.adb_keep)?;
                 say(&format!("adb: a unit on the printer runs nocry-adbd on port 5555 of its network{}", allwinner::said_tty(dev.adb_uart)));
             }
             if let Some(stick) = board.network_stick("wifi") {

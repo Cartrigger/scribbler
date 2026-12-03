@@ -86,6 +86,14 @@ pub fn adbd_serves_tty(file: &Path) -> bool {
     std::fs::read(file).is_ok_and(|d| d.windows(9).any(|w| w == b"--tty DEV"))
 }
 
+/// Whether the daemon takes a serial line that its own parent holds open (nocry-adbd since
+/// nocry 9ecca0f; its usage text says so): then its service keeps the line open across the
+/// daemon's restarts (`allwinner::with_tty`). An older one refuses a line anybody has open.
+pub fn adbd_keeps_line(file: &Path) -> bool {
+    const SAYS: &[u8] = b"parent may hold the line open";
+    std::fs::read(file).is_ok_and(|d| d.windows(SAYS.len()).any(|w| w == SAYS))
+}
+
 /// The daemon's options for a serial line beside what it had: " --tty /dev/ttyS<uart>", or nothing.
 pub(crate) fn tty_option(uart: Option<u32>) -> String {
     uart.map(|u| format!(" --tty /dev/ttyS{u}")).unwrap_or_default()
@@ -182,7 +190,7 @@ pub fn development(image: &Path, o: &Options, board: &Board, say: &dyn Fn(&str))
         let data = std::fs::read(adbd).with_context(|| format!("{}: the adb daemon to put on the printer was not found", adbd.display()))?;
         fs.mkdirs("/upper/usr/bin")?;
         put("/upper/usr/bin/nocry-adbd", &data)?;
-        put(&format!("/upper/etc/init.d/{ADB_SCRIPT}"), crate::allwinner::with_tty(ADB_SERVICE, o.adb_uart).as_bytes())?;
+        put(&format!("/upper/etc/init.d/{ADB_SCRIPT}"), crate::allwinner::with_tty(ADB_SERVICE, o.adb_uart, o.adb_keep).as_bytes())?;
         say(&format!("adb: a start-up script on the printer runs nocry-adbd on port 5555 of its network (Ethernet: at once; Wi-Fi: once joined){}", crate::allwinner::said_tty(o.adb_uart)));
     }
     Ok(())
@@ -238,7 +246,7 @@ pub fn initramfs_development(image: &Path, o: &Options, board: &Board, say: &dyn
         None => None,
     };
     if adbd.is_some() {
-        items.push(crate::kimage::Entry::file(INITRAMFS_ADB_SCRIPT, 0o755, crate::allwinner::with_tty(INITRAMFS_ADB_SERVICE, o.adb_uart).as_bytes()));
+        items.push(crate::kimage::Entry::file(INITRAMFS_ADB_SCRIPT, 0o755, crate::allwinner::with_tty(INITRAMFS_ADB_SERVICE, o.adb_uart, o.adb_keep).as_bytes()));
     }
     if items.is_empty() {
         return Ok(());

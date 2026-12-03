@@ -130,12 +130,10 @@ pub const ADBD: &str = "/usr/local/sbin/nocry-adbd";
 /// and a unit of our own that runs it, into the printer's copy of the image: on the board's
 /// spare serial port `uart` (ttyS3, in the shell's place: `adblink`) and on port 5555 of the
 /// printer's network. No login, no password file read or changed; its shell is /bin/sh as root.
-pub fn add_adb(image: &Path, scratch: &Path, adbd: &Path, uart: Option<u32>) -> Result<()> {
-    let unit = format!(
-        "# scribbler: adb for development (not Sovol's): nocry-adbd, no authentication\n\
-         [Unit]\nDescription=scribbler development adb\n\n\
-         [Service]\nEnvironment=HOME=/root\nWorkingDirectory=/root\nExecStart={ADBD} --tcp 0.0.0.0:5555{}\n\
-         Restart=always\nRestartSec=2\n\n[Install]\nWantedBy=multi-user.target\n", crate::ingenic::tty_option(uart));
+/// `keep`: the unit's shell holds the serial line open and starts the daemon again under it
+/// (`allwinner::with_tty`); else systemd starts the daemon itself, as before.
+pub fn add_adb(image: &Path, scratch: &Path, adbd: &Path, uart: Option<u32>, keep: bool) -> Result<()> {
+    let unit = adb_unit(uart, keep);
     let tmp = scratch.join("adb-unit.tmp");
     std::fs::write(&tmp, unit)?;
     let fs = root(image)?;
@@ -150,6 +148,19 @@ pub fn add_adb(image: &Path, scratch: &Path, adbd: &Path, uart: Option<u32>) -> 
         bail!("could not put the adb daemon on the printer");
     }
     Ok(())
+}
+
+fn adb_unit(uart: Option<u32>, keep: bool) -> String {
+    let daemon = format!("{ADBD} --tcp 0.0.0.0:5555{}", crate::ingenic::tty_option(uart));
+    let start = match uart.filter(|_| keep) {
+        Some(u) => format!("/bin/sh -c '{}while :; do {daemon}; sleep 1; done'", crate::allwinner::hold_line(u)),
+        None => daemon,
+    };
+    format!(
+        "# scribbler: adb for development (not Sovol's): nocry-adbd, no authentication\n\
+         [Unit]\nDescription=scribbler development adb\n\n\
+         [Service]\nEnvironment=HOME=/root\nWorkingDirectory=/root\nExecStart={start}\n\
+         Restart=always\nRestartSec=2\n\n[Install]\nWantedBy=multi-user.target\n")
 }
 
 fn put16(b: &mut [u8], at: usize, v: u16) {
@@ -251,6 +262,17 @@ pub fn wifi_stick(path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_adb_unit() {
+        let plain = super::adb_unit(Some(3), false);
+        assert!(plain.contains("\nExecStart=/usr/local/sbin/nocry-adbd --tcp 0.0.0.0:5555 --tty /dev/ttyS3\nRestart=always\n"), "{plain}");
+        assert!(super::adb_unit(None, true).contains("\nExecStart=/usr/local/sbin/nocry-adbd --tcp 0.0.0.0:5555\n"));
+        // the unit's shell holds the line; the daemon is started again under it
+        let kept = super::adb_unit(Some(3), true);
+        assert!(kept.contains("\nExecStart=/bin/sh -c 'while ! [ -c /dev/ttyS3 ]; do sleep 1; done; exec 3<>/dev/ttyS3; \
+                               while :; do /usr/local/sbin/nocry-adbd --tcp 0.0.0.0:5555 --tty /dev/ttyS3; sleep 1; done'\n"), "{kept}");
+    }
+
     use super::*;
 
     #[test]

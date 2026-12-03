@@ -89,6 +89,16 @@ os.environ.setdefault(\"TERM\", \"xterm\")
 os.execv(\"/bin/sh\", [\"/bin/sh\"])
 ";
 
+/// A start-up script of the adb daemon, with the serial line it serves besides (`adblink`).
+pub(crate) fn with_tty(service: &str, uart: Option<u32>) -> String {
+    service.replace("--tcp 0.0.0.0:5555", &format!("--tcp 0.0.0.0:5555{}", crate::ingenic::tty_option(uart)))
+}
+
+/// ... and what is said of that when the printer is made.
+pub(crate) fn said_tty(uart: Option<u32>) -> String {
+    uart.map(|u| format!(", and on its spare UART (ttyS{u}): adb with or without a network")).unwrap_or_default()
+}
+
 pub(crate) const ADB_SERVICE: &str = "#!/bin/sh /etc/rc.common
 # scribbler: adb over the network for development (chosen when the printer was made). This
 # stands in the place of the firmware's own /etc/init.d/adbd, which starts the same daemon for
@@ -330,6 +340,8 @@ pub struct Options {
     pub shell: bool,
     /// development: this adb daemon (a program for the printer) on port 5555
     pub adb: Option<PathBuf>,
+    /// ... and on this UART of the board's too (`adblink`; a daemon that serves a serial line)
+    pub adb_uart: Option<u32>,
     /// start-up services of the firmware switched off: the names of their links in /etc/rc.d
     pub without: Vec<String>,
 }
@@ -479,7 +491,9 @@ fn development(image: &Path, o: &Options, say: &dyn Fn(&str)) -> Result<()> {
         fs.script(&script)?;
         say(&format!("without the start-up links: {}", o.without.join(" ")));
     }
-    if o.shell {
+    if o.shell && o.adb_uart == Some(shell_uart(o)) {
+        say(&format!("shell: this board has one spare UART (ttyS{}), and adb has it: the shell is adb's (scribbler adb ID, the adb tab)", shell_uart(o)));
+    } else if o.shell {
         let uart = shell_uart(o);
         std::fs::write(&tmp, SHELL_HELPER)?;
         fs.mkdirs("/upper/usr/bin")?;
@@ -497,8 +511,8 @@ fn development(image: &Path, o: &Options, say: &dyn Fn(&str)) -> Result<()> {
         fs.mkdirs("/upper/usr/bin")?;
         fs.write("/upper/usr/bin/nocry-adbd", adbd)?;
         fs.script(&["sif /upper/usr/bin/nocry-adbd mode 0100755".to_string()])?;
-        service("adbd", 80, ADB_SERVICE)?;
-        say("adb: a service on the printer runs adb on port 5555 of its USB network adapter");
+        service("adbd", 80, &with_tty(ADB_SERVICE, o.adb_uart))?;
+        say(&format!("adb: a service on the printer runs adb on port 5555 of its USB network adapter{}", said_tty(o.adb_uart)));
     }
     Ok(())
 }

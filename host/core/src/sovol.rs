@@ -122,6 +122,36 @@ pub fn add_shell(image: &Path, scratch: &Path) -> Result<()> {
     r
 }
 
+const ADB_UNIT: &str = "scribbler-adbd.service";
+/// Where the adb daemon goes in the system.
+pub const ADBD: &str = "/usr/local/sbin/nocry-adbd";
+
+/// The adb daemon (nocry-adbd, one's own build for 64-bit ARM: tools/hi/build-adbd.sh --aarch64)
+/// and a unit of our own that runs it, into the printer's copy of the image: on the board's
+/// spare serial port `uart` (ttyS3, in the shell's place: `adblink`) and on port 5555 of the
+/// printer's network. No login, no password file read or changed; its shell is /bin/sh as root.
+pub fn add_adb(image: &Path, scratch: &Path, adbd: &Path, uart: Option<u32>) -> Result<()> {
+    let unit = format!(
+        "# scribbler: adb for development (not Sovol's): nocry-adbd, no authentication\n\
+         [Unit]\nDescription=scribbler development adb\n\n\
+         [Service]\nEnvironment=HOME=/root\nWorkingDirectory=/root\nExecStart={ADBD} --tcp 0.0.0.0:5555{}\n\
+         Restart=always\nRestartSec=2\n\n[Install]\nWantedBy=multi-user.target\n", crate::ingenic::tty_option(uart));
+    let tmp = scratch.join("adb-unit.tmp");
+    std::fs::write(&tmp, unit)?;
+    let fs = root(image)?;
+    fs.mkdirs("/usr/local/sbin")?;
+    let r = fs.write(ADBD, adbd)
+        .and_then(|_| fs.script(&[format!("sif {ADBD} mode 0100755"), format!("sif {ADBD} uid 0"), format!("sif {ADBD} gid 0")]))
+        .and_then(|_| fs.write(&format!("/etc/systemd/system/{ADB_UNIT}"), &tmp))
+        .and_then(|_| fs.script(&[format!("symlink {WANTS}/{ADB_UNIT} /etc/systemd/system/{ADB_UNIT}")]));
+    let _ = std::fs::remove_file(tmp);
+    r?;
+    if fs.read(ADBD) != std::fs::read(adbd)? || !fs.list(WANTS).iter().any(|e| e.name == ADB_UNIT) {
+        bail!("could not put the adb daemon on the printer");
+    }
+    Ok(())
+}
+
 fn put16(b: &mut [u8], at: usize, v: u16) {
     b[at..at + 2].copy_from_slice(&v.to_le_bytes());
 }

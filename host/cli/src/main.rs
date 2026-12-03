@@ -120,7 +120,18 @@ const USAGE: &str = "usage: scribbler <command>
                                      (Ctrl-] leaves; it is told this terminal's size), or COMMAND run there: its output,
                                      its errors, its exit status as this program's (not with the old daemon of printers
                                      made before 2026-12, which does not tell it). No adb program is needed; one's own
-                                     `adb connect 127.0.0.1:PORT` works beside it
+                                     `adb connect 127.0.0.1:PORT` works beside it.
+                                     On boards with a spare UART for it (all but the K3 and the SPARKX i8's own board) a
+                                     printer made with nocry-adbd 0.2.0 or newer has adb on that UART too: there from the
+                                     first start, with or without a network, on Wi-Fi joined or not. The printer's run
+                                     holds the line and serves it on a port of this computer (status: adb_uart_port; for
+                                     `adb connect` too). set ID adb_path=auto|serial|network: auto (the default) takes the
+                                     line, and the network for push / pull of 256 KiB or more while its adb port answers
+                                     as the same daemon - back to the line when the network breaks under a file. status
+                                     says which ways are up (adb_paths). Where the board has one spare UART (the Hi,
+                                     Ender-3 V4, SPARKX i7, SV08), adb has it and `console ID shell` is adb's shell
+  adb-line ID [reconnect]            the state of the printer's adb line as its run sees it; reconnect: the line is let go
+                                     and taken again, as by a run started anew
   ls ID [PATH]                       files on the running printer, through its adb service (a printer made with adb=ADBD):
   push ID [-n] LOCAL... FOLDER       a folder's names; files and folders of this computer into a folder of the printer;
   pull ID [-n] REMOTE... FOLDER      files and folders of the printer into a folder of this computer. Folders go with all in
@@ -279,7 +290,13 @@ fn go(args: &[String]) -> Result<()> {
         "stop" => id()?.stop()?,
         "pause" => id()?.pause(true)?,
         "resume" => id()?.pause(false)?,
-        "status" => show(&id()?.status()),
+        "status" => {
+            let m = id()?;
+            let mut s = m.status();
+            // the ways to its adb service, the network one tried now
+            s["adb_paths"] = scribbler_core::adb::probe(&m);
+            show(&s);
+        }
         "hardware" => show(&id()?.hardware()),
         "control" => id()?.control(&args[2..].join(" "))?,
         "mods" => show(&id()?.mods()),
@@ -338,6 +355,7 @@ fn go(args: &[String]) -> Result<()> {
             }
         }
         "adb" => console::run(&id()?, "adb")?,
+        "adb-line" => println!("{}", scribbler_core::adb::line(&id()?, args.get(2).map(String::as_str).unwrap_or("status"))?),
         "ls" => files::ls(&id()?, args.get(2).map(String::as_str).unwrap_or("/"))?,
         "push" => files::push(&id()?, &args[2.min(args.len())..])?,
         "pull" => files::pull(&id()?, &args[2.min(args.len())..])?,

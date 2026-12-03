@@ -135,7 +135,7 @@ pub fn moonraker(m: &Machine) -> Option<Moonraker> {
 /// answers yet). By the printer's services: Moonraker where it has it; on one with Creality's
 /// service only (the stock K1 family) or without a network, the link where it has our adb.
 fn way(m: &Machine) -> Option<&'static str> {
-    let has_adb = m.meta["adb_port"].as_u64().is_some();
+    let has_adb = crate::adb::has(m);
     match m.services(false) {
         None => has_adb.then_some("adb"),
         Some(v) if v["job"] == "moonraker" => Some("moonraker"),
@@ -415,7 +415,7 @@ fn link_run(id: String, link: std::sync::Arc<Link>) {
 
 /// The printer's Klipper link, started if need be: on a printer made with adb=ADBD.
 fn link(m: &Machine) -> Option<std::sync::Arc<Link>> {
-    m.meta["adb_port"].as_u64()?;
+    crate::adb::has(m).then_some(())?;
     let mut all = links().lock().unwrap();
     if let Some(l) = all.get(&m.id).filter(|l| !l.gone.load(std::sync::atomic::Ordering::SeqCst)) {
         *l.asked.lock().unwrap() = Instant::now();

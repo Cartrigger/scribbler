@@ -170,6 +170,11 @@ struct Shared {
     /// why it ended, for whoever asks
     ended: Mutex<String>,
     banner: String,
+    /// the way it goes: VIA_SERIAL, VIA_NETWORK, or "" (a port given by hand)
+    via: &'static str,
+    /// on the serial line: the port of the same printer's daemon on the network, which large
+    /// transfers may take when it answers and is the same daemon (`bulk`)
+    bulk_port: Option<u16>,
 }
 
 impl Shared {
@@ -216,15 +221,24 @@ impl Drop for Users {
 impl Connection {
     /// To the daemon behind `port` of this computer.
     pub fn connect(port: u16) -> Result<Connection> {
+        Connection::connect_as(port, "", None, Duration::from_secs(6))
+    }
+
+    /// As `connect`, by a way that has a name, waiting `wait` for the greeting.
+    fn connect_as(port: u16, via: &'static str, bulk_port: Option<u16>, wait: Duration) -> Result<Connection> {
         let s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(3)).context("nothing listens on the printer's adb port")?;
-        Connection::over(s)
+        Connection::over_as(s, via, bulk_port, wait)
     }
 
     /// The greeting, on a socket that is connected. The newer version and large messages are
     /// offered; the daemon's answer says what it takes (the old one: the first version, 4096).
-    pub fn over(mut s: TcpStream) -> Result<Connection> {
+    pub fn over(s: TcpStream) -> Result<Connection> {
+        Connection::over_as(s, "", None, Duration::from_secs(6))
+    }
+
+    fn over_as(mut s: TcpStream, via: &'static str, bulk_port: Option<u16>, wait: Duration) -> Result<Connection> {
         let _ = s.set_nodelay(true);
-        s.set_read_timeout(Some(Duration::from_secs(6)))?;
+        s.set_read_timeout(Some(wait))?;
         s.set_write_timeout(Some(Duration::from_secs(20)))?;
         // (the greeting itself carries its sum: neither side knows the other's version yet)
         Message::new(A_CNXN, VERSION, MAX_PAYLOAD, HELLO).write(&mut s)?;
@@ -251,7 +265,7 @@ impl Connection {
         let max = hello.arg1.clamp(256, MAX_PAYLOAD) as usize;
         let banner = String::from_utf8_lossy(&hello.data).trim_end_matches('\0').to_string();
         let shared = Arc::new(Shared { socket: Mutex::new(s.try_clone()?), pipes: Default::default(), next: AtomicU32::new(1), max, version, sums,
-                                       unread_limit: UNREAD_LIMIT.max(2 * max), alive: AtomicBool::new(true), ended: Default::default(), banner });
+                                       unread_limit: UNREAD_LIMIT.max(2 * max), alive: AtomicBool::new(true), ended: Default::default(), banner, via, bulk_port });
         let me = shared.clone();
         std::thread::spawn(move || {
             let why = loop {
@@ -300,8 +314,61 @@ impl Connection {
         Ok(Connection(Arc::new(Users(shared))))
     }
 
-    /// Of a printer: its forwarded port, if it was made with the adb service.
+    /// Of a printer made with the adb service, by the way its setting "adb_path" says:
+    /// - "auto" (when it is not set): the serial line where the printer has adb on a spare UART
+    ///   (`adblink`: there with or without a network), else - and when the line does not answer -
+    ///   the network. On the line, large transfers take the network while that answers and is
+    ///   the same daemon (`bulk`).
+    /// - "serial", "network": that way only.
     pub fn to(m: &Machine) -> Result<Connection> {
+        let path = path_setting(m);
+        let (serial, network) = (uart_port(m), port(m));
+        let Some(line) = serial.filter(|_| path != "network") else {
+            if path == "serial" {
+                bail!("this printer has no adb on a serial line (adb_path=serial; printers made since 2026-12 with adb=ADBD have it, on boards with a spare UART)");
+            }
+            return Connection::over_network(m);
+        };
+        let bulk = network.filter(|_| path == "auto" && network_possible(m));
+        match Connection::connect_as(line, VIA_SERIAL, bulk, Duration::from_secs(6)) {
+            Ok(c) => Ok(c),
+            Err(e) => {
+                if let (true, Ok(c)) = (bulk.is_some(), Connection::over_network(m)) {
+                    return Ok(c);
+                }
+                let phase = crate::adblink::state(&m.run_dir()).and_then(|s| s["phase"].as_str().map(str::to_string));
+                match phase {
+                    Some(p) if p != "connected" => bail!("the printer's adb line (its spare UART): {p}"),
+                    _ => Err(e.context("the printer's adb line (its spare UART)")),
+                }
+            }
+        }
+    }
+
+    /// The way this connection goes: VIA_SERIAL (the printer's spare UART), VIA_NETWORK, or ""
+    /// for one made to a port given by hand.
+    pub fn via(&self) -> &'static str {
+        self.0.via
+    }
+
+    /// The instance the daemon names in its greeting (nocry-adbd since 0.2.0: the same on all its ways in).
+    pub fn instance(&self) -> Option<String> {
+        crate::adblink::instance(&self.0.banner).map(str::to_string)
+    }
+
+    /// For a large transfer from a connection on the serial line: one over the network to the
+    /// same daemon (its greeting names the same instance), when the printer's network adb port
+    /// answers within two seconds. None: the transfer goes where this connection goes.
+    pub fn bulk(&self) -> Option<Connection> {
+        let port = self.0.bulk_port?;
+        let mine = self.instance()?;
+        let c = Connection::connect_as(port, VIA_NETWORK, None, Duration::from_secs(2)).ok()?;
+        (c.instance().as_deref() == Some(mine.as_str())).then_some(c)
+    }
+
+    /// Of a printer: its forwarded port, if it was made with the adb service.
+    fn over_network(m: &Machine) -> Result<Connection> {
+        let via = |p: u16| Connection::connect_as(p, VIA_NETWORK, None, Duration::from_secs(6));
         let p = port(m).ok_or_else(|| anyhow!("this printer has no adb service (it is put on a printer when it is made: create NAME MODEL adb=ADBD, on boards that can have it)"))?;
         // where adb goes over the printer's own network (the Ingenic boards), that network has to be there
         if m.board().is_ok_and(|b| b.adb_on_network()) {
@@ -310,10 +377,10 @@ impl Connection {
                 bail!("this printer's adb goes over its network, and it has none (set ID network=wifi, or ethernet where the model has it; then switch it off and on)");
             }
             if network == "wifi" {
-                return Connection::connect(p).map_err(|e| anyhow!("{e:#} - its adb goes over its Wi-Fi: has the printer joined the network \"scribbler-open\" or \"scribbler\" (password scribbler) on its screen?"));
+                return via(p).map_err(|e| anyhow!("{e:#} - its adb goes over its Wi-Fi: has the printer joined the network \"scribbler-open\" or \"scribbler\" (password scribbler) on its screen?"));
             }
         }
-        Connection::connect(p)
+        via(p)
     }
 
     pub fn alive(&self) -> bool {
@@ -770,6 +837,90 @@ pub fn port(m: &Machine) -> Option<u16> {
         return None;
     }
     m.meta["adb_port"].as_u64().map(|p| p as u16)
+}
+
+/// The port of this computer on which the printer's run serves its adb line (`adblink`), if the
+/// printer was made with adb on a spare UART.
+pub fn uart_port(m: &Machine) -> Option<u16> {
+    m.meta["settings"]["adb_uart"].as_u64()?;
+    m.board().ok()?.adb_uart()?;
+    m.meta["adb_uart_port"].as_u64().map(|p| p as u16)
+}
+
+/// Whether the printer was made with the adb service, by whichever way.
+pub fn has(m: &Machine) -> bool {
+    port(m).is_some() || uart_port(m).is_some()
+}
+
+pub const VIA_SERIAL: &str = "serial";
+pub const VIA_NETWORK: &str = "network";
+
+/// The printer's setting "adb_path": "auto", "serial" or "network".
+pub fn path_setting(m: &Machine) -> &str {
+    match m.meta["settings"]["adb_path"].as_str() {
+        Some("serial") => "serial",
+        Some("network") => "network",
+        _ => "auto",
+    }
+}
+
+/// Whether the printer's adb could answer on the network at all: not where it goes over the
+/// printer's own network and the printer has none.
+fn network_possible(m: &Machine) -> bool {
+    port(m).is_some() && !(m.board().is_ok_and(|b| b.adb_on_network()) && m.meta["settings"]["network"].as_str().unwrap_or("none") == "none")
+}
+
+/// The ways to the printer's adb service, for `status`: the setting, and for each way the
+/// printer has its port; the serial line's state as its run wrote it down (nothing is tried).
+pub fn paths(m: &Machine) -> serde_json::Value {
+    if !has(m) {
+        return serde_json::Value::Null;
+    }
+    let serial = uart_port(m).map(|p| {
+        let st = crate::adblink::state(&m.run_dir()).filter(|_| m.running()).unwrap_or(serde_json::Value::Null);
+        serde_json::json!({"port": p, "up": st["serial"] == "up", "state": st["phase"].as_str().unwrap_or("off"), "instance": st["instance"]})
+    });
+    let network = port(m).map(|p| serde_json::json!({"port": p}));
+    serde_json::json!({"adb_path": path_setting(m), "serial": serial, "network": network})
+}
+
+/// `paths` with the network way tried (two seconds at most): whether it answers, whether it is
+/// the same daemon as on the serial line, and where a large transfer would go now.
+pub fn probe(m: &Machine) -> serde_json::Value {
+    let mut v = paths(m);
+    if v.is_null() || !m.running() {
+        return v;
+    }
+    if let Some(p) = port(m) {
+        let c = network_possible(m).then(|| Connection::connect_as(p, VIA_NETWORK, None, Duration::from_secs(2)).ok()).flatten();
+        v["network"]["up"] = serde_json::json!(c.is_some());
+        v["network"]["instance"] = serde_json::json!(c.as_ref().and_then(|c| c.instance()));
+        if let Some(c) = c {
+            c.close();
+        }
+    }
+    let (serial, network) = (v["serial"]["up"] == true, v["network"]["up"] == true);
+    let same = serial && network && v["serial"]["instance"].is_string() && v["serial"]["instance"] == v["network"]["instance"];
+    let path = path_setting(m);
+    let small = match (path, serial, network) {
+        ("network", _, true) | ("auto", false, true) => "network",
+        ("serial" | "auto", true, _) => "serial",
+        _ => "none",
+    };
+    v["small_requests"] = serde_json::json!(small);
+    v["large_transfers"] = serde_json::json!(if small == "serial" && path == "auto" && same { "network" } else { small });
+    v
+}
+
+/// Asks the printer's run about its adb line, or to take the line anew (`adblink`'s own two
+/// services): `ask` is "status" or "reconnect"; the answer as text.
+pub fn line(m: &Machine, ask: &str) -> Result<String> {
+    let port = uart_port(m).ok_or_else(|| anyhow!("this printer has no adb on a serial line"))?;
+    let c = Connection::connect(port).context("the printer's adb line")?;
+    let mut s = c.open(&format!("scribbler:{ask}"))?;
+    let mut text = String::new();
+    s.read_to_string(&mut text)?;
+    Ok(text)
 }
 
 // ---- the connection a printer's window keeps

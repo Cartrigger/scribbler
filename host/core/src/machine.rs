@@ -642,6 +642,7 @@ impl Machine {
             }
             used.extend(m.meta["net_more"].as_object().into_iter().flat_map(|o| o.values().filter_map(Value::as_u64)));
             used.extend(m.meta["adb_port"].as_u64());
+            used.extend(m.meta["adb_uart_port"].as_u64());
         }
         // (nor one something else of this computer listens on: a printer of another work directory)
         let taken = |used: &Vec<u64>, p: u64| used.contains(&p) || std::net::TcpListener::bind(("127.0.0.1", p as u16)).is_err();
@@ -677,6 +678,15 @@ impl Machine {
                 port += 1;
             }
             self.meta["adb_port"] = json!(port);
+            used.push(port);
+        }
+        // ... and the port on which its run serves the adb line of its spare UART (`adblink`)
+        if self.meta["settings"]["adb_uart"].is_u64() && !self.meta["adb_uart_port"].is_u64() {
+            let mut port = 5655;
+            while taken(&used, port) {
+                port += 1;
+            }
+            self.meta["adb_uart_port"] = json!(port);
         }
     }
 
@@ -784,7 +794,8 @@ impl Machine {
                            "boot_loader": self.meta["boot_loader"],
                            "screen": model["screen"], "kinematics": model["kinematics"], "bed": model["bed"],
                            "networks": model.get("networks").cloned().unwrap_or_else(|| json!(["none", "wifi"])),
-                           "net_port": self.meta["net_port"], "adb_port": self.meta["adb_port"], "dir": self.dir.display().to_string(),
+                           "net_port": self.meta["net_port"], "adb_port": self.meta["adb_port"], "adb_uart_port": self.meta["adb_uart_port"],
+                           "adb_paths": crate::adb::paths(self), "dir": self.dir.display().to_string(),
                            "board": self.board().map(|b| b.summary()).unwrap_or(Value::Null),
                            "disk_bytes": disk_usage(&self.image())});
         // a small screen of the printer's own with a knob to turn and press (the description has one: the SV08's LCD)
@@ -1016,7 +1027,13 @@ impl Machine {
                 if let Some(n) = v.as_str().map(str::trim).filter(|n| !n.is_empty()) {
                     self.meta["name"] = json!(n.chars().take(60).collect::<String>());
                 }
-            } else if matches!(k.as_str(), "shell" | "adb" | "without" | "adb_via") {
+            } else if k == "adb_path" && !v.is_null() {
+                // which way adb takes to a printer that has two (`adb::Connection::to`)
+                if !matches!(v.as_str(), Some("auto" | "serial" | "network")) {
+                    bail!("adb_path: auto (the serial line, the network for large transfers when it is there), serial or network");
+                }
+                self.meta["settings"]["adb_path"] = v.clone();
+            } else if matches!(k.as_str(), "shell" | "adb" | "without" | "adb_via" | "adb_uart") {
                 // they are services in the printer's storage, not switches of the emulator
                 bail!("\"{k}\" is chosen when a printer is made (create NAME MODEL {k}=...): its storage is not changed afterwards");
             } else if let Some((dial, preset)) = crate::tweaks::dial_of(k, v) {
@@ -1567,13 +1584,25 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         Value::Array(a) => a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect(),
         _ => Vec::new(),
     };
-    let dev = allwinner::Options {
+    let mut dev = allwinner::Options {
         model: m["identity"]["model"].as_str().unwrap_or("").to_string(),
         board: m["identity"]["board"].as_str().unwrap_or("").to_string(),
         shell: chosen(&options["shell"]),
         adb: options["adb"].as_str().filter(|a| !a.is_empty()).map(PathBuf::from),
+        adb_uart: None,
         without,
     };
+    // adb on the board's spare UART besides (`adblink`), with a daemon that serves a serial line
+    // (nocry-adbd since 0.2.0); an older one is started for the network alone, as it was
+    if let (Some(adbd), Some((uart, _))) = (&dev.adb, board.adb_uart()) {
+        if crate::ingenic::adbd_serves_tty(adbd) {
+            dev.adb_uart = Some(uart);
+        } else if board.adb().is_none() {
+            bail!("{}: this adb daemon serves no serial line (--tty), and that is this printer's only way to it; build nocry-adbd 0.2.0 or newer (tools/hi/build-adbd.sh)", adbd.display());
+        } else {
+            say("adb: this daemon serves no serial line (nocry-adbd before 0.2.0): adb over the network only");
+        }
+    }
     for k in options.as_object().into_iter().flatten().map(|(k, _)| k) {
         if !matches!(k.as_str(), "shell" | "adb" | "without" | "adb_via" | "boot") {
             bail!("unknown option \"{k}\" (shell=on, adb=FILE, without=LINK,LINK..., adb_via=overlay|stick, boot=factory|nocryboot)");
@@ -1598,7 +1627,7 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             // the K1 family's CFS-C line (`ingenic::initramfs_development`)
             bail!("without=: the {}'s start-up scripts are in its read-only squashfs; none can be switched off", m["name"].as_str().unwrap_or("model"));
         }
-        if !(allwinner || nand || whole || ingenic) || (dev.shell && board.shell().is_none()) || (dev.adb.is_some() && board.adb().is_none())
+        if !(allwinner || nand || whole || ingenic) || (dev.shell && board.shell().is_none()) || (dev.adb.is_some() && !board.has_adb())
             || (whole && !dev.without.is_empty()) {
             bail!("the {} has no such development services", m["name"].as_str().unwrap_or("model"));
         }
@@ -1665,9 +1694,16 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             // the size of the board's eMMC module; the screen that is connected; the stick with its network
             crate::sovol::fit_module(&image, firmware::IMAGE_BYTES)?;
             crate::sovol::set_screen(&image, crate::sovol::SCREENS[0])?;
-            if dev.shell {
+            let one_port = dev.adb_uart.is_some() && dev.adb_uart == board.shell().map(|s| s.0);
+            if dev.shell && one_port {
+                say("shell: this board has one spare serial port, and adb has it: the shell is adb's (scribbler adb ID, the adb tab)");
+            } else if dev.shell {
                 crate::sovol::add_shell(&image, &dir)?;
                 say("a development shell on the board's spare serial port");
+            }
+            if let Some(adbd) = &dev.adb {
+                crate::sovol::add_adb(&image, &dir, adbd, dev.adb_uart)?;
+                say(&format!("adb: a unit on the printer runs nocry-adbd on port 5555 of its network{}", allwinner::said_tty(dev.adb_uart)));
             }
             if let Some(stick) = board.network_stick("wifi") {
                 crate::sovol::wifi_stick(&dir.join(stick))?;
@@ -1702,11 +1738,15 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             // (what the image was made with: nothing reads it back from the image)
             meta["boot_loader"] = json!(b);
         }
-        if dev.shell {
+        if dev.shell && !(dev.adb_uart.is_some() && dev.adb_uart == board.shell().map(|s| s.0)) {
             meta["settings"]["shell"] = json!(true);
         }
         if dev.adb.is_some() {
             meta["settings"]["adb"] = json!(true);
+        }
+        if let Some(uart) = dev.adb_uart {
+            // (the UART its daemon was told to serve: what the runner gives the adb line)
+            meta["settings"]["adb_uart"] = json!(uart);
         }
         if nand && (dev.adb.is_some() || !dev.without.is_empty()) {
             meta["settings"]["adb_via"] = json!(adb_via);

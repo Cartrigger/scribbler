@@ -95,6 +95,12 @@ fn copy(names: &[String], skip_existing: bool, work: impl FnOnce(&dyn Fn(&adbfil
         }
         println!("{name}: {} - {} file(s), {}{}", i.state, i.files, size(i.bytes), if i.skipped > 0 { format!(", {} there already and left", i.skipped) } else { String::new() });
     }
+    match (p.path, p.fell_back) {
+        ("serial", true) => eprintln!("the files went over the printer's serial line, after the network way broke"),
+        ("serial", false) => eprintln!("the files went over the printer's serial line"),
+        ("network", _) => eprintln!("the files went over the network (the same adb service as on the serial line)"),
+        _ => {}
+    }
     if !p.fatal.is_empty() {
         bail!("{}", p.fatal);
     }

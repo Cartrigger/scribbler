@@ -487,7 +487,7 @@ pub fn terminals(m: &Machine) -> Vec<(&'static str, &'static str)> {
         out.push(("shell", "Shell"));
     }
     // ... and a shell through the printer's adb service, where it was made with that
-    if crate::adb::port(m).is_some() {
+    if crate::adb::has(m) {
         out.push(("adb", "adb"));
     }
     out

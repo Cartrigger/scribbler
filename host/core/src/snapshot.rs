@@ -361,7 +361,7 @@ pub fn delete(name: &str) -> Result<()> {
 /// `Machine::allocate_ports`), when it was started.
 fn fresh_meta(mut meta: Value) -> Value {
     if let Some(o) = meta.as_object_mut() {
-        for k in ["net_port", "net_more", "adb_port", "started"] {
+        for k in ["net_port", "net_more", "adb_port", "adb_uart_port", "started"] {
             o.remove(k);
         }
     }
@@ -436,7 +436,7 @@ pub fn restore(m: &Machine, snapshot: &str, say: &dyn Fn(&str)) -> Result<()> {
         return Err(e);
     }
     let mut meta = fresh_meta(taken);
-    for k in ["name", "net_port", "net_more", "adb_port", "created"] {
+    for k in ["name", "net_port", "net_more", "adb_port", "adb_uart_port", "created"] {
         if !m.meta[k].is_null() {
             meta[k] = m.meta[k].clone();
         }

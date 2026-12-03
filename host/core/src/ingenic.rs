@@ -77,9 +77,21 @@ pub(crate) const SHELL_SCRIPT: &str = "S09scribbler_shell";
 
 const EM_MIPS: u16 = 8;
 const EM_ARM: u16 = 40;
+const EM_AARCH64: u16 = 183;
 const EF_MIPS_NAN2008: u32 = 0x400;
 
-/// Whether `file` is a program for `arch` ("arm", "mips"): its ELF header, and for MIPS the
+/// Whether the daemon serves a serial line (nocry-adbd since 0.2.0: `--tty`), as its usage
+/// text says. One that does not is started for the network only, as before (`adblink`).
+pub fn adbd_serves_tty(file: &Path) -> bool {
+    std::fs::read(file).is_ok_and(|d| d.windows(9).any(|w| w == b"--tty DEV"))
+}
+
+/// The daemon's options for a serial line beside what it had: " --tty /dev/ttyS<uart>", or nothing.
+pub(crate) fn tty_option(uart: Option<u32>) -> String {
+    uart.map(|u| format!(" --tty /dev/ttyS{u}")).unwrap_or_default()
+}
+
+/// Whether `file` is a program for `arch` ("arm", "mips", "aarch64"): its ELF header, and for MIPS the
 /// NaN-2008 flag (the X2000E kernels refuse a legacy-NaN program).
 pub fn check_adbd(file: &Path, arch: &str) -> Result<()> {
     let mut head = [0u8; 52];
@@ -88,7 +100,18 @@ pub fn check_adbd(file: &Path, arch: &str) -> Result<()> {
         let mut f = std::fs::File::open(file).with_context(|| format!("{}: the adb daemon to put on the printer was not found", file.display()))?;
         f.read(&mut head)?
     };
-    let build = if arch == "mips" { "tools/hi/build-adbd.sh --mips" } else { "tools/hi/build-adbd.sh" };
+    let build = match arch {
+        "mips" => "tools/hi/build-adbd.sh --mips",
+        "aarch64" => "tools/hi/build-adbd.sh --aarch64",
+        _ => "tools/hi/build-adbd.sh",
+    };
+    if arch == "aarch64" {
+        // (a 64-bit header: the machine is at the same place)
+        if n < 52 || &head[..4] != b"\x7fELF" || head[4] != 2 || head[5] != 1 || u16::from_le_bytes([head[18], head[19]]) != EM_AARCH64 {
+            bail!("{}: not a 64-bit ARM Linux program; the adb daemon for this printer is built by {build}", file.display());
+        }
+        return Ok(());
+    }
     if n < 52 || &head[..4] != b"\x7fELF" || head[4] != 1 || head[5] != 1 {
         bail!("{}: not a 32-bit little-endian Linux program; the adb daemon for this printer is built by {build}", file.display());
     }
@@ -159,8 +182,8 @@ pub fn development(image: &Path, o: &Options, board: &Board, say: &dyn Fn(&str))
         let data = std::fs::read(adbd).with_context(|| format!("{}: the adb daemon to put on the printer was not found", adbd.display()))?;
         fs.mkdirs("/upper/usr/bin")?;
         put("/upper/usr/bin/nocry-adbd", &data)?;
-        put(&format!("/upper/etc/init.d/{ADB_SCRIPT}"), ADB_SERVICE.as_bytes())?;
-        say("adb: a start-up script on the printer runs nocry-adbd on port 5555 of its network (Ethernet: at once; Wi-Fi: once joined)");
+        put(&format!("/upper/etc/init.d/{ADB_SCRIPT}"), crate::allwinner::with_tty(ADB_SERVICE, o.adb_uart).as_bytes())?;
+        say(&format!("adb: a start-up script on the printer runs nocry-adbd on port 5555 of its network (Ethernet: at once; Wi-Fi: once joined){}", crate::allwinner::said_tty(o.adb_uart)));
     }
     Ok(())
 }
@@ -215,7 +238,7 @@ pub fn initramfs_development(image: &Path, o: &Options, board: &Board, say: &dyn
         None => None,
     };
     if adbd.is_some() {
-        items.push(crate::kimage::Entry::file(INITRAMFS_ADB_SCRIPT, 0o755, INITRAMFS_ADB_SERVICE.as_bytes()));
+        items.push(crate::kimage::Entry::file(INITRAMFS_ADB_SCRIPT, 0o755, crate::allwinner::with_tty(INITRAMFS_ADB_SERVICE, o.adb_uart).as_bytes()));
     }
     if items.is_empty() {
         return Ok(());
@@ -274,7 +297,7 @@ pub fn initramfs_development(image: &Path, o: &Options, board: &Board, say: &dyn
     if fs.read(INITRAMFS_ADBD) != adbd {
         bail!("could not put the adb daemon on {part}");
     }
-    say(&format!("adb: nocry-adbd on {part} (ext4, mounted read-only by the printer), started by a script in the initramfs on port 5555 of the printer's network (Ethernet: at once; Wi-Fi: once joined)"));
+    say(&format!("adb: nocry-adbd on {part} (ext4, mounted read-only by the printer), started by a script in the initramfs on port 5555 of the printer's network (Ethernet: at once; Wi-Fi: once joined){}", crate::allwinner::said_tty(o.adb_uart)));
     Ok(())
 }
 

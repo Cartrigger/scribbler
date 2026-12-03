@@ -833,20 +833,21 @@ fn development_stick(stick: &Path, o: &allwinner::Options, say: &dyn Fn(&str)) -
         bail!("the development services need debugfs (from e2fsprogs) to be put on their USB stick, and it was not found");
     }
     let script = stick.with_extension("script.tmp");
-    std::fs::write(&script, AUTO_EXEC)?;
+    let auto_exec = allwinner::with_tty(AUTO_EXEC, o.adb_uart);
+    std::fs::write(&script, &auto_exec)?;
     let made = (|| -> Result<()> {
         fs.mkdirs("/.test")?;
         fs.write("/.test/auto_exec.sh", &script)?;
         fs.write("/.test/nocry-adbd", adbd)?;
         fs.script(&["sif /.test/auto_exec.sh mode 0100755".to_string(), "sif /.test/nocry-adbd mode 0100755".to_string()])?;
-        if fs.read("/.test/auto_exec.sh") != AUTO_EXEC.as_bytes() {
+        if fs.read("/.test/auto_exec.sh") != auto_exec.as_bytes() {
             bail!("could not put the development services on their USB stick");
         }
         Ok(())
     })();
     let _ = std::fs::remove_file(&script);
     made?;
-    say("adb: a USB stick with the adb daemon, which the printer's firmware starts from it by itself, on port 5555 of its USB network adapter");
+    say(&format!("adb: a USB stick with the adb daemon, which the printer's firmware starts from it by itself, on port 5555 of its USB network adapter{}", allwinner::said_tty(o.adb_uart)));
     Ok(())
 }
 
@@ -893,7 +894,7 @@ fn development_overlay(image: &Path, o: &allwinner::Options, say: &dyn Fn(&str))
         t.mkdirs("/work", 0o755)?;
         if let Some(adbd) = &adbd {
             t.write_file("/upper/usr/bin/nocry-adbd", adbd, 0o755)?;
-            t.write_file("/upper/etc/init.d/adbd", allwinner::ADB_SERVICE.as_bytes(), 0o755)?;
+            t.write_file("/upper/etc/init.d/adbd", allwinner::with_tty(allwinner::ADB_SERVICE, o.adb_uart).as_bytes(), 0o755)?;
             t.symlink("/upper/etc/rc.d/S80adbd", "../init.d/adbd")?;
         }
         // switched off as deleting the links on the printer would: a mark (a character device
@@ -904,7 +905,7 @@ fn development_overlay(image: &Path, o: &allwinner::Options, say: &dyn Fn(&str))
         Ok(())
     })?;
     if adbd.is_some() {
-        say("adb: a service in the printer's overlay runs adb on port 5555 of its USB network adapter");
+        say(&format!("adb: a service in the printer's overlay runs adb on port 5555 of its USB network adapter{}", allwinner::said_tty(o.adb_uart)));
     }
     if !o.without.is_empty() {
         say(&format!("without the start-up links: {}", o.without.join(" ")));

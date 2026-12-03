@@ -421,6 +421,7 @@ fn tidy(dir: &Path, run: &Path, mine: &str) {
         let _ = std::fs::remove_file(run.join("endpoints.json"));
     }
     let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_file(run.join(crate::adblink::STATE_FILE));
 }
 
 /// Where the programs written into the chips through their boot loader are kept, in the
@@ -627,6 +628,13 @@ fn follow_network(end: Endpoint, run: std::path::PathBuf, links: (String, String
     });
 }
 
+/// The UART of the board's that the printer's adb daemon serves: where the printer was made
+/// with adb on it (its setting "adb_uart", written by `create`) and the board has one.
+pub fn adb_uart(board: &Board, settings: &Value) -> Option<u32> {
+    board.adb_uart()?;
+    settings["adb_uart"].as_u64().filter(|_| on(settings, "adb")).map(|u| u as u32)
+}
+
 /// The command line of the board's emulator, after the program's name; and its -M, for a message.
 pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (String, Vec<OsString>) {
     let comma = |p: &Path| p.display().to_string().replace(',', ",,");
@@ -661,6 +669,11 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
         }
     }
     if let Some((_, option)) = shell.filter(|(_, o)| !o.is_empty()) {
+        machine += &format!(",{option}");
+    }
+    // the UART the printer's adb daemon serves (`adblink`), where it was made so
+    let adb_uart = adb_uart(board, s.settings);
+    if let Some(option) = adb_uart.and(board.adb_uart()).map(|(_, o)| o).filter(|o| !o.is_empty() && !machine.split(',').any(|m| m == *o)) {
         machine += &format!(",{option}");
     }
     if board.image_kind() == crate::sovol::KIND && crate::sovol::touch_screen(s.settings) {
@@ -737,6 +750,13 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
                     }
                 }
             }
+            None if adb_uart == Some(u) => {
+                // not logged, and not labelled "shell": the emulator loses nothing on it
+                add("-chardev");
+                add(&ends.get(crate::adblink::END).qemu_chardev_server(crate::adblink::END));
+                add("-serial");
+                add(&format!("chardev:{}", crate::adblink::END));
+            }
             None if shell.map(|(uart, _)| uart) == Some(u) => {
                 add("-chardev");
                 add(&ends.get("shell").qemu_logged_server("shell", "shell.log"));
@@ -766,6 +786,11 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
     add(&ends.get("pad-mon").qemu_server());
     add("-qmp");
     add(&ends.get("pad-qmp").qemu_server());
+    if adb_uart.is_some() {
+        // a monitor of the adb line's own: it tells of the board's resets
+        add("-qmp");
+        add(&ends.get(crate::adblink::RESET_QMP).qemu_server());
+    }
     if network == "none" {
         add("-nic");
         add("none");
@@ -823,7 +848,7 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     // Nothing of this printer runs (see `run`): only then may the files its emulators share be
     // made anew. An emulator keeps the clock file it opened; a new one under it and the two
     // would no longer slow down together.
-    for f in ["world", "clock", "motion.log", crate::cfs::LINK] {
+    for f in ["world", "clock", "motion.log", crate::cfs::LINK, crate::adblink::STATE_FILE] {
         let _ = std::fs::remove_file(run.join(f));
     }
 
@@ -1009,6 +1034,13 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     println!("started: {} with {} chip(s)", board, chips.len());
     {
         let b = m.board()?;
+        if let (Some(_), Some(port)) = (adb_uart(&b, &m.meta["settings"]), m.meta["adb_uart_port"].as_u64()) {
+            // the adb line: held here while the printer runs, served to every adb client on that port
+            if let Err(e) = crate::adblink::serve(ends.get(crate::adblink::END), port as u16, Some(ends.get(crate::adblink::RESET_QMP)),
+                                                  run.join(crate::adblink::STATE_FILE), Default::default()) {
+                eprintln!("the adb line is not served (port {port}: {e}); adb over the network goes on");
+            }
+        }
         let network = setting("network", "none");
         if network != "none" && m.meta["net_port"].is_u64() && b.network_stick(&network).is_some_and(|f| m.dir.join(f).is_file()) {
             plug_stick(run.join("console.log"), ends.get("pad-qmp"));

@@ -6,6 +6,7 @@
 
 pub mod adb;
 pub mod adbfiles;
+pub mod adblink;
 pub mod allwinner;
 pub mod board;
 pub mod cfg;

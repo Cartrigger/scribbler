@@ -72,6 +72,12 @@
 //!   no USB port in the emulator): no adb while the printer has no network, and on Wi-Fi
 //!   only once it has joined. "arch": what the daemon given at `create` must be built for
 //!   ("arm", "mips": checked in its ELF header, and for MIPS its NaN-2008 flag).
+//!   "adb" with a "uart": the daemon also serves that UART (nocry-adbd's --tty), which the
+//!   runner holds and serves to every adb client (`adblink`): adb with or without a network.
+//!   It is a UART the printer's device tree has on and nothing uses; "uart_option": the machine
+//!   option that switches it on where the tree has it off. Where it is the shell's UART too
+//!   (a board with one spare: the Hi, the SPARKX i7, the SV08), adb has it and its shell is
+//!   the shell. "adb" with a "uart" alone (the SV08): the line is its only way.
 //!   (The K3 has no "shell": its U-Boot hands the kernel the device tree that is inside the
 //!   kernel's boot image, in the flash chip, not the boot package's that the emulator's
 //!   debug-uart switches the second UART on in. Its way in is adb.)
@@ -352,13 +358,25 @@ impl Board {
         Some((device, a["guest_port"].as_u64()? as u16))
     }
 
+    /// The UART the adb daemon serves besides (`adblink`): (the UART, the machine option that
+    /// switches it on, "" where the printer's device tree has it on).
+    pub fn adb_uart(&self) -> Option<(u32, &str)> {
+        let a = self.v.get("adb")?;
+        Some((a["uart"].as_u64()? as u32, a["uart_option"].as_str().unwrap_or("")))
+    }
+
+    /// The board can have the adb daemon, by a network adapter or port forward (`adb`) or by a UART (`adb_uart`).
+    pub fn has_adb(&self) -> bool {
+        self.adb().is_some() || self.adb_uart().is_some()
+    }
+
     /// The development adb is reached over the printer's own network: the port is forwarded on
     /// its -nic, and there is no adapter of its own (the Ingenic boards).
     pub fn adb_on_network(&self) -> bool {
         self.v["adb"]["network"] == true
     }
 
-    /// What the adb daemon for this board must be built for: "arm" or "mips" (None: not said).
+    /// What the adb daemon for this board must be built for: "arm", "mips" or "aarch64" (None: not said).
     pub fn adb_arch(&self) -> Option<&str> {
         self.v["adb"]["arch"].as_str()
     }
@@ -372,7 +390,7 @@ impl Board {
     /// What the window and `status` show of it.
     pub fn summary(&self) -> Value {
         serde_json::json!({"id": self.id, "name": self.name(), "soc": self.soc(), "family": self.family(),
-                           "shell": self.shell().is_some(), "adb": self.adb().is_some()})
+                           "shell": self.shell().is_some(), "adb": self.has_adb()})
     }
 }
 

@@ -751,6 +751,11 @@ pub struct Progress {
     pub fatal: String,
     /// what a cancel left behind, in words
     pub left: String,
+    /// the way the files themselves went, where the printer has two (`adb::Connection::bulk`):
+    /// "network", "serial"; "" where there is one way only
+    pub path: &'static str,
+    /// the network way broke in the middle and the copy went on over the serial line
+    pub fell_back: bool,
 }
 
 impl Progress {
@@ -867,6 +872,44 @@ fn settle(i: &mut Item, size: u64, got: u64) {
     i.bytes_total = i.bytes_total.saturating_sub(size.saturating_sub(got));
 }
 
+/// Copies of less than this stay on the connection they were asked on (the serial line).
+const BULK_FROM: u64 = 256 * 1024;
+
+/// The faster way for the files themselves, from a connection on the printer's serial line: a
+/// second connection, over the network to the same daemon, when there is one (`Connection::bulk`)
+/// and the copy is large enough to be worth asking. Lists and questions stay on the line.
+struct Bulk {
+    _c: Connection,
+    s: Sync,
+}
+
+fn bulk_for(c: &Connection, ctl: &Control, bytes: u64) -> Option<Bulk> {
+    if c.via() != crate::adb::VIA_SERIAL {
+        return None;
+    }
+    let found = (bytes >= BULK_FROM && !ctl.cancelled()).then(|| c.bulk()).flatten().and_then(|b| {
+        let s = Sync::open(&b).ok()?;
+        // (a network that went away is noticed sooner than a printer that is slow)
+        let _ = s.s.set_timeout(Some(Duration::from_secs(20)));
+        Some(Bulk { _c: b, s })
+    });
+    ctl.edit(|p| p.path = if found.is_some() { crate::adb::VIA_NETWORK } else { crate::adb::VIA_SERIAL });
+    found
+}
+
+/// The network way broke under a file after `done` of its `size` bytes: the count goes back,
+/// and the file is copied again over the serial line.
+fn fall_back(ctl: &Control, item: usize, size: u64, done: u64, why: &anyhow::Error) {
+    ctl.edit(|p| {
+        let i = &mut p.items[item];
+        i.bytes = i.bytes.saturating_sub(done);
+        i.bytes_total = i.bytes_total.saturating_sub(done.max(size) - size);
+        i.notes.push(format!("the network way to the printer's adb broke ({why:#}); going on over its serial line"));
+        p.path = crate::adb::VIA_SERIAL;
+        p.fell_back = true;
+    });
+}
+
 struct Todo {
     item: usize,
     remote: String,
@@ -933,8 +976,11 @@ pub fn pull(c: &Connection, sources: &[String], dest: &Path, decide: &dyn Fn(&Co
             ctl.item(*n, |i| i.errors.push(format!("{}: {e}", dir.display())));
         }
     }
+    let mut bulk = bulk_for(c, ctl, todo.iter().map(|t| t.size).sum());
     for t in &todo {
-        let Some(s) = sync.as_mut() else { break };
+        if sync.is_none() {
+            break;
+        }
         if ctl.cancelled() {
             break;
         }
@@ -965,6 +1011,13 @@ pub fn pull(c: &Connection, sources: &[String], dest: &Path, decide: &dyn Fn(&Co
         }
         let part = t.local.with_file_name(format!(".{}.scribbler-part", t.local.file_name().and_then(|n| n.to_str()).unwrap_or("file")));
         let mut got = 0u64;
+        let r = loop {
+        let over_network = bulk.is_some();
+        let s = match bulk.as_mut() {
+            Some(b) => &mut b.s,
+            None => sync.as_mut().unwrap(),
+        };
+        ctl.watch(s);
         let r = (|| -> Result<()> {
             let mut f = std::fs::File::create(&part).map_err(|e| anyhow!("{}: {e}", t.local.display()))?;
             s.recv(&t.remote, &mut f, &mut |n| {
@@ -984,6 +1037,16 @@ pub fn pull(c: &Connection, sources: &[String], dest: &Path, decide: &dyn Fn(&Co
             }
             std::fs::rename(&part, &t.local).map_err(|e| anyhow!("{}: {e}", t.local.display()))
         })();
+        match r {
+            Err(e) if over_network && !ctl.cancelled() => {
+                // the same file again, over the serial line
+                fall_back(ctl, t.item, t.size, got, &e);
+                got = 0;
+                bulk = None;
+            }
+            r => break r,
+        }
+        };
         match r {
             Ok(()) => ctl.item(t.item, |i| {
                 i.files += 1;
@@ -1128,6 +1191,7 @@ pub fn push(c: &Connection, sources: &[PathBuf], dest: &str, decide: &dyn Fn(&Co
             ctl.item(dirs.first().map(|d| d.0).unwrap_or(0), |i| i.errors.push(format!("{e:#}")));
         }
     }
+    let mut bulk = bulk_for(c, ctl, todo.iter().map(|t| t.size).sum());
     for t in &todo {
         let Some(s) = sync.as_mut() else { break };
         if ctl.cancelled() {
@@ -1171,6 +1235,13 @@ pub fn push(c: &Connection, sources: &[PathBuf], dest: &str, decide: &dyn Fn(&Co
             }
         }
         let mut sent = 0u64;
+        let r = loop {
+        let over_network = bulk.is_some();
+        let s = match bulk.as_mut() {
+            Some(b) => &mut b.s,
+            None => sync.as_mut().unwrap(),
+        };
+        ctl.watch(s);
         let r = (|| -> Result<()> {
             let mut f = std::fs::File::open(&t.local).map_err(|e| anyhow!("{e}"))?;
             s.send(&t.remote, t.mode, t.mtime.clamp(0, u32::MAX as i64) as u32, &mut f, &mut |n| {
@@ -1180,6 +1251,16 @@ pub fn push(c: &Connection, sources: &[PathBuf], dest: &str, decide: &dyn Fn(&Co
             })?;
             Ok(())
         })();
+        match r {
+            Err(e) if over_network && !ctl.cancelled() => {
+                // the same file again, over the serial line
+                fall_back(ctl, t.item, t.size, sent, &e);
+                sent = 0;
+                bulk = None;
+            }
+            r => break r,
+        }
+        };
         match r {
             Ok(()) => ctl.item(t.item, |i| {
                 i.files += 1;

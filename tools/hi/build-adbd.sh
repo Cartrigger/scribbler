@@ -1,8 +1,9 @@
 #!/bin/sh
-# build-adbd.sh [--mips] [SRC] OUT: the adb daemon for the ARM printers (Hi, K2, K3, ...: ARMv7,
-# static, musl), for `scribbler create NAME MODEL adb=OUT`; with --mips, for the Ingenic ones
+# build-adbd.sh [--mips|--aarch64] [SRC] OUT: the adb daemon for the ARM printers (Hi, K2, K3, ...:
+# ARMv7, static, musl), for `scribbler create NAME MODEL adb=OUT`; with --mips, for the Ingenic ones
 # (Nebula Pad: Ender-3 V3 KE, CR-10 SE; K1, K1 Max, K1C): MIPS32r5 little endian, hard float,
-# FP-XX, NaN-2008, static, musl. Their kernels refuse a legacy-NaN program, so a MIPS build is
+# FP-XX, NaN-2008, static, musl; with --aarch64, for the 64-bit ARM ones (Sovol SV08: Cortex-A53,
+# static, musl). Their kernels refuse a legacy-NaN program, so a MIPS build is
 # checked here with readelf where there is one (the flags must name nan2008).
 #
 # The daemon is nocry-adbd, a small adb daemon without authentication from the nocry
@@ -18,6 +19,10 @@
 # nothing) if it is put there in place of the old one. `OUT --version` shows it
 # ("without arguments: --tcp 0.0.0.0:5555"). That means: never run this file on a machine
 # whose network you do not trust - whoever reaches port 5555 is root there.
+#
+# The printer's service also gives it the board's spare UART (--tty /dev/ttySn; nocry-adbd 0.2.0
+# or newer: adb with or without a network). `create` looks whether the daemon it is given knows
+# --tty, and leaves the UART out of the service of one that does not.
 #
 # Needs zig (0.13 or newer; 0.17 was used): it is the cross-compiler and brings musl for the
 # target, on Linux, macOS and Windows alike. Nothing else is needed - no make, no ARM gcc.
@@ -44,11 +49,16 @@ if [ "$1" = "--mips" ]; then
     cpu=mips32r5+nan2008+fpxx
     what=MIPS
     shift
+elif [ "$1" = "--aarch64" ]; then
+    target=aarch64-linux-musl
+    cpu=cortex_a53
+    what=ARM64
+    shift
 fi
 case $# in
 1) SRC=$here/../../../nocry/tools/adbd; OUT=$1 ;;
 2) SRC=$1; OUT=$2 ;;
-*) echo "usage: $0 [--mips] [SRC] OUT    SRC: tools/adbd of the nocry repository (default: ../nocry/tools/adbd beside this one); --mips: for the Ingenic printers" >&2; exit 2 ;;
+*) echo "usage: $0 [--mips|--aarch64] [SRC] OUT    SRC: tools/adbd of the nocry repository (default: ../nocry/tools/adbd beside this one); --mips: for the Ingenic printers; --aarch64: for the SV08" >&2; exit 2 ;;
 esac
 if [ -f "$SRC/adbd/adb.c" ]; then
     echo "$SRC is android-tools' core directory: this script builds nocry-adbd now, from tools/adbd of the nocry repository" >&2

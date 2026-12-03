@@ -173,6 +173,16 @@ public:
         dockTool = carried;
         update();
     }
+    // The build plate is on the bed, or was taken off by hand (the Snapmaker U1's status says
+    // so): without it the bare bed shows, and the look's parts marked "plate" are gone.
+    void setPlate(bool on)
+    {
+        if (on == plateOn)
+            return;
+        plateOn = on;
+        reshape();
+        update();
+    }
     void clearPlastic()
     {
         nvm_motion_clear(motion);
@@ -454,6 +464,7 @@ protected:
         bool round = false;         // a cylinder (discs, spools), not a box
         bool faint = false;         // a cosmetic part: drawn see-through when the window asks for it
         bool tint = false;          // col "filament": in the colour of its tool head's filament (a changer of kind "heads")
+        bool plate = false;         // "plate": true - a part of the build plate, gone when that is taken off (setPlate)
     };
     // the parts of a look that stand still: boxes and round ones, those on top of the frame last
     struct Still {
@@ -723,6 +734,7 @@ protected:
             out[k].on = on;
             out[k].toOn = toOn;
             out[k].faint = faint;
+            out[k].plate = p["plate"].toBool();
             out[k].tint = tint && !(kind == "spool" && k > first);
         }
         // "mirror": the same again the other way round in X, about the bed's middle (the head's
@@ -938,6 +950,8 @@ protected:
                 else
                     (b.faint ? faintStill : frameStill).add(b);
             } else if (b.on == OnBed && b.toOn == OnBed) {
+                if (b.plate && !plateOn)
+                    continue;               // (taken off with the plate)
                 onBed.push_back(b);         // drawn where the bed is (the shift), after its plate
             } else if (b.on == OnHead && b.toOn == OnHead) {
                 headStill.add(b);           // drawn where the nozzle is
@@ -953,11 +967,16 @@ protected:
         Boxes &bedBoxes = bedStill.box;
         auto put = [&bedBoxes](QVector3D a, QVector3D b, float w, float h, std::initializer_list<float> c) { bedBoxes.add(a, b, w, h, c.begin(), -1); };
         const auto line = {look.plateLine[0], look.plateLine[1], look.plateLine[2]};
-        put({0, BY / 2, -0.06f}, {BX, BY / 2, -0.06f}, BY, 3, {look.plate[0], look.plate[1], look.plate[2]});
-        for (float v = 0; v <= BX; v += 20)
-            put({v, 0, 0}, {v, BY, 0}, 0.5f, 0.05f, line);
-        for (float v = 0; v <= BY; v += 20)
-            put({0, v, 0}, {BX, v, 0}, 0.5f, 0.05f, line);
+        if (plateOn) {
+            put({0, BY / 2, -0.06f}, {BX, BY / 2, -0.06f}, BY, 3, {look.plate[0], look.plate[1], look.plate[2]});
+            for (float v = 0; v <= BX; v += 20)
+                put({v, 0, 0}, {v, BY, 0}, 0.5f, 0.05f, line);
+            for (float v = 0; v <= BY; v += 20)
+                put({0, v, 0}, {BX, v, 0}, 0.5f, 0.05f, line);
+        } else {
+            // the plate taken off: the bare bed, a plate's thickness lower, without the plate's lines
+            put({0, BY / 2, -0.7f}, {BX, BY / 2, -0.7f}, BY, 2.4f, {0.13f, 0.14f, 0.16f});
+        }
         put({0, -3, 0.2f}, {14, -3, 0.2f}, 2, 0.3f, {0.85f, 0.3f, 0.3f});     // X, at the origin
         put({-3, 0, 0.2f}, {-3, 14, 0.2f}, 2, 0.3f, {0.3f, 0.75f, 0.4f});       // Y
         bedStill.markLow();         // (the plate alone: what is drawn without the machine)
@@ -1919,6 +1938,7 @@ private:
     bool purgesFar = false;                     // purgePileFar and purgeBedFar are the ones drawn
     Still frameStill, faintStill;   // the look's parts that stand still: solid ones, cosmetic ones (reshape())
     Still bedStill, headStill;      // the bed's plate (its low part) and the look's parts on the bed; those on the head: each drawn shifted to where it is
+    bool plateOn = true;            // the build plate is on the bed (setPlate)
     QSet<quint8> faintOn;           // the anchors whose parts are cosmetic (looks.json "faint")
     bool seeThrough = false;        // the cosmetic parts drawn faint (setSeeThrough())
     QVector3D nozzleAt;             // where the head is drawn (buildMachine())

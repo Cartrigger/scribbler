@@ -1220,6 +1220,7 @@ private:
             for (const auto &v : d["at"].toArray())
                 at.append(v.toString() == "carriage" ? 1 : v.toString() == "out" ? 2 : 0);
             solid->setDocks(d["y"].toDouble(), px, at, d["tool"].toInt(-1));
+            solid->setPlate(d["plate"].toBool(true));       // (taken off by hand: the bare bed)
         }
         {   // a nozzle changer's hot ends: each one's filament colour, from the spools' tags (the K3's tag board)
             QVector<qint64> rgb;

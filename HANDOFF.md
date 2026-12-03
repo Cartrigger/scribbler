@@ -6574,9 +6574,9 @@ of 1024 with the emulator up to 14 ms behind); snapshot **u1-stock** (firmware 2
 the four passes. A hand-made copy of the same state was deleted again. Run log in
 `<work>/recipe-logs/`.
 
-**Checks:** four emulators build (private directory); cargo test 153 passed, 1 failed in the
-full run (adblink the_host_starts_anew; its 7 tests pass alone - the timing-dependent one the
-docks job met); cargo check for x86_64-pc-windows-gnu; stand-alone printer_boards 66 checks (3
+**Checks:** four emulators build (private directory); cargo test 154 passed at the end (the
+first run, with two printers busy, had 153 and adblink's the_host_starts_anew failing; its 7
+tests passed alone - timing-dependent, as the docks job met); cargo check for x86_64-pc-windows-gnu; stand-alone printer_boards 66 checks (3
 new: the move queue); describe-all byte-identical (24 files; the U1 is not among them - its
 description gained "mains" and "feeders"); chip-check basics PASS on the K1C's GD32F303
 (1.0003) and the U1's AT32F403A (1.0000). K1C from k1c-stock: G28 (load cells), a two-layer

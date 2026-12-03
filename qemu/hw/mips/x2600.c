@@ -309,6 +309,15 @@ static void x2600_init(MachineState *ms)
      * node for it.
      */
     x2000_gt9xx_init(s, s->i2c[0], 2 * 32 + 7, 800, 480);
+    /*
+     * PC06 high.  FlashForge's kernel hands its messages to the consoles only while this pin
+     * reads high: console_unlock() looks at it (jzgpio_sta_get(2, 6)) on its first five calls
+     * and, low, skips every console for good - no console output at all, the early one
+     * included, though the kernel runs on.  Seen in the Creator 5's 5.10.186 #6 (console_unlock
+     * at 0x80093f20); the pin is presumably a strap or the debug cable's.  Here it is held high,
+     * so the console works as on a bench printer.
+     */
+    qemu_set_irq(s->gpio_in[2 * 32 + 6], 1);
 }
 
 static void creator5_class_init(ObjectClass *oc, const void *data)

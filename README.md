@@ -279,6 +279,43 @@ the window is closed.
   printers' folder (`scribbler where`) as the emulators write to it, excluding that folder
   from real-time scanning is worth a try: a printer's `disk.img` is written all the time.
 
+## USB sticks
+
+A printer's USB socket takes sticks that are files or folders of this computer, while it runs
+(the firmware sees a stick being put in: Creality's screens list it under "USB drive") or
+for its next start. In the printer's window: the **USB** page. On the command line:
+
+    scribbler usb ID                               what is plugged in
+    scribbler usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE]
+    scribbler usb ID new SIZE [name=LABEL]         a blank FAT32 stick, kept in the printer's folder
+    scribbler usb ID unplug SLOT|NAME|PATH
+
+Sticks are remembered with the printer until they are unplugged, and are in `status`.
+
+- **A file** is a stick's image, used as it is (raw). With `ro` the file stays untouched: the
+  printer can write, and what it wrote is forgotten when the stick comes out. A file that
+  another printer has plugged in is refused.
+- **A folder** becomes a FAT32 stick made by this program (one partition, long file names;
+  no other tool is needed), as large as the folder plus 1 GiB, or `size=`. FAT32 cannot hold
+  a file of 4 GiB or more: such a file is left out, and that is said, as is a name FAT cannot
+  hold. The stick is made anew from the folder at every plugging in and every start.
+- **Copying back.** When a folder's stick is unplugged, or the printer is switched off, what
+  the printer wrote goes back into the folder (not with `ro`). The printer's Linux is first
+  asked to unmount the stick - through our adb, on a printer made with it; without adb the
+  stick is taken out as it is. FAT has no journal, so nothing can be replayed: the stick's
+  file system is checked as it is, and if it is not consistent **nothing is copied**, the
+  image is kept (`usb/SLOT-kept.img` in the printer's folder) and `unplug` ends with status 2.
+  Otherwise: files that are new on the stick are copied into the folder; files the printer
+  changed replace the folder's, where the folder's are still as they were when the stick was
+  made; where both changed, the printer's is put beside the folder's as
+  `NAME (from the printer).EXT`. **Nothing in the folder is ever deleted** - a file the
+  printer deleted stays. Names from the stick that are no plain file names here are left on it.
+- **Where it goes:** each board's socket for a stick (`boards.json`, "usb"), beside the chips
+  that are on USB (the U1's heads, the SV08's) and the development stick, which keep their
+  own ports. The K1 family's and the Nebula Pad's boards get their USB controller
+  (`usb=on`) at every start for this.
+- exFAT sticks are not made here; an exFAT image of your own can be plugged in as a file.
+
 ## Tweaks and presets
 
 Settings that speed a printer up or change how it is emulated, saved with the printer (its
@@ -1048,6 +1085,16 @@ has been offered to QEMU.
   taken for a fault of the guest's and the controller declared dead. Two queued network
   frames at full speed are 48 packets: a USB network adapter died under its first large
   transfer. The rest now waits for the next frame.
+- *USB, DWC2* (`hw/usb/hcd-dwc2.c`; the K1 family's controller): a device asking a suspended
+  port to wake up - a hub that got a stick plugged in, after Linux had put the empty hub and
+  the port to sleep - raised the port interrupt with no change bit set, which no driver can
+  acknowledge: an interrupt storm, and the stick never found. It now drives resume and raises
+  the wake-up interrupt as the hardware does, and the suspension ends when the driver ends
+  the resume (the suspend and resume bits could never be cleared once set). And a channel
+  the driver had disabled, or whose device was pulled out, kept its packet for another try:
+  carried out later, its data went by DMA into a buffer the kernel had freed (seen as a
+  kernel oops in an unrelated program after plugging sticks in and out). Such packets are
+  now dropped, and taken back from the device where they were in flight.
 - *Allwinner SD host* (`hw/sd/allwinner-sdhost.c`): no answer from a card is reported as a
   timeout as well (loaders tell that from a bad answer); the DMA part's reset bit clears
   itself; "SDIO interrupt" was raised at the end of every DMA transfer and is now the card's
@@ -1085,16 +1132,6 @@ has been offered to QEMU.
 - *MIPS, position-independent translation* (`target/mips/tcg/translate.c` and others; see
   "The XBurst2 CPU" above).
 - *MIPS, the guest's TLB* (`target/mips/tcg/system/tlb_helper.c`): its 288 entries were
-- *USB, DWC2* (`hw/usb/hcd-dwc2.c`; the K1 family's controller): a device asking a suspended
-  port to wake up - a hub that got a stick plugged in, after Linux had put the empty hub and
-  the port to sleep - raised the port interrupt with no change bit set, which no driver can
-  acknowledge: an interrupt storm, and the stick never found. It now drives resume and raises
-  the wake-up interrupt as the hardware does, and the suspension ends when the driver ends
-  the resume (the suspend and resume bits could never be cleared once set). And a channel
-  the driver had disabled, or whose device was pulled out, kept its packet for another try:
-  carried out later, its data went by DMA into a buffer the kernel had freed (seen as a
-  kernel oops in an unrelated program after plugging sticks in and out). Such packets are
-  now dropped, and taken back from the device where they were in flight.
   searched one by one for every address; now through an index. `SCRIBBLER_TLB_INDEX=0` gives the
   search back, `SCRIBBLER_TLB_CHECK=1` compares the two.
 - *Emptying the translation cache* (`tcg/region.c`, `util/qht.c`, `accel/tcg/tb-maint.c`):

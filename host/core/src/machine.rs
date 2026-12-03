@@ -784,6 +784,8 @@ impl Machine {
 
     /// Pulls the plug.
     pub fn stop(&self) -> Result<()> {
+        // USB sticks the printer may have written to: its Linux is asked to let go of them first
+        crate::usb::before_stop(self);
         self.quit_emulators();
         for _ in 0..50 {
             if !self.running() {
@@ -830,6 +832,10 @@ impl Machine {
                            "adb_paths": crate::adb::paths(self), "dir": self.dir.display().to_string(),
                            "board": self.board().map(|b| b.summary()).unwrap_or(Value::Null),
                            "disk_bytes": disk_usage(&self.image())});
+        // USB sticks plugged in by the user (`usb`)
+        if self.meta["usb"]["sticks"].as_array().is_some_and(|s| !s.is_empty()) {
+            s["usb"] = crate::usb::list(self);
+        }
         // firmware that was not built by the printer's maker: what it says it is
         if let Some(f) = self.meta["firmware_says"].as_str() {
             s["firmware_says"] = json!(f);

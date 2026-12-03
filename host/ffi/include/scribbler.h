@@ -319,6 +319,17 @@ void nvm_copy_answer(const nvm_copy *c, int answer, int for_all);
 void nvm_copy_cancel(const nvm_copy *c);
 void nvm_copy_free(nvm_copy *c);
 
+/* USB sticks plugged into a printer (host/core usb.rs): the printer window's USB page.
+ * nvm_usb_json: {"ok", "running", "socket" (the bus a stick goes into; null: the board has
+ * none, then "note"), "sticks": [{"slot", "kind": "file"|"folder", "path", "ro", "name",
+ * "plugged": true|false while it runs, else null, "last": the last copying back's report}]}.
+ * nvm_usb_do_json: what = "plug" (a: a file or folder; options {"ro", "name", "size"}), "new"
+ * (a: the size, "512M"; options {"name"}), "unplug" (a: the slot): {"result", "lines": what
+ * was done, for a person}. Unplugging a folder's stick copies back and can take long. */
+char *nvm_usb_json(const char *id);
+char *nvm_usb_do_json(const char *id, const char *what, const char *a, const char *options_json);
+
+
 #ifdef __cplusplus
 }
 #endif

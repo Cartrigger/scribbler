@@ -432,6 +432,8 @@ pub fn run(m: &Machine) -> Result<()> {
         let _ = c.kill();
         let _ = c.wait();
     }
+    // what the printer wrote onto USB sticks that are folders of this computer goes back into them
+    crate::usb::stopped(m, &|l| eprintln!("{l}"));
     tidy(&m.dir, &run, &mine);
     result
 }
@@ -1032,6 +1034,14 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         machine += &fitted;
         args[1] = machine.clone().into();
     }
+    // a user's USB sticks (`usb`): the board's USB controller where it is only there when asked for,
+    // and the sticks that are remembered as plugged in (folders made into their images now)
+    let (usb_option, usb_sticks) = crate::usb::start(m, &board, &|l| eprintln!("{l}"));
+    if let Some(o) = usb_option.filter(|o| !machine.split(',').any(|m| m == o)) {
+        machine += &format!(",{o}");
+        args[1] = machine.clone().into();
+    }
+    args.extend(usb_sticks.into_iter().map(OsString::from));
     if let Some(text) = crate::cfs::description(&m.model(), &m.meta["settings"]) {
         std::fs::write(m.dir.join(crate::cfs::FILE), text).context("writing the filament boxes' description")?;
         machine += &crate::cfs::machine_options(&m.model(), &m.meta["settings"], &m.dir, run);

@@ -10,6 +10,7 @@ mod files;
 mod sound;
 mod term;
 mod tweaks;
+mod usb;
 
 fn out(v: Value) -> *mut c_char {
     CString::new(v.to_string().replace('\0', "")).unwrap_or_default().into_raw()

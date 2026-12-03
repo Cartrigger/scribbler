@@ -14,9 +14,11 @@ pub mod cfs;
 pub mod developer;
 pub mod nano;
 pub mod units;
+pub mod usb;
 pub mod disk;
 /// Making an empty ext4 file system (the `ext4fs` crate's).
 pub use ext4fs::mkfs as ext4;
+pub mod fat;
 pub mod fdt;
 pub mod firmware;
 pub mod hardware_mods;

@@ -10,6 +10,7 @@ mod files;
 mod jobs;
 mod recipes;
 mod tweaks;
+mod usb;
 
 const USAGE: &str = "usage: scribbler <command>
   list                               the printers
@@ -156,6 +157,25 @@ const USAGE: &str = "usage: scribbler <command>
   pull ID [-n] REMOTE... FOLDER      files and folders of the printer into a folder of this computer. Folders go with all in
   rm ID PATH... | mkdir ID PATH...   them; a file that is there is replaced (-n: left as it is); a link to a file goes as that
   mv ID FROM TO                      file, links to folders are not followed. rm removes folders with all in them, without asking
+  usb ID                             the USB sticks plugged into the printer's USB socket (remembered with the printer
+                                     until unplugged; in `status` too)
+  usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE]
+                                     plug a stick in: into a running printer now (its firmware sees a stick being put
+                                     in), into one that is off at its next start. FILE: a stick's image, used as it is
+                                     (ro: the file stays untouched, what the printer writes is forgotten at unplug);
+                                     refused while another printer has it. FOLDER: its files on a FAT32 stick made here
+                                     (long names; a file of 4 GiB or more cannot be on FAT32 and is left out, said;
+                                     size=: the stick's size, else the folder's plus 1 GiB), made anew at each start
+  usb ID new SIZE [fat32] [name=LABEL]
+                                     a new blank FAT32 stick (64M or more), kept in the printer's folder, plugged in
+  usb ID unplug SLOT|NAME|PATH       take it out: the printer's Linux is asked to unmount it first (through our adb,
+                                     where the printer has it), then the stick is pulled. A FOLDER's stick is then
+                                     copied back, as it is when the printer is switched off (not with ro): the stick's
+                                     file system is checked first (FAT has no journal to replay) and nothing is copied
+                                     from one that is not consistent (exit status 2; its image is kept); files new on
+                                     the stick are copied into the folder, files the printer changed replace the
+                                     folder's if those are as they were; where both changed, the printer's is put
+                                     beside as \"NAME (from the printer).EXT\"; nothing in the folder is ever deleted
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
   gcode ID COMMAND                   a G-code command to the running printer's Klipper (over its network), and its answer
   messages ID [--follow]             what Klipper said and was told lately, as a console shows it (through Moonraker);
@@ -450,6 +470,7 @@ fn go(args: &[String]) -> Result<()> {
         "rm" => files::rm(&id()?, &args[2.min(args.len())..])?,
         "mv" => files::mv(&id()?, &args[2.min(args.len())..])?,
         "mkdir" => files::mkdir(&id()?, &args[2.min(args.len())..])?,
+        "usb" => usb::run(args)?,
         "sound" => {
             // the tones the printer's buzzers have made since it was switched on; --follow: and those to come;
             // --wav FILE: the same as a sound file (the silences between them cut to a quarter second)

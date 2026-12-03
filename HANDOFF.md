@@ -5914,3 +5914,86 @@ reaches Klipper ready (48 s) on the private build. Not run: the stand-alone C te
 reach 7; cfg.rs does not know the U1's configuration), which also ends the start-up error, the
 1.5 minutes before the screen program starts, and lets the first-start calibration run; then a
 recipe and a golden printer (the pages and their taps are in the pictures above).
+
+## Printer sounds: buzzers on this computer's sound card (2026-12-03)
+
+Notes and the survey of every model: ~/scribbler-work/src/printer-sounds.md. Commits 8cbe5c8,
+eeecf7f, f7dbd6c.
+
+**What the printers have** (from their firmware; the table is in the notes): no stock printer
+has a Klipper M300. The SV08 has `[output_pin beeper]` on its main chip (PA8, on/off). Every
+Allwinner Creality has a buzzer driven from Linux through sysfs - a PWM channel (Hi, Ender-3
+V4, V3 Mega: 6 = PF4, 4 kHz; K3: 2, with tunes; i7: 5; i8's own board: 0) or the same PF4 as a
+plain pin (K2 family) - and no sound card. The Nebula Pad (Ender-3 V3 KE, CR-10 SE) has one
+on PC03 (`/usr/bin/beep`). The K1 family has a real sound card (the X2000's codec; five 0.2 s
+button sounds played with aplay): not emulated, see below. The U1 has nothing.
+
+**How it works.** The emulators make no sound. One with a buzzer writes a line a change into
+`sound-<pid>.log` in the run directory, when started by the launcher (SCRIBBLER_SOUND; the
+runner sets it and clears the files at a start): `<wall ms> <machine ms> <buzzer> <hz> <duty>`,
+hz 0 = silent.
+- qemu/hw/misc/scribbler_sound.h: the file's writer and `ToneWatch`, which finds what a pin
+  does from its edges (a cycle under 50 ms: a square wave of that pitch and duty; a pin that
+  stays on: a buzzer sounding by itself, 2400 Hz taken - or, where the configuration says
+  `pwm: True`, a piezo that is silent then; decided 3 ms or 1.5 cycles later by a timer, told
+  with the edge's time). In printer_boards.c's stand-alone test.
+- printer_boards.c `buzzer_pin()`: the description's "buzzer" {pin, pwm} (cfg.rs: an
+  `[output_pin ...]` or `[pwm_cycle_time ...]` named beep.. or buzz..); status "beeper" has hz too.
+- t113.c: the PWM block at 0x02000c00 now keeps what is written (it was the catch-all) and
+  `t113_buzzer_update()` tells the channel named by the machine's new `buzzer-pwm` (6 unless
+  given; boards.json: K3 2, i7 5, i8 0) and PF4 as an output. SCRIBBLER_PWM_DEBUG prints the writes.
+- x2000_soc.c: the pad's PC03 (the machine class's buzzer_gpio).
+- host/core/src/sound.rs: `Log`, `tones`, `Mixer` (every printer in one stream; pulse wave with
+  PolyBLEP edges, a 5 kHz low-pass, 4 ms fades, a fifth of full scale at volume 1), `wav`.
+  **Time: real pitch, as long as the tone lasted on this computer's clock, 80 ms late.**
+- gui/sound.h: `SoundOut` (one QAudioSink, opened at the first tone, closed after 10 s of
+  silence, fed from a 20 ms timer in the window's thread) and `SoundButton`, the speaker at
+  the right of a printer window's status bar (click: on/off; menu: volume, "As the
+  Preferences say"; lit while a buzzer sounds). Preferences "Printer sounds": on, volume 40 -
+  on because a printer in a window should be heard as the one on the desk is, quiet because a
+  4 kHz square is not pleasant. A printer is heard while it runs and its window is there.
+- Settings `sound` (on|off) and `sound_volume` (0..100) of a printer; not set: the Preferences.
+- For tests and computers with no sound card: `scribbler sound ID [--follow | --json | --wav
+  FILE]`, status's "sound" {tones, last}; SCRIBBLER_SOUND_DEVICE=none (the window uses no
+  card but follows the buzzers); selftest steps "sound click|volume N|say".
+- CMake: Qt Multimedia where found (SCRIBBLER_SOUND), else a silent build. The release
+  workflow: qt6-multimedia-dev on Linux, `modules: qtmultimedia` on Windows and macOS with the
+  FFmpeg plugin and its libraries taken out after the deploy tools. **Not run: nothing was pushed.**
+
+**SEEN** (private builds; measured on the sound card's monitor with parecord; volume 15):
+- SV08 (fresh printer): `BEEP` -> "68.819 s beeper 2400 Hz 100 % 100.0 ms" and 2404 Hz for
+  101 ms at the output. With `pwm: True` and an M300 macro of my own in its printer.cfg:
+  `M300 S1000 P200` -> 1000 Hz 50 % 200.5 ms (1002 Hz heard), S2000 -> 2000 Hz, S4000 -> 4001 Hz.
+- sound=off: the tone is in the log, the output silent; sound=on: heard again. The button's
+  click saves sound=off; Preferences off makes a printer without a choice silent (own Xvfb,
+  private settings directory, no sound card used: nothing breaks, tones are still counted).
+- Hi (from hi-cfs-stock): `buzzer.sh 6 250000 125000 0.1 0.1 4` -> four tones of 4000 Hz 50 %,
+  100 to 104 ms; 4000 Hz at the output. PF4 switched as the K2's beep.sh does -> 4000 Hz 100 %.
+- K3 (from k3-stock, buzzer-pwm=2): `beep_sound.sh 1` -> 1109, 1175, 1319 Hz, heard so.
+- Ender-3 V3 KE (fresh, shell=on): `/usr/bin/beep` -> "buzzer 2400 Hz 100 %" for 49 to 52 ms.
+- A K1C from k1c-stock reaches Klipper ready on the private build.
+- `cargo test` (146 + 7 new in sound), the stand-alone test (63 checks, 2 new), the four
+  emulators and the GUI build (also without Qt Multimedia), `cargo check --target
+  x86_64-pc-windows-gnu`, describe-all byte-identical (24; the SV08, not in that script,
+  gains "buzzer"). Not run: T113_RS485_TEST, unit_bus, bxcan, chip-check (not touched).
+- Not run: the i7 and i8 (their channels), a K2 itself, the CR-10 SE; two printers in ONE
+  window process (the mix and the mutes are unit-tested; each printer alone was heard).
+
+**Install together**: emulators and host from the same HEAD. boards.json passes `buzzer-pwm=N`
+for the K3, i7 and i8: an older qemu-system-arm does not know it and those do not start.
+
+**Real audio (the K1 family): design only**, in the notes. The card registers in the emulated
+K1C today but nothing takes the samples: `aplay` of a button sound never ends (seen; it wedged
+the adb session it ran in). Needed: Ingenic's audio DMA (descriptor ring, paced by the
+machine's clock), the AIC and the codec's register files - all three from closed modules that
+must be read first - then periods over a socket of the run directory to a PCM voice in
+sound.rs. Not QEMU's audio back ends (the release builds have them all off, and it would put
+a second place for device and volume into three emulator builds). About 2 to 4 days.
+
+**Open:**
+- A slowed machine stretches beeps: at the 20x of an SV08 busy after its start a 0.1 s tone
+  lasted 2 s. Telling short tones whole (the emulator holding a tone's start back for up to
+  0.3 s of machine time) would let them be played at their own length.
+- The pitch of the buzzers that sound by themselves is assumed (2400 Hz; the K2's 4000 Hz).
+- The launcher's window and a `--view` of the same printer both play it.
+- The CFS-C line's sound path (no sound-card module loaded; a `cmd_pwm_audio`) is not determined.

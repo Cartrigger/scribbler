@@ -436,6 +436,7 @@ public:
     void lookFrom(int view) { solid->setView(view); }       // for a picture; the chooser and what it remembers stay
     QImage viewPicture() { return solid->grabFramebuffer(); }  // the 3D view alone, for a picture
     void lookAt(const QVector3D &p, float d, float az, float el) { solid->setCamera(p, d, az, el); }
+    void viewSize(int w, int h) { solid->setMinimumSize(w, h); }    // (for a larger picture of it)
 
     // The pages in the middle: "screen", and the board's serial ports the library names
     // ("console"; "shell" on a printer made with it). Each printer's window comes back on the
@@ -1188,6 +1189,16 @@ private:
             for (const auto &v : ch["at"].toArray())
                 at.append(v.toInt());
             solid->setChanger(ch["place_y"].toDouble(), px, at, ch["clamp_open"].toBool());
+        }
+        if (p["docks"].isObject()) {    // tool heads that each have a dock (the Snapmaker U1): where each head is
+            const QJsonObject d = p["docks"].toObject();
+            QVector<double> px;
+            QVector<int> at;
+            for (const auto &v : d["x"].toArray())
+                px.append(v.toDouble());
+            for (const auto &v : d["at"].toArray())
+                at.append(v.toString() == "carriage" ? 1 : v.toString() == "out" ? 2 : 0);
+            solid->setDocks(d["y"].toDouble(), px, at, d["tool"].toInt(-1));
         }
         {   // a nozzle changer's hot ends: each one's filament colour, from the spools' tags (the K3's tag board)
             QVector<qint64> rgb;
@@ -3002,6 +3013,10 @@ int main(int argc, char **argv)
         const QStringList size = envValue("WINDOW").split('x');
         if (size.size() == 2)
             w->resize(size[0].toInt(), size[1].toInt());
+        // SCRIBBLER_VIEW_SIZE=WxH: the 3D view at least that large (its panel is narrow otherwise)
+        const QStringList viewSize = envValue("VIEW_SIZE").split('x');
+        if (viewSize.size() == 2)
+            w->viewSize(viewSize[0].toInt(), viewSize[1].toInt());
         QTimer::singleShot(int(args.value(4, "4").toDouble() * 1000), [&, w] {
             const bool view = envValue("GRAB") == "view";
             QApplication::exit((view ? w->viewPicture().save(args[3]) : w->grab().save(args[3])) ? 0 : 1);

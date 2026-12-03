@@ -155,6 +155,21 @@ public:
         if (changed)
             update();
     }
+    // Tool heads that each have a dock (the Snapmaker U1; looks.json changer kind "heads"), from
+    // the printer's status: where the carriage stands in each dock (y, x), where each head is
+    // (0 in its dock, 1 on the carriage, 2 taken away), the head carried (-1: none).  Which head
+    // is carried comes from the printer's record where that says it (its `head` lines, in step
+    // with the moves); the status says it for a record that does not, and which heads are away.
+    void setDocks(double y, const QVector<double> &x, const QVector<int> &at, int carried)
+    {
+        if (y == dockY && x == dockX && at == dockAt && carried == dockTool)
+            return;
+        dockY = y;
+        dockX = x;
+        dockAt = at;
+        dockTool = carried;
+        update();
+    }
     void clearPlastic()
     {
         nvm_motion_clear(motion);
@@ -303,6 +318,21 @@ protected:
             nseg += got;
         }
         tailFeed = nvm_motion_feed_now(motion);
+        {   // a known colour of the filament in the nozzle is its hot end's or tool head's (before it prints, too)
+            const quint32 f = (tailFeed >> 24) & 0x7f;
+            if (f >= 65 && f < 65 + 16 && (tailFeed >> 31) && hotendRgb[f - 65] != qint64(tailFeed & 0xffffff)) {
+                hotendRgb[f - 65] = tailFeed & 0xffffff;
+                changed = true;
+            }
+        }
+        {   // tool heads with docks: the head on the carriage, the dock it stands in, as the record has them
+            int h[3] = {0, -1, -1};
+            h[0] = nvm_motion_head(motion, &h[1], &h[2]);
+            if (memcmp(h, recordHead, sizeof h) != 0) {
+                memcpy(recordHead, h, sizeof h);
+                changed = true;
+            }
+        }
         const quint64 np = nvm_motion_purge_count(motion);
         if (np > nPurges) {
             // purges that ended since: they come off the nozzle and fall now - unless many came
@@ -362,6 +392,9 @@ protected:
             if (m > 0.9f)
                 for (int k = 0; k < 3; k++)
                     rgb[k] *= 0.9f / m;
+        } else if (feed >= 65 && int(feed - 65) < look.tools.rgb.size()) {
+            const QColor &c = look.tools.rgb[int(feed - 65)];      // a tool head's usual filament (the look's)
+            rgb[0] = float(c.redF()), rgb[1] = float(c.greenF()), rgb[2] = float(c.blueF());
         } else if (feed >= 65) {
             memcpy(rgb, hotend[(feed - 65) % 6], 3 * sizeof(float));
         } else if (feed >= 1) {
@@ -417,6 +450,7 @@ protected:
         quint8 on, toOn;
         bool round = false;         // a cylinder (discs, spools), not a box
         bool faint = false;         // a cosmetic part: drawn see-through when the window asks for it
+        bool tint = false;          // col "filament": in the colour of its tool head's filament (a changer of kind "heads")
     };
     // the parts of a look that stand still: boxes and round ones, those on top of the frame last
     struct Still {
@@ -444,6 +478,24 @@ protected:
         float spread = 12;
         bool pileShown = true;
         QVector3D lo, hi;           // what the frame takes up, for the camera
+        // Tool heads that each have a dock (changer kind "heads", the Snapmaker U1): the docks
+        // (the carriage's X in each and their Y, the firmware's), how far sideways of that the
+        // carriage holds the head (latched: where a docked head's nozzle is), each head's parts
+        // from its nozzle, its usual filament colour, and the tubes that follow each head: from
+        // a point of the frame (the world's) up `rise` and down to a point of the head (from
+        // its nozzle), one of each for each head.
+        struct Tube { QVector<QVector3D> from, to; float rise, w; float rgb[3]; bool tint; };
+        struct Tools {
+            bool on = false;
+            QVector<double> x;
+            double y = 0;
+            QVector<float> latch;
+            std::vector<std::vector<Bar>> parts;
+            QVector<QColor> rgb;
+            std::vector<Tube> tubes;
+        } tools;
+        float plate[3] = {0.17f, 0.19f, 0.22f}, plateLine[3] = {0.27f, 0.30f, 0.35f};    // the bed's plate and the lines on it
+        float corner[2] = {-0.62f, 0.36f};  // the corner view: turned about Z, looking down (radians)
     } look;
     QHash<QString, float> vars;     // W, D, H, BX, BY, BZ ... while a look is read
 
@@ -585,7 +637,8 @@ protected:
         const Anchor on = anchors.value(p["on"].toString(), dflt);
         const Anchor toOn = anchors.value(p["to_on"].toString(), on);
         const QString name = p["col"].toString("frame");
-        const QColor col = pal.contains(name) ? pal[name] : QColor(name).isValid() ? QColor(name) : QColor(110, 115, 125);
+        const bool tint = name == "filament";       // (until its head's filament is known: a clear tube's pale grey)
+        const QColor col = tint ? QColor(201, 204, 208) : pal.contains(name) ? pal[name] : QColor(name).isValid() ? QColor(name) : QColor(110, 115, 125);
         const size_t first = out.size();
         const QString kind = p["kind"].toString("box");
         // a round thing: a cylinder r in radius, t thick, about the axis through c
@@ -667,6 +720,7 @@ protected:
             out[k].on = on;
             out[k].toOn = toOn;
             out[k].faint = faint;
+            out[k].tint = tint && !(kind == "spool" && k > first);
         }
         // "mirror": the same again the other way round in X, about the bed's middle (the head's
         // for a part on the head); "repeat": n times, each "step" on from the last
@@ -719,6 +773,10 @@ protected:
             }
         const float BX = float(bedX), BY = float(bedY), BZ = float(tall);
         vars = {{"BX", BX}, {"BY", BY}, {"BZ", BZ}};
+        const QJsonObject est = L["est"].toObject();      // the look's own names (its estimated figures)
+        for (auto i = est.begin(); i != est.end(); ++i)
+            if (i.value().isDouble())
+                vars[i.key()] = float(i.value().toDouble());
         const QJsonArray o = L["outer"].toArray(), off = L["offset"].toArray();
         const float W = num(o.at(0), BX + 110), D = num(o.at(1), BY + 110), H = num(o.at(2), BZ + 190);
         vars["W"] = W, vars["D"] = D, vars["H"] = H;
@@ -738,10 +796,30 @@ protected:
         look.railY[0] = num(rails.at(2), -31), look.railY[1] = num(rails.at(3), BY + 31);
         look.up = num(fl["up"], 62);
         const QJsonObject ch = L["changer"].toObject();
-        look.rackY = num(ch["y"]);
-        for (const auto &x : ch["x"].toArray())
-            look.rackX.append(num(x));
+        look.tools.on = ch["kind"].toString() == "heads";       // whole tool heads in docks; else a rack of hot ends
+        if (look.tools.on) {
+            look.tools.y = num(ch["y"]);
+            const QJsonArray latch = ch["latch_x"].toArray();
+            for (const auto &x : ch["x"].toArray()) {
+                look.tools.latch.append(num(latch.at(look.tools.x.size())));
+                look.tools.x.append(num(x));
+            }
+        } else {
+            look.rackY = num(ch["y"]);
+            for (const auto &x : ch["x"].toArray())
+                look.rackX.append(num(x));
+        }
         look.selector = vec(L["selector"]);
+        const QJsonObject plate = L["plate"].toObject();      // the bed's plate: its colour, its lines'
+        const QPair<const char *, float *> plateCols[] = {{"col", look.plate}, {"lines", look.plateLine}};
+        for (const auto &pc : plateCols)
+            if (QColor(plate[pc.first].toString()).isValid()) {
+                const QColor c(plate[pc.first].toString());
+                pc.second[0] = float(c.redF()), pc.second[1] = float(c.greenF()), pc.second[2] = float(c.blueF());
+            }
+        const QJsonArray corner = L["camera"].toObject()["corner"].toArray();
+        if (corner.size() == 2)
+            look.corner[0] = num(corner.at(0)), look.corner[1] = num(corner.at(1));
 
         std::vector<Bar> bars, above, onBed;
         const QJsonObject heads = all["heads"].toObject();
@@ -751,17 +829,21 @@ protected:
             const QString what = neg ? when.mid(1) : when;
             return what.isEmpty() || (what == "cfs" ? cfsBoxes > 0 : what == "unit" ? unit : what == "kit" ? kitFitted : true) != neg;
         };
-        std::function<void(const QJsonArray &, Anchor, int)> take = [&](const QJsonArray &parts, Anchor dflt, int depth) {
+        std::function<void(const QJsonArray &, Anchor, int, const QVector3D &, std::vector<Bar> &)> take =
+            [&](const QJsonArray &parts, Anchor dflt, int depth, const QVector3D &shift, std::vector<Bar> &to) {
             for (const auto &v : parts) {
                 const QJsonObject p = v.toObject();
-                if (p.contains("use")) {        // the parts of a set in "heads" (a head, a hot end), here
+                if (p.contains("use")) {        // the parts of a set in "heads" (a head, a hot end), here - "shift": moved by that
                     if (depth < 4)
-                        take(heads[p["use"].toString()].toArray(), dflt, depth + 1);
+                        take(heads[p["use"].toString()].toArray(), dflt, depth + 1, shift + vec(p["shift"]), to);
                     continue;
                 }
                 if (!fits(p["when"].toString()))
                     continue;
-                addPart(p, dflt, pal, bars);
+                const size_t first = to.size();
+                addPart(p, dflt, pal, to);
+                for (size_t k = first; k < to.size() && !shift.isNull(); k++)
+                    to[k].a += shift, to[k].b += shift;
             }
         };
         // where purges go: the chutes the nozzle purges over (the firmware's coordinates) and the
@@ -780,11 +862,47 @@ protected:
             look.spread = num(waste["spread"], 12);
             look.pileShown = waste["shown"].toBool(true);
         }
-        take(L["parts"].toArray(), OnFrame, 0);
+        take(L["parts"].toArray(), OnFrame, 0, {}, bars);
         const QJsonValue hd = L["head"];
         const QJsonArray headParts = hd.isString() ? heads[hd.toString()].toArray() : hd.toArray();
         look.ownHead = !headParts.isEmpty();
-        take(headParts, OnHead, 0);
+        take(headParts, OnHead, 0, {}, bars);
+        if (look.tools.on) {
+            // Each dock's own parts ("each": its pin, wiper, brush - on the frame) and each head's
+            // ("heads": a set's name for each, or one for all; from its nozzle), its tubes' feet;
+            // for these DX is where the docked head's nozzle is, PX where the empty carriage stands
+            // in the dock, SIDE which way the carriage goes from there to latch (1 right, -1 left),
+            // N the dock's number from 0.
+            Look::Tools &T = look.tools;
+            const QJsonArray sets = ch["heads"].toArray(), cols = ch["colours"].toArray();
+            const QJsonValue tv = ch["tube"];
+            const QJsonArray tubes = tv.isArray() ? tv.toArray() : tv.isObject() ? QJsonArray{tv} : QJsonArray();
+            for (const auto &t : tubes) {
+                const QJsonObject o = t.toObject();
+                std::vector<Bar> one;
+                addPart(QJsonObject{{"kind", "bar"}, {"col", o["col"].toString("white")}}, OnHead, pal, one);       // (for its colour)
+                Look::Tube tube{{}, {}, num(o["rise"], 300), num(o["w"], 4), {one[0].rgb[0], one[0].rgb[1], one[0].rgb[2]}, one[0].tint};
+                T.tubes.push_back(tube);
+            }
+            T.parts.resize(size_t(T.x.size()));
+            for (int i = 0; i < T.x.size(); i++) {
+                vars["PX"] = float(T.x[i]);
+                vars["DX"] = float(T.x[i]) + T.latch[i];
+                vars["SIDE"] = T.latch[i] < 0 ? -1.f : 1.f;
+                vars["N"] = float(i);
+                take(ch["each"].toArray(), OnFrame, 0, {}, bars);
+                const QString set = sets.isEmpty() ? ch["head"].toString() : sets.at(qMin(i, int(sets.size()) - 1)).toString();
+                take(heads[set].toArray(), OnHead, 0, {}, T.parts[size_t(i)]);
+                if (i < cols.size() && QColor(cols.at(i).toString()).isValid())
+                    T.rgb.append(QColor(cols.at(i).toString()));
+                for (size_t k = 0; k < T.tubes.size(); k++) {
+                    T.tubes[k].from.append(vec(tubes.at(int(k)).toObject()["from"]) + look.origin);
+                    T.tubes[k].to.append(vec(tubes.at(int(k)).toObject()["to"]));
+                }
+            }
+            for (const char *v : {"PX", "DX", "SIDE", "N"})
+                vars.remove(v);
+        }
         // the frame into the world once; the rest kept for each picture
         look.lo = QVector3D(0, 0, 0);
         look.hi = QVector3D(BX, BY, 1);
@@ -793,6 +911,9 @@ protected:
             look.hi = QVector3D(qMax(look.hi.x(), p.x() + r), qMax(look.hi.y(), p.y() + r), qMax(look.hi.z(), p.z() + r));
         };
         grow({BX / 2, BY / 2, BZ + 40}, 0);
+        for (const Look::Tube &t : look.tools.tubes)          // the tubes' loops over the docks
+            for (const QVector3D &f : t.from)
+                grow(f + QVector3D(0, 0, t.rise * 0.75f), 0);
         for (Bar &b : bars) {
             if (b.on == OnFrame && b.toOn == OnFrame) {
                 b.a += look.origin;
@@ -828,8 +949,8 @@ protected:
         // the bed: plate, and lines every 20 mm, drawn where the bed is; then the look's parts under it
         Boxes &bedBoxes = bedStill.box;
         auto put = [&bedBoxes](QVector3D a, QVector3D b, float w, float h, std::initializer_list<float> c) { bedBoxes.add(a, b, w, h, c.begin(), -1); };
-        const auto line = {0.27f, 0.30f, 0.35f};
-        put({0, BY / 2, -0.06f}, {BX, BY / 2, -0.06f}, BY, 3, {0.17f, 0.19f, 0.22f});
+        const auto line = {look.plateLine[0], look.plateLine[1], look.plateLine[2]};
+        put({0, BY / 2, -0.06f}, {BX, BY / 2, -0.06f}, BY, 3, {look.plate[0], look.plate[1], look.plate[2]});
         for (float v = 0; v <= BX; v += 20)
             put({v, 0, 0}, {v, BY, 0}, 0.5f, 0.05f, line);
         for (float v = 0; v <= BY; v += 20)
@@ -839,9 +960,28 @@ protected:
         bedStill.markLow();         // (the plate alone: what is drawn without the machine)
         for (const Bar &b : onBed)
             bedStill.add(b);
+        // strands of a tool head whose filament's colour the record does not say: in this look's usual one
+        if (!look.tools.rgb.isEmpty()) {
+            for (size_t i = 0; i < plastic.count() && i < strandFeed.size(); i++)
+                if (!(strandFeed[i] >> 31) && ((strandFeed[i] >> 24) & 0x7f) >= 65)
+                    feedColour(strandFeed[i], &plastic.data[i * STRIDE + 8]);
+            plastic.sent = 0;
+        }
         if (!turned)
             applyView(view);
         update();
+    }
+
+    // The colour of tool head n's filament: as its filament's tag, the printer or what it printed
+    // says; else the look's usual one for that head; else pale grey.
+    void toolColour(int n, float *rgb) const
+    {
+        if (n >= 0 && n < 16 && hotendRgb[n] >= 0)
+            feedColour((1u << 31) | quint32(hotendRgb[n]), rgb);
+        else if (n >= 0 && n < look.tools.rgb.size())
+            feedColour(quint32(65 + n) << 24, rgb);
+        else
+            rgb[0] = 0.79f, rgb[1] = 0.80f, rgb[2] = 0.82f;
     }
 
     // Rebuilt for every picture: the parts that move, which are few.
@@ -871,7 +1011,7 @@ protected:
             default: return p + look.origin;
             }
         };
-        const bool changer = !rackX.isEmpty() || !look.rackX.isEmpty();
+        const bool changer = !look.tools.on && (!rackX.isEmpty() || !look.rackX.isEmpty());
         lookHead = look.ownHead && !changer;
         for (const Bar &b : look.moving) {
             const bool onHead = b.on == OnHead || b.on == OnSelector;
@@ -900,6 +1040,42 @@ protected:
             put({cx[1], cy[1], corner(1)}, {cx[2], cy[2], corner(2)}, 14, 14, alu);            // the bar at the back
             const float t = qBound(0.f, (ny + 22 - cy[0]) / (cy[1] - cy[0]), 1.f);
             put({cx[0], ny + 22, corner(0) + (corner(1) - corner(0)) * t}, {cx[3], ny + 22, corner(3) + (corner(2) - corner(3)) * t}, 16, 22, alu);   // the bridge
+        }
+        if (look.tools.on) {
+            // Tool heads that each have a dock: the look's head is the carriage, always there;
+            // each tool head hangs in its dock - where the carriage held it when it let go - or
+            // on the carriage, as the record (or, failing that, the status) says; one taken
+            // away is not drawn.  Its tubes follow it: a loop from the frame up and down to it.
+            const Look::Tools &T = look.tools;
+            const int n = int(T.parts.size());
+            const bool told = dockX.size() == n;        // the simulator's docks; else the look's
+            const int carried = recordHead[0] ? recordHead[1] : dockTool;
+            const bool above = el >= 1.2f;              // (from above the loops would hide the docks)
+            for (int i = 0; i < n; i++) {
+                const bool on = i == carried;
+                if ((i < dockAt.size() && dockAt[i] == 2 && !on) || (!on && !showMachine))
+                    continue;
+                const QVector3D at = on ? nozzleAt : QVector3D(float(told ? dockX[i] : T.x[i]) + T.latch[i], float(told ? dockY : T.y), nz);
+                float own[3];
+                toolColour(i, own);
+                for (const Bar &b : T.parts[size_t(i)])
+                    (b.round ? machineRound : m).add(at + b.a, at + b.b, b.w, b.h, b.tint ? own : b.rgb, -1);
+                if (!showMachine || above)
+                    continue;
+                for (const Look::Tube &t : T.tubes) {
+                    // a curve from the frame straight up, over, and straight down into the head
+                    const QVector3D p0 = t.from[i], p3 = at + t.to[i], p1 = p0 + QVector3D(0, 0, t.rise), p2 = p3 + QVector3D(0, 0, t.rise);
+                    const int pieces = 14;
+                    QVector3D last = p0;
+                    for (int k = 1; k <= pieces; k++) {
+                        const float u = float(k) / pieces, v = 1 - u;
+                        const QVector3D p = p0 * (v * v * v) + p1 * (3 * v * v * u) + p2 * (3 * v * u * u) + p3 * (u * u * u);
+                        machineRound.add(last, p, t.w, t.w, t.tint ? own : t.rgb, -1);
+                        last = p;
+                    }
+                }
+            }
+            return;
         }
         const auto brass = {0.85f, 0.68f, 0.3f};
         // the hot end of an ordinary head: heater block and nozzle, its tip at (hx, hy, hz)
@@ -1233,7 +1409,7 @@ protected:
     void applyView(int which)
     {
         struct Preset { float az, el; };
-        const Preset presets[] = {{-0.62f, 0.36f}, {0, 0.10f}, {0, 1.5607f}};
+        const Preset presets[] = {{look.corner[0], look.corner[1]}, {0, 0.10f}, {0, 1.5607f}};
         const Preset &p = presets[qBound(0, which, 2)];
         az = p.az, el = p.el;
         const QVector3D lo = look.lo, hi = look.hi;
@@ -1701,6 +1877,11 @@ private:
     QVector<double> rackX;
     QVector<int> hotendAt;
     bool clamp = false;
+    double dockY = 0;                   // tool heads with docks: see setDocks()
+    QVector<double> dockX;
+    QVector<int> dockAt;
+    int dockTool = -1;
+    int recordHead[3] = {0, -1, -1};    // ... as the record has it (nvm_motion_head): said at all, the head carried, the dock stood in
     QString lookId;                     // the model, whose look is drawn (setLook())
     int cfsBoxes = 0, unitSetting = -1; // what is fitted (setFitted())
     bool kitFitted = false;             // ... the K1's CFS kit

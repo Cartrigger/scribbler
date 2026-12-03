@@ -55,6 +55,13 @@ public:
         updateGeometry();
         update();
     }
+    // A printer whose screen is not emulated yet (the Snapmaker U1's): what to say in the
+    // picture's place while it runs, so that a blank window is not taken for a broken one.
+    void setNote(const QString &text)
+    {
+        note = text;
+        update();
+    }
     void setInteractive(bool on)
     {
         interactive = on;
@@ -231,6 +238,15 @@ protected:
             p.drawText(r, Qt::AlignCenter | Qt::TextWordWrap, tr("The printer is off"));
             return;
         }
+        if (!note.isEmpty()) {
+            // a screen that is not emulated yet: said, in the picture's place
+            p.fillRect(r, Qt::black);
+            p.setPen(QColor(190, 190, 195));
+            // (within what is in view of the picture's place: the window may show less than all of it)
+            const QRectF seen = QRectF(visibleRegion().boundingRect()) & r;
+            p.drawText(seen.adjusted(12, 12, -12, -12), Qt::AlignCenter | Qt::TextWordWrap, note);
+            return;
+        }
         // whole multiples stay crisp; anything else is smoothed
         double f = r.width() / img.width();
         p.setRenderHint(QPainter::SmoothPixmapTransform, qAbs(f - qRound(f)) > 0.01);
@@ -327,6 +343,7 @@ protected:
 private:
     nvm_screen *screen;
     QImage img;
+    QString note;                       // said in the picture's place (setNote)
     int wheelTurn = 0;                  // eighths of a degree not yet made a notch of
     QSize fallback{480, 272};
     quint64 generation = ~quint64(0);

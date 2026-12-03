@@ -1019,6 +1019,7 @@ private:
         pauseAct->setChecked(paused);
         screen->setInteractive(running && !paused);
         showKnob(s);
+        screen->setNote(s["screen_note"].toString());   // (a screen not emulated yet says so)
         const QJsonArray b = s["bed"].toArray();
         if (!sized && b.size() == 3) {
             plan->setBed(b[0].toDouble(), b[1].toDouble(), b[2].toDouble());

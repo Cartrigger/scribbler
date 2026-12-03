@@ -232,6 +232,26 @@ mod tests {
         assert!(l.contains("chip=0,world=world,bootloader=on -kernel /m/fw/mcu.bin ") && !l.contains("sim="));
     }
 
+    /// The replay comparison (tools/simchip-replay.py): recorded conversations of emulated chips
+    /// played into the simulated chip's engine, its answers compared with the recorded ones.
+    /// The recordings hold what a user's firmware said, so they are not in the repository:
+    /// SCRIBBLER_SIMCHIP_RECORDINGS names a folder with, for each chip, tap-NAME.log (a run's)
+    /// and NAME-dict.json or NAME.bin (its dictionary, or the firmware file it is in).
+    /// `cargo test -- --ignored replay`; needs a C compiler and python3.
+    #[test]
+    #[ignore]
+    fn replay_of_recorded_chips_is_equivalent() {
+        let Some(dir) = std::env::var_os("SCRIBBLER_SIMCHIP_RECORDINGS") else {
+            eprintln!("SCRIBBLER_SIMCHIP_RECORDINGS is not set: nothing to replay");
+            return;
+        };
+        let tool = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/simchip-replay.py");
+        let out = std::process::Command::new("python3").arg("-I").arg(tool).arg("--all").arg(dir).output().expect("python3");
+        print!("{}", String::from_utf8_lossy(&out.stdout));
+        eprint!("{}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "a simulated chip did not answer as the recorded one did");
+    }
+
     #[test]
     fn the_note_names_each_chip() {
         let n = note(&k1(), &json!({"chip.nozzle": "simulated"}));

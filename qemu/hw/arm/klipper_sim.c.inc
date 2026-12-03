@@ -25,7 +25,7 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
-#ifdef KLIPPER_SIM_TEST
+#if defined(KLIPPER_SIM_TEST) || defined(KLIPPER_SIM_REPLAY)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1459,6 +1459,11 @@ static void ks_tmcuart_send(KSim *k, const int64_t *a, const uint8_t *data, int 
         ks_shutdown(k, "tmcuart data too large");
         return;
     }
+    if (o->tm.at) {
+        /* the answer to the one before has not gone out yet: it goes now, this one's in its turn */
+        ks_timer_del(k, &o->tm);
+        ks_tmc_event(k, &o->tm);
+    }
     n = ks_tmc_unpack(data, dlen, msg);
     o->u.tmc.answer_len = 0;
     if (k->hw.tmc(k->hw.opaque, o->u.tmc.tx_pin, o->u.tmc.rx_pin, msg, n, ans) == 8 && read == 10) {
@@ -2645,4 +2650,7 @@ static void ksim_rx(KSim *k, const uint8_t *buf, int len, uint64_t now)
 
 #ifdef KLIPPER_SIM_TEST
 #include "klipper_sim_test.c.inc"
+#endif
+#ifdef KLIPPER_SIM_REPLAY
+#include "klipper_sim_replay.c.inc"
 #endif

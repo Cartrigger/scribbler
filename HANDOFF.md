@@ -6110,3 +6110,84 @@ stand-alone C tests, the SV08.
 **Next:** the docks (latch by the sideways X move, sensors from the head's place - the K3's
 changer is the nearest code), then the calibration wizard, coil calibration with the plate's
 hole, a print; the accelerometer on SPI1; mains edges; the heads' load; the 3D view's look.
+
+## Creality's LAN service (port 9999) on the K1 family and on Creality OS (2026-12-03)
+
+`host/core/src/lan.rs` - the client for Creality's `web-server` (the WebSocket Creality Print
+uses) - was written against the Ender-3 V3 KE. Tried against emulated printers made from the
+golden snapshots k1c-stock (K1C 1.3.3.5), hi-cfs-stock (Hi 1.1.0.79) and k3-stock (K3
+4.0.3.3.17); no K2 was run. What was wrong, and is fixed:
+
+- **The status in two messages.** Creality OS sends the whole status and `{"connectionCount":
+  N}` separately - the count first on the Hi, **the status first on the K3** (not in the
+  study's notes) - and the count again whenever any client connects or leaves (the launcher
+  looks every few seconds). The client listened for a fixed 1.5 s and took all for status; now
+  the status is the first message with `state`, and connecting takes milliseconds
+  (`scribbler lan ID status` 0.03 s, was 1.5 s; the same for every poll of `status`/`wait` on a
+  stock K1).
+- **Status keys that appear later** (`nozzleState` on the K3, `objects`, `current_object`)
+  were taken for answers and left out of the status, with whatever else was in the message.
+  Answers are now known by their own keys (`ret...`, `historyList`).
+- **A `set` is acknowledged by the status it changes**, not by "ok" (no "ok" was ever seen on
+  the three): `lightSw` -> `{"lightSw": 0}`, `nozzleTempControl` -> `targetNozzleTemp`,
+  `bedTempControl` -> `targetBedTemp0` (1.3 s on the Hi - the old fixed wait of 1.5 s was
+  close), a job -> `state`. `Printer::set` waits for exactly those and returns
+  `{"acknowledged": true|false|null, "expected", "reported", "answers"}` - null when there is
+  nothing to wait for (a value the printer has already, `gcodeCmd`). `scribbler lan` prints it
+  as "ack". pause / resume / stop wait up to 2 minutes for the final `state`, as the Moonraker
+  path does.
+- **The list of files**: `retGcodeFileInfo` (one text) on the K1 family, `retGcodeFileInfo2`
+  (a list) on Creality OS; `lan::files_of` reads both. New: `scribbler lan ID files` (through
+  Moonraker too). The printers also send the list unasked after an upload.
+- **The G-code folder** was the K1's for all. It is `/mnt/UDISK/printer_data/gcodes/` on the
+  Hi and **`/mnt/SDCARD/cxsw/printer_data/gcodes/` on the K3** (not in the notes either). A
+  file is now printed by the path the printer lists it with; for one not listed, the folder of
+  the others, else the firmware's.
+- **States 6 to 9** on Creality OS (pausing, stopping, going on, starting), where the KE and
+  the K1 family say 0 on the way; `summary` names them, `from_creality` counts them as printing.
+- `tools/creality-lan.py` got the same three fixes.
+
+**Asking Creality's service on a printer that has both:** `scribbler lan ID --via creality ...`
+or `SCRIBBLER_LAN_VIA=creality` (`Machine::lan_via`). The default is unchanged: Moonraker first
+(`services::job_service`, with a test; SEEN on the Hi and the K3: "via": "moonraker").
+
+**Ports 443 and 9998** (Creality OS; looked at from inside the Hi): both are `web-server`'s,
+as 80 and 9999 (nginx has 4408 only - `docs/creality-services.md` said 80/443 too). 443 is
+the HTTP server with TLS (`/info` over TLS 1.3 answered as on 80). 9998 is the WebSocket with
+TLS (the program's own "start wss websocket port"): it answers a TLS greeting with an alert
+(handshake failure at TLS 1.2 with every cipher, protocol version at 1.3) and resets a plain
+request - nothing was got out of it; why is open. Neither is forwarded, and need not be: they
+carry what 80 and 9999 carry.
+
+**SEEN** (on printers of this job's own, started through the launcher, deleted afterwards;
+**fast heating on, nothing else**: the firmware's own preparation with its bed mesh ran in
+full; the test file is 60 small squares without extrusion at 150 C / 40 C):
+
+| | K1C (k1c-stock) | Hi (hi-cfs-stock), `--via creality` | K3 (k3-stock), `--via creality` |
+| --- | --- | --- | --- |
+| `lan status` | via creality, 0.01 s | via creality; default via moonraker | the same |
+| a file sent and listed | `send`, then `files` shows it in /usr/data/... | `send`, in /mnt/UDISK/... | `upload`, in /mnt/SDCARD/cxsw/... |
+| started | ack `state` 1 in 0.5 s; then 6 min of the K1C's own preparation (withSelfTest 2..5, the 5 x 5 mesh) before the file's lines ran | ack `state` 9 -> 1 in 6 s; about 11 min of preparation; Moonraker says standby until the file's lines run | `print`: ack 9 -> 1 in 0.9 s; the preparation's mesh has more than 190 points - not waited for |
+| paused | sent while it heated: 0 at once, 5 after 44 s - ack false at the limit of 40 s it had then, "reported" 0; `status` said paused | ack 6 -> 5 in 7 s | - |
+| gone on | ack 0 -> 1 in 17 s, layers 1..3 printed | ack 8 -> 1 in 18 s | - |
+| stopped | ack 0 -> 4 in 18 s | ack 7 -> 4 in 1.5 s | sent during the mesh: 7 at once, 4 only 5.5 min later when the mesh let go (ack false after 2 min, "reported" 7) |
+| `nozzle`, `bed` | ack true (targets); the same value again: null | ack true | ack true |
+| `gcode` | M106 S128 -> `modelFanPct` 50; M107 -> 0 | the same | the same |
+
+Checks: `cargo test` (152 passed) and `cargo check --target x86_64-pc-windows-gnu`, in a
+private target directory. Nothing was installed: the installed CLI and the launcher have the
+old client until the next install.
+
+**Mind / open:**
+- **The Hi paused itself 14 s after going on** (`state` 5 without a `pause`): right after the
+  job ran again `materialDetector1` and `materialStatus` went 0 for 2 s. Looks like the
+  filament sensor's model at a resume, not the client; not followed.
+- On the Hi the status showed `err {"errcode": 500, "key": 116}` ("rackMaterial blanking") from
+  the preparation on; the job ran. `summary`'s "error" passes it on - a stock Hi asked through
+  Creality's service only would look failed to `wait`. It is asked through Moonraker.
+- A started job says `state` 1 all through the firmware's preparation; Klipper's print_stats
+  (what `wait ID printing` reads) says standby until the file runs. Not changed.
+- A pause sent while a K1C heats took 44 s to `state` 5 (40 s was this job's first limit; now
+  2 min).
+- 9998: why TLS is refused. The K2 family: not run (no golden printer).
+- `get reqHistory` got no answer on a K1C and a Hi with no past jobs.

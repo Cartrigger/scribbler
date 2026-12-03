@@ -6620,13 +6620,20 @@ static void boards_init(MachineState *machine)
         }
     }
 #endif
-    board_init(s);
-    qemu_register_reset(board_reset, s);
-    s->wire_seen = -1;
+    /*
+     * Before board_init(): that sets pins, and a pin of another chip's is told to that chip's
+     * emulator (board_notify()) through peer_fd[] - which, still zero, was the standard input:
+     * the write failed, descriptor 0 was closed, and the next file opened took its place.  On
+     * macOS that ended the emulator at once (the lifeline's read of descriptor 0 came back with
+     * an error: the CR-10 SE's mainboard chip did not start); on Linux nobody saw it.
+     */
     s->notify_fd = -1;
     for (i = 0; i < NMCU; i++) {
         s->peer_fd[i] = -1;
     }
+    board_init(s);
+    qemu_register_reset(board_reset, s);
+    s->wire_seen = -1;
     if (s->world_path && notify_by_port()) {
         struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
         socklen_t len = sizeof(a);

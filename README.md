@@ -266,6 +266,17 @@ the window is closed.
   helper), and `.github/workflows/release.yml` builds an AppImage, a Windows folder and a
   macOS disk image. Beyond that workflow's smoke test nothing has been run there; on Windows
   there is no `debugfs`, so no mods and no reading of a printer's storage.
+- **A printer that is slow on Windows:** `scribbler timing --emulators` (about half a minute, no
+  firmware needed) prints how exact the computer's waits are, what a message between two
+  emulators costs, and how two chips' emulators keep time at rest; send that table with a
+  report, and what the window's status bar says while it is slow ("keeping chips in sync",
+  "printer's computer busy", ...). On Windows the emulators, the printer's process and the
+  window ask for a 1 ms clock tick, wait on high-resolution timers and decline Windows 11's
+  throttling of programs without a visible window - written from the code: nobody has yet
+  measured it on a person's Windows PC (the release workflow prints the same table on
+  GitHub's machines). If the antivirus scans the
+  printers' folder (`scribbler where`) as the emulators write to it, excluding that folder
+  from real-time scanning is worth a try: a printer's `disk.img` is written all the time.
 
 ## Tweaks and presets
 

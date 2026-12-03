@@ -6879,3 +6879,102 @@ field for an update file).
   USB at the next start. A version whose chip protocol changed would show here as it would
   there only if the chip models lack something.
 - A printer whose overlay holds a file name with a space is refused by install-update (debugfs).
+
+## Slow on Windows: coarse waits, Nagle on the chips' lines; `scribbler timing` (2026-12-03)
+
+A Windows user reports the printer's screen drawing 2-5 times slower than the same PC under WSL
+or Linux. **Nothing here was run on Windows** (there is none): the causes are read from the
+code, the Windows code is compiled (MinGW) and tried under Wine for its calls only, and the
+numbers are to come from the release workflow's Windows runner (the new "Timing" step) and from
+the user (`scribbler timing --emulators`). Scratch: ~/scribbler-work/wintime/ (build/: the four
+emulators; wincheck/: the Windows parts of the QEMU changes compiled outside QEMU and run under
+Wine; myhunks.py: this job's hunks out of the shared tree).
+
+**What was found (static).**
+- QEMU already asks for the finest clock tick itself (os-win32.c: timeBeginPeriod(wPeriodMin),
+  1 ms), in every emulator. What it does not do: decline Windows 11's rule that a program
+  without a visible window (every emulator: -display none) may have that request ignored and
+  be run at "efficiency" speed. With the tick back at 15.6 ms every wait of the main loop ends
+  up to 15.6 ms late: the panel's 60 Hz refresh timer (x2000_dpu.c and the other boards', on
+  the guest's clock) comes every 31 ms, a 1-5 ms sleep of the guest's takes 15.6, and the
+  chips' 1 ms sign of life (stall_beat, g_usleep(1000) = Sleep(1)) comes every 15.6 ms, which
+  the stall watch (8 ms) takes for a stall and answers with the most (20, "keeping chips in
+  sync"). That fits "2-5 times slower".
+- Even with the 1 ms tick, QEMU's main loop on Windows waits in whole milliseconds, to a tick
+  (util/qemu-timer.c qemu_poll_ns(): g_poll(ms, rounded up); Linux: ppoll, nanoseconds). A
+  chip's emulator (-icount sleep=on) sleeps between timers 1 ms and less apart (lag_tick and
+  kw_tick 1 ms, Klipper's own): each wake-up 1-2 ms late. icount_idle_catch_up makes that up,
+  but the lag control slows time while a chip is over 1.5 ms behind (lag_tick, LAG_FREE_US).
+- accel/tcg/cpu-exec.c align_clocks(), Windows branch: Sleep(diff / 1 ms) - whole milliseconds,
+  none at all for the K3's 250 us (which is why printer_boards.c sets that under #ifndef
+  _WIN32 only), and not stretched by the slow-down factor as the POSIX branch is.
+- The emulators' sockets are TCP on 127.0.0.1 on Windows, and QEMU's side of each had Nagle's
+  algorithm on (no `nodelay`): a write after the first is held until the other end
+  acknowledges - tens of milliseconds - on Klipper's line to every chip (the run process's
+  taps, the board's "pad-" lines). Linux and macOS use Unix sockets, which have no such thing.
+  `scribbler timing` on this Linux computer: 16 bytes there and back in two writes, 13 a second
+  (78 ms each) with the delay allowed, 59,888 with no delay.
+- The Rust host's waits are 10 ms and up, none on a deadline (Rust's sleep is a high-resolution
+  timer on Windows already); the window's QTimers (screen 33 ms, 3D view 40 ms) are coarse
+  ones, by the tick there: every 47 ms.
+
+**Changed** (Windows only; Linux and macOS take the same paths as before):
+- patches/qemu-11.1.3.patch (five hunks: os-win32.c, util/qemu-timer.c, include/qemu/timer.h,
+  accel/tcg/cpu-exec.c, system/cpu-timers.c): throttling declined (SetProcessInformation
+  ProcessPowerThrottling, execution speed and timer resolution; Windows 10 takes the first
+  only); the main loop's wait as a high-resolution waitable timer among its handles
+  (CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, Windows 10 1803+; else as before;
+  `SCRIBBLER_HIRES_WAIT=0` gives the old wait back); `qemu_sleep_ns_precise()` - g_usleep()
+  but on Windows - for the align sleep (now in the host's time), board-watch's tick and
+  printer_boards.c stall_beat.
+- host/core/src/qmp.rs: every TCP endpoint handed to QEMU has `nodelay=on`.
+- host/core/src/timing.rs `fine_timers()` (1 ms tick + throttling declined while held): the run
+  process (runner.rs run()); gui/widgets.h `FineTimers` (while a printer's screen exists) and
+  exact QTimers for the screen and the 3D view under Q_OS_WIN.
+- Not changed: the 250 us align advance for the K3 stays off on Windows (try it once the
+  timer's real precision there is known); LAG_FREE_US and the other thresholds.
+
+**`scribbler timing [--emulators] [--seconds N] [--guest FILE]`** (timing.rs; for users'
+reports too): sleeps of 0.25/1/2/5/8 ms asked and taken (Windows: Sleep() with the tick as
+found, with 1 ms asked for, the high-resolution timer; the tick itself from
+NtQueryTimerResolution); a thread marking the time every millisecond (mean, longest, gaps over
+8 ms); 16-byte messages there and back over Unix sockets and TCP (no delay; delay allowed,
+written in two pieces). `--emulators`: two chips' emulators started as a printer's (one
+description of two chips, world and clock file, -icount) with **a guest of our own**
+(tools/bench/guest.c, 560 bytes, built by tools/bench/build.sh with zig and kept built as
+bench-guest.bin, included in the program: no maker's firmware, no compiler needed): it sleeps
+between SysTick one-shots 0.5 ms apart and answers a byte with its cycle counter and tick
+count. Reported: each chip's clock against the computer's, timers counted / due, how far
+behind the emulators say they are (mean, max), the factor (mean, max, share of samples
+slowed), messages a second through the chip's line. On Windows the emulators run twice: old
+wait, new wait. The release workflow runs it after each package's smoke test (step "Timing",
+artifacts timing-linux / timing-windows / timing-macos); the adbd job builds the guest again
+and warns if it differs.
+- Here (Linux, load 2-6): chips 0.9998-0.9999, behind 0.01-0.04 ms mean, factor 1.00, about
+  10,000-12,000 messages a second.
+- What the guest is not: Klipper. No stepping, no Klipper deadlines, so no "Klipper late" and
+  no stall watch (that needs Klipper's dictionary seen on a line). An open Klipper build for
+  the chip as a second guest (arm-none-eabi-gcc in the Linux job, handed to the others) is the
+  next step if the idle numbers do not explain the report.
+
+**Verified here:** the four emulators build (private directory); cargo test (161 + the ext4
+crate's) and `cargo check --target x86_64-pc-windows-gnu` on the last commit plus this job's
+hunks alone; the window builds (Linux); the Windows parts of the QEMU changes compile with
+MinGW outside QEMU (no MinGW glib here) and work under Wine (timer made, waits end, an event
+still wakes the poll); `scribbler.exe timing` (MinGW build) runs under Wine; the workflow file
+parses; SEEN: a K1C from k1c-stock (no speed-ups) on these emulators, Klipper ready in 81 s,
+printer deleted. **Not verified:** everything on Windows itself - the QEMU files in the MSYS2
+build, the MSVC build of timing.rs and widgets.h, whether Windows 11 really throttles the
+emulators, the timer's precision, and whether any of it makes the user's printer faster.
+
+**Other suspects, ranked** (static): 1. MinGW's emulated thread-local storage in TCG's helpers
+(UCRT64 gcc; a CLANG64 build has native TLS) - a constant cost on the board's emulator, to be
+measured with a busy guest; 2. the image file: cache=writeback through QEMU's Windows file
+driver, every guest flush a FlushFileBuffers, plus the antivirus on <work>/machines (README
+note); 3. hybrid processors: without the declined throttling the emulators may sit on the
+small cores (covered by the same call, not seen); 4. Qt: a QOpenGLWidget makes the whole
+printer window composite through OpenGL - slow only with a poor driver (remote desktop, a
+VM); 5. the VNC path: same code as on Linux, nothing found; 6. the chips' wake-ups by UDP
+instead of a pipe: per pin change across chips only.
+**Ask the user for:** `scribbler timing --emulators`, the status bar's reason while slow
+(`scribbler status ID`: slow, slow_for), Windows version and processor.

@@ -26,6 +26,240 @@ inline std::shared_ptr<QMutex> usbSocketTurn(const QString &printer)
     return m;
 }
 
+// "Allow access…" (Linux; host/core usbaccess.rs): a device of this computer that belongs to root
+// given to this user through the desktop's own password dialog (polkit's pkexec: KDE's, GNOME's).
+// What would be run as root is shown before anything is; the asking runs off the window's thread
+// (it lasts as long as the password dialog is open); what came of it stays in this dialog.
+class AllowDialog : public QDialog
+{
+public:
+    AllowDialog(const QString &place, const QString &id, const QString &name, const QString &node, QWidget *parent, std::function<void(const QString &)> after)
+        : QDialog(parent), place(place), after(std::move(after))
+    {
+        setWindowTitle(tr("Allow access to %1").arg(id));
+        setAttribute(Qt::WA_DeleteOnClose);
+        auto *l = new QVBoxLayout(this);
+        // (the name is what the device says of itself: shown as text, never as markup)
+        text = new QLabel(tr("<p><b>%1</b> belongs to root (%2): you may not use it, so it cannot be given to the printer.</p>"
+                             "<p>An administrator can allow it - your desktop asks for the administrator's password.</p>")
+                              .arg(name.toHtmlEscaped(), node.toHtmlEscaped()));
+        text->setWordWrap(true);
+        l->addWidget(text);
+        ways = new QLabel(tr("<b>This time</b>: until the device is unplugged.<br><b>Always for this device</b>: whenever a %1 is plugged in, "
+                             "for whoever is at this computer; \"Always allowed…\" on the USB page takes it away again.").arg(id.toHtmlEscaped()));
+        ways->setWordWrap(true);
+        l->addWidget(ways);
+        runs = new QLabel(tr("Looking at what would be run…"));
+        runs->setWordWrap(true);
+        runs->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        l->addWidget(runs, 1);
+        bar = new QProgressBar;
+        bar->setRange(0, 0);
+        bar->setTextVisible(false);
+        bar->hide();
+        l->addWidget(bar);
+        auto *row = new QHBoxLayout;
+        row->addStretch(1);
+        once = new QPushButton(themed("dialog-password", QStyle::SP_DialogYesButton), tr("This time"));
+        always = new QPushButton(themed("dialog-password", QStyle::SP_DialogYesButton), tr("Always for this device"));
+        shut = new QPushButton(tr("Cancel"));
+        for (QPushButton *b : {once, always}) {
+            b->setEnabled(false);
+            b->setToolTip(tr("Looking at what would be run…"));
+            row->addWidget(b);
+        }
+        row->addWidget(shut);
+        l->addLayout(row);
+        connect(once, &QPushButton::clicked, this, [this] { go("once"); });
+        connect(always, &QPushButton::clicked, this, [this] { go("always"); });
+        connect(shut, &QPushButton::clicked, this, &QDialog::reject);
+        setMinimumWidth(720);
+        for (const char *m : {"once", "always"}) {
+            const QByteArray a = place.toUtf8(), mode(m);
+            async(this, [a, mode] { return take(nvm_usb_access_json(a.constData(), mode.constData(), 0)); },
+                  [this, mode](const QJsonObject &r) { previewed(QString::fromLatin1(mode), r); });
+        }
+    }
+
+    // For the selftest: "once", "always", "cancel"
+    void press(const QString &which)
+    {
+        QPushButton *b = which == "once" ? once : which == "always" ? always : shut;
+        if (b->isEnabled())
+            b->click();
+    }
+
+private:
+    static QString pre(const QStringList &lines)
+    {
+        return QStringLiteral("<pre style=\"margin-left: 12px; white-space: pre-wrap\">%1</pre>").arg(lines.join('\n').toHtmlEscaped());
+    }
+
+    static QString asks(int n)
+    {
+        return n == 1 ? tr("(the password is asked once)") : tr("(the password may be asked up to %1 times, once for each command)").arg(n);
+    }
+
+    void previewed(const QString &mode, const QJsonObject &r)
+    {
+        seen[mode] = r;
+        if (seen.size() < 2)
+            return;
+        const QJsonObject o = seen["once"], a = seen["always"];
+        if (!o["ok"].toBool() || !a["ok"].toBool()) {
+            const QString why = !o["ok"].toBool() ? o["error"].toString() : a["error"].toString();
+            runs->setText(tr("Not offered: %1").arg(why.toHtmlEscaped()));
+            for (QPushButton *b : {once, always})
+                b->setToolTip(tr("Not offered: %1").arg(why));
+            return;
+        }
+        auto list = [](const QJsonValue &v) {
+            QStringList l;
+            for (const auto &x : v.toArray())
+                l << x.toString();
+            return l;
+        };
+        if (a["elevate"].isNull()) {
+            // no pkexec here: what to run by hand, and nothing to press
+            runs->setText(tr("There is no pkexec (polkit) on this computer, so the password cannot be asked here. As root, run:") + "<br><b>" + tr("This time") + "</b>" + pre(list(o["commands"]))
+                          + "<b>" + tr("Always for this device") + "</b>" + pre(list(a["commands"])));
+            for (QPushButton *b : {once, always})
+                b->setToolTip(tr("There is no pkexec (polkit) on this computer: run the commands shown as root."));
+            return;
+        }
+        QStringList alwaysRuns = list(a["run"]);
+        if (a["input"].isString() && !alwaysRuns.isEmpty())
+            for (const QString &line : a["input"].toString().split('\n', Qt::SkipEmptyParts))
+                alwaysRuns.insert(alwaysRuns.size() - 2, QStringLiteral("    ") + tr("given the line: %1").arg(line));
+        runs->setText(tr("What runs as root - each command through pkexec, for which your desktop's password dialog says "
+                         "\"%1\", with the command in its details:").arg(a["dialog"].toString().toHtmlEscaped())
+                      + "<br><b>" + tr("This time") + "</b> " + asks(o["asks"].toInt()) + pre(list(o["run"]))
+                      + "<b>" + tr("Always for this device") + "</b> " + asks(a["asks"].toInt()) + pre(alwaysRuns));
+        adjustSize();
+        once->setEnabled(true);
+        always->setEnabled(true);
+        once->setToolTip(o["what"].toString() + "\n" + list(o["run"]).join('\n'));
+        always->setToolTip(a["what"].toString() + "\n" + list(a["run"]).join('\n'));
+    }
+
+    void go(const QString &mode)
+    {
+        once->setEnabled(false);
+        always->setEnabled(false);
+        for (QPushButton *b : {once, always})
+            b->setToolTip(tr("Waiting for the password dialog"));
+        shut->setText(tr("Close"));
+        bar->show();
+        ways->hide();
+        text->setText(tr("<p>Waiting for the administrator's password in your desktop's own dialog - it may be behind this window.</p>"));
+        const QByteArray a = place.toUtf8(), m = mode.toLatin1();
+        async(this, [a, m] { return take(nvm_usb_access_json(a.constData(), m.constData(), 1)); }, [this](const QJsonObject &r) { answered(r); });
+    }
+
+    void answered(const QJsonObject &r)
+    {
+        bar->hide();
+        QString said;
+        QStringList byHand;
+        for (const auto &x : r["by_hand"].toArray())
+            byHand << x.toString();
+        if (!r["ok"].toBool()) {
+            said = tr("Not done: %1").arg(r["error"].toString());
+        } else {
+            said = r["said"].toString();
+            if (r["outcome"].toString() == "done" && r["access"].toBool())
+                said += QStringLiteral(". ") + tr("\"Plug into the printer\" can be pressed now.");
+        }
+        text->setText(QStringLiteral("<p>%1</p>").arg(said.toHtmlEscaped().replace('\n', "<br>")) + (byHand.isEmpty() ? QString() : pre(byHand)));
+        text->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        runs->hide();
+        adjustSize();
+        if (after)
+            after(said);
+    }
+
+    QString place;
+    std::function<void(const QString &)> after;
+    QHash<QString, QJsonObject> seen;
+    QLabel *text, *ways, *runs;
+    QProgressBar *bar;
+    QPushButton *once, *always, *shut;
+};
+
+// "Always allowed…" (Linux): the devices "Always for this device" gave a udev rule, and Forget,
+// which takes only our own lines out of the file again (through the password dialog).
+class AllowedDialog : public QDialog
+{
+public:
+    AllowedDialog(QWidget *parent, std::function<void(const QString &)> after) : QDialog(parent), after(std::move(after))
+    {
+        setWindowTitle(tr("Devices allowed always"));
+        setAttribute(Qt::WA_DeleteOnClose);
+        auto *l = new QVBoxLayout(this);
+        text = new QLabel;
+        text->setWordWrap(true);
+        l->addWidget(text);
+        list = new QListWidget;
+        l->addWidget(list, 1);
+        auto *row = new QHBoxLayout;
+        row->addStretch(1);
+        forget = new QPushButton(themed("edit-delete", QStyle::SP_TrashIcon), tr("Forget"));
+        auto *shut = new QPushButton(tr("Close"));
+        row->addWidget(forget);
+        row->addWidget(shut);
+        l->addLayout(row);
+        connect(shut, &QPushButton::clicked, this, &QDialog::reject);
+        connect(list, &QListWidget::currentRowChanged, this, [this] { enable(); });
+        connect(forget, &QPushButton::clicked, this, [this] {
+            if (!list->currentItem())
+                return;
+            working = true;
+            enable();
+            text->setText(tr("Waiting for the administrator's password in your desktop's own dialog…"));
+            const QByteArray vp = list->currentItem()->text().toLatin1();
+            async(this, [vp] { return take(nvm_usb_access_json(vp.constData(), "forget", 1)); }, [this](const QJsonObject &r) {
+                working = false;
+                QString said = r["ok"].toBool() ? r["said"].toString() : tr("Not done: %1").arg(r["error"].toString());
+                for (const auto &x : r["by_hand"].toArray())
+                    said += "\n  " + x.toString();
+                if (this->after)
+                    this->after(said);
+                load(said);
+            });
+        });
+        setMinimumWidth(480);
+        load(QString());
+    }
+
+private:
+    void load(const QString &said)
+    {
+        async(this, [] { return take(nvm_usb_access_json("", "list", 0)); }, [this, said](const QJsonObject &r) {
+            list->clear();
+            for (const auto &x : r["devices"].toArray())
+                list->addItem(x.toString());
+            const QString about = list->count() ? tr("These vendor:product numbers have a rule of ours in %1: whoever is at this computer may use such a device. "
+                                                     "Forget takes our two lines for the marked one out of the file (asking for the administrator's password); "
+                                                     "a device plugged in now keeps its permission until it is unplugged.").arg(r["file"].toString())
+                                                : tr("No device is allowed always by scribbler (%1).").arg(r["file"].toString());
+            text->setText(said.isEmpty() ? about : said + "\n\n" + about);
+            enable();
+        });
+    }
+
+    void enable()
+    {
+        forget->setEnabled(!working && list->currentItem());
+        forget->setToolTip(working ? tr("Waiting for the password dialog") : list->currentItem() ? tr("Take this device's rule out of the file") : tr("Mark a device in the list to forget it"));
+    }
+
+    std::function<void(const QString &)> after;
+    QLabel *text;
+    QListWidget *list;
+    QPushButton *forget;
+    bool working = false;
+};
+
 class UsbPage : public QWidget
 {
 public:
@@ -91,7 +325,7 @@ public:
 #elif defined(Q_OS_MACOS)
             tr("macOS does not let go of storage, keyboards, mice and some cameras without root: those cannot be given to a printer.")
 #else
-            tr("A device goes to the printer only where you have permission on it; for one you have not, the udev rule that gives it is shown. Nothing here asks for root.")
+            tr("A device goes to the printer only where you have permission on it; for one you have not, \"Allow access…\" asks for the administrator's password (your desktop's own dialog) and gives it.")
 #endif
             + QLatin1Char(' ') + tr("While the printer has a device, this computer does not. A real device runs in real time, a slowed printer does not."));
         truth->setWordWrap(true);
@@ -110,9 +344,19 @@ public:
         pcKeep->setToolTip(tr("Not ticked: the device is this computer's again when the printer stops, and is not plugged in at the next start"));
         pcUnplug = new QPushButton(themed("media-eject", QStyle::SP_DialogCloseButton), tr("Give back"));
         auto *again = new QPushButton(themed("view-refresh", QStyle::SP_BrowserReload), tr("Look again"));
+        // (Linux: a device that belongs to root given to this user, through the desktop's password dialog)
+        pcAllow = new QPushButton(themed("dialog-password", QStyle::SP_DialogYesButton), tr("Allow access…"));
+        pcAllowed = new QPushButton(tr("Always allowed…"));
+        pcAllowed->setToolTip(tr("The devices \"Always for this device\" allowed, and Forget"));
+        pcAllowed->hide();
+#if !defined(Q_OS_LINUX)
+        pcAllow->hide();
+#endif
         prow->addWidget(pcPlug);
+        prow->addWidget(pcAllow);
         prow->addWidget(pcKeep);
         prow->addStretch(1);
+        prow->addWidget(pcAllowed);
         prow->addWidget(again);
         prow->addWidget(pcUnplug);
         pl->addLayout(prow);
@@ -131,6 +375,14 @@ public:
                 o["keep"] = pcKeep->isChecked();
                 actPc("plug", "pc:" + it->data(0, Qt::UserRole).toString(), o);
             }
+        });
+        connect(pcAllow, &QPushButton::clicked, this, [this] { allow(); });
+        connect(pcAllowed, &QPushButton::clicked, this, [this] {
+            auto *d = new AllowedDialog(this, [this](const QString &said) {
+                this->said->appendPlainText(said);
+                fetchPc();
+            });
+            d->open();
         });
         connect(pcUnplug, &QPushButton::clicked, this, [this] {
             if (auto *it = pcs->currentItem())
@@ -195,6 +447,17 @@ public:
             actPc("plug", "pc:" + arg, QJsonObject());
         else if (what == "usbscroll")       // the page scrolled down by so many pixels (a picture of its lower part)
             scroll->verticalScrollBar()->setValue(arg.toInt());
+        else if (what == "usbwindow")       // "usbwindow WxH": the window resized (a picture of the lists when narrow)
+            window()->resize(arg.section('x', 0, 0).toInt(), arg.section('x', 1, 1).toInt());
+        else if (what == "usbmark")         // "usbmark BUS.PORT": that device of this computer marked in the list
+            markDevice(arg);
+        else if (what == "usballow") {      // "usballow BUS.PORT": marked, and "Allow access…" pressed (the dialog opens)
+            markDevice(arg);
+            allow();
+        } else if (what == "usballowpress") // "usballowpress once|always|cancel": that button of the open dialog
+            allowDialog ? allowDialog->press(arg) : void();
+        else if (what == "usballowed")      // the "Always allowed…" dialog
+            pcAllowed->click();
         else if (what == "usbsay")          // what the rows say now, on the standard output (the selftest reads it)
             for (int r = 0; r < sticks->topLevelItemCount(); r++) {
                 auto *it = sticks->topLevelItem(r);
@@ -207,6 +470,29 @@ public:
     }
 
 private:
+    void markDevice(const QString &place)
+    {
+        for (int r = 0; r < pcs->topLevelItemCount(); r++)
+            if (pcs->topLevelItem(r)->data(0, Qt::UserRole).toString() == place)
+                pcs->setCurrentItem(pcs->topLevelItem(r));
+    }
+
+    // "Allow access…" for the marked device: the dialog says what would be run, and asks
+    void allow()
+    {
+        auto *it = pcs->currentItem();
+        if (!it || !it->data(2, Qt::UserRole + 1).toBool() || allowDialog)
+            return;
+        allowDialog = new AllowDialog("pc:" + it->data(0, Qt::UserRole).toString(), it->text(0), it->data(1, Qt::UserRole + 1).toString(), it->data(2, Qt::UserRole + 2).toString(), this,
+                                      [this](const QString &said) {
+                                          this->said->appendPlainText(said);
+                                          fetchPc();
+                                      });
+        connect(allowDialog, &QObject::destroyed, this, [this] { enable(); });
+        allowDialog->open();
+        enable();
+    }
+
     // Something being done to a stick: what its row says meanwhile, and whether the socket is held.
     struct Op {
         int n = 0;
@@ -505,7 +791,10 @@ private:
                 for (const auto &k : d["kinds"].toArray())
                     kinds << k.toString();
                 const bool mine = d["slot"].isString();
-                const QString why = !d["refuse"].isNull() ? tr("not offered: %1").arg(d["refuse"].toString()) : !d["cannot"].isNull() ? tr("cannot be taken: %1").arg(d["cannot"].toString()) : QString();
+                const bool allowable = d["allow"].toBool();
+                const QString why = !d["refuse"].isNull() ? tr("not offered: %1").arg(d["refuse"].toString())
+                                    : allowable ? tr("no permission on %1 - \"Allow access…\" gives it").arg(d["node"].toString())
+                                    : !d["cannot"].isNull() ? tr("cannot be taken: %1").arg(d["cannot"].toString()) : QString();
                 const QString state = d["plugged"].toBool() ? tr("in this printer (%1)%2").arg(d["slot"].toString(), d["keep"].toBool() ? tr(", kept") : QString())
                                       : mine ? tr("kept for the next start (%1)").arg(d["slot"].toString()) : why.isEmpty() ? tr("can be plugged in") : why;
                 auto *it = new QTreeWidgetItem(pcs, {d["id"].toString(), d["name"].toString() + (kinds.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(kinds.join(", "))),
@@ -513,15 +802,20 @@ private:
                 it->setData(0, Qt::UserRole, d["at"].toString());
                 it->setData(1, Qt::UserRole, d["slot"].toString());
                 it->setData(2, Qt::UserRole, mine || why.isEmpty());
+                it->setData(2, Qt::UserRole + 1, !mine && allowable);
+                it->setData(2, Qt::UserRole + 2, d["node"].toString());
+                it->setData(1, Qt::UserRole + 1, d["name"].toString());
                 it->setData(3, Qt::UserRole, mine ? QString() : why);
                 it->setData(3, Qt::UserRole + 1, mine || d["refuse"].isString() ? QString() : d["remedy"].toString());
-                it->setToolTip(3, state + (d["remedy"].isNull() ? QString() : QStringLiteral("\n") + d["remedy"].toString()));
+                it->setToolTip(3, (mine || why.isEmpty() || d["cannot"].isNull() ? state : tr("cannot be taken: %1").arg(d["cannot"].toString()))
+                                      + (d["remedy"].isNull() || mine ? QString() : QStringLiteral("\n") + tr("What to do: %1").arg(d["remedy"].toString())));
                 for (int c : {0, 1, 2})
                     it->setToolTip(c, it->text(c));
                 if (!mine && !why.isEmpty())
                     for (int c = 0; c < 4; c++)
                         it->setForeground(c, palette().color(QPalette::Disabled, QPalette::Text));
             }
+            pcAllowed->setVisible(!r["allowed"].toArray().isEmpty());
             markPc();
             enable();
         });
@@ -704,6 +998,9 @@ private:
             why = pcs->topLevelItemCount() ? tr("Mark a device in the list to plug it into the printer.") : QString();
         else if (!slot.isEmpty())
             why = tr("The marked device is this printer's already (%1): \"Give back\" returns it to this computer.").arg(slot);
+        else if (pc->data(2, Qt::UserRole + 1).toBool())
+            why = tr("The marked device cannot be plugged in: you have no permission on %1 (it belongs to root).").arg(pc->data(2, Qt::UserRole + 2).toString()) + QStringLiteral("\n")
+                  + tr("What to do: \"Allow access…\" asks for the administrator's password (your desktop's own dialog) and gives it to you - this time, or always for this device.");
         else if (!pc->data(2, Qt::UserRole).toBool()) {
             why = tr("The marked device cannot be plugged in - %1.").arg(pc->data(3, Qt::UserRole).toString());
             remedy = pc->data(3, Qt::UserRole + 1).toString();
@@ -713,6 +1010,15 @@ private:
         pcPlug->setToolTip(pcPlug->isEnabled() ? tr("Give the marked device to the printer: this computer does not have it until it is given back or the printer stops") : why);
         pcWhy->setText(pcPlug->isEnabled() ? QString() : why);
         pcWhy->setVisible(!pcPlug->isEnabled() && !why.isEmpty() && device);
+        // "Allow access…": for a device that belongs to root and is not refused; says why not otherwise
+        const bool allowable = pc && pc->data(2, Qt::UserRole + 1).toBool();
+        pcAllow->setEnabled(allowable && !pcWorking && !allowDialog);
+        pcAllow->setToolTip(pcAllow->isEnabled() ? tr("Give the marked device to you (it belongs to root) - your desktop asks for the administrator's password; what would be run is shown first")
+                            : allowDialog ? tr("Its dialog is open.")
+                            : pcWorking ? tr("A device is being plugged in or given back.")
+                            : !device ? tr("Mark a device that says \"no permission\" to allow it.")
+                            : !pc->data(1, Qt::UserRole).toString().isEmpty() || pc->data(2, Qt::UserRole).toBool() ? tr("You may use the marked device already: nothing to allow.")
+                            : tr("The marked device is not offered at all (%1): allowing it would not change that.").arg(pc->data(3, Qt::UserRole).toString().remove(QStringLiteral("not offered: "))));
         pcUnplug->setToolTip(pcUnplug->isEnabled() ? tr("Take the marked device out of the printer: it is this computer's again")
                              : tr("For a device that is in this printer: mark it in the list"));
         // the sticks' buttons likewise
@@ -739,7 +1045,8 @@ private:
     QTimer *timer;
     QVBoxLayout *outer;
     QTreeWidget *pcs;
-    QPushButton *pcPlug, *pcUnplug;
+    QPushButton *pcPlug, *pcUnplug, *pcAllow, *pcAllowed;
+    QPointer<AllowDialog> allowDialog;
     QCheckBox *pcKeep;
     bool asking = false, hasSocket = false, askingPc = false, running = false;
     bool askingMounts = false, mountsAsked = false, pcWorking = false, pcBusy = false;

@@ -374,6 +374,13 @@ private:
         addAdapter->setEnabled(hasSocket && !busy && !catalogue.isEmpty());
         addUnit->setEnabled(!busy && named);
         remove->setEnabled(!busy && named);
+        // a button that cannot be pressed says why
+        const QString waits = tr("Waits until what is being plugged in or taken out is done.");
+        addAdapter->setToolTip(addAdapter->isEnabled() ? tr("Plug an adapter into the printer's USB socket: the printer gets the hardware, the program on it that speaks to the bus is yours")
+                               : !hasSocket ? tr("This printer's board has no USB socket in the emulator.")
+                               : busy ? waits : tr("The list of adapters has not been read yet."));
+        addUnit->setToolTip(addUnit->isEnabled() ? tr("A filament unit on the chosen adapter's bus") : busy ? waits : tr("Mark an adapter in the list to plug a unit in on its bus."));
+        remove->setToolTip(remove->isEnabled() ? tr("Take the chosen adapter (with its units) or unit away") : busy ? waits : tr("Mark an adapter or a unit in the list to take it away."));
     }
 
     QString id, shown, opWords, opText;

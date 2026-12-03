@@ -117,6 +117,17 @@ pub fn creality_answers(port: u16) -> bool {
     String::from_utf8_lossy(&got).lines().next().is_some_and(|l| l.contains(" 101 "))
 }
 
+/// The service jobs are asked of, by which answer: Moonraker where the printer has it - also on
+/// the printers with Creality OS (the Hi, the K2 family, the K3), which have both - else
+/// Creality's (`Machine::lan_via` asks the other one when told to).
+pub fn job_service(moonraker: bool, creality: bool) -> Option<&'static str> {
+    if moonraker {
+        Some("moonraker")
+    } else {
+        creality.then_some("creality")
+    }
+}
+
 /// Where a running printer's servers are on this computer: `web` the ports that may carry a web
 /// interface, each with its port on the printer; `moonraker` and `creality` those of its 7125
 /// and 9999.
@@ -145,7 +156,7 @@ pub fn detect(p: &Ports) -> Value {
     let moon = moon.join().ok().flatten();
     let creality = creality.join().unwrap_or(false);
     let mut v = json!({
-        "job": if moon.is_some() { json!("moonraker") } else if creality { json!("creality") } else { Value::Null },
+        "job": job_service(moon.is_some(), creality).map(Value::from).unwrap_or(Value::Null),
         "web": Value::Null,
         "web_port": Value::Null,
         "pages": found,
@@ -197,6 +208,14 @@ mod tests {
         choose(&mut v);
         assert_eq!((v["web"].clone(), v["web_port"].clone()), (json!("mainsail"), json!(9004)));
         set_web_first("").unwrap();
+    }
+
+    #[test]
+    fn moonraker_before_crealitys_service() {
+        assert_eq!(job_service(true, true), Some("moonraker")); // a stock Hi, K2, K3
+        assert_eq!(job_service(true, false), Some("moonraker")); // SimpleAF, the SV08
+        assert_eq!(job_service(false, true), Some("creality")); // a stock K1
+        assert_eq!(job_service(false, false), None);
     }
 
     #[test]

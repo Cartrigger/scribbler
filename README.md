@@ -1085,6 +1085,16 @@ has been offered to QEMU.
 - *MIPS, position-independent translation* (`target/mips/tcg/translate.c` and others; see
   "The XBurst2 CPU" above).
 - *MIPS, the guest's TLB* (`target/mips/tcg/system/tlb_helper.c`): its 288 entries were
+- *USB, DWC2* (`hw/usb/hcd-dwc2.c`; the K1 family's controller): a device asking a suspended
+  port to wake up - a hub that got a stick plugged in, after Linux had put the empty hub and
+  the port to sleep - raised the port interrupt with no change bit set, which no driver can
+  acknowledge: an interrupt storm, and the stick never found. It now drives resume and raises
+  the wake-up interrupt as the hardware does, and the suspension ends when the driver ends
+  the resume (the suspend and resume bits could never be cleared once set). And a channel
+  the driver had disabled, or whose device was pulled out, kept its packet for another try:
+  carried out later, its data went by DMA into a buffer the kernel had freed (seen as a
+  kernel oops in an unrelated program after plugging sticks in and out). Such packets are
+  now dropped, and taken back from the device where they were in flight.
   searched one by one for every address; now through an index. `SCRIBBLER_TLB_INDEX=0` gives the
   search back, `SCRIBBLER_TLB_CHECK=1` compares the two.
 - *Emptying the translation cache* (`tcg/region.c`, `util/qht.c`, `accel/tcg/tb-maint.c`):

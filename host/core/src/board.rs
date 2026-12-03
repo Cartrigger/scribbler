@@ -62,6 +62,9 @@
 //!   loader takes a new program (Creality's mcu_util -u; SimpleAF's S13mcu_update flashes its
 //!   Kalico builds so), kept in the printer's directory (`runner::CHIP_FLASH`) and run from then on.
 //! - "options": machine options naming a file in the printer's directory.
+//! - "usb": {"stick": {"bus"}} - the host controller's bus a user's USB stick is plugged into
+//!   (`usb`: the printer's socket for one); "option": the machine option that makes the
+//!   board's USB controller, where it is not there without.
 //! - "shell", "adb": what the development services need of the emulator (settings of a
 //!   printer, off unless chosen when it is made).
 //!   "adb" with a "stick": the daemon is not put into the printer's storage but onto a USB
@@ -357,6 +360,19 @@ impl Board {
     pub fn usb_also(&self) -> Vec<(&str, &str, &str)> {
         self.v["chips"]["usb_also"].as_object().into_iter().flatten()
             .filter_map(|(chip, u)| Some((chip.as_str(), u["bus"].as_str()?, u["port"].as_str()?))).collect()
+    }
+
+    /// The bus of the socket a user's USB stick goes into ("usb": {"stick": {"bus": ...}}); the
+    /// chips on USB and the development stick name their own places (`usb`).
+    pub fn usb_stick(&self) -> Option<&str> {
+        self.v["usb"]["stick"]["bus"].as_str()
+    }
+
+    /// The machine option without which the board has no USB controller at all ("usb":
+    /// {"option": "usb=on"}: the X2000E boards, whose controller the firmware lines before the
+    /// CFS kit never used).
+    pub fn usb_option(&self) -> Option<&str> {
+        self.v["usb"]["option"].as_str()
     }
 
     /// Machine options that name a file in the printer's directory: (option, file).

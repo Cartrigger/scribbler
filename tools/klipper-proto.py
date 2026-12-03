@@ -67,7 +67,8 @@ class Dictionary:
         self.enum_names = {k: {v: n for n, v in t.items()} for k, t in self.enums.items() if k != 'pin'}
         for mid, fmt in fmts.items():
             parts = fmt.split()
-            args = [p.split('=', 1) for p in parts[1:]] if '=' in fmt else []
+            # (a word without "=" among the parameters - Kalico's Creator 5 builds have such messages - is not one)
+            args = [p.split('=', 1) for p in parts[1:] if '=' in p] if '=' in fmt else []
             self.by_id[mid] = (parts[0], args, fmt)
             self.by_name[parts[0]] = (mid, args)
 

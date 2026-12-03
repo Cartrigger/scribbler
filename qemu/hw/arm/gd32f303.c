@@ -34,6 +34,7 @@
 #include "system/cpu-timers.h"
 #include "gd32f303.h"
 #include "gd32h737.h"
+#include "n32g4xx.h"
 #include "t113_rs485.h"
 
 #define FLASH_BASE      0x08000000
@@ -440,6 +441,17 @@ static void gpio_write(GD32State *s, int n, unsigned reg, uint32_t val)
     }
     port_changed(s, n);
     exti_look(s);
+}
+
+/* the F303's ports, for a chip of another family with the same layout (the N32G455: n32g4xx.c) */
+uint32_t gd32_gpio_f303_read(GD32State *s, int n, unsigned reg)
+{
+    return gpio_read(s, n, reg);
+}
+
+void gd32_gpio_f303_write(GD32State *s, int n, unsigned reg, uint32_t val)
+{
+    gpio_write(s, n, reg, val);
 }
 
 /* the E230's ports: registers as in the STM32F0 */
@@ -934,6 +946,9 @@ static int usart_can_receive(void *opaque)
     if (s->whole) {
         return sizeof(s->rxq) - s->rxq_len;
     }
+    if (s->n32 && n32_line_open(s)) {
+        return 1;                   /* FlashForge's boot stage has the line (n32g4xx.c) */
+    }
     if (s->boot) {
         return 1;
     }
@@ -978,6 +993,9 @@ static void usart_receive(void *opaque, const uint8_t *buf, int size)
 
     if (s->line_bytes) {
         s->line_bytes(s->board, true, buf, size);
+    }
+    if (s->n32 && n32_line_byte(s, buf[0])) {
+        return;
     }
     if (s->whole) {
         int i;
@@ -1306,6 +1324,17 @@ static void usart_write(GD32State *s, unsigned reg, uint32_t val)
         break;
     }
     usart_update(s);
+}
+
+/* the F303's USART, for a chip of another family with the same layout (the N32s: n32g4xx.c) */
+uint32_t gd32_usart_f303_read(GD32State *s, unsigned reg)
+{
+    return usart_read(s, reg);
+}
+
+void gd32_usart_f303_write(GD32State *s, unsigned reg, uint32_t val)
+{
+    usart_write(s, reg, val);
 }
 
 /*
@@ -2203,7 +2232,7 @@ void gd32_reset(GD32State *s)
     for (n = 0; n < s->nport; n++) {
         s->port[n].ctl = 0x4444444444444444ull; /* every pin a floating input */
         s->port[n].mode = s->port[n].pud = s->port[n].omode = 0;
-        s->port[n].e230 = s->family != GD32_F303;
+        s->port[n].e230 = s->family != GD32_F303 && s->family != GD32_N32G455;
         s->port[n].octl = 0;
         port_changed(s, n);
     }
@@ -2220,6 +2249,9 @@ void gd32_reset(GD32State *s)
     }
     if (s->stm32) {
         stm32_reset(s);
+    }
+    if (s->n32) {
+        n32_reset(s);
     }
     if (s->t2_timer) {
         s->t2_ch0cv = 0;
@@ -2250,9 +2282,83 @@ void gd32_load_app(GD32State *s, const char *file)
     memcpy(flash, data, 8);
 }
 
+uint32_t gd32_load_image(GD32State *s, const char *file, uint32_t raw_at)
+{
+    g_autofree char *data = NULL;
+    gsize len;
+    uint8_t *flash = memory_region_get_ram_ptr(&s->flash);
+    uint64_t size = memory_region_size(&s->flash);
+    uint32_t base = 0, lowest = UINT32_MAX;
+    char **lines, **l;
+
+    if (!g_file_get_contents(file, &data, &len, NULL)) {
+        error_report("gd32: cannot read the firmware %s", file);
+        exit(1);
+    }
+    if (!g_str_has_suffix(file, ".hex")) {
+        if (raw_at < FLASH_BASE || raw_at - FLASH_BASE + len > size) {
+            error_report("gd32: the firmware %s does not fit at %08x", file, raw_at);
+            exit(1);
+        }
+        memcpy(flash + raw_at - FLASH_BASE, data, len);
+        return raw_at;
+    }
+    /* records ":LLAAAATT data CC": 00 data, 01 the end, 02 and 04 the upper address bits; 03, 05 (where to start) are not used */
+    lines = g_strsplit(data, "\n", -1);
+    for (l = lines; *l; l++) {
+        g_autofree uint8_t *rec = NULL;
+        char *t = g_strstrip(*l);
+        size_t n = strlen(t) / 2, i;
+        uint8_t sum = 0;
+        uint32_t at;
+
+        if (t[0] != ':' || n < 5) {
+            continue;
+        }
+        rec = g_malloc(n);
+        for (i = 0; i < n; i++) {
+            unsigned v;
+
+            if (sscanf(t + 1 + 2 * i, "%2x", &v) != 1) {
+                break;
+            }
+            rec[i] = v;
+            sum += v;
+        }
+        if (i < n || sum != 0 || rec[0] + 5u != n) {
+            error_report("gd32: %s: a bad record: %s", file, t);
+            exit(1);
+        }
+        at = base + (rec[1] << 8 | rec[2]);
+        switch (rec[3]) {
+        case 0x00:
+            if (at < FLASH_BASE || at - FLASH_BASE + rec[0] > size) {
+                error_report("gd32: %s: %08x is not in the flash", file, at);
+                exit(1);
+            }
+            memcpy(flash + at - FLASH_BASE, rec + 4, rec[0]);
+            lowest = MIN(lowest, at);
+            break;
+        case 0x02:
+            base = (rec[4] << 8 | rec[5]) << 4;
+            break;
+        case 0x04:
+            base = (uint32_t)(rec[4] << 8 | rec[5]) << 16;
+            break;
+        }
+    }
+    g_strfreev(lines);
+    if (lowest == UINT32_MAX) {
+        error_report("gd32: %s has no data", file);
+        exit(1);
+    }
+    return lowest;
+}
+
 void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family, Chardev *usart1)
 {
     bool e230 = family == GD32_E230, h737 = family == GD32_H737;
+    bool n32 = family == GD32_N32G455 || family == GD32_N32G430;
     g_autofree char *n_mem = g_strdup_printf("%s.mem", name), *n_flash = g_strdup_printf("%s.flash", name);
     g_autofree char *n_alias = g_strdup_printf("%s.flash.alias", name), *n_sram = g_strdup_printf("%s.sram", name);
     g_autofree char *n_periph = g_strdup_printf("%s.periph", name), *n_clk = g_strdup_printf("%s.sysclk", name);
@@ -2261,15 +2367,18 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     DeviceState *armv7m;
 
     s->family = family;
-    s->hz = h737 ? GD32H737_HZ : e230 ? 72000000 : GD32_HZ;
-    s->nport = h737 ? GD32_PORTS : GD32_NPORT;
-    s->us_clk = h737 ? GD32H737_HZ / 4 : e230 ? 0 : 60000000;
+    s->hz = h737 ? GD32H737_HZ : e230 ? 72000000 : family == GD32_N32G455 ? N32G455_HZ : family == GD32_N32G430 ? N32G430_HZ : GD32_HZ;
+    s->nport = h737 ? GD32_PORTS : family == GD32_N32G430 ? 4 : GD32_NPORT;
+    /* the USART's clock: an H737's 150 MHz, an N32's USART1 on half the processor's */
+    s->us_clk = h737 ? GD32H737_HZ / 4 : e230 ? 0 : n32 ? s->hz / 2 : 60000000;
     s->sysclk = clock_new(owner, n_clk);
     clock_set_hz(s->sysclk, s->hz);
 
     memory_region_init(&s->mem, owner, n_mem, UINT64_MAX);
     if (h737) {
         gd32h737_map(s, owner, name);
+    } else if (n32) {
+        n32_map(s, owner, name);
     } else {
         if (s->whole) {
             /* flash that the firmware can erase and write through the FMC: reads are the memory's, writes come to flash_write() */
@@ -2303,7 +2412,7 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
 
     object_initialize_child(owner, name, &s->armv7m, TYPE_ARMV7M);
     armv7m = DEVICE(&s->armv7m);
-    qdev_prop_set_uint32(armv7m, "num-irq", h737 ? GD32H737_NIRQ : 68);
+    qdev_prop_set_uint32(armv7m, "num-irq", h737 ? GD32H737_NIRQ : n32 ? N32_NIRQ : 68);
     qdev_prop_set_uint8(armv7m, "num-prio-bits", 4);
     qdev_prop_set_string(armv7m, "cpu-type", h737 ? ARM_CPU_TYPE_NAME("cortex-m7") : ARM_CPU_TYPE_NAME("cortex-m4"));
     qdev_prop_set_bit(armv7m, "enable-bitband", !h737);     /* a Cortex-M7 has no bit-band areas */
@@ -2326,10 +2435,14 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     memory_region_init_io(&s->io_dwt, owner, &dwt_ops, s, n_dwt, 0x1000);
     memory_region_add_subregion_overlap(&s->armv7m.container, 0xe0001000, &s->io_dwt, 10);
 
-    /* the E230's firmware uses USART0, the H737's USART2 */
-    s->us_irq = qdev_get_gpio_in(armv7m, e230 ? 27 : h737 ? GD32H737_USART2_IRQ : USART1_IRQ);
+    /* the E230's firmware uses USART0, the H737's USART2 (the Creator 5's: USART0), an N32's USART1 */
+    s->us_irq = qdev_get_gpio_in(armv7m, e230 ? 27 : h737 ? (s->h7_creator5 ? GD32H737_USART0_IRQ : GD32H737_USART2_IRQ) :
+                                 family == GD32_N32G455 ? N32G455_USART1_IRQ : family == GD32_N32G430 ? N32G430_USART1_IRQ : USART1_IRQ);
     if (h737) {
         gd32h737_connect(s);
+    }
+    if (n32) {
+        n32_connect(s);
     }
     if (family == GD32_F303) {
         static const int exti_irqn[7] = { 6, 7, 8, 9, 10, 23, 40 };
@@ -2348,7 +2461,7 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     if (e230) {
         s->t2_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, t2_expired, s);
         s->t2_irq = qdev_get_gpio_in(armv7m, 16);
-    } else if (!h737 && !s->whole && !s->stm32) {
+    } else if (!h737 && !n32 && !s->whole && !s->stm32) {
         /* an F303's TIMER2, for Kalico's clock (its interrupt is 29); APB1's timer clock is the CPU's at 120 MHz */
         s->t2_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, t2_expired, s);
         s->t2_irq = qdev_get_gpio_in(armv7m, 29);

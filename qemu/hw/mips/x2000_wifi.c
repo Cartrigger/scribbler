@@ -100,6 +100,12 @@ typedef struct X2000Wifi {
 } X2000Wifi;
 
 static X2000Wifi *the_wifi;         /* one chip per board; the card object carries no state of its own */
+
+/* Joined to a network and past its key agreement: the frames go through (the machine's "net-links") */
+bool x2000_wifi_up(void)
+{
+    return the_wifi && the_wifi->on_air && the_wifi->joined && the_wifi->link.state == 3;
+}
 #define ap_mac          (w->ap->bssid)
 #define WIFI_SSID       (w->ap->ssid)
 #define WIFI_CHANNEL    (w->ap->channel)

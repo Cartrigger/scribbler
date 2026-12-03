@@ -298,6 +298,18 @@ static bool phy_wire(void *opaque)
     return e->link && phy_alive(e) && !e->wedged && !(e->regs[0][0] & 0x0c00) && (e->regs[7][16] & 8);
 }
 
+/*
+ * Ethernet in use (the machine's "net-links"): the PHY has its link and the driver has the MAC's
+ * receiver on (stmmac turns it off when it sees the link go, and while eth0 is down; register 0
+ * is the MAC configuration).  Driver not loaded, or eth0 never brought up: not in use.
+ */
+bool x2000_eth_up(X2000State *s)
+{
+    X2000Eth *e = s->eth;
+
+    return e && phy_wire(e) && (e->gmac->regs[0] & NPCM_GMAC_MAC_CONFIG_RX_EN);
+}
+
 /* power-on or the end of a hardware reset: registers to defaults, straps latched */
 static void phy_start(X2000Eth *e, const char *why, int64_t delay)
 {

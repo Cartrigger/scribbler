@@ -547,6 +547,86 @@ fn on(settings: &Value, key: &str) -> bool {
     matches!(&settings[key], Value::Bool(true)) || matches!(settings[key].as_str(), Some("on" | "true" | "yes" | "1")) || settings[key].as_i64() == Some(1)
 }
 
+/// The monitor the printer's run keeps for itself, to move the port forwards of a printer with two
+/// networks (`follow_network`); not "-qmp" at its end, which would make it a chip's (`Endpoints::all_qmp`).
+const NET_QMP: &str = "pad-net";
+
+/// The printer's ports on this computer and on the printer: (here, there). Its servers (GUEST_PORTS
+/// from net_port up, net_more) and, where the board's adb goes over its network, the adb daemon.
+fn net_forwards(board: &Board, s: &BoardStart) -> Vec<(u64, u16)> {
+    let Some(p) = s.net_port else { return Vec::new() };
+    let mut fwd: Vec<(u64, u16)> = crate::machine::GUEST_PORTS.iter().enumerate().map(|(i, g)| (p + i as u64, *g)).collect();
+    fwd.extend(s.net_more.iter().map(|(g, h)| (*h, *g)));
+    if let (Some((_, guest)), Some(port), true) = (board.adb().filter(|_| board.adb_on_network()), s.adb_port, on(s.settings, "adb")) {
+        // development: the adb daemon put on the printer, reached over this same network
+        // (the Ingenic boards: no adapter of its own; none without a network)
+        fwd.push((port, guest));
+    }
+    fwd
+}
+
+/// A printer with two networks at once (network=both on the K1 Max: Ethernet and Wi-Fi, each the
+/// emulator's own little network, 10.0.2.0/24 and 10.0.3.0/24): its port forwards are on one of
+/// them at a time, and move to the other when the one they are on goes out of use and the other
+/// has been in use for a few seconds (its address by then) - Ethernet dead from a fault while
+/// Wi-Fi is joined, say. "In use" is the board's (machine property "net-links": Ethernet with its
+/// link and the MAC's receiver on, Wi-Fi joined). Where they are is written to `net-via` in the
+/// run directory, each move to `net-follow.log`.
+fn follow_network(end: Endpoint, run: std::path::PathBuf, links: (String, String), fwd: Vec<(u64, u16)>) {
+    std::thread::spawn(move || {
+        let log = |line: String| {
+            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(run.join("net-follow.log")) {
+                let _ = writeln!(f, "{at} {line}");
+            }
+        };
+        let mut on = links.0.clone();
+        let _ = std::fs::write(run.join("net-via"), &on);
+        let mut since: [Option<Instant>; 2] = [None, None];
+        let mut q: Option<Qmp> = None;
+        while !STOP.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_secs(1));
+            if q.is_none() {
+                q = Qmp::connect(&end, Duration::from_secs(3)).ok();
+            }
+            let Some(qmp) = q.as_mut() else { continue };
+            let links_now = match qmp.cmd("qom-get", serde_json::json!({"path": "/machine", "property": "net-links"})) {
+                Ok(v) => v.as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).unwrap_or(Value::Null),
+                Err(_) => {
+                    q = None;
+                    continue;
+                }
+            };
+            let names = [&links.0, &links.1];
+            for (i, name) in names.iter().enumerate() {
+                let up = links_now[name.as_str()] == true;
+                since[i] = if up { since[i].or(Some(Instant::now())) } else { None };
+            }
+            let here = if on == links.0 { 0 } else { 1 };
+            let there = 1 - here;
+            if since[here].is_some() || !since[there].is_some_and(|t| t.elapsed() >= Duration::from_secs(3)) {
+                continue;
+            }
+            // the one they are on is out of use, the other in use: over to it
+            let to = names[there].to_string();
+            let mut said = Vec::new();
+            for (h, _) in &fwd {
+                said.push(qmp.cmd("human-monitor-command", serde_json::json!({"command-line": format!("hostfwd_remove {on} tcp:127.0.0.1:{h}")})));
+            }
+            for (h, g) in &fwd {
+                said.push(qmp.cmd("human-monitor-command", serde_json::json!({"command-line": format!("hostfwd_add {to} tcp:127.0.0.1:{h}-:{g}")})));
+            }
+            let errors: Vec<String> = said.into_iter().filter_map(|r| match r {
+                Ok(v) => v.as_str().map(str::trim).filter(|t| !t.is_empty() && !t.ends_with("removed")).map(str::to_string),
+                Err(e) => Some(e.to_string()),
+            }).collect();
+            log(format!("{on} out of use, {to} in use: the forwards moved to {to}{}", if errors.is_empty() { String::new() } else { format!(" ({})", errors.join("; ")) }));
+            on = to;
+            let _ = std::fs::write(run.join("net-via"), &on);
+        }
+    });
+}
+
 /// The command line of the board's emulator, after the program's name; and its -M, for a message.
 pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (String, Vec<OsString>) {
     let comma = |p: &Path| p.display().to_string().replace(',', ",,");
@@ -570,7 +650,7 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
     if let Some((_, Some(option))) = board.network_with(&network, s.settings) {
         machine += &format!(",{option}");
     }
-    if network == "ethernet" && board.machine() == "k1" {
+    if matches!(network.as_str(), "ethernet" | "both") && board.machine() == "k1" {
         // the K1 family's Ethernet PHY (x2000_eth.c): its trace, and the K1 Max's CFS-C fault as a what-if -
         // PB28 (check_fw.py's MCU power pin) feeding the PHY, which then stays deaf on MDIO until PC05 is pulsed
         if on(s.settings, "eth_trace") {
@@ -689,18 +769,23 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
     if network == "none" {
         add("-nic");
         add("none");
-    } else if let Some(p) = s.net_port {
+    } else if s.net_port.is_some() {
         // the emulator's own little network; the printer's servers on ports of this computer
-        let mut fwd: Vec<String> = crate::machine::GUEST_PORTS.iter().enumerate().map(|(i, g)| format!("hostfwd=tcp:127.0.0.1:{}-:{g}", p + i as u64)).collect();
-        fwd.extend(s.net_more.iter().map(|(g, h)| format!("hostfwd=tcp:127.0.0.1:{h}-:{g}")));
-        if let (Some((_, guest)), Some(port), true) = (board.adb().filter(|_| board.adb_on_network()), s.adb_port, on(s.settings, "adb")) {
-            // development: the adb daemon put on the printer, reached over this same network
-            // (the Ingenic boards: no adapter of its own; none without a network)
-            fwd.push(format!("hostfwd=tcp:127.0.0.1:{port}-:{guest}"));
-        }
+        let fwd: Vec<String> = net_forwards(board, s).iter().map(|(h, g)| format!("hostfwd=tcp:127.0.0.1:{h}-:{g}")).collect();
         let nic = board.network_with(&network, s.settings).map(|(nic, _)| nic).unwrap_or("user");
         add("-nic");
-        add(&format!("{nic},{}", fwd.join(",")));
+        match board.network_pair(&network) {
+            Some((first, second, second_nic)) => {
+                // two networks at once (the K1 Max's Ethernet and Wi-Fi), each its own: the forwards
+                // start on the first and follow the one in use (`follow_network`, on the "pad-net" monitor)
+                add(&format!("{nic},id={first},{}", fwd.join(",")));
+                add("-nic");
+                add(&format!("{second_nic},id={second}"));
+                add("-qmp");
+                add(&ends.get(NET_QMP).qemu_server());
+            }
+            None => add(&format!("{nic},{}", fwd.join(","))),
+        }
         if let Some(stick) = board.network_stick(&network).filter(|f| s.dir.join(f).is_file()) {
             // a USB stick that tells the printer this network (the SV08's wifi.cfg): its
             // contents here, the stick itself put in once the printer is up (`plug_stick`)
@@ -927,6 +1012,11 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         let network = setting("network", "none");
         if network != "none" && m.meta["net_port"].is_u64() && b.network_stick(&network).is_some_and(|f| m.dir.join(f).is_file()) {
             plug_stick(run.join("console.log"), ends.get("pad-qmp"));
+        }
+        if let (Some((first, second, _)), true) = (b.network_pair(&network), m.meta["net_port"].is_u64()) {
+            let start = BoardStart { name: &name, dir: &m.dir, image: &image, settings: &m.meta["settings"], net_port: m.meta["net_port"].as_u64(),
+                                     net_more: &net_more, adb_port: m.meta["adb_port"].as_u64(), chips, unwired: &unwired };
+            follow_network(ends.get(NET_QMP), run.to_path_buf(), (first.to_string(), second.to_string()), net_forwards(&b, &start));
         }
     }
     loop {
@@ -1342,6 +1432,16 @@ mod tests {
                             -chardev socket,id=shell,path=shell.sock,server=on,wait=off,logfile=shell.log -serial chardev:shell -serial null -serial null -serial null \
                             -serial unix:pad-nozzle_mcu.sock -serial null -serial unix:pad-leveling_mcu.sock -monitor"), "{l}");
         assert!(l.ends_with("hostfwd=tcp:127.0.0.1:8408-:7125,hostfwd=tcp:127.0.0.1:5555-:5555") && !l.contains("usb-net") && !l.contains("-netdev"), "{l}");
+        // Ethernet and Wi-Fi at once (the K1 Max): each its own network, the forwards (adb's too) on
+        // Ethernet's to begin with, the fault and trace as on Ethernet, a monitor for moving them
+        assert!(k1.network_pair("both") == Some(("ethernet", "wifi", "user,model=x2000-wifi,net=10.0.3.0/24")) && k1.network_pair("ethernet").is_none());
+        let settings = json!({"network": "both", "adb": true, "eth_fault": "pb28_phy_wedge"});
+        let (machine, args) = board_args(&k1, &BoardStart { name: "K1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                            net_port: Some(8405), net_more: &[(4409, 8701)], adb_port: Some(5555), chips: &chips, unwired: &[] }, &mut ends);
+        assert_eq!(machine, "k1,ethernet=on,eth-phy-power=PB28,eth-phy-wedge=on");
+        assert!(line(&args).ends_with("-nic user,model=npcm-gmac,id=ethernet,hostfwd=tcp:127.0.0.1:8405-:80,hostfwd=tcp:127.0.0.1:8406-:9999,hostfwd=tcp:127.0.0.1:8407-:4408,\
+                                       hostfwd=tcp:127.0.0.1:8408-:7125,hostfwd=tcp:127.0.0.1:8701-:4409,hostfwd=tcp:127.0.0.1:5555-:5555 \
+                                       -nic user,model=x2000-wifi,net=10.0.3.0/24,id=wifi -qmp unix:pad-net.sock,server=on,wait=off"), "{}", line(&args));
     }
 }
 

@@ -163,6 +163,7 @@ void x2000_gt9xx_init(X2000State *s, I2CBus *bus);
 
 /* x2000_wifi.c */
 void x2000_wifi_init(X2000State *s, BusState *sdbus);
+bool x2000_wifi_up(void);
 
 /* x2000_eth.c */
 struct NPCMGMACState;
@@ -170,6 +171,7 @@ int x2000_pin_number(const char *name);
 void x2000_eth_init(X2000State *s, struct NPCMGMACState *gmac);
 void x2000_eth_gpio(X2000State *s, int port);
 void x2000_eth_cpm(X2000State *s, hwaddr reg, uint32_t old, uint32_t val);
+bool x2000_eth_up(X2000State *s);
 
 /* x2000_dpu.c */
 void x2000_dpu_init(X2000State *s, MemoryRegion *sysmem);

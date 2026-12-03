@@ -816,6 +816,12 @@ impl Machine {
                 s["services"] = v;
             }
         }
+        // with two networks at once (network=both): the one the printer's ports are forwarded to now
+        if running && self.board().is_ok_and(|b| b.network_pair(self.meta["settings"]["network"].as_str().unwrap_or("none")).is_some()) {
+            if let Ok(via) = std::fs::read_to_string(self.run_dir().join("net-via")) {
+                s["net_via"] = json!(via.trim());
+            }
+        }
         // a board that was given a Wi-Fi chip by the printer's settings has that network too
         if let (Ok(b), Some(kinds)) = (self.board(), s["networks"].as_array_mut()) {
             if !kinds.iter().any(|k| k == "wifi") && b.network_with("wifi", &self.meta["settings"]).is_some() {
@@ -1116,6 +1122,14 @@ impl Machine {
             } else if crate::tweaks::is_setting(k) {
                 // a live tweak (heat_soak, skip_bed_mesh): saved here, applied by `tweaks`
                 self.meta["settings"][k] = crate::tweaks::check_setting(k, v).map_err(|e| anyhow!(e))?;
+            } else if k == "network" && v.as_str() == Some("both") {
+                // Ethernet and Wi-Fi at once: only where the model has both (the K1 Max)
+                let model = self.model();
+                let offered = model["networks"].as_array().is_some_and(|n| n.iter().any(|k| k == "both"));
+                if !offered || self.board().map(|b| b.network_pair("both").is_none()).unwrap_or(true) {
+                    bail!("network: \"both\" (Ethernet and Wi-Fi at once) only on a printer that has both (the K1 Max)");
+                }
+                self.meta["settings"][k] = v.clone();
             } else if k == "wifi" {
                 let chips = self.board().map(|b| b.wifi_chips()).unwrap_or_default();
                 if !chips.iter().any(|c| Some(c.as_str()) == v.as_str()) {

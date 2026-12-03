@@ -301,7 +301,9 @@ static void x2000_init(MachineState *ms)
     /*
      * Ethernet: the SoC's MAC is a Synopsys GMAC, and Creality's firmware loads the driver for it
      * on every board; where no PHY answers (a board without the socket) the driver gives up.
-     * With the socket the network goes to it, and the Wi-Fi chip is left without one.
+     * With the socket the network goes to it, and the Wi-Fi chip is left without one - unless
+     * there is a second network for the chip (-nic ...,model=npcm-gmac and -nic ...,model=x2000-wifi,
+     * or two -nic without a model: the first is the socket's), as on a K1 Max with both.
      */
     if (s->ethernet) {
         DeviceState *dev = qdev_new(TYPE_NPCM_GMAC);
@@ -388,6 +390,17 @@ static void x2000_set_ethernet(Object *obj, bool value, Error **errp)
     X2000_MACHINE(obj)->ethernet = value;
 }
 
+/*
+ * Which of the board's networks are in use, as JSON: {"ethernet": true|false, "wifi": true|false}.
+ * Ethernet: link and the MAC's receiver on; Wi-Fi: joined and past the key agreement.  The launcher
+ * puts the printer's port forwards on the network in use, where it has both (network=both).
+ */
+static char *x2000_get_net_links(Object *obj, Error **errp)
+{
+    return g_strdup_printf("{\"ethernet\": %s, \"wifi\": %s}", x2000_eth_up(X2000_MACHINE(obj)) ? "true" : "false",
+                           x2000_wifi_up() ? "true" : "false");
+}
+
 #define X2000_STR_PROP(name, field) \
     static char *x2000_get_##field(Object *obj, Error **errp) \
     { \
@@ -427,7 +440,8 @@ static void x2000_machine_class_init(ObjectClass *oc, const void *data)
 
     object_class_property_add_bool(oc, "ethernet", x2000_get_ethernet, x2000_set_ethernet);
     object_class_property_set_description(oc, "ethernet",
-        "The board has an Ethernet socket (K1 Max): the network is on it instead of on the Wi-Fi chip");
+        "The board has an Ethernet socket (K1 Max): the network is on it instead of on the Wi-Fi chip "
+        "(a second -nic, or one with model=x2000-wifi, is the Wi-Fi chip's)");
     object_class_property_add_str(oc, "eth-trace", x2000_get_eth_trace, x2000_set_eth_trace);
     object_class_property_set_description(oc, "eth-trace",
         "With ethernet=on: a file to record, with the virtual time, pin function and level changes, clock gates, "
@@ -444,6 +458,10 @@ static void x2000_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "eth-phy-wedge",
         "A what-if for tests, with eth-phy-power: a supply that comes back while the PHY's reset line is high leaves "
         "its MDIO reading 0 until the reset line is pulsed (the K1 Max's Ethernet on the CFS-C firmware)");
+
+    object_class_property_add_str(oc, "net-links", x2000_get_net_links, NULL);
+    object_class_property_set_description(oc, "net-links",
+        "Read only: which networks are in use, as JSON (ethernet: link and receiver on; wifi: joined)");
 
     object_class_property_add(oc, "rotate", "uint32", x2000_get_rotate, x2000_set_rotate, NULL, NULL);
     object_class_property_set_description(oc, "rotate",

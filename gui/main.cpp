@@ -35,6 +35,8 @@ static QString networkName(const QString &key)
         return QObject::tr("Ethernet");
     if (key == "wifi")
         return QObject::tr("Wi-Fi");
+    if (key == "both")
+        return QObject::tr("Ethernet and Wi-Fi");
     return QObject::tr("None");
 }
 
@@ -1047,7 +1049,7 @@ private:
                 network->addAction(tr("This printer has no network (Settings in the launcher)"))->setEnabled(false);
             } else {
                 network->addAction(tr("Connected by %1").arg(networkName(net)))->setEnabled(false);
-                if (net == "wifi" && webUi.isEmpty() && jobService.isEmpty())   // the emulated chip finds one network; joining it is the printer's business
+                if ((net == "wifi" || net == "both") && webUi.isEmpty() && jobService.isEmpty())   // the emulated chip finds one network; joining it is the printer's business
                     network->addAction(tr("Join the network \"scribbler-open\" (or \"scribbler\", password scribbler) on the printer's own screen first"))->setEnabled(false);
                 network->addSeparator();
                 auto openAt = [this](const QString &label, int at) {
@@ -2145,7 +2147,9 @@ private:
         ovValues[2]->setText(when(s["created"].toDouble()));
         ovValues[3]->setText(tr("8 GB eMMC, %1 in use on this computer").arg(human(s["disk_bytes"].toDouble())));
         QString net = set["network"].toString("none");
-        ovValues[4]->setText(net == "none" ? tr("None") : s["net_port"].toInt() ? tr("%1; its web page is at http://127.0.0.1:%2/ while it runs").arg(networkName(net)).arg(s["net_port"].toInt()) : networkName(net));
+        // with both: the one the printer's ports on this computer lead to now
+        const QString netShown = net == "both" && !s["net_via"].toString().isEmpty() ? tr("%1, now through %2").arg(networkName(net), networkName(s["net_via"].toString())) : networkName(net);
+        ovValues[4]->setText(net == "none" ? tr("None") : s["net_port"].toInt() ? tr("%1; its web page is at http://127.0.0.1:%2/ while it runs").arg(netShown).arg(s["net_port"].toInt()) : networkName(net));
         bool on = s["running"].toBool();
         ovValues[5]->setText(!on ? tr("Off") : s["paused"].toBool() ? tr("Paused") : tr("Running since %1").arg(when(s["started"].toDouble())));
         ovValues[6]->setText(on && !p.isEmpty() ? tr("%1 °C").arg(p["hotend"].toDouble(), 0, 'f', 1) : "-");
@@ -2520,6 +2524,7 @@ private:
         connect(setNet, &QComboBox::currentIndexChanged, this, [this] {
             QString n = setNet->currentData().toString();
             setNetHint->setText(n == "ethernet" ? tr("A cable into the emulator's own little network: the printer gets an address by itself, and its web page and Creality's LAN protocol are reachable on this computer.")
+                                : n == "both" ? tr("A cable and the Wi-Fi chip at once, as on a real K1 Max: two networks of the emulator's own. The printer's web page and Creality's LAN protocol on this computer follow whichever of the two is in use (Ethernet first; Wi-Fi once Ethernet goes and Wi-Fi is joined, from the printer's own screen).")
                                 : n == "wifi" ? tr("The emulated Wi-Fi chip. The printer finds the networks \"scribbler\" (password \"scribbler\") and \"scribbler-open\" to join from its own screen.")
                                 : tr("Nothing plugged in."));
         });

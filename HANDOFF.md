@@ -5276,3 +5276,75 @@ Klipper ready; K1 Max: Klipper says "Filament Sensor spool_runout: filament dete
 overlay and userdata e2fsck clean after. `snapshot` + `create from=` + `upload`: the copy
 replayed and clean, the snapshot's image untouched. `cargo test` passes; `cargo check` for
 x86_64-pc-windows-gnu passes.
+
+## The K1 Max on Ethernet and Wi-Fi at once: network=both (2026-12-02)
+
+**Setting.** `set ID network=both` on the models whose board really has both, the K1 Max (`k1-max`,
+`k1max-cfsc`; models.json "networks"); refused elsewhere. The K1, K1C and K1 SE have no Ethernet
+socket, the Nebula Pad printers none either, and the K2 family's Ethernet is not emulated. Existing
+printers and the other values are unchanged (the command lines of ethernet/wifi/none are byte for
+byte as before: `ingenic_command_lines_unchanged`). The Settings tab offers "Ethernet and Wi-Fi"
+where the model lists it; the overview says which of the two the ports lead to.
+
+**Two networks, each the emulator's own** (boards.json k1 "networks" "both": "links", "second"):
+- `-nic user,model=npcm-gmac,id=ethernet,hostfwd=...` (10.0.2.0/24: eth0 10.0.2.15) and
+  `-nic user,model=x2000-wifi,net=10.0.3.0/24,id=wifi` (wlan0 10.0.3.15, gateway 10.0.3.2,
+  DNS 10.0.3.3). The machine's GMAC and Wi-Fi chip each take theirs by model name (x2000.c already
+  asked for them that way; with ethernet=on and one -nic the chip still gets none).
+- Why two subnets and not one: both on one slirp network (a hub) is closer to a home LAN, but a
+  host forward goes to one fixed guest address, and which interface got .15 depends on which asked
+  first. Two networks on the same subnet each give .15, and the printer then answers out of the
+  wrong one. Two subnets: every reply goes back the way it came.
+- **The forwards follow the link in use** (`runner::follow_network`): they start on Ethernet's
+  network; the printer's run reads the machine property `net-links` once a second on a monitor of
+  its own (`pad-net.sock`, not `-qmp` at its end, so not taken for a chip's), and when the network
+  they are on is out of use and the other has been in use for 3 s, it moves all of them
+  (`hostfwd_remove` / `hostfwd_add` through `human-monitor-command`). They stay where they are
+  while that network works. `net-via` in the run directory says where they are (status
+  `net_via`), `net-follow.log` each move. So status, wait, Moonraker, Creality's 9999, the web
+  page and adb keep working with either link alone, on one port set (net_port etc. unchanged).
+- **`net-links`** (x2000.c, read only): `{"ethernet": bool, "wifi": bool}`. Ethernet: the PHY
+  model's wire is up (link, powered, not wedged, not isolated) AND the GMAC's receiver is on
+  (stmmac clears it when it sees the link go and while eth0 is down; a firmware that never brings
+  eth0 up, such as 20251225, never counts). Wi-Fi: joined and past the key agreement.
+- eth_trace / eth_fault apply with both too.
+
+**SEEN** (private QEMU build `<work>/src/k1max-both/qbuild`, `SCRIBBLER_QEMU`; no speed-ups:
+nothing was heated, probed or printed):
+- **The reporter's setup**, k1max-cfsc fresh on 20260703, `network=both eth_fault=pb28_phy_wedge
+  eth_trace=on`. eth0 up at 13 s, down at 37.7 s (the fault, at Klipper's start). Wi-Fi joined to
+  "scribbler" with the firmware's `cmd_wifi connect_network ssid=scribbler psk=scribbler` on the
+  serial console: wlan0 10.0.3.15, the forwards moved to Wi-Fi ("ethernet out of use, wifi in use"),
+  `wait ready` and Moonraker through the printer's usual port. Then over Wi-Fi: nocry's README
+  one-liner (python3 urllib | sh; answered y at its prompt) installed nocryboot 0.6 and the rescue
+  image; the k1-cfsc-fix one-liner exactly as its README has it
+  (`wget -qO- .../install.sh | sh -s -- -y`) downloaded and checked its 8 files, filled slot B and
+  armed the trial. Power cycle (stop/start): nocryboot started slot B, the hook put the overlays up
+  and reported success (`nocryboot-confirm.log`), Wi-Fi rejoined by itself; eth0 up at 20.5 s with
+  the About MAC unchanged (sn_mac), wlan0 kept its d0:31:10 MAC from /usr/data/macaddr.txt; the
+  fault took eth0 down at 37.9 s, the forwards moved to Wi-Fi, the hook's watcher re-initialised
+  eth0 ("Klipper started; the link has gone", carrier 1 six seconds later, link up at 80.8 s).
+  Then both: eth0 10.0.2.15 and wlan0 10.0.3.15, a default route on each, /usr/data/resolv.conf
+  with "nameserver 10.0.3.3 # wlan0" and "nameserver 10.0.2.3 # eth0", both servers resolving;
+  `install.sh status`: hook ran, both overlays, eth0 MAC fixed, link 1. A Klipper service restart
+  (CS55klipper_service restart): Moonraker answered through the forwards every 2 s throughout
+  (Klipper disconnected - startup - ready), eth0 down at 357 s and back at 401 s by the watcher, the
+  forwards stayed on Wi-Fi. Wi-Fi dropped (`cmd_wifi disconnect_current_network`): the forwards
+  moved back to Ethernet in about a second, `wait ready` through them; Wi-Fi joined again after.
+- K1 Max on 1.3.3.5 (from the snapshot saf-k1-max: SimpleAF), network=both: eth0 10.0.2.15 at once,
+  Wi-Fi joined with wpa_cli over adb (which went over Ethernet): wlan0 10.0.3.15, both default
+  routes and nameservers, DNS through each, HTTP out; forwards stayed on Ethernet; Klipper ready.
+- Single network as before: that K1 Max with network=ethernet (one -nic, no pad-net, Klipper ready
+  over Ethernet); a K1C from k1c-stock with network=wifi (-M k1, one -nic; Wi-Fi joined through its
+  shell, 10.0.2.15, adb over Wi-Fi, ready); `set network=both` on the K1C refused.
+- describe-all byte-identical to HEAD's binary; `cargo test`; `cargo check` for
+  x86_64-pc-windows-gnu; the GUI builds (private build dir).
+
+**Not done / mind:**
+- The X2000 changes (net-links) are in qemu-system-mipsel only; until it is installed into
+  `<work>/vm/build`, a printer with both gets its two networks but the forwards never move (the
+  property is missing; they stay on Ethernet). Only the mipsel emulator is affected; no QEMU core
+  file, so the patch is unchanged.
+- Not run on macOS or Windows (slirp and the code are the same there; nothing host-specific added).
+- Wi-Fi's DHCP on the CFS-C line does not unconfigure wlan0 when the network is left (it kept
+  10.0.3.15 after the disconnect): Creality's, harmless here.

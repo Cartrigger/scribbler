@@ -43,7 +43,9 @@
 //!   the partition of that number of an MBR disk (the "sovol-disk" image, `sovol`).
 //! - "networks": for each kind the board can have, the -nic it is ("nic") and a machine
 //!   option it needs ("option"); "stick": a USB stick's image in the printer's directory that
-//!   is plugged in while the printer has that network (`sovol`).
+//!   is plugged in while the printer has that network (`sovol`). A kind that is two networks
+//!   at once (the K1 Max's "both": Ethernet and Wi-Fi) names them in "links", its first -nic
+//!   being "nic", the second "second"; the printer's port forwards follow the one in use (`runner`).
 //! - "wifi": the Wi-Fi chips the emulator can put on this board, for a printer whose setting
 //!   "wifi" names one in the place of the board's own ("chips"; "none": no chip): given to the
 //!   machine as "option"=chip. "networks": the kinds of network a printer then has, where the
@@ -261,6 +263,14 @@ impl Board {
     pub fn network(&self, kind: &str) -> Option<(&str, Option<&str>)> {
         let n = self.v["networks"].get(kind)?;
         Some((n["nic"].as_str().unwrap_or("user"), n["option"].as_str()))
+    }
+
+    /// A kind of network that is two at once ("both"): (the first's name, the second's name, the
+    /// second's -nic). The names are the board's machine property "net-links" keys and the netdevs' ids.
+    pub fn network_pair(&self, kind: &str) -> Option<(&str, &str, &str)> {
+        let n = self.v["networks"].get(kind)?;
+        let links = n["links"].as_array()?;
+        Some((links.first()?.as_str()?, links.get(1)?.as_str()?, n["second"].as_str()?))
     }
 
     /// The Wi-Fi chips a printer's setting "wifi" can choose between on this board.

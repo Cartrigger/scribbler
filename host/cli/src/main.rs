@@ -42,7 +42,9 @@ const USAGE: &str = "usage: scribbler <command>
                                      read), =on, tag_a=pla/FF0000/80 (another spool), tags=off (the readers' cable pulled), =on
   mods ID                            the parts that can be fitted, and the free pins
   mod ID MOD [key=value ...]         fit a part;  unmod ID MOD  takes it off
-  set ID key=value ...               settings: name, network (none|wifi|ethernet), rotate, lag_slow (time slows by itself up to
+  set ID key=value ...               settings: name, network (none|wifi|ethernet|both; both: Ethernet and Wi-Fi at once, on
+                                     the K1 Max - two networks of the emulator's, 10.0.2.0/24 and 10.0.3.0/24; the
+                                     printer's ports here follow the one in use, status's net_via), rotate, lag_slow (time slows by itself up to
                                      this many times, 20; 1: never), slow, busy_slow, probe_slow (floors for a slow computer: throughout,
                                      while an accelerometer measures, while probing on another chip; none unless set),
                                      wifi (the Wi-Fi chip, on boards with a choice: aic8800dc|rtl8189fs|none)
@@ -56,7 +58,7 @@ const USAGE: &str = "usage: scribbler <command>
                                      10 a K1's nozzle swings 211..227 C around 220), and PID_CALIBRATE gives values for the
                                      faster heater - leave it at 1 when calibrating).
                                      Both from the next start
-                                     eth_trace (on|off: the K1 family on Ethernet - a trace of pins, clock gates, MDIO
+                                     eth_trace (on|off: the K1 family on Ethernet (or both) - a trace of pins, clock gates, MDIO
                                      and the PHY into the printer's folder, eth-trace.log), eth_fault (off|pb28_phy_wedge:
                                      the K1 Max's Ethernet failure on the CFS-C firmware as a what-if - check_fw.py's MCU
                                      power pin PB28 also feeds the RTL8201F, which comes back with its reset line PC05 high

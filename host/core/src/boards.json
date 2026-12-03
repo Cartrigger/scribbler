@@ -15,7 +15,9 @@
   "uarts": 10, "console": 2, "rotate": null, "tb_size": 1024,
   "image": "creality-ingenic",
   "data": {"partition": "userdata", "overlay": "rootfs_data"},
-  "networks": {"wifi": {"nic": "user"}, "ethernet": {"nic": "user", "option": "ethernet=on"}},
+  "networks": {"wifi": {"nic": "user"}, "ethernet": {"nic": "user", "option": "ethernet=on"},
+               "both": {"nic": "user,model=npcm-gmac", "option": "ethernet=on", "links": ["ethernet", "wifi"],
+                        "second": "user,model=x2000-wifi,net=10.0.3.0/24"}},
   "shell": {"uart": 3, "option": ""},
   "adb": {"network": true, "guest_port": 5555, "arch": "mips"},
   "chips": {"bootloader": true, "writable": true}

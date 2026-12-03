@@ -201,6 +201,8 @@ struct GD32State {
     double (*count_hz)(void *board, int pin);
     /* ... and for how long from now it cannot change, ns (0: it may at any moment; no such function: likewise) */
     int64_t (*count_steady)(void *board, int pin);
+    /* a chip without a program (gd32_sim()): where the bytes of its line go instead of to a firmware */
+    void (*sim_rx)(void *board, const uint8_t *buf, int size);
 };
 
 /*
@@ -267,6 +269,11 @@ bool at32_periph_write(GD32State *s, unsigned page, unsigned reg, uint32_t val);
 uint32_t gd32_usart_f303_read(GD32State *s, unsigned reg);
 void gd32_usart_f303_write(GD32State *s, unsigned reg, uint32_t val);
 uint32_t gd32_tim_clk(GD32State *s);
+
+/* a chip without a program: a model of its firmware has its line and its pins (gd32f303.c, "a chip without a program") */
+void gd32_sim(GD32State *s, void (*rx)(void *board, const uint8_t *buf, int size));
+void gd32_sim_send(GD32State *s, const uint8_t *buf, int len);
+void gd32_sim_pin(GD32State *s, int pin, int level, bool pull);
 
 /* register layouts the H737 shares with the E230, for gd32h737.c */
 uint32_t gd32_gpio_e230_read(GD32State *s, int n, unsigned reg);

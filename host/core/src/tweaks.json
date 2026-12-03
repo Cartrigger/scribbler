@@ -73,15 +73,15 @@
     },
     "print_order": ["accurate", "balanced", "fast"],
     "hardware": {
-      "emulated": {"label": "Emulated", "about": "Filament units run their own firmware in an emulated chip where the printer has a unit that can (the CFS of the Hi and the K2 family, the K3's and the SPARKX i7's CFS nano, the i7's CFS lite).", "units": "firmware"},
-      "mixed": {"label": "Mixed", "about": "The model's default: filament units as a model of their program.", "units": null},
-      "simulated": {"label": "Simulated", "about": "Filament units as a model of their program: the fewest emulators.", "units": "model"}
+      "emulated": {"label": "Emulated", "about": "Filament units run their own firmware in an emulated chip where the printer has a unit that can (the CFS of the Hi and the K2 family, the K3's and the SPARKX i7's CFS nano, the i7's CFS lite).", "units": "firmware", "chips": "emulated"},
+      "mixed": {"label": "Mixed", "about": "The model's default: filament units as a model of their program; controller chips on their real firmware.", "units": null, "chips": null},
+      "simulated": {"label": "Simulated", "about": "Filament units as a model of their program, and the controller chips as our own model of them where that has been seen to work (the K1C): the fewest emulated processors.", "units": "model", "chips": "simulated"}
     },
     "hardware_order": ["mixed", "emulated", "simulated"],
     "unit_settings": {
       "feed_unit_emulation": {"label": "Feed unit (CFS nano)", "choices": ["model", "firmware"], "default": "model"},
       "cfs_emulation": {"label": "CFS boxes", "choices": ["model", "firmware"], "default": "model"}
     },
-    "chips_note": "Simulated controller chips do not exist yet: every printer's controller chips run their real firmware in emulation, whichever is chosen. Today the choice is about the filament units only."
+    "chips_note": "Controller chips run their real firmware in emulation unless set otherwise: set ID chips=simulated (or chip.NAME=simulated) puts our own model of the chip in its place - no emulated processor, far less of this computer. Seen through a print on the K1C; the Hardware dial's Simulated turns it on there. A command the model does not know stops the chip with an error that names it."
   }
 }

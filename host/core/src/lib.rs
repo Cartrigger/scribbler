@@ -43,9 +43,12 @@ pub mod snapmaker;
 pub mod snapshot;
 pub mod sound;
 pub mod services;
+pub mod simchips;
 pub mod sovol;
 pub mod term;
 pub mod timing;
+#[cfg(target_os = "macos")]
+mod timing_macos;
 pub mod tools;
 pub mod tweaks;
 pub mod ubifs;

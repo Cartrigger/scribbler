@@ -832,6 +832,8 @@ impl Machine {
                            "adb_paths": crate::adb::paths(self), "dir": self.dir.display().to_string(),
                            "board": self.board().map(|b| b.summary()).unwrap_or(Value::Null),
                            "disk_bytes": disk_usage(&self.image())});
+        // the controller chips, each simulated or emulated (`simchips`)
+        s["chips"] = crate::simchips::status(self);
         // USB sticks plugged in by the user (`usb`)
         if self.meta["usb"]["sticks"].as_array().is_some_and(|s| !s.is_empty()) {
             s["usb"] = crate::usb::list(self);
@@ -1101,6 +1103,16 @@ impl Machine {
                 }
             } else if v.is_null() {
                 self.meta["settings"].as_object_mut().unwrap().remove(k);
+            } else if crate::simchips::is_setting(k) {
+                // a controller chip as our model of it, or as its firmware in emulation; from the next start
+                let set = crate::simchips::check_setting(&self.desc(), &self.meta["settings"], k, v).map_err(|e| anyhow!(e))?;
+                for (key, value) in set.as_object().into_iter().flatten() {
+                    if value.is_null() {
+                        self.meta["settings"].as_object_mut().unwrap().remove(key);
+                    } else {
+                        self.meta["settings"][key] = value.clone();
+                    }
+                }
             } else if crate::hardware_mods::is_setting(k) {
                 // a part fitted to the printer that its firmware does not know (the K1 CFS kit)
                 crate::hardware_mods::check_setting(&self.base_model(), k, v).map_err(|e| anyhow!(e))?;

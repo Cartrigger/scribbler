@@ -936,7 +936,7 @@ static int usart_can_take(GD32State *s)
     if (s->whole) {
         return sizeof(s->rxq) - s->rxq_len;
     }
-    if (s->boot) {
+    if (s->boot || s->sim_rx) {
         return 1;
     }
     if (s->us_paced && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < s->us_rx_free_at) {
@@ -1021,6 +1021,10 @@ static void usart_take(GD32State *s, const uint8_t *buf, int size)
         } else {
             s->boot_left--;
         }
+    }
+    if (s->sim_rx) {
+        s->sim_rx(s->board, buf, size);     /* a chip without a program: the bytes are its model's (gd32_sim()) */
+        return;
     }
     if (s->us_paced && s->us_baud) {
         int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -1247,6 +1251,61 @@ static void usart_send(GD32State *s, uint8_t ch)
         s->us_sent++;
         qemu_bh_schedule(s->us_tx_bh);
     }
+}
+
+/*
+ * ---- a chip without a program ----
+ * A simulated controller chip (klipper_sim.c.inc, through printer_boards.c): nothing runs in
+ * the processor; a model of the firmware has the chip's line to the printer's computer and
+ * its pins.  The line is USART1's as above - the boot loader played on it, the hold of bytes
+ * that came before the machine's time had reached them, the tap for the deadline watch - and
+ * what would go to the firmware goes to `rx`, a byte at a time.
+ */
+void gd32_sim(GD32State *s, void (*rx)(void *board, const uint8_t *buf, int size))
+{
+    s->sim_rx = rx;
+}
+
+/* what the model says to the printer's computer */
+void gd32_sim_send(GD32State *s, const uint8_t *buf, int len)
+{
+    if (s->boot || s->us_cut) {
+        return;                     /* the boot loader has the line; or the cable is out */
+    }
+    if (s->us_tx_len + len <= sizeof(s->us_tx)) {
+        memcpy(s->us_tx + s->us_tx_len, buf, len);
+        s->us_tx_len += len;
+    }
+    if (s->line_bytes) {
+        s->line_bytes(s->board, false, buf, len);
+    }
+    s->us_sent += len;
+    qemu_bh_schedule(s->us_tx_bh);
+}
+
+/* the model drives a pin (level 0 or 1), or makes it an input (level -1; pull: its own resistor up) */
+void gd32_sim_pin(GD32State *s, int pin, int level, bool pull)
+{
+    GD32Port *p;
+    int n = pin % 16;
+
+    if (pin < 0 || pin / 16 >= s->nport) {
+        return;
+    }
+    p = &s->port[pin / 16];
+    if (p->e230) {
+        p->mode = deposit32(p->mode, 2 * n, 2, level >= 0 ? 1 : 0);
+        p->omode &= ~(1u << n);
+        p->pud = deposit32(p->pud, 2 * n, 2, level < 0 && pull ? 1 : 0);
+    } else {
+        /* an output, push-pull; or an input: floating (4), or with the chip's pull (8), up by the output latch */
+        p->ctl = deposit64(p->ctl, 4 * n, 4, level >= 0 ? 3 : pull ? 8 : 4);
+    }
+    if (level >= 0 || pull) {
+        p->octl = level != 0 ? p->octl | 1u << n : p->octl & ~(1u << n);
+    }
+    port_changed(s, pin / 16);
+    exti_look(s);
 }
 
 /*

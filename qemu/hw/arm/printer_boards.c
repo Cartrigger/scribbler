@@ -2696,6 +2696,8 @@ struct BoardState {
     bool bootloader;                /* it starts in Creality's boot loader (gd32f303.c) */
     char *boot_hw;                  /* ... which says this as its own half of the version ("mcu0_120_G32") */
     char *boot_flash;               /* ... and takes a new program, kept in this file */
+    char *sim_fw;                   /* the chip is simulated, not emulated: its firmware file, for the dictionary (klipper_sim_board.c.inc) */
+    struct SimChip *sim;
     bool line_rate;                 /* its serial line carries bytes at the baud rate, not at once */
     char *world_path;
     World *w, own_world;
@@ -4302,7 +4304,8 @@ static int lsm_arm_pct(BoardState *s, int64_t now, int max_pct)
  * its own lag report, made after it ran again, within LAG_FREE_US (at most STALL_CATCH_NS) -
  * and then lets go as lag does (kw_tick(): 2 % a millisecond, no hold).  Only while Klipper
  * runs; a chip silent for 2 s is taken to be gone (switched off), not stalled.
- * SCRIBBLER_STALL_WATCH=0 switches it off.
+ * SCRIBBLER_STALL_WATCH=0 switches it off; =2 has it watch without Klipper too (`scribbler timing`,
+ * whose chips run a program of ours: what the watch makes of this computer's waits).
  *   The request is not held for 2 s as a deadline's is.  It was until 2026-12-01: on a host
  * loaded by other work (load 20-30) a beat thread now and then waits more than 8 ms for a
  * processor, and every such wait restarted the 2 s hold at the most - the printer sat at 20
@@ -7431,6 +7434,8 @@ static const BoardDesc *desc_load(const char *path)
     return d;
 }
 
+#include "klipper_sim_board.c.inc"
+
 static void boards_init(MachineState *machine)
 {
     BoardState *s = BOARDS_MACHINE(machine);
@@ -7490,10 +7495,13 @@ static void boards_init(MachineState *machine)
     } else if (machine->kernel_filename) {
         gd32_load_app(mcu, machine->kernel_filename);
     }
+    if (s->sim_fw) {
+        sim_chip_init(s);           /* no firmware runs: a model of it has the line and the pins */
+    }
     gd32_line_rate(mcu, s->line_rate);
     if (s->bootloader) {
         /* Creality's firmware files are named by what the boot loader says: board-firmware.bin */
-        g_autofree char *base = g_path_get_basename(machine->kernel_filename ?: "");
+        g_autofree char *base = g_path_get_basename(machine->kernel_filename ?: s->sim_fw ?: "");
 
         gd32_boot_loader(mcu, base);
         gd32_boot_loader_writable(mcu, s->boot_hw, s->boot_flash);
@@ -8018,6 +8026,10 @@ static void boards_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "control", NULL, boards_set_control);
     object_class_property_set_description(oc, "control", "What the person at the printer does to it: filament0=out, fan0=blocked, "
                                           "hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=0.2 ...");
+    object_class_property_add_str(oc, "sim", boards_get_sim, boards_set_sim);
+    object_class_property_set_description(oc, "sim", "The chip is simulated: this is its firmware file, read for its dictionary and not run (no -kernel)");
+    object_class_property_add_str(oc, "sim-state", boards_get_sim_state, NULL);
+    object_class_property_set_description(oc, "sim-state", "\"emulated\", or what the simulated chip is doing");
     object_class_property_add_str(oc, "description", boards_get_description, NULL);
     object_class_property_set_description(oc, "description", "The printer's description in use, in the form desc=FILE takes");
 }

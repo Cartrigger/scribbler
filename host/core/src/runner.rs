@@ -538,10 +538,15 @@ pub fn chip_args_with(board: &Board, settings: &Value, c: &Chip, kernel: &Path, 
     // on a board whose printer speaks to Creality's boot loader first, the chip starts in it
     // ... and where it is asked for, its serial line carries bytes at the baud rate
     let writable = flash.map(|f| format!(",boot-hw={},boot-flash={}", f.hw, f.file.display())).unwrap_or_default();
-    add(&format!("printer-boards,desc=printer.json,chip={},world=world{}{}{writable}", c.n, if board.chips_bootloader() { ",bootloader=on" } else { "" },
+    // a simulated chip (`simchips`): the firmware file is read for its dictionary and not run - no -kernel
+    // (QEMU's option parser takes "," as a separator: one in the path is doubled)
+    let sim = crate::simchips::simulated(settings, &c.name).then(|| format!(",sim={}", kernel.display().to_string().replace(',', ",,"))).unwrap_or_default();
+    add(&format!("printer-boards,desc=printer.json,chip={},world=world{}{}{writable}{sim}", c.n, if board.chips_bootloader() { ",bootloader=on" } else { "" },
                  if board.chips_line_rate() { ",line-rate=on" } else { "" }));
-    add("-kernel");
-    a.push(kernel.into());
+    if sim.is_empty() {
+        add("-kernel");
+        a.push(kernel.into());
+    }
     let mut add = |s: &str| a.push(s.into());
     add("-serial");
     add(&ends.get(&c.name).qemu_server());

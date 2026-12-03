@@ -1577,6 +1577,31 @@ Open items that have a cause to find or a piece to build; the sections above hav
     set is editable on its own - in the printer's profile in the launcher (create dialog and
     printer settings) and in the window's tweaks tab - and saved with the printer. A dial
     then shows "Custom" when its settings no longer match a preset.
+- **Snapmaker U1: a performance investigation** (the owner, 2026-12-03). An idle U1 costs
+  about 3 host cores - six emulators, none of them ever idle - and a print about 3.2; a K1C
+  idles at well under half of that. Measured so far (the chips, docks and print jobs' sections
+  below): the board (RK3562, four cores) 96-128 % of a core idle and 179 % in a print; the
+  main chip (AT32F403A) 22-27 % idle, 44 % printing; each of the four heads (AT32F415) 19-26 %
+  (45 % before parked coils were sampled rarely). Start by measuring, not guessing:
+  1. **Profile an idle U1** (perf on processes perf starts; see the rules) per emulator: where
+     the board's time goes inside the guest - Snapmaker's gui (about 25 % of a guest core),
+     Klipper's host talking to five chips (21 %), Moonraker (10 %), and the services that keep
+     retrying hardware we do not emulate (camera, NPU, the IOMMUs of rga/jpegd/rkvdec/rkvenc
+     that log "FORCE_RESET command timed out", thermal zones, PL330/SPI2) - and what a plain
+     "not present" answer to each would save.
+  2. **The chips:** whether the Artery models sleep between events as the GD32 ones do
+     (icount/sleep settings, the busy-loop limits), what the heads' remaining 20 % is (coil
+     captures, fan tachs polled every 0.5 ms, USB polling by the xHCI and the chip cable), and
+     the main chip's share from the mains signal and the dock sensors' ADC.
+  3. **The board under load:** bed leveling from the screen takes 25-29 min for 169 points
+     with the board near a full core, and the time factor reaches 2.7 in the start sequence
+     and 4.5 while probing; find what holds it (the coil's captures at contact, the display,
+     Klipper's host).
+  4. **What a multi-threaded TCG or pinning** would give the four-core board, and whether the
+     dynamic slow-down's signals are right with five chips.
+  5. Compare with the K3 (also many parts) and report per-emulator figures before and after
+     each change; no fixed slow-down defaults (the standing rule).
+  Related: fast-forward while idle (above) would not lower the cost, only shorten the wait.
 
 ## Creality's Allwinner printers (surveyed 2026-11-29)
 

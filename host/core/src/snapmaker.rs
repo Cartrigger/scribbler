@@ -220,8 +220,12 @@ impl Rockchip {
     /// Whether the image is for the U1's chip: by the outer header where it names a chip, else
     /// by the archive's board name.
     pub fn for_rk3562(&self) -> bool {
-        let names_a_chip = self.chip.len() == 4 && self.chip.bytes().all(|c| c.is_ascii_digit());
-        if names_a_chip { self.chip == "3562" } else { self.model.eq_ignore_ascii_case("RK3562") }
+        if self.names_a_chip() { self.chip == "3562" } else { self.model.eq_ignore_ascii_case("RK3562") }
+    }
+
+    /// Whether the outer header names a chip by its four digits, as Rockchip's packer writes it.
+    pub fn names_a_chip(&self) -> bool {
+        self.chip.len() == 4 && self.chip.bytes().all(|c| c.is_ascii_digit())
     }
 
     pub fn content(&self, name: &str) -> Option<&Span> {
@@ -725,6 +729,138 @@ pub fn squashfs_dir(file: &Path, at: u64, dir: &str) -> Result<Vec<(String, Vec<
     Ok(out)
 }
 
+/// Regular files of a squashfs that lies at `at` in the file, by their paths ("etc/FULLVERSION",
+/// no leading slash): (path, contents) of those that are there, at most 64 KiB of each.
+pub fn squashfs_files(file: &Path, at: u64, paths: &[&str]) -> Result<Vec<(String, Vec<u8>)>> {
+    use backhand::{kind::Kind, FilesystemReader, InnerNode};
+    let reader = std::io::BufReader::new(File::open(file)?);
+    let fs = FilesystemReader::from_reader_with_offset_and_kind(reader, at, Kind::new_v4(&ZSTD))
+        .map_err(|e| anyhow!("the update's root file system is not a system image this program can read: {e}"))?;
+    let mut out = Vec::new();
+    for node in fs.files() {
+        let rel = node.fullpath.strip_prefix("/").unwrap_or(&node.fullpath);
+        let Some(path) = paths.iter().find(|p| rel == Path::new(p)) else { continue };
+        if let InnerNode::File(f) = &node.inner {
+            let mut data = Vec::new();
+            fs.file(f).reader().take(64 << 10).read_to_end(&mut data).map_err(|e| anyhow!("reading {path} out of the update's root file system: {e}"))?;
+            out.push((path.to_string(), data));
+        }
+    }
+    Ok(out)
+}
+
+// ---- whose build an update file is
+
+/// The printer's maker, as the messages name it.
+pub const MAKER: &str = "Snapmaker";
+
+/// The files of the root file system that say what a firmware is. Snapmaker's has the first
+/// alone ("2.1.2.159_20261110113009": the version and the build's date, which the firmware
+/// itself reads - the MQTT broker's certificates are dated from it); firmware built by others
+/// from Snapmaker's puts its own name there and has been seen to keep Snapmaker's in the second
+/// and to name its variant in the third.
+const VERSION_FILES: [&str; 3] = ["etc/FULLVERSION", "etc/BASE_VERSION", "etc/BUILD_PROFILE"];
+
+/// What an update file says about itself, and whether that is what Snapmaker's own builds say.
+///
+/// There is nothing in an update file that proves who built it: the wrapper carries MD5 sums,
+/// no signature this program could check. So this is recognition by what the file says, not a
+/// proof either way: a file that is told apart here says itself that it is something else; a
+/// file that passes has the marks of Snapmaker's builds, which a careful rebuild could keep.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Origin {
+    /// what the firmware calls itself (/etc/FULLVERSION; the wrapper's version where there is none)
+    pub says: String,
+    /// the maker's firmware it says it was built from (/etc/BASE_VERSION), or empty
+    pub base: String,
+    /// its variant, where it names one (/etc/BUILD_PROFILE), or empty
+    pub profile: String,
+    /// what in the file is not as the maker's builds have it; empty: nothing
+    pub signs: Vec<String>,
+}
+
+/// "2.1.2.159": four numbers with dots between them, as Snapmaker numbers its builds.
+fn maker_version(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// "2.1.2.159_20261110113009": the version and the date of the build (14 digits).
+fn maker_full_version(s: &str) -> bool {
+    s.split_once('_').is_some_and(|(v, d)| maker_version(v) && d.len() == 14 && d.bytes().all(|c| c.is_ascii_digit()))
+}
+
+impl Origin {
+    /// From what was read out of the file: the wrapper's version, whether the Rockchip image's
+    /// header names its chip, and the root file system's version files (None: not there).
+    pub fn from_parts(wrapper_version: &str, header_names_chip: bool, full: Option<&str>, base: Option<&str>, profile: Option<&str>) -> Origin {
+        let clean = |s: &str| s.trim().chars().filter(|c| !c.is_control()).take(80).collect::<String>();
+        let mut signs = Vec::new();
+        if !maker_version(wrapper_version) {
+            signs.push(format!("the version in the file's header (\"{}\") is not numbered as {MAKER}'s are", clean(wrapper_version)));
+        }
+        if !header_names_chip {
+            signs.push("the image for the Linux board was not packed with Rockchip's packer (its header names no chip)".to_string());
+        }
+        match full {
+            Some(f) if !maker_full_version(f.trim()) => signs.push(format!("the firmware calls itself \"{}\", which is not a {MAKER} version", clean(f))),
+            Some(_) => {}
+            None => signs.push("the firmware has no version file (/etc/FULLVERSION)".to_string()),
+        }
+        if let Some(b) = base {
+            signs.push(format!("it names the {MAKER} firmware it was built from ({})", clean(b)));
+        }
+        if let Some(p) = profile {
+            signs.push(format!("it names a build variant (\"{}\")", clean(p)));
+        }
+        Origin {
+            says: full.map(clean).filter(|f| !f.is_empty()).unwrap_or_else(|| clean(wrapper_version)),
+            base: base.map(clean).unwrap_or_default(),
+            profile: profile.map(clean).unwrap_or_default(),
+            signs,
+        }
+    }
+
+    /// Whether the file has the marks of the maker's own builds and none of another's.
+    pub fn makers(&self) -> bool {
+        self.signs.is_empty()
+    }
+
+    /// The one line for the user when the file is not the maker's own build; None when it is.
+    /// Said and gone on with: nothing is refused.
+    pub fn warning(&self) -> Option<String> {
+        if self.makers() {
+            return None;
+        }
+        let mut what = format!("this update file says it is \"{}\"", self.says);
+        if !self.profile.is_empty() {
+            what += &format!(" (variant \"{}\")", self.profile);
+        }
+        if !self.base.is_empty() {
+            what += &format!(", built from {MAKER}'s {}", self.base);
+        }
+        Some(format!("note: {what}. It was not built by {MAKER}; scribbler goes on with it as it is."))
+    }
+}
+
+/// Whose build the update file is, read out of it (`Origin`).
+pub fn origin(update: &Path) -> Result<Origin> {
+    let mut f = File::open(update).with_context(|| format!("opening {}", update.display()))?;
+    let len = f.metadata()?.len();
+    let w = wrapper(&mut f, len)?;
+    let soc = w.part("update.img").ok_or_else(|| anyhow!("the update has no image for the Linux board"))?;
+    let rk = rockchip(&mut f, &soc.span)?;
+    origin_of(update, &w, &rk)
+}
+
+fn origin_of(update: &Path, w: &Wrapper, rk: &Rockchip) -> Result<Origin> {
+    let rootfs = rk.content("system_a").or(rk.content("system_b")).ok_or_else(|| anyhow!("the update has no root file system"))?;
+    let files = squashfs_files(update, rootfs.at, &VERSION_FILES)?;
+    let of = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, d)| String::from_utf8_lossy(d).to_string());
+    let (full, base, profile) = (of(VERSION_FILES[0]), of(VERSION_FILES[1]), of(VERSION_FILES[2]));
+    Ok(Origin::from_parts(&w.version, rk.names_a_chip(), full.as_deref(), base.as_deref(), profile.as_deref()))
+}
+
 // ---- a printer from the update
 
 /// `holes`: a stretch of zeros is left unwritten (a new image, which reads as zeros there).
@@ -751,6 +887,8 @@ fn copy_span<R: Read + Seek, W: Write + Seek>(from: &mut R, span: &Span, to: &mu
 pub struct Made {
     pub version: String,
     pub chip_version: String,
+    /// whose build the update is, as far as it tells
+    pub origin: Origin,
 }
 
 /// The partitions an update installed on a printer leaves as they are: the printer's own data
@@ -838,7 +976,8 @@ fn unpack(update: &Path, dir: &Path, fresh: bool, say: &dyn Fn(&str)) -> Result<
     let mut f = File::open(update).with_context(|| format!("opening {}", update.display()))?;
     let len = f.metadata()?.len();
     let w = wrapper(&mut f, len)?;
-    say(&format!("Snapmaker's update {} ({})", w.version, w.date));
+    // (a version not numbered as Snapmaker's: not called Snapmaker's; what it is is said below)
+    say(&format!("{} {} ({})", if maker_version(&w.version) { "Snapmaker's update" } else { "update" }, w.version, w.date));
     say("checking the update's parts");
     for p in &w.parts {
         if md5_of(&mut f, &p.span)? != p.md5 {
@@ -849,6 +988,11 @@ fn unpack(update: &Path, dir: &Path, fresh: bool, say: &dyn Fn(&str)) -> Result<
     let rk = rockchip(&mut f, &soc.span)?;
     if !rk.for_rk3562() {
         bail!("the update's image is for another board (Rockchip \"{}\", not the U1's RK3562)", if rk.model.is_empty() { &rk.chip } else { &rk.model });
+    }
+    // said before anything is written: a file that is not the maker's own build (gone on with)
+    let origin = origin_of(update, &w, &rk)?;
+    if let Some(warning) = origin.warning() {
+        say(&warning);
     }
     let (parts, root) = parameter(&rk.parameter)?;
     let total = EMMC_BYTES / 512;
@@ -950,7 +1094,7 @@ fn unpack(update: &Path, dir: &Path, fresh: bool, say: &dyn Fn(&str)) -> Result<
     for (name, data) in cfg.iter().filter(|(n, _)| n.ends_with(".cfg") && !n.contains(['/', '\\'])) {
         std::fs::write(dir.join("cfg").join(name), data)?;
     }
-    Ok(Made { version: w.version, chip_version })
+    Ok(Made { version: w.version, chip_version, origin })
 }
 
 /// wpa_supplicant's file with one network in it, as the printer's screen leaves it after
@@ -1477,6 +1621,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         for out in [cleared, again] {
             assert!(out.status.success(), "e2fsck: {}", String::from_utf8_lossy(&out.stdout));
+        }
+    }
+
+    #[test]
+    fn whose_build_an_update_is() {
+        // Snapmaker's own: the header's version in four numbers, Rockchip's packer, the version with the build's date
+        let own = Origin::from_parts("2.1.2.159", true, Some("2.1.2.159_20261110113009\n"), None, None);
+        assert!(own.makers() && own.warning().is_none());
+        assert_eq!(own.says, "2.1.2.159_20261110113009");
+        // built by others from it, as two such files were seen: every sign
+        let theirs = Origin::from_parts("2.0.0.2050de1a77", false, Some("2.0.0-paxx12-24\n"), Some("2.0.0.205_20260914173503\n"), Some("extended\n"));
+        assert!(!theirs.makers());
+        assert_eq!(theirs.signs.len(), 5);
+        assert_eq!(theirs.warning().unwrap(),
+            "note: this update file says it is \"2.0.0-paxx12-24\" (variant \"extended\"), built from Snapmaker's 2.0.0.205_20260914173503. It was not built by Snapmaker; scribbler goes on with it as it is.");
+        // one sign is enough, each by itself
+        assert!(!Origin::from_parts("2.1.2.159abc", true, Some("2.1.2.159_20261110113009"), None, None).makers());
+        assert!(!Origin::from_parts("2.1.2.159", false, Some("2.1.2.159_20261110113009"), None, None).makers());
+        assert!(!Origin::from_parts("2.1.2.159", true, Some("2.1.2.159"), None, None).makers());
+        assert!(!Origin::from_parts("2.1.2.159", true, Some("2.1.2.159_20261110113009"), Some("2.1.2.159_20261110113009"), None).makers());
+        assert!(!Origin::from_parts("2.1.2.159", true, Some("2.1.2.159_20261110113009"), None, Some("x")).makers());
+        let none = Origin::from_parts("2.1.2.159", true, None, None, None);
+        assert_eq!((none.makers(), none.says.as_str()), (false, "2.1.2.159"));
+        assert_eq!(none.warning().unwrap(), "note: this update file says it is \"2.1.2.159\". It was not built by Snapmaker; scribbler goes on with it as it is.");
+        // what a file says is shown without its control characters, and not at any length
+        let odd = Origin::from_parts("1", true, Some(&format!("a\x1b[31mb\n{}", "x".repeat(500))), None, None);
+        assert!(odd.says.starts_with("a[31mb") && odd.says.chars().count() == 80);
+        assert!(maker_version("10.0.12.3") && !maker_version("2.1.2") && !maker_version("2.1.2.") && !maker_version("2.1.2.x"));
+        assert!(maker_full_version("2.0.0.205_20260914173503") && !maker_full_version("2.0.0.205_2026") && !maker_full_version("2.0.0-paxx12-24"));
+    }
+
+    /// Whose build a real update file is: SCRIBBLER_U1_UPDATE=<the file> cargo test --release -- --ignored --nocapture a_real_updates_origin
+    #[test]
+    #[ignore]
+    fn a_real_updates_origin() {
+        let Some(path) = std::env::var_os("SCRIBBLER_U1_UPDATE").map(std::path::PathBuf::from) else { return };
+        let t = std::time::Instant::now();
+        let o = origin(&path).unwrap();
+        println!("{o:#?}\n{:?}\n{:?}", o.warning(), t.elapsed());
+        if let Ok(want) = std::env::var("SCRIBBLER_U1_MAKERS") {
+            assert_eq!(o.makers(), want == "yes");
         }
     }
 

@@ -41,6 +41,21 @@ char *nvm_create_json(const char *name, const char *model, const char *source_im
  * {"boot":"nocryboot"} (the boot loader of a new image, one of the model's "boot_loaders"). */
 char *nvm_create_with_json(const char *name, const char *model, const char *source_image, const char *options_json, nvm_line_cb cb, void *user);
 
+/* What a firmware update file given for a model is, before a printer is made from it or it is
+ * installed (the Snapmaker U1, which is made from update files):
+ * {"ok":true,"update":true,"maker":"Snapmaker","says":"what the firmware calls itself","base":"the
+ *  maker's firmware it names as built from, or empty","variant":"","maker_built":bool,
+ *  "signs":["what in the file is not as the maker's builds have it",...],"warning":"..."}
+ * "warning": the one line to show when the file is not the maker's own build - absent for the
+ * maker's; the same line nvm_create_with_json and nvm_install_update_json pass to cb. Nothing is
+ * refused: it is recognition by what the file says, not a proof either way. {"update":false}: the
+ * model is not made from update files, or the file is not one. */
+char *nvm_update_file_json(const char *model, const char *file);
+/* Installs an update file on a switched-off printer of such a model, keeping the printer's own
+ * data, as an update on the printer does (the command line's install-update). Lines go to cb.
+ * {"ok":true,"firmware":"file name","firmware_version":"...","firmware_says":"..." or null} */
+char *nvm_install_update_json(const char *id, const char *file, nvm_line_cb cb, void *user);
+
 /* Switches it on (it runs in processes of its own) and waits until its board's emulator
  * answers. "note": something the user should know, or absent. The printer is tied to this
  * program: if the program goes without nvm_keep_running - it crashed, it was killed - the

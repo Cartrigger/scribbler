@@ -804,6 +804,10 @@ impl Machine {
                            "adb_paths": crate::adb::paths(self), "dir": self.dir.display().to_string(),
                            "board": self.board().map(|b| b.summary()).unwrap_or(Value::Null),
                            "disk_bytes": disk_usage(&self.image())});
+        // firmware that was not built by the printer's maker: what it says it is
+        if let Some(f) = self.meta["firmware_says"].as_str() {
+            s["firmware_says"] = json!(f);
+        }
         // a small screen of the printer's own with a knob to turn and press (the description has one: the SV08's LCD)
         let lcd = &self.desc()["lcd"];
         let sovol = self.board().map(|b| b.image_kind() == crate::sovol::KIND).unwrap_or(false);
@@ -1821,6 +1825,10 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         if let Some(made) = &snapmaker_made {
             meta["firmware_version"] = json!(made.version);
             meta["chip_firmware_version"] = json!(made.chip_version);
+            if !made.origin.makers() {
+                // (a file that is not the maker's own build: what it says it is, for status and the window)
+                meta["firmware_says"] = json!(made.origin.says);
+            }
         }
         if let (Some(b), None) = (&boot_loader, source) {
             // (what the image was made with: nothing reads it back from the image)
@@ -1885,15 +1893,61 @@ pub fn install_update(m: &mut Machine, update: &Path, say: &dyn Fn(&str)) -> Res
     m.meta["firmware"] = json!(update.file_name().unwrap_or_default().to_string_lossy());
     m.meta["firmware_version"] = json!(made.version);
     m.meta["chip_firmware_version"] = json!(made.chip_version);
+    // (what a file that is not the maker's own build says it is; gone with the maker's own)
+    if made.origin.makers() {
+        if let Some(o) = m.meta.as_object_mut() {
+            o.remove("firmware_says");
+        }
+    } else {
+        m.meta["firmware_says"] = json!(made.origin.says);
+    }
     m.save()?;
     m.prepare()?;
     say("installed");
     Ok(())
 }
 
+/// What a firmware update file given for a model is, before anything is done with it - for a
+/// dialog that takes such a file (`create ... FILE`, `install-update`): {"update": whether the
+/// model is made from update files and this is one, "maker", "says" (what the firmware calls
+/// itself), "base", "variant", "maker_built", "signs" (what in it is not as the maker's builds
+/// have it), "warning": the line `create` and `install-update` say for a file that is not the
+/// maker's own build (absent for the maker's)}. Recognition by what the file says, not a proof:
+/// `snapmaker::Origin`.
+pub fn update_file_info(model_id: &str, file: &Path) -> Result<Value> {
+    let model = model(model_id).ok_or_else(|| anyhow!("unknown model {model_id}"))?;
+    let board = Board::of_model(&model).ok_or_else(|| anyhow!("the model's board is not known"))?;
+    if board.image_kind() != crate::snapmaker::KIND || !crate::snapmaker::is_update(file) {
+        return Ok(json!({"update": false}));
+    }
+    let o = crate::snapmaker::origin(file)?;
+    let mut v = json!({"update": true, "maker": crate::snapmaker::MAKER, "says": o.says, "base": o.base, "variant": o.profile,
+                       "maker_built": o.makers(), "signs": o.signs});
+    if let Some(w) = o.warning() {
+        v["warning"] = json!(w);
+    }
+    Ok(v)
+}
+
 /// Whole eMMC images in the work directory's "images", to make printers from.
 pub fn images() -> Vec<PathBuf> {
     cfg::matching(&paths::images(), "*.img")
+}
+
+#[cfg(test)]
+mod update_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_is_no_update() {
+        let f = std::env::temp_dir().join(format!("scribbler-no-update-{}", std::process::id()));
+        std::fs::write(&f, b"not an update at all").unwrap();
+        // a model that is made from update files, a file that is none; a model that is not
+        assert_eq!(update_file_info("snapmaker-u1", &f).unwrap(), json!({"update": false}));
+        assert_eq!(update_file_info("k1c", &f).unwrap(), json!({"update": false}));
+        assert!(update_file_info("no-such-model", &f).is_err());
+        let _ = std::fs::remove_file(f);
+    }
 }
 
 #[cfg(test)]

@@ -121,6 +121,34 @@ pub unsafe extern "C" fn nvm_create_with_json(name: *const c_char, model: *const
     })
 }
 
+/// What a firmware update file given for a model is (`machine::update_file_info`), for a dialog
+/// before it makes a printer from the file or installs it: "warning" is the line to show when
+/// the file is not the maker's own build (absent for the maker's) - the same line
+/// `nvm_create_with_json` and `nvm_install_update_json` pass to their callback.
+#[no_mangle]
+pub unsafe extern "C" fn nvm_update_file_json(model: *const c_char, file: *const c_char) -> *mut c_char {
+    let (model, file) = (text(model), text(file));
+    guarded(move || machine::update_file_info(&model, Path::new(&file)))
+}
+
+/// Installs a firmware update file on a switched-off printer, keeping the printer's own data
+/// (`machine::install_update`; the command line's install-update). Lines go to cb.
+#[no_mangle]
+pub unsafe extern "C" fn nvm_install_update_json(id: *const c_char, file: *const c_char, cb: LineCb, user: *mut c_void) -> *mut c_char {
+    let (id, file) = (text(id), text(file));
+    let user = user as usize;
+    guarded(move || {
+        let say = move |line: &str| {
+            if let (Some(cb), Ok(c)) = (cb, CString::new(line.replace('\0', ""))) {
+                unsafe { cb(c.as_ptr(), user as *mut c_void) };
+            }
+        };
+        let mut m = Machine::open(&id)?;
+        machine::install_update(&mut m, Path::new(&file), &say)?;
+        Ok(json!({ "firmware": m.meta["firmware"], "firmware_version": m.meta["firmware_version"], "firmware_says": m.meta["firmware_says"] }))
+    })
+}
+
 fn nocry_core_events(say: impl Fn(&str) + Send + Sync + 'static) {
     scribbler_core::firmware::on_progress(say);
 }

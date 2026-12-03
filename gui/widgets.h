@@ -33,6 +33,226 @@ inline QIcon themed(const char *name, QStyle::StandardPixmap fallback)
     return QIcon::fromTheme(QString::fromLatin1(name), qApp->style()->standardIcon(fallback));
 }
 
+// A list's columns as a person wants them: every divider can be dragged, a double click on one
+// fits its column to what is in it, one column (`fill`, the describing one) takes the width
+// that is left, the others are as wide as their contents until they are dragged, and what was
+// dragged is remembered under `key` for the next window. A list too narrow for all of it
+// scrolls sideways rather than squeeze the filling column under `least`. Call fit() after the
+// rows changed.
+class Columns : public QObject
+{
+public:
+    Columns(QTreeWidget *tree, int fill, const QString &key, int least = 180)
+        : QObject(tree), tree(tree), fill(fill), key("columns/" + key), least(least)
+    {
+        auto *h = tree->header();
+        h->setStretchLastSection(false);
+        h->setSectionResizeMode(QHeaderView::Interactive);
+        h->setSectionsMovable(false);
+        tree->setTextElideMode(Qt::ElideMiddle);
+        const QStringList saved = QSettings().value(this->key).toStringList();
+        for (int c = 0; c < tree->columnCount(); c++) {
+            chosen << (c < saved.size() && c != fill ? saved[c].toInt() : 0);
+            grown << 0;
+        }
+        connect(h, &QHeaderView::sectionResized, this, [this](int c, int was, int now) { dragged(c, was, now); });
+        // (the view's own answer to the double click has fitted the column already: it is no longer one dragged)
+        connect(h, &QHeaderView::sectionHandleDoubleClicked, this, [this](int c) {
+            if (c >= 0 && c < chosen.size()) {
+                chosen[c] = 0;
+                grown[c] = 0;
+                remember();
+                fit();
+            }
+        });
+        tree->viewport()->installEventFilter(this);
+    }
+
+    // The columns nobody dragged, as wide as their contents (while `growing`, never narrower
+    // than a moment ago: a state that changes as work goes on would make the dividers dance);
+    // the filling column, what is left.
+    void fit(bool growing = false)
+    {
+        const int room = tree->viewport()->width();
+        QList<int> widths;
+        int all = least;
+        for (int c = 0; c < chosen.size(); c++) {
+            int w = c == fill ? 0 : chosen[c];
+            if (c != fill && w <= 0) {
+                // (a column's contents may be long: not more than half of the list)
+                w = qMin(qMax(static_cast<QAbstractItemView *>(tree)->sizeHintForColumn(c), tree->header()->sectionSizeHint(c)) + 6, qMax(120, room / 2));
+                grown[c] = w = growing ? qMax(w, grown[c]) : w;
+            }
+            widths << w;
+            all += w;
+        }
+        // more than the list is wide: the widest of the columns nobody dragged give way, down
+        // to a width that still says something, before the list has to scroll sideways
+        while (all > room) {
+            int widest = -1;
+            for (int c = 0; c < widths.size(); c++)
+                if (c != fill && chosen[c] <= 0 && widths[c] > 90 && (widest < 0 || widths[c] > widths[widest]))
+                    widest = c;
+            if (widest < 0)
+                break;
+            const int less = qMin(all - room, qMin(widths[widest] - 90, 24));
+            widths[widest] -= less;
+            all -= less;
+        }
+        own = true;
+        for (int c = 0; c < widths.size(); c++)
+            if (c != fill)
+                tree->header()->resizeSection(c, widths[c]);
+        own = false;
+        rest();
+    }
+
+    bool eventFilter(QObject *o, QEvent *e) override
+    {
+        if (e->type() == QEvent::Resize)
+            QTimer::singleShot(0, this, [this] { rest(); });
+        return QObject::eventFilter(o, e);
+    }
+
+private:
+    void rest()
+    {
+        int others = 0;
+        for (int c = 0; c < chosen.size(); c++)
+            if (c != fill)
+                others += tree->header()->sectionSize(c);
+        own = true;
+        tree->header()->resizeSection(fill, qMax(least, tree->viewport()->width() - others));
+        own = false;
+    }
+
+    void dragged(int c, int was, int now)
+    {
+        if (own || c < 0 || c >= chosen.size())
+            return;
+        if (c == fill) {
+            // the filling column's own divider: the column after it gives or takes
+            const int next = c + 1;
+            if (next < chosen.size()) {
+                chosen[next] = qMax(40, tree->header()->sectionSize(next) - (now - was));
+                own = true;
+                tree->header()->resizeSection(next, chosen[next]);
+                own = false;
+            }
+        } else {
+            chosen[c] = qMax(30, now);
+        }
+        remember();
+        rest();
+    }
+
+    void remember()
+    {
+        QStringList l;
+        for (int w : chosen)
+            l << QString::number(w);
+        QSettings().setValue(key, l);
+    }
+
+    QTreeWidget *tree;
+    int fill;
+    QString key;
+    int least;
+    QList<int> chosen, grown;      // widths chosen by dragging (0: as the contents), and the widest fitted
+    bool own = false;
+};
+
+// A cell of a list that can show work going on: BusyRole on the item's column is -1 for work
+// without a measure (a block that moves), 0 to 100 for a share done (a bar), unset for none.
+// The list is to be repainted while anything is busy (Busy::watch does that).
+class Busy : public QStyledItemDelegate
+{
+public:
+    enum { Role = Qt::UserRole + 40, Width = 64 };
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    // On these columns of a list; the list is repainted ten times a second while a cell is busy.
+    static void watch(QTreeWidget *tree, std::initializer_list<int> columns)
+    {
+        auto *d = new Busy(tree);
+        for (int c : columns)
+            tree->setItemDelegateForColumn(c, d);
+        auto *t = new QTimer(tree);
+        connect(t, &QTimer::timeout, tree, [tree, columns = QList<int>(columns)] {
+            for (QTreeWidgetItemIterator it(tree); *it; ++it)
+                for (int c : columns)
+                    if ((*it)->data(c, Role).isValid()) {
+                        tree->viewport()->update();
+                        return;
+                    }
+        });
+        t->start(100);
+    }
+
+    static void set(QTreeWidgetItem *it, int column, bool busy, int percent = -1)
+    {
+        const QVariant v = busy ? QVariant(qBound(-1, percent, 100)) : QVariant();
+        if (it->data(column, Role) != v)
+            it->setData(column, Role, v);
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem &o, const QModelIndex &i) const override
+    {
+        QSize s = QStyledItemDelegate::sizeHint(o, i);
+        if (i.data(Role).isValid())
+            s.rwidth() += Width + 10;
+        return s;
+    }
+
+    void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &i) const override
+    {
+        const QVariant v = i.data(Role);
+        if (!v.isValid()) {
+            // (what is said of a thing is cut at its end, not in its middle as a path is)
+            QStyleOptionViewItem plain = option;
+            plain.textElideMode = Qt::ElideRight;
+            QStyledItemDelegate::paint(p, plain, i);
+            return;
+        }
+        QStyleOptionViewItem o = option;
+        initStyleOption(&o, i);
+        const QWidget *w = option.widget;
+        QStyle *style = w ? w->style() : QApplication::style();
+        // the row's own background under all of the cell, the text in what the bar leaves
+        QStyleOptionViewItem back = o;
+        back.text.clear();
+        back.icon = QIcon();
+        style->drawControl(QStyle::CE_ItemViewItem, &back, p, w);
+        QStyleOptionViewItem words = option;
+        words.rect.setRight(option.rect.right() - Width - 10);
+        words.textElideMode = Qt::ElideRight;
+        words.state &= ~QStyle::State_HasFocus;
+        QStyledItemDelegate::paint(p, words, i);
+        const QRectF track(option.rect.right() - Width - 4, option.rect.center().y() - 3, Width, 7);
+        const bool marked = option.state & QStyle::State_Selected;
+        QColor ink = o.palette.color(marked ? QPalette::HighlightedText : QPalette::Highlight);
+        QColor bed = o.palette.color(marked ? QPalette::HighlightedText : QPalette::Text);
+        bed.setAlphaF(0.22);
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing);
+        p->setPen(Qt::NoPen);
+        p->setBrush(bed);
+        p->drawRoundedRect(track, 3.5, 3.5);
+        p->setBrush(ink);
+        const int percent = v.toInt();
+        if (percent >= 0) {
+            if (percent > 0)
+                p->drawRoundedRect(QRectF(track.left(), track.top(), qMax(7.0, track.width() * percent / 100.0), track.height()), 3.5, 3.5);
+        } else {
+            // a block that goes to and fro, once in a second and a half
+            const double phase = (QDateTime::currentMSecsSinceEpoch() % 1500) / 750.0;      // 0 .. 2
+            const double at = phase < 1 ? phase : 2 - phase, block = track.width() * 0.3;
+            p->drawRoundedRect(QRectF(track.left() + (track.width() - block) * at, track.top(), block, track.height()), 3.5, 3.5);
+        }
+        p->restore();
+    }
+};
+
 // Windows keeps time for timers and waits by a clock tick of 15.6 ms unless a program asks for a
 // finer one, and Windows 11 may ignore the request for a window that is covered or minimised.
 // While a printer's screen or 3D view exists, this program asks for 1 ms and declines that

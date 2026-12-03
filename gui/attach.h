@@ -2,8 +2,13 @@
 // socket (USB to RS-485 ...), the bus each gives and the filament units on it - on any printer -
 // with what the printer's Linux made of each adapter (the device to open). A unit's own controls
 // (slots, spools, faults) are where the built-in boxes' are: "At the printer".
+//
+// As the sticks above it (usb.h): the work is never on the window's thread, a row is there the
+// moment something is asked for and says what is being done, and an adapter plugged into a
+// running printer says "waiting for the printer to see it…" until its Linux has made a device.
 #pragma once
 #include "widgets.h"
+#include "usb.h"
 
 class AttachSection : public QGroupBox
 {
@@ -17,7 +22,8 @@ public:
         tree = new QTreeWidget;
         tree->setHeaderLabels({tr("Name"), tr("What it is"), tr("The printer sees"), tr("State")});
         tree->setUniformRowHeights(true);
-        tree->header()->setSectionResizeMode(1, QHeaderView::Stretch);
+        columns = new Columns(tree, 1, "usb-attach");
+        Busy::watch(tree, {2, 3});
         bl->addWidget(tree, 1);
         auto *row = new QHBoxLayout;
         addAdapter = new QPushButton(themed("list-add", QStyle::SP_FileDialogNewFolder), tr("Add adapter…"));
@@ -165,32 +171,72 @@ private:
         return (it->parent() ? it->parent() : it)->data(0, Qt::UserRole).toString();
     }
 
+    // The word of `words` after KEY= ("to=rs485a")
+    static QString word(const QString &words, const QString &key)
+    {
+        for (const QString &w : words.split(' ', Qt::SkipEmptyParts))
+            if (w.startsWith(key + '='))
+                return w.mid(key.size() + 1);
+        return QString();
+    }
+
+    // An adapter or unit plugged in or taken away: its row says so before any work is done.
     void act(const QByteArray &what, const QString &words)
     {
         if (busy)
             return;
         busy = true;
-        enable();
-        said->setText(tr("Working…"));
+        opWhat = what;
+        opWords = words;
+        opFailed = false;
+        const bool unit = what != "detach" && !catalogue["adapters"].toObject().contains(QString::fromUtf8(what));
+        opText = what == "detach" ? tr("taking it out…")
+                 : unit && running ? tr("plugging in… (its adapter is pulled and put back)") : tr("plugging in…");
+        const int turnOf = ++opCount;
+        said->setText(QString());
+        redraw();
         QByteArray i = id.toUtf8(), w = words.toUtf8();
-        async(this, [i, what, w] { return take(nvm_attach_do_json(i.constData(), what.constData(), w.constData())); }, [this](const QJsonObject &r) {
+        auto turn = usbSocketTurn(id);
+        async(this, [i, what, w, turn] {
+            QMutexLocker held(turn.get());
+            return take(nvm_attach_do_json(i.constData(), what.constData(), w.constData()));
+        }, [this, turnOf](const QJsonObject &r) {
             busy = false;
             QStringList lines;
             for (const auto &l : r["lines"].toArray())
                 lines << l.toString();
-            if (!r["ok"].toBool())
+            if (!r["ok"].toBool()) {
                 lines << tr("Not done: %1").arg(r["error"].toString());
+                // on its row too, for a while
+                opFailed = true;
+                opText = tr("not done: %1").arg(r["error"].toString().section('\n', 0, 0));
+                QTimer::singleShot(20000, this, [this, turnOf] {
+                    if (opCount == turnOf && !busy) {
+                        opWhat.clear();
+                        redraw();
+                    }
+                });
+            } else {
+                opWhat.clear();
+                // the printer's Linux needs a moment to make its device of a cable just plugged in
+                // (an adapter is pulled and put back for a unit too): looked at every second
+                // until it has, 20 s at most
+                // (what was last heard of the adapters is from before: not shown again)
+                nodes.clear();
+                last = QJsonObject();
+                watching = true;
+                watchClock.start();
+            }
             said->setText(lines.join("\n"));
             asking = false;
-            // (the printer's Linux needs a moment to make its device of a cable just plugged in)
-            fetch(false);
-            QTimer::singleShot(4000, this, [this] { fetch(true); });
+            redraw();
+            fetch(true);
         });
     }
 
     void fetch(bool askPrinter)
     {
-        if (asking || busy || !window()->isVisible())
+        if (asking || !window()->isVisible())
             return;
         // what the printer's Linux sees is asked through adb: only now and then
         if (!askPrinter && ++rounds % 5 == 0)
@@ -204,14 +250,27 @@ private:
                 return;
             }
             display(r, askPrinter);
+            if (watching)
+                QTimer::singleShot(1000, this, [this] { fetch(true); });
         });
+    }
+
+    void redraw()
+    {
+        shown.clear();
+        if (!last.isEmpty())
+            display(last, false);
+        else
+            enable();
     }
 
     void display(const QJsonObject &r, bool asked)
     {
+        last = r;
         catalogue = r["catalogue"].toObject();
         kernel = r["kernel"].toObject();
         hasSocket = !r["socket"].isNull();
+        running = r["running"].toBool();
         head->setText(!hasSocket ? r["note"].toString()
                       : tr("Hardware this printer was never sold with: an adapter in its USB socket, and filament units on the adapter's bus. "
                            "The printer gets the hardware only; its kernel: %1.").arg(kernel["kernel"].toString()));
@@ -220,9 +279,16 @@ private:
             if (asked || !nodes.contains(a["name"].toString()) || !a["plugged"].toBool())
                 nodes[a["name"].toString()] = !a["plugged"].toBool() ? QString() : !a["node"].toString().isEmpty() ? a["node"].toString() : a["node_note"].toString();
         }
-        QJsonObject look = r;
-        look.remove("catalogue");
-        const QString shownNow = QJsonDocument(look["adapters"].toArray()).toJson(QJsonDocument::Compact) + QStringList(nodes.values()).join('|');
+        // an adapter just plugged in is waited for until the printer's Linux has made its device, or 20 s
+        if (watching) {
+            bool waiting = false;
+            for (const auto &v : r["adapters"].toArray())
+                waiting = waiting || (v.toObject()["plugged"].toBool() && !nodes.value(v.toObject()["name"].toString()).startsWith('/'));
+            if (!waiting || !running || watchClock.elapsed() > 20000)
+                watching = false;
+        }
+        const QString shownNow = QJsonDocument(r["adapters"].toArray()).toJson(QJsonDocument::Compact) + QStringList(nodes.values()).join('|')
+                                 + QStringLiteral("|%1|%2|%3|%4").arg(QString::fromUtf8(opWhat), opWords, opText).arg(watching);
         if (shownNow == shown) {
             enable();
             return;
@@ -241,11 +307,15 @@ private:
                 state += tr("; %1 bytes out, %2 in").arg(line["to_line"].toVariant().toLongLong()).arg(line["from_line"].toVariant().toLongLong());
             // (a device's name as it is; anything else - "not seen yet", "no driver took it" - short, whole in the tip)
             const QString node = nodes.value(name);
-            auto *it = new QTreeWidgetItem(tree, {name, what, node.startsWith('/') || node.isEmpty() ? node : tr("no device (see the tip)"), state});
+            const bool awaited = watching && a["plugged"].toBool() && !node.startsWith('/');
+            auto *it = new QTreeWidgetItem(tree, {name, what, awaited ? tr("waiting for the printer to see it…") : node.startsWith('/') || node.isEmpty() ? node : tr("no device (see the tip)"), state});
             it->setData(0, Qt::UserRole, name);
+            it->setToolTip(0, name);
             it->setToolTip(2, node);
             it->setToolTip(1, what);
-            it->setToolTip(3, tr("Every byte on the line: %1").arg(a["tap"].toString()));
+            it->setToolTip(3, state + "\n" + tr("Every byte on the line: %1").arg(a["tap"].toString()));
+            Busy::set(it, 2, awaited);
+            mark(it, name);
             for (const auto &uv : a["units"].toArray()) {
                 const QJsonObject u = uv.toObject();
                 QString uw = tr("%1 as %2, box %3 (At the printer: %4)").arg(u["type"].toString(), u["kind"].toString() == "firmware" ? tr("its own program") : tr("our model"))
@@ -256,22 +326,45 @@ private:
                                                     u["kind"].toString() == "firmware" ? (u["running"].toBool() ? tr("running") : tr("from the next start")) : QString()});
                 ui->setData(0, Qt::UserRole, u["name"].toString());
                 ui->setToolTip(1, uw);
+                mark(ui, u["name"].toString());
                 if (!u["console"].toString().isEmpty())
                     ui->setToolTip(1, uw + "\n" + tr("Its console: %1").arg(u["console"].toString()));
                 if (u["name"].toString() == chosen)
                     tree->setCurrentItem(ui);
             }
+            // a unit being plugged in on this adapter's bus: its row, before it is in any list
+            if (!opWhat.isEmpty() && opWhat != "detach" && word(opWords, "to") == name) {
+                auto *ui = new QTreeWidgetItem(it, {word(opWords, "name").isEmpty() ? QStringLiteral("…") : word(opWords, "name"), QString::fromUtf8(opWhat), QString(), opText});
+                ui->setToolTip(3, opText);
+                Busy::set(ui, 3, !opFailed);
+            }
             it->setExpanded(true);
             if (name == chosen)
                 tree->setCurrentItem(it);
+        }
+        // an adapter being plugged in: its row, before it is in any list
+        if (!opWhat.isEmpty() && opWhat != "detach" && word(opWords, "to").isEmpty()) {
+            const QString kind = catalogue["adapters"].toObject()[QString::fromUtf8(opWhat)].toObject()["name"].toString();
+            auto *it = new QTreeWidgetItem(tree, {word(opWords, "name").isEmpty() ? QStringLiteral("…") : word(opWords, "name"), kind.isEmpty() ? QString::fromUtf8(opWhat) : kind, QString(), opText});
+            it->setToolTip(3, opText);
+            Busy::set(it, 3, !opFailed);
         }
         if (!tree->topLevelItemCount())
             new QTreeWidgetItem(tree, {QString(), tr("No adapter is plugged in"), QString(), QString()});
         else if (!tree->currentItem())
             tree->setCurrentItem(tree->topLevelItem(0));
-        for (int c : {0, 2, 3})
-            tree->resizeColumnToContents(c);
+        columns->fit();
         enable();
+    }
+
+    // the row that is being taken away says so
+    void mark(QTreeWidgetItem *it, const QString &name)
+    {
+        if (opWhat != "detach" || opWords.section(' ', 0, 0) != name)
+            return;
+        it->setText(3, opText);
+        it->setToolTip(3, opText);
+        Busy::set(it, 3, !opFailed);
     }
 
     void enable()
@@ -283,8 +376,13 @@ private:
         remove->setEnabled(!busy && named);
     }
 
-    QString id, shown;
-    QJsonObject catalogue, kernel;
+    QString id, shown, opWords, opText;
+    QByteArray opWhat;                 // what is being done now (or failed a moment ago), for its row
+    QJsonObject catalogue, kernel, last;
+    Columns *columns;
+    QElapsedTimer watchClock;
+    int opCount = 0;
+    bool running = false, watching = false, opFailed = false;
     QMap<QString, QString> nodes;
     QLabel *head, *said;
     QTreeWidget *tree;

@@ -5,6 +5,8 @@
 #include <QtMath>
 #include <functional>
 #include "scribbler.h"
+#include "macos_activity.h"
+#include "timing.h"
 
 inline QJsonObject take(char *s)
 {
@@ -35,7 +37,8 @@ inline QIcon themed(const char *name, QStyle::StandardPixmap fallback)
 // finer one, and Windows 11 may ignore the request for a window that is covered or minimised.
 // While a printer's screen or 3D view exists, this program asks for 1 ms and declines that
 // (and the "efficiency" speed that goes with it); the views' own timers are exact ones there
-// (a 33 ms timer by the tick comes every 47 ms). Nothing on Linux or macOS.
+// (a 33 ms timer by the tick comes every 47 ms). On macOS it tells the system of an activity
+// that is not to be napped or have its timers put off (macos_activity.h). Nothing on Linux.
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #include <mmsystem.h>
@@ -81,6 +84,17 @@ private:
             timeBeginPeriod(1);
         } else if (was && held <= 0) {
             timeEndPeriod(1);
+        }
+#elif defined(Q_OS_MACOS)
+        static int held = 0;
+        static void *activity = nullptr;
+        const bool was = held > 0;
+        held += by;
+        if (!was && held > 0) {
+            activity = macActivityBegin("an emulated printer is shown");
+        } else if (was && held <= 0) {
+            macActivityEnd(activity);
+            activity = nullptr;
         }
 #else
         Q_UNUSED(by);

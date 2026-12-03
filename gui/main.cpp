@@ -1997,6 +1997,12 @@ public:
                                   "<p>GPL-2.0-or-later. Not affiliated with Creality.</p>")
                                    .arg(QApplication::applicationVersion(), work.toHtmlEscaped()));
         });
+        // how exact this computer's waits are and what the emulators make of them, measured from here (timing.h)
+        connect(help->addAction(tr("Measure this computer's &timing…")), &QAction::triggered, this, [this] {
+            auto *d = new TimingDialog(this);
+            d->setAttribute(Qt::WA_DeleteOnClose);
+            d->show();
+        });
 
         auto *bar = addToolBar(tr("Printers"));
         bar->setObjectName("main");
@@ -2825,6 +2831,11 @@ int main(int argc, char **argv)
     QApplication::setDesktopFileName(QStringLiteral("scribbler"));
     QApplication::setQuitOnLastWindowClosed(false);
     applyWebUiFirst();      // the launcher's preference, for the core's choice of a printer's web page
+    // --timing FILE: only the timing measurement, as this program starts it, written to FILE (timing.h); beside any open launcher
+    if (app.arguments().value(1) == "--timing" && app.arguments().size() >= 3) {
+        TimingDialog d(nullptr, QFileInfo(app.arguments()[2]).absoluteFilePath());
+        return d.exec();
+    }
     // One launcher for a place of printers.  A second start (a shortcut clicked again, or
     // "--show ID" / "--start ID" from a script) hands its request to the one that is open and
     // ends: each launcher opens windows of its own on the same printers, and with several the

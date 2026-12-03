@@ -43,7 +43,8 @@ const USAGE: &str = "usage: scribbler <command>
                                      the start), head2=out (taken away, from its dock or off the carriage; =in: back in its dock),
                                      dock2=jam (its latch neither takes hold nor lets go: a pickup fails; =ok), plate=off (the build
                                      plate taken off the bed, as the offset calibration asks; =on), head2_offset=0.1/-0.05/0.02
-                                     (where that head's nozzle sits against the carriage's place, mm in X/Y/Z), filament2=out (=in)
+                                     (where that head's nozzle sits against the carriage's place, mm in X/Y/Z), filament2=out (=in),
+                                     mains=off (the mains cut: during a print the firmware's power-loss watch saves and stops; =on)
                                      and to its filament boxes: cfs1a=out (box 1, slot A: the spool taken out), =in,
                                      =empty (it runs out), =jam, =ok; cfs1=off (the box's cable pulled), =on
                                      and to a feed unit (CFS nano): nano_a=out (inlet A: the filament pulled out), =in, =empty,

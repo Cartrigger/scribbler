@@ -1250,7 +1250,12 @@ impl Machine {
                 // read from the image: while the printer runs, what it has not yet written out is missing
                 let image = self.data_image();
                 let Some(fs) = self.data_fs(&image) else { return String::new() };
-                let data = fs.read(&format!("{}/printer_data/logs/klippy.log", self.data_dir()));
+                let mut data = fs.read(&format!("{}/printer_data/logs/klippy.log", self.data_dir()));
+                if data.is_empty() {
+                    // (the Snapmaker U1: printer_data/logs is a link into another partition, and
+                    // klippy.log there one back to this place)
+                    data = fs.read(&format!("{}/klippylogs/klippy.log", self.data_dir()));
+                }
                 let text = String::from_utf8_lossy(&data[data.len().saturating_sub(400_000)..]).to_string();
                 let keep: Vec<&str> = text.lines().filter(|l| !l.starts_with("Stats ") && !l.starts_with("Receive: ") && !l.starts_with("Sent ") && !l.get(..90).unwrap_or(l).contains("Stats ") && !l.contains("Resetting prediction variance")).collect();
                 return keep[keep.len().saturating_sub(lines)..].join("\n");

@@ -344,6 +344,8 @@ your own firmware, and make them again after an update of the emulators:
     scribbler golden make k1-simpleaf              # from k1c-stock: SimpleAF, calibrated -> k1c-simpleaf (12 min)
     scribbler golden make k1c-simpleaf-cfs-afc     # from k1c-simpleaf: the K1 CFS kit with AFC (4 min)
     scribbler golden make hi-cfs-stock             # a new Hi with a CFS box, first start and self-check (40-50 min)
+    scribbler golden make u1-stock                 # a new Snapmaker U1, first start and device calibration (1.5 h)
+    scribbler golden make u1-extended              # from u1-stock: the community's Extended Firmware (3 min)
     scribbler create "My K1C" from=k1c-stock       # then: a printer from it, in seconds
 
 `golden make` makes a printer of its own, runs the recipe on it (its window opens in the
@@ -363,12 +365,65 @@ new printer, another recipe, a snapshot), the settings it needs, its steps, and 
 printer's name and note. Steps: start, stop, power_cycle, wait (`ready`, `idle`, ... as `scribbler
 wait`), gcode, adb (a command; `until` repeats it), adb_bg (a long one such as an installer, left
 running on the printer, its log followed), push, git, control, set, tap, wait_log, message,
-sleep. Screen taps are checked against what the printer's screen app writes in its own log
+sleep, fetch (a file from an https address, kept only if it has the SHA-256 and size the recipe
+names), install_update (a firmware update file installed on the switched-off printer, as
+`scribbler install-update`). Screen taps are checked against what the printer's screen app writes in its own log
 ("change language btn clicked", "load page selftestall"), or against the screen changing at all;
 no picture of the maker's screens is in a recipe or in this repository. Your own recipes go in
 `<work>/recipes/*.json` (one with a shipped recipe's id takes its place); `recipe show ID` prints
 a shipped one to start from. A recipe may turn speed-ups on while it runs (`"speedups":
 {"fast_heat": "on"}`); the golden printer has them off again, and its note says they were used.
+
+### Firmware built by others: the Snapmaker U1's Extended Firmware
+
+A Snapmaker U1 is made from an update file, and takes another one later, as the real printer
+does from a USB stick:
+
+    scribbler create NAME snapmaker-u1 [FILE]      # a new, empty printer from Snapmaker's update (or FILE)
+    scribbler install-update ID FILE               # FILE installed on a switched-off printer, its data kept
+
+`install-update` writes both slots' boot and system partitions anew and keeps the printer's own
+data (settings, calibrations, Wi-Fi, files); the root file system's kept overlay is cleared as
+the printer's updater clears it, and adb is put back on a printer made with it. It stands in for
+the firmware's own updater - the screen's, or an update page such as the Extended Firmware's -
+which cannot work in the emulator: that writes the other boot slot and restarts into it, and the
+emulator starts every printer from the first slot.
+
+When FILE was not built by Snapmaker, `create` and `install-update` say so in one line and go on:
+
+    note: this update file says it is "2.0.0-paxx12-24" (variant "extended"), built from Snapmaker's
+    2.0.0.205_20260914173503. It was not built by Snapmaker; scribbler goes on with it as it is.
+
+Nothing is refused and nothing is asked; `status` then has `firmware_says`. How it is told: by
+what the file says of itself - the version in its header (Snapmaker's are four numbers), whether
+the Linux board's image was packed with Rockchip's packer, and the root file system's version
+files (`/etc/FULLVERSION` in Snapmaker's form of version and build date; no `/etc/BASE_VERSION`
+or `/etc/BUILD_PROFILE`). Its limits: an update file carries check sums but nothing that could
+prove who built it, so this is recognition, not proof - a rebuild that kept all of Snapmaker's
+marks would pass as Snapmaker's, and a future Snapmaker build that numbered itself another way
+would get the note.
+
+The community's [Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware)
+(paxx12's; Snapmaker's firmware with Mainsail beside Fluidd, a settings page, SSH, camera and
+timelapse services) is made for a printer that has run Snapmaker's firmware: on a new, empty
+printer it cannot make the certificates its MQTT broker needs, and Klipper does not connect. So
+it comes as a recipe on top of the stock golden printer:
+
+    scribbler golden make u1-extended              # needs u1-stock (--with-base makes it first)
+    scribbler create "U1 extended" from=u1-extended
+
+The recipe fetches the project's tagged release v2.0.0-paxx12-24 from its GitHub releases, keeps
+it only if it has the SHA-256 and size the recipe names, installs it with `install-update`,
+starts the printer, checks what the firmware says it is, that Mainsail is on it and that the
+calibrations are still as done, homes once and takes the snapshot. Only a tagged release can be
+named by its hash. v2.0.0-paxx12-24 is built from Snapmaker's 2.0.0.205, while u1-stock runs
+2.1.2.159: a step back in Snapmaker's version, which the firmware takes (it puts its own
+printer.cfg, fluidd.cfg and moonraker.conf back; the chips run 2.0.0.205's programs). The
+project's rolling build of its develop branch is on 2.1.2.159 but is rebuilt at every push:
+download it yourself and give it to the recipe, `scribbler golden make u1-extended --as
+u1-extended-rolling update_file=FILE`. The firmware's own settings are left as it sets them:
+Fluidd as the web page, SSH off, its settings page behind the screen's Advanced Mode. Where its
+SSH server is switched on, the printer's port 22 is at `status`'s `net_more` "22".
 
 ## By hand
 
@@ -1159,4 +1214,6 @@ GPL-2.0-or-later, as QEMU (`LICENSE`).
 Firmware is not part of this project and not in this repository. Creality's is fetched from
 Creality's servers when a printer is made; Sovol's SV08 image is published by Sovol on Google
 Drive only and has to be downloaded by the user. Snapmaker's U1 update is fetched from Snapmaker's
-public server and checked against the SHA-256 this program knows it by.
+public server and checked against the SHA-256 this program knows it by. Firmware built by others
+(the Snapmaker U1's Extended Firmware, GPL-3.0-or-later) is its own project's: the recipe that
+installs it fetches a tagged release from that project's own releases, by its SHA-256.

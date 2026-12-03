@@ -1644,8 +1644,8 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             // the K1 family's CFS-C line (`ingenic::initramfs_development`)
             bail!("without=: the {}'s start-up scripts are in its read-only squashfs; none can be switched off", m["name"].as_str().unwrap_or("model"));
         }
-        if !(allwinner || nand || whole || ingenic) || (dev.shell && board.shell().is_none()) || (dev.adb.is_some() && !board.has_adb())
-            || (whole && !dev.without.is_empty()) {
+        if !(allwinner || nand || whole || ingenic || snapmaker) || (dev.shell && board.shell().is_none()) || (dev.adb.is_some() && !board.has_adb())
+            || ((whole || snapmaker) && !dev.without.is_empty()) {
             bail!("the {} has no such development services", m["name"].as_str().unwrap_or("model"));
         }
         if source.is_some() && !nand && !whole {
@@ -1685,8 +1685,14 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             None if snapmaker => {
                 if m["network"] == "wifi" {
                     // where the printer's screen keeps the networks it has joined: joined by itself from the first start
-                    crate::snapmaker::join_wifi(&image, &dir)?;
+                    crate::snapmaker::join_wifi(&image, &dir, dev.adb.is_some())?;
                     say(&format!("Wi-Fi: the network \"{}\" stored as the printer's screen stores one it has joined", crate::snapmaker::WIFI_SSID));
+                }
+                if let Some(adbd) = &dev.adb {
+                    // only a printer made with adb: Snapmaker's debug switch, the daemon and its script in the kept overlay
+                    crate::snapmaker::add_adb(&image, &dir, adbd, dev.adb_uart, dev.adb_keep)?;
+                    say(&format!("adb: Snapmaker's debug switch is on (/oem/.debug: what is written to the root file system now stays); \
+                                  nocry-adbd on port 5555 of the printer's network{}", allwinner::said_tty(dev.adb_uart)));
                 }
             }
             None => {

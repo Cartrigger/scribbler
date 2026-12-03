@@ -81,6 +81,7 @@
   "kernel": {"image": "kernel.img", "dtb": "board.dtb",
              "append": "earlycon=uart8250,mmio32,0xff210000 root=PARTUUID=614e0000-0000 rootfstype=squashfs ro rootwait delayacct storagemedia=emmc androidboot.storagemedia=emmc androidboot.mode=normal androidboot.verifiedbootstate=orange android_slotsufix=_a vertype=rel androidboot.fwver=ddr-v1.07-6e9ae14bbb,bl31-v1.21,bl32-v1.07,uboot-scribbler"},
   "data": {"partition": "oem", "overlay": ""},
-  "networks": {"wifi": {"nic": "user"}}
+  "networks": {"wifi": {"nic": "user"}},
+  "adb": {"network": true, "guest_port": 5555, "arch": "aarch64", "uart": 1}
  }
 }

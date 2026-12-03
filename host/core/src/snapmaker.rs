@@ -848,15 +848,88 @@ pub fn wifi_store() -> String {
 /// Puts the emulator's Wi-Fi network where the printer's screen keeps its networks, in the
 /// image's `oem` partition: the printer then joins it by itself at every start, as a printer
 /// does that was joined to a network on its screen. The printer must be off.
-pub fn join_wifi(image: &Path, scratch: &Path) -> Result<()> {
+/// `debug`: the printer has Snapmaker's debug switch (`DEBUG_SWITCH`: one made with adb). The
+/// screen program then keeps its networks in /etc/wpa_supplicant.conf instead (seen in its
+/// code: with /oem/.debug it hands that file to the Wi-Fi library, else its own) - which the
+/// kept overlay makes last; the network goes there too.
+pub fn join_wifi(image: &Path, scratch: &Path, debug: bool) -> Result<()> {
     let fs = disk::Fs::open(image, "oem").ok_or_else(|| anyhow!("the image has no oem partition"))?;
     let tmp = scratch.join("wifi-store.tmp");
     std::fs::write(&tmp, wifi_store())?;
-    let r = fs.mkdirs(WIFI_STORE_DIR).and_then(|_| fs.write(WIFI_STORE, &tmp));
+    let mut r = fs.mkdirs(WIFI_STORE_DIR).and_then(|_| fs.write(WIFI_STORE, &tmp));
+    if debug {
+        r = r.and_then(|_| fs.mkdirs(&format!("{UPPER}/etc"))).and_then(|_| fs.write(&format!("{UPPER}{DEBUG_WIFI_STORE}"), &tmp));
+    }
     let _ = std::fs::remove_file(tmp);
     r?;
-    if fs.read(WIFI_STORE) != wifi_store().as_bytes() {
+    if fs.read(WIFI_STORE) != wifi_store().as_bytes() || (debug && fs.read(&format!("{UPPER}{DEBUG_WIFI_STORE}")) != wifi_store().as_bytes()) {
         bail!("could not put the Wi-Fi network into the printer's storage");
+    }
+    Ok(())
+}
+
+/// Snapmaker's debug switch, in the oem partition: with this file there the root file system's
+/// overlay (/oem/overlay) is kept from one start to the next; without it the firmware empties
+/// the overlay at every start (/etc/init.d/S01aoverlayfs). A firmware update and a factory
+/// reset on the printer remove the file again.
+pub const DEBUG_SWITCH: &str = "/.debug";
+/// The overlay's upper directory there: what lies over the read-only root.
+const UPPER: &str = "/overlay/upper";
+/// Where the screen program keeps the networks it has joined while the debug switch is on.
+const DEBUG_WIFI_STORE: &str = "/etc/wpa_supplicant.conf";
+/// Where the adb daemon goes in the root file system.
+pub const ADBD: &str = "/usr/bin/nocry-adbd";
+/// The start-up script the daemon is started by. It takes the place of the firmware's own
+/// script of this name (which starts Snapmaker's adbd, on factory debug builds only): init
+/// makes its list of start-up scripts before the overlay is mounted, so a script under a name
+/// the firmware does not have would never be run.
+pub const ADB_SCRIPT: &str = "/etc/init.d/S48sm-adbd";
+
+/// The script: nocry-adbd on port 5555 of the printer's network and, with a `uart`, on that
+/// serial line (ttyS1, which the emulator switches on for a printer made with adb: `adblink`),
+/// started again when it ends. `keep`: the line held open by the script's shell
+/// (`allwinner::with_tty`). What the daemon says goes to /tmp/nocry-adbd.log.
+fn adb_service(uart: Option<u32>, keep: bool) -> String {
+    const SERVICE: &str = "#!/bin/sh
+# scribbler: adb for development (chosen when the printer was made; not Snapmaker's). nocry-adbd
+# is one's own build (tools/hi/build-adbd.sh --aarch64): no authentication, its shell /bin/sh.
+# This file lies over the firmware's own S48sm-adbd, which starts Snapmaker's adbd on factory
+# debug builds only; it is kept because /oem/.debug exists (see S01aoverlayfs). The emulator
+# forwards the printer's port 5555 to this computer.
+case \"$1\" in
+start)
+\tstart-stop-daemon -S -b -m -p /tmp/nocry-adbd.pid -a /bin/sh -- -c \\
+\t\t'exec </dev/null >/tmp/nocry-adbd.log 2>&1; while :; do /usr/bin/nocry-adbd --tcp 0.0.0.0:5555; sleep 2; done'
+\t;;
+esac
+exit 0
+";
+    crate::allwinner::with_tty(SERVICE, uart, keep)
+}
+
+/// adb on a U1 (only for a printer made with `adb=`; a plain one stays as Snapmaker's update
+/// makes it): the debug switch, and in the overlay it keeps the daemon and its start-up script,
+/// all in the image's `oem` partition. No password or key file is read or written. The printer
+/// must be off.
+pub fn add_adb(image: &Path, scratch: &Path, adbd: &Path, uart: Option<u32>, keep: bool) -> Result<()> {
+    let fs = disk::Fs::open(image, "oem").ok_or_else(|| anyhow!("the image has no oem partition"))?;
+    let (daemon, script) = (format!("{UPPER}{ADBD}"), format!("{UPPER}{ADB_SCRIPT}"));
+    let service = adb_service(uart, keep);
+    let tmp = scratch.join("adb-service.tmp");
+    let empty = scratch.join("adb-switch.tmp");
+    std::fs::write(&tmp, &service)?;
+    std::fs::write(&empty, b"")?;
+    let r = fs.mkdirs(&format!("{UPPER}/usr/bin"))
+        .and_then(|_| fs.mkdirs(&format!("{UPPER}/etc/init.d")))
+        .and_then(|_| fs.write(&daemon, adbd))
+        .and_then(|_| fs.write(&script, &tmp))
+        .and_then(|_| fs.write(DEBUG_SWITCH, &empty))
+        .and_then(|_| fs.script(&[daemon.as_str(), script.as_str()].iter().flat_map(|f| [format!("sif {f} mode 0100755"), format!("sif {f} uid 0"), format!("sif {f} gid 0")]).collect::<Vec<_>>()));
+    let _ = std::fs::remove_file(tmp);
+    let _ = std::fs::remove_file(empty);
+    r?;
+    if fs.read(&daemon) != std::fs::read(adbd)? || fs.read(&script) != service.as_bytes() || !fs.list("/").iter().any(|e| e.name == DEBUG_SWITCH.trim_start_matches('/')) {
+        bail!("could not put the adb daemon on the printer");
     }
     Ok(())
 }
@@ -865,6 +938,20 @@ pub fn join_wifi(image: &Path, scratch: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn the_adb_script_on_a_u1() {
+        // rcS runs it with "start" and waits for it: it must come back at once (as the Ingenic boards')
+        let s = adb_service(None, true);
+        assert!(s.starts_with("#!/bin/sh\n") && s.contains("\tstart-stop-daemon -S -b -m -p /tmp/nocry-adbd.pid -a /bin/sh -- -c \\\n") && !s.contains(" &\n"));
+        assert!(s.contains("; while :; do /usr/bin/nocry-adbd --tcp 0.0.0.0:5555; sleep 2; done'\n") && !s.contains("ttyS"));
+        // with the line: opened by the script's shell before the loop, and named to the daemon
+        let s = adb_service(Some(1), true);
+        assert!(s.contains("2>&1; while ! [ -c /dev/ttyS1 ]; do sleep 1; done; exec 3<>/dev/ttyS1; while :; do /usr/bin/nocry-adbd --tcp 0.0.0.0:5555 --tty /dev/ttyS1; sleep 2; done'\n"), "{s}");
+        assert!(!adb_service(Some(1), false).contains("exec 3<>"));
+        // in the place of a script the firmware has: only those are run
+        assert!(ADB_SCRIPT.ends_with("/S48sm-adbd"));
+    }
 
     fn encoded(b: &[u8]) -> Vec<u8> {
         let mut inverse = [0u8; 256];

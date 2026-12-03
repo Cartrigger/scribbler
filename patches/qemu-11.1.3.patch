@@ -505,7 +505,7 @@ index 328d96a..fdd9319 100644
   * In deterministic execution mode, instructions doing device I/Os
   * must be at the end of the TB.
 diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
-index 6f5b2ad..169f500 100644
+index 6f5b2ad..11f9735 100644
 --- a/hw/arm/Kconfig
 +++ b/hw/arm/Kconfig
 @@ -321,7 +321,6 @@ config ALLWINNER_H3
@@ -524,7 +524,7 @@ index 6f5b2ad..169f500 100644
      select A9MPCORE
      select ADM1266
      select ADM1272
-@@ -727,3 +727,45 @@ config ARMSSE
+@@ -727,3 +727,58 @@ config ARMSSE
      select UNIMP
      select SSE_COUNTER
      select SSE_TIMER
@@ -553,6 +553,19 @@ index 6f5b2ad..169f500 100644
 +    select SERIAL_MM
 +    select SD
 +
++config SNAPMAKER_U1
++    bool
++    default y
++    depends on TCG && AARCH64
++    select ARM_GIC
++    select SERIAL_MM
++    select SDHCI
++    select SD
++    select I2C
++    select USB_DWC3
++    select USB_EHCI_SYSBUS
++    select USB_OHCI_SYSBUS
++
 +config CREALITY_T113
 +    bool
 +    default y
@@ -571,15 +584,16 @@ index 6f5b2ad..169f500 100644
 +    select UNIMP
 +    select SD
 diff --git a/hw/arm/meson.build b/hw/arm/meson.build
-index 4233a80..8cee601 100644
+index 4233a80..746a937 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
-@@ -15,6 +15,11 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
+@@ -15,6 +15,12 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
  arm_common_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa-ref.c'))
  arm_common_ss.add(when: 'CONFIG_STELLARIS', if_true: files('stellaris.c'))
  arm_common_ss.add(when: 'CONFIG_STM32VLDISCOVERY', if_true: files('stm32vldiscovery.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_T113', if_true: files('t113.c', 't113_wifi.c', 't113_rtl8189fs.c', 't113_dma.c', 't113_spi.c', 't113_ledc.c', 't113_can.c', 't113_g2d.c', '../misc/scribbler_jpeg.c'))
 +arm_common_ss.add(when: 'CONFIG_SOVOL_SV08', if_true: files('h616.c', 'usb_chip_link.c'))
++arm_common_ss.add(when: 'CONFIG_SNAPMAKER_U1', if_true: files('rk3562.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('t113_rs485.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('creality_cfs.c', 'creality_nano.c'))
 +arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'gd32h737.c', 'printer_boards.c', 'unit_frame.c', 'nano_board.c', 'lite_board.c', 'mini_board.c', 'cfs_board.c', 'unit_bus.c', 'bxcan.c', 'stm32_usbfs.c'))

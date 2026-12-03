@@ -6978,3 +6978,120 @@ VM); 5. the VNC path: same code as on Linux, nothing found; 6. the chips' wake-u
 instead of a pipe: per pin change across chips only.
 **Ask the user for:** `scribbler timing --emulators`, the status bar's reason while slow
 (`scribbler status ID`: slow, slow_for), Windows version and processor.
+
+## The Snapmaker U1's Extended Firmware as a recipe; a file that is not the maker's build is said so (2026-12-03)
+
+Follows "The Snapmaker U1 on firmware built by others". The owner's decisions: a recipe from
+u1-stock; the command stays `install-update`; a file that is not Snapmaker's is warned about and
+gone on with; port 22 stays forwarded for every model. Commits 8175864 (the note), 9aca7aa (the
+recipe and its steps), 41d214d (logs), cf0bdf5 (README), and this section's. Scratch:
+~/scribbler-work/src/u1-recipe-job/ (bin/pick.py takes hunks of a diff by number; golden2.out,
+probe/, proof/, desc-*). Nothing of the firmware project is in the repository; facts only.
+
+**Whose build an update file is** (`snapmaker::Origin`, `origin()`; `unpack` says the line
+before anything is written, so `create ... FILE`, `install-update` and the recipe step all have
+it). Signs, any one of which makes the file "not built by Snapmaker":
+1. the wrapper's version is not four numbers (theirs: "2.0.0.2050de1a77");
+2. the Rockchip image's header names no chip (not Rockchip's packer);
+3. the root file system's /etc/FULLVERSION is not `N.N.N.N_<14 digits>` (theirs:
+   "2.0.0-paxx12-24"), or is missing;
+4. /etc/BASE_VERSION is there (theirs keeps Snapmaker's version in it);
+5. /etc/BUILD_PROFILE is there ("extended").
+The line: `note: this update file says it is "2.0.0-paxx12-24" (variant "extended"), built from
+Snapmaker's 2.0.0.205_20260914173503. It was not built by Snapmaker; scribbler goes on with it as
+it is.` No refusal, no question. The printer's record and `status` get `firmware_says` (taken
+away again by a later install of Snapmaker's own; kept through snapshots). The first line of the
+unpacking reads "update VERSION (DATE)" instead of "Snapmaker's update ..." for such a version.
+- **Chosen against:** a list of known hashes of Snapmaker's releases (only 2.1.2.159's is known
+  here; every release Snapmaker makes later would be "unknown" until a new scribbler) and the
+  header's packer mark alone (one fact about a tool).
+- **Limits (also in the README and help):** an update file carries MD5 sums and no signature this
+  program could check, so this is recognition by what the file says, not proof. A rebuild that
+  kept all five marks would pass as Snapmaker's; a Snapmaker build numbered another way would
+  get the note. Snapmaker's 2.0.0.205 itself was not at hand: its FULLVERSION form is taken from
+  their BASE_VERSION ("2.0.0.205_20260914173503").
+- SEEN on the three files at hand (the ignored test `a_real_updates_origin`,
+  SCRIBBLER_U1_UPDATE=FILE): Snapmaker's 2.1.2.159 no sign; both of theirs all five; 20 ms a
+  file. Unit tests: `whose_build_an_update_is` (each sign alone, the line's text, control
+  characters and length of what a file says), `a_file_that_is_no_update`.
+- **For a dialog** (not built into the GUI: gui/ is others'): `nvm_update_file_json(model,
+  file)` -> {update, maker, says, base, variant, maker_built, signs, warning} - "warning" is the
+  same line; `nvm_install_update_json(id, file, cb, user)` (there was no ffi for install-update).
+  Both compiled, neither called by anything yet.
+
+**Recipe steps added** (recipe.rs; general, not U1 wording):
+- `{"fetch": "https://...", "file": NAME, "sha256": 64 hex, "size": BYTES, "capture": VAR,
+  "local": "${param}"}` - `firmware::fetch_checked` into `recipe::fetch_dir()` =
+  `<data>/firmware/recipes/` (**a folder of its own on purpose**: in `<data>/firmware/` the U1's
+  own pattern `U1_*_upgrade.bin` would find "U1_extended_..." and `create NAME snapmaker-u1`
+  would take it as the stock firmware). A copy there with the hash is used as it is. Validation
+  refuses a fetch without https, file, sha256, size or capture. "local" non-empty: that file of
+  this computer, as it is, nothing fetched.
+- `{"install_update": "${update}"}` - `machine::install_update`; its lines go to the run's log,
+  the "note: ..." line to the terminal too.
+
+**Recipe u1-extended** (host/core/recipes/u1-extended.json; 16 steps; from recipe u1-stock):
+fetch v2.0.0-paxx12-24 (253893376 bytes, SHA-256 42dcf59e...3070, from the project's GitHub
+release; `update_file=FILE` for another build, e.g. the rolling one with `--as
+u1-extended-rolling`), install_update, start, wait ready, /etc/FULLVERSION, /etc/BUILD_PROFILE,
+/etc/BASE_VERSION, Mainsail's files, extended2.cfg's `frontend:` and `ssh:` (captured for the
+note, not changed), the web page's title and Moonraker's component list (timelapse) by curl on
+the printer, gui_config.json's passes, G28, wait idle, stop. No speed-ups (nothing heats).
+- **SEEN: `golden make u1-extended` 3m 02s** (fetch 3 s for 254 MB on this line - the real
+  download, checked; install 1 s; start to Klipper ready 1m 38s; G28 1m 19s), host load 10-19,
+  the printer shown through the launcher's request file. Snapshot **u1-extended** kept (took
+  "1h 33m" with its base). Its note says what is on: web page fluidd (Mainsail on it, chosen on
+  the firmware's settings page), SSH false, firmware-config behind the screen's Advanced Mode
+  (off: no /oem/printer_data/.fluidd, nothing listening on 9091 or 22), adb ours with
+  /oem/.debug, Wi-Fi scribbler.
+- The first run failed at the Moonraker check: `/server/info` still said klippy_state "startup"
+  in the second after `wait ready` (which asks printer/info); one Klipper start in the log, no
+  restart. The check now looks at the component list only.
+
+**The older base over the newer stock printer (2.1.2.159 -> 2.0.0.205): sound as far as seen.**
+SEEN on a printer from=u1-stock + install-update (fast heating on, nothing else): Klipper ready
+59 s after the start with the 2.0.0 chip files; the firmware "restore changed config file" for
+fluidd.cfg, moonraker.conf, printer.cfg, printer_v2.cfg (the old printer.cfg kept beside as
+printer-DATE.cfg); gui_config.json still guide_pass 1 and the three calibration passes 1;
+config/snapmaker/ (bed_mesh_default.json, extruder_base_position.json, input_shaper.json) and
+config/persistent/ kept; no Klipper error or shutdown in that start's klippy.log (it logs a
+missing persistent/purifier.json); G28 148 s (host load 25), T1, T0; **the two-colour test print (u1-square-2.gcode of the U1 print job, bed leveling on,
+extruders 0 and 1) complete: 540 s printing / 628 s / 1185 s on the clock, no error.**
+Not looked at: Moonraker's database written by the newer Moonraker (no failed component), the
+screen's pages one by one.
+
+**SEEN on a printer made from the snapshot** ("u1x proof" = `create from=u1-extended
+fast_heat=on`, started through the owner's launcher; fast heating on, no other speed-up):
+start to Klipper ready 79 s; /etc/FULLVERSION 2.0.0-paxx12-24, BASE_VERSION
+2.0.0.205_20260914173503; `status` has firmware_says; Fluidd's page and Moonraker's
+/server/info through the forwarded port from this computer; nothing listening on 22, no Advanced
+Mode marker; G28 81 s; T2 and T0 (7 s the second); **the two-colour test print
+(u1-square-2.gcode, `run-test` with SET_PRINT_PREFERENCES BED_LEVEL=1 and SET_PRINT_USED_EXTRUDERS
+EXTRUDERS=0,1: leveling, T0, the change to T1 with the firmware's pre-extrusion) complete: 543 s
+printing / 630 s / 925 s on the clock, no error, no "Timer too close"**; host load 8-19, the
+dynamic slow-down at 1.2 when looked at. Also SEEN: `create NAME snapmaker-u1 FILE` with the
+rolling build prints the note and makes the printer (firmware_says in status); with Snapmaker's
+own file no note and "Snapmaker's update 2.1.2.159" as before (both printers deleted unstarted).
+
+**Small fix:** `scribbler logs` on a switched-off U1 finds klippy.log (`Machine::log`: also
+`/klippylogs/klippy.log` of the data partition; on the U1 printer_data/logs links into userdata
+and klippy.log there back into oem). SEEN on the kept printer of the failed first run.
+moonraker.log (on userdata) is still "missing" from a switched-off U1.
+
+**Checks:** cargo test 156 + 15 + 7 + 2 passed on the tree at commit time (others' work in it);
+cargo check x86_64-pc-windows-gnu; describe-all (24 files) byte-identical between the installed
+CLI and this build. **Not run:** the emulators' builds, the stand-alone C tests, chip-check (no
+emulator code touched); the GUI (not changed, not rebuilt); the ffi functions at run time;
+macOS and Windows runs (the new code is file reading and ureq, as the U1's own fetch).
+
+**Open / mind:**
+- `create ... FILE` with a non-Snapmaker file is done under one's own steam: the printer made
+  that way still does not work with v2.0.0-paxx12-24 (no certificates; the earlier section).
+  The note does not say that; the help and README send the reader to the recipe.
+- A `create` whose output is cut off (piped into `head`) dies of the closed pipe and leaves a
+  half-made folder without machine.json in `<work>/machines` (met here with two of mine,
+  removed by hand). Not new, not fixed.
+- The GUI has no place yet for an update file, the note or `golden make`; the ffi is there.
+- The tagged release is the project's "Latest" of 2026-10-25; when it tags a newer one the
+  recipe's four values (address, file, size, sha256) and the texts' "2.0.0.205" change.
+- My printers are deleted; the owner's "U1" and "U1 extended" were not touched.

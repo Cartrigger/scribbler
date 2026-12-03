@@ -60,6 +60,13 @@ jobs:
           (cd adbd && sha256sum -c ../expected) || echo "::warning::the adb daemons differ from the author's build of nocry $NOCRY_COMMIT with zig $ZIG_VERSION"
       - uses: actions/upload-artifact@v4
         with: { name: adbd, path: adbd/ }
+      # the timing benchmark's guest (tools/bench: a program of ours for the emulated chip, 560 bytes, kept built
+      # in the repository so that `scribbler timing --emulators` needs no compiler): built again here, to see that
+      # the file is what its source makes (a difference is worth a look, not a failure)
+      - name: Timing guest
+        run: |
+          tools/bench/build.sh "$RUNNER_TEMP/bench-guest.bin"
+          cmp "$RUNNER_TEMP/bench-guest.bin" tools/bench/bench-guest.bin || echo "::warning::tools/bench/bench-guest.bin is not what zig $ZIG_VERSION builds from tools/bench/guest.c"
 
   linux:
     name: Linux AppImage
@@ -142,6 +149,17 @@ jobs:
           SCRIBBLER_WORK=$PWD/first ./scribbler-*.AppImage > first.log 2>&1 &
           pid=$!; sleep 15
           cat first.log; kill -0 $pid; ls -l first/launcher.lock; kill $pid
+      # Not a test of the package: numbers to compare the systems by - how exact this runner's waits are, what a
+      # message between emulators costs, and two chips' emulators at rest with a program of ours (no firmware):
+      # their clocks, how far behind they run, the slow-down that makes. It fails only if the program or an
+      # emulator fails. The table is in the log and in the artifact timing-NAME.
+      - name: Timing
+        shell: bash
+        timeout-minutes: 5
+        run: SCRIBBLER_WORK=$PWD/smoke squashfs-root/usr/bin/scribbler timing --emulators | tee timing-linux.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: timing-linux, path: timing-linux.txt, if-no-files-found: ignore }
       - uses: actions/upload-artifact@v4
         with: { name: linux, path: "scribbler-*.AppImage" }
 
@@ -248,6 +266,23 @@ jobs:
           if ($l.HasExited) { Write-Error "the launcher ended at its first start (exit $($l.ExitCode))"; exit 1 }
           Stop-Process $l
           if (-not (Test-Path first\launcher.lock) -and -not (Test-Path first\launcher.info)) { Write-Error "no lock in a new folder"; exit 1 }
+      # Not a test of the package: numbers to compare the systems by - how exact this runner's waits are, what a
+      # message between emulators costs, and two chips' emulators at rest with a program of ours (no firmware):
+      # their clocks, how far behind they run, the slow-down that makes. It fails only if the program or an
+      # emulator fails. The table is in the log and in the artifact timing-NAME.
+      # (On Windows the emulators run twice: with their waits in whole milliseconds, as they were, and with the
+      # high-resolution timer.)
+      - name: Timing
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $env:SCRIBBLER_WORK = "$PWD\smoke"
+          $d = (Get-ChildItem -Directory scribbler-*-windows-x64).FullName
+          & "$d\scribbler.exe" timing --emulators | Tee-Object timing-windows.txt
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: timing-windows, path: timing-windows.txt, if-no-files-found: ignore }
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: "scribbler-*.zip" }
 
@@ -344,6 +379,17 @@ jobs:
           SCRIBBLER_WORK=$PWD/first QT_QPA_PLATFORM=offscreen $APP/Contents/MacOS/scribbler > first.log 2>&1 &
           pid=$!; sleep 15
           cat first.log; kill -0 $pid; ls -l first/launcher.lock; kill $pid
+      # Not a test of the package: numbers to compare the systems by - how exact this runner's waits are, what a
+      # message between emulators costs, and two chips' emulators at rest with a program of ours (no firmware):
+      # their clocks, how far behind they run, the slow-down that makes. It fails only if the program or an
+      # emulator fails. The table is in the log and in the artifact timing-NAME.
+      - name: Timing
+        shell: bash
+        timeout-minutes: 5
+        run: SCRIBBLER_WORK=$PWD/smoke gui/build/scribbler.app/Contents/MacOS/scribbler-cli timing --emulators | tee timing-macos.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: timing-macos, path: timing-macos.txt, if-no-files-found: ignore }
       - name: Disk image
         run: |
           V=${GITHUB_REF_NAME#v}; [[ "$GITHUB_REF" == refs/tags/* ]] || V=dev

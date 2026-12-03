@@ -841,6 +841,23 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         }
     }
 
+    // a buzzer on a controller chip's pin that Klipper drives: [output_pin beeper] and the like
+    // (the SV08's beside its LCD), [pwm_cycle_time beeper]. pwm: driven with a square wave (a
+    // piezo disc, as an M300 macro needs it); else it sounds by itself while its pin is on
+    for (name, s) in cfg.iter() {
+        let mut words = name.split_whitespace();
+        let kind = words.next().unwrap_or("");
+        let what = words.next().unwrap_or("").to_ascii_lowercase();
+        if !matches!(kind, "output_pin" | "pwm_cycle_time") || !(what.contains("beep") || what.contains("buzz")) {
+            continue;
+        }
+        if let Some(pin) = p.pin(s.get("pin")) {
+            let pwm = kind == "pwm_cycle_time" || s.get("pwm").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes" | "on"));
+            d.insert("buzzer".into(), json!({"pin": pin, "pwm": pwm}));
+            break;
+        }
+    }
+
     // switches that say "filament is there" by pulling their pin low
     let mut low = Map::new();
     for (name, s) in cfg.iter() {

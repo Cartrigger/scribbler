@@ -484,6 +484,7 @@ static void nebula_class_init(ObjectClass *oc, const void *data)
     X2000_MACHINE_CLASS(oc)->console_uart = 4;
     X2000_MACHINE_CLASS(oc)->ns2009 = true;
     X2000_MACHINE_CLASS(oc)->wifi_wake_gpio = 4 * 32 + 2;      /* PE2 (130 in the device tree) */
+    X2000_MACHINE_CLASS(oc)->buzzer_gpio = 2 * 32 + 3;         /* PC03: what /usr/bin/beep switches */
 }
 
 static void k1_class_init(ObjectClass *oc, const void *data)

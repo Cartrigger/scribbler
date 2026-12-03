@@ -64,6 +64,7 @@
 #include "creality_cfs.h"
 #include <math.h>
 #endif
+#include "../misc/scribbler_sound.h"
 
 /*
  * ---- what needs nothing of the emulator: geometry and tables, with a test of their own ----
@@ -1357,6 +1358,39 @@ static void kh_run(KHeat *k, double until)
     }
 }
 
+/* the buzzer's pin, as a chip's firmware drives it: what the watch tells of it */
+static struct { int64_t ns; int hz, duty; } tone_said[16];
+static int tone_nsaid;
+
+static void tone_test_say(void *opaque, const char *name, int64_t wall_us, int64_t ns, int hz, int duty)
+{
+    if (tone_nsaid < 16) {
+        tone_said[tone_nsaid].ns = ns;
+        tone_said[tone_nsaid].hz = hz;
+        tone_said[tone_nsaid++].duty = duty;
+    }
+}
+
+/* runs the pin through edges (ns, level; ended by a time of 0 ... the test's end), calling the tick when asked for */
+static void tone_test_run(ToneWatch *w, const int64_t (*edge)[2], int n, int64_t end)
+{
+    int64_t tick = 0;
+    int i;
+
+    for (i = 0; i <= n; i++) {
+        int64_t t = i < n ? edge[i][0] : end;
+
+        while (tick && tick <= t) {
+            tick = tone_tick(w, tick);
+        }
+        if (i < n) {
+            int64_t at = tone_edge(w, t, t / 1000, (int)edge[i][1]);
+
+            tick = at && (!tick || at < tick) ? at : tick;
+        }
+    }
+}
+
 int main(void)
 {
     static const double points[4][2] = { { 36, 10 }, { 36, 320 }, { 346, 320 }, { 346, 10 } };
@@ -1909,6 +1943,42 @@ int main(void)
             CHECK(inside && c_fast.boosts == 1, "fast heating: PID_CALIBRATE comes to the real values (only its first heat-up boosted)");
         }
     }
+    /* the buzzer: an active one switched on for 10 ms (the SV08's BEEP), then a piezo driven at 2 kHz, 1 kHz, and held on */
+    {
+        ToneWatch w = { .name = "beeper", .own_hz = TONE_ACTIVE_HZ, .say = tone_test_say };
+        static int64_t e[600][2];
+        int n = 0, k;
+
+        e[n][0] = 1; e[n++][1] = 0;
+        e[n][0] = 100000000; e[n++][1] = 1;
+        e[n][0] = 110000000; e[n++][1] = 0;
+        tone_test_run(&w, e, n, 200000000);
+        CHECK(tone_nsaid == 2 && tone_said[0].ns == 100000000 && tone_said[0].hz == TONE_ACTIVE_HZ && tone_said[0].duty == 100 &&
+              tone_said[1].ns == 110000000 && tone_said[1].hz == 0 && w.changes == 1,
+              "an active buzzer on for 10 ms: %d Hz from %.1f ms to %.1f ms, told %d times", tone_said[0].hz, tone_said[0].ns / 1e6, tone_said[1].ns / 1e6, tone_nsaid);
+
+        w = (ToneWatch){ .name = "beeper", .own_hz = 0, .say = tone_test_say };
+        tone_nsaid = n = 0;
+        e[n][0] = 1; e[n++][1] = 0;
+        for (k = 0; k < 200; k++) {             /* 100 ms of 2 kHz at 50 % from 1 s */
+            e[n][0] = 1000000000 + k * 500000LL; e[n++][1] = 1;
+            e[n][0] = 1000000000 + k * 500000LL + 250000; e[n++][1] = 0;
+        }
+        for (k = 0; k < 50; k++) {              /* at once 50 ms of 1 kHz at 25 % */
+            e[n][0] = 1100000000 + k * 1000000LL; e[n++][1] = 1;
+            e[n][0] = 1100000000 + k * 1000000LL + 250000; e[n++][1] = 0;
+        }
+        e[n][0] = 1300000000; e[n++][1] = 1;    /* held on for 20 ms: a piezo says nothing */
+        e[n][0] = 1320000000; e[n++][1] = 0;
+        tone_test_run(&w, e, n, 1500000000);
+        CHECK(tone_nsaid == 3 && tone_said[0].ns == 1000000000 && tone_said[0].hz == 2000 && tone_said[0].duty == 50 &&
+              tone_said[1].hz == 1000 && tone_said[1].duty == 25 && tone_said[1].ns >= 1100000000 && tone_said[1].ns <= 1101000000 &&
+              tone_said[2].hz == 0 && tone_said[2].ns == 1149250000 && w.changes == 1,
+              "a piezo at 2 kHz for 100 ms, then 1 kHz for 50 ms: %d Hz %d %% at %.2f ms, %d Hz %d %% at %.2f ms, silent at %.2f ms; told %d times",
+              tone_said[0].hz, tone_said[0].duty, tone_said[0].ns / 1e6, tone_said[1].hz, tone_said[1].duty, tone_said[1].ns / 1e6,
+              tone_said[2].ns / 1e6, tone_nsaid);
+    }
+
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }
@@ -2103,6 +2173,13 @@ typedef struct BoardDesc {
         int cs, a0, rst, clk, mosi, enc[2], click, beeper;
         bool click_low;
     } lcd;
+    /*
+     * A buzzer on a pin that Klipper drives ([output_pin beeper]; "buzzer"), or NOPIN.  pwm: the
+     * configuration drives it with a square wave (a piezo disc: silent while the pin only
+     * stays on); else it sounds by itself while its pin is on.
+     */
+    int buzzer;
+    bool buzzer_pwm;
     struct {                        /* strips of WS2812 lights ("NeoPixel"), or pin NOPIN */
         int pin, count;
     } led[NLED];
@@ -2469,10 +2546,11 @@ struct BoardState {
         QEMUTimer *knob_timer, *click_timer;
         int knob_turns, knob_phase;             /* detents still to turn (minus: the other way); where in the four steps of one */
         bool pressed;
-        bool beep_on;                           /* the beeper: sounding; how often it has; since when */
-        unsigned beeps;
-        int64_t beep_since;
     } lcd;
+    /* the buzzer (buzzer_pin()): what it does, as found from its pin; when it began to sound */
+    ToneWatch tone;
+    QEMUTimer *tone_timer;
+    int64_t tone_since;
     /* a descent of Z towards a switch probe that another chip reads (probe_descent()) */
     int64_t down_steps, down_at;
     bool down_slow;
@@ -2563,7 +2641,7 @@ static bool i2c_pin(I2cDev *d, int pin, int level);
 static void board_slow(BoardState *s, int reason, bool on, const char *why);
 static void probe_descent(BoardState *s, bool up);
 static void lcd_clock(BoardState *s, int level);
-static void lcd_beeper(BoardState *s, int level);
+static void buzzer_pin(BoardState *s, int level);
 static void lcd_reset(BoardState *s);
 static void probe_descent_rest(BoardState *s, int64_t now);
 static void changer_update(BoardState *s);
@@ -5203,8 +5281,8 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
         lcd_clock(s, level);
         return;
     }
-    if (pin == d->lcd.beeper && d->lcd.beeper != NOPIN) {
-        lcd_beeper(s, level);
+    if (pin == d->buzzer && d->buzzer != NOPIN) {
+        buzzer_pin(s, level);
         return;
     }
     if (d->lcd.clk != NOPIN && (pin == d->lcd.mosi || pin == d->lcd.cs || pin == d->lcd.a0 || pin == d->lcd.rst)) {
@@ -5355,8 +5433,7 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
  * The picture is the emulator's display (a QEMU console, so "-vnc" shows it), four pixels a
  * dot.  The knob: a turn of the mouse wheel is one detent - the two encoder lines go through
  * their four steps, 5 ms apart (Klipper looks every 2 ms) - and the left button is the press.
- *   The beeper beside it is a pin that is on or off: counted, said on stderr with how long it
- *   sounded, and in "status" ("beeper": on, beeps).  No sound is made.
+ *   The beeper beside it is the printer's buzzer: buzzer_pin() below.
  */
 #define LCD_W       128
 #define LCD_H       64
@@ -5402,21 +5479,49 @@ static void lcd_byte(BoardState *s, uint8_t b, bool picture)
     s->lcd.dirty = true;
 }
 
-static void lcd_beeper(BoardState *s, int level)
+/*
+ * The buzzer on a controller chip's pin ([output_pin beeper]: the SV08's, beside its LCD).
+ * What it does is found from the pin's edges (ToneWatch, ../misc/scribbler_sound.h) and told
+ * to the launcher, which plays it; here it is counted, said on stderr with how long it
+ * sounded, and in "status" ("beeper": on, beeps, hz).
+ */
+static void buzzer_say(void *opaque, const char *name, int64_t wall_us, int64_t ns, int hz, int duty)
 {
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    bool on = level == 1;
+    BoardState *s = opaque;
 
-    if (on == s->lcd.beep_on) {
-        return;
+    if (hz && !s->tone_since) {
+        s->tone_since = ns ? ns : 1;
+    } else if (!hz && s->tone_since) {
+        fprintf(stderr, "beeper at %.3f s: sounded for %.1f ms (%u so far)\n", ns / 1e9, (ns - s->tone_since) / 1e6, s->tone.changes);
+        s->tone_since = 0;
     }
-    s->lcd.beep_on = on;
-    if (on) {
-        s->lcd.beeps++;
-        s->lcd.beep_since = now;
-    } else {
-        fprintf(stderr, "beeper at %.3f s: sounded for %.0f ms (%u so far)\n", now / 1e9, (now - s->lcd.beep_since) / 1e6, s->lcd.beeps);
+    sound_log(name, wall_us, ns, hz, duty);
+}
+
+static void buzzer_arm(BoardState *s, int64_t at)
+{
+    if (at && !timer_pending(s->tone_timer)) {
+        timer_mod(s->tone_timer, at);
     }
+}
+
+static void buzzer_tick(void *opaque)
+{
+    BoardState *s = opaque;
+
+    buzzer_arm(s, tone_tick(&s->tone, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)));
+}
+
+static void buzzer_pin(BoardState *s, int level)
+{
+    if (!s->tone_timer) {
+        s->tone.name = "beeper";
+        s->tone.own_hz = s->d->buzzer_pwm ? 0 : TONE_ACTIVE_HZ;
+        s->tone.say = buzzer_say;
+        s->tone.opaque = s;
+        s->tone_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, buzzer_tick, s);
+    }
+    buzzer_arm(s, tone_edge(&s->tone, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), g_get_real_time(), level));
 }
 
 static void lcd_clock(BoardState *s, int level)
@@ -6506,6 +6611,12 @@ static const BoardDesc *desc_load(const char *path)
     d->lcd.click = desc_pin(sub, "click");
     d->lcd.click_low = sub && qdict_get_try_bool(sub, "click_low", false);
     d->lcd.beeper = desc_pin(sub, "beeper");
+    d->buzzer = d->lcd.beeper;                  /* (a description from before "buzzer") */
+    sub = qdict_get_qdict(o, "buzzer");
+    if (sub) {
+        d->buzzer = desc_pin(sub, "pin");
+        d->buzzer_pwm = qdict_get_try_bool(sub, "pwm", false);
+    }
     sub = qdict_get_qdict(o, "thermistor_tables");
     for (i = 0; i < 2; i++) {
         const QDict *t = sub ? qdict_get_qdict(sub, i ? "bed" : "hotend") : NULL;
@@ -6912,8 +7023,9 @@ static char *boards_get_status(Object *obj, Error **errp)
         g_string_append_printf(o, ", \"selector\": {\"angle\": %.1f, \"place\": %d, \"motor\": %d}", w->sel_angle,
                                selector_place(w->sel_angle, d->sel.npos) + 1, w->sel_dir);
     }
-    if (d->lcd.clk != NOPIN && d->lcd.beeper != NOPIN && pin_here(s, d->lcd.clk)) {
-        g_string_append_printf(o, ", \"beeper\": {\"on\": %s, \"beeps\": %u}", s->lcd.beep_on ? "true" : "false", s->lcd.beeps);
+    if (d->buzzer != NOPIN && pin_here(s, d->buzzer)) {
+        g_string_append_printf(o, ", \"beeper\": {\"on\": %s, \"beeps\": %u, \"hz\": %d}", s->tone.said_hz ? "true" : "false",
+                               s->tone.changes, s->tone.said_hz);
     }
     if (d->changer.nplace) {
         /* the nozzle changer: its places, and where each hot end is (the place's number; the number of places: in the head) */

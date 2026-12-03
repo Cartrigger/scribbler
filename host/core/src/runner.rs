@@ -128,6 +128,8 @@ fn lifeline(c: &mut Command) {
 fn emulator(name: &str, run: &Path) -> Result<Command> {
     let mut c = Command::new(crate::paths::emulator(name)?);
     c.current_dir(run);
+    // what the printer's buzzers do goes into sound-<pid>.log there (`sound`)
+    c.env("SCRIBBLER_SOUND", "1");
     lifeline(&mut c);
     #[cfg(windows)]
     {
@@ -858,6 +860,13 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
     for f in ["world", "clock", "motion.log", crate::cfs::LINK, crate::adblink::STATE_FILE] {
         let _ = std::fs::remove_file(run.join(f));
     }
+    // ... and the last run's sounds
+    for e in std::fs::read_dir(run).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with("sound-") && name.ends_with(".log") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 
     for c in chips {
         let kernel = match &c.stand_in_as {
@@ -1205,9 +1214,9 @@ mod tests {
         let settings = json!({"network": "none"});
         let (machine, args) = board_args(&k3, &BoardStart { name: "K3", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
                                                             net_port: None, net_more: &[], adb_port: None, chips: &[], unwired: &[] }, &mut ends);
-        assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt");
+        assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,buzzer-pwm=2,rotate=270,rs485-store=/m/drives.txt");
         assert_eq!(line(&args),
-                   "-M creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt \
+                   "-M creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,buzzer-pwm=2,rotate=270,rs485-store=/m/drives.txt \
                     -bios /m/uboot -name scribbler: K3 -drive file=/m/disk.img,format=raw,if=mtd,cache=writeback -drive file=/m/sdcard.img,format=raw,if=sd,cache=writeback \
                     -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -serial null -serial null -serial null -serial null \
                     -monitor unix:pad-mon.sock,server=on,wait=off -qmp unix:pad-qmp.sock,server=on,wait=off -nic none");
@@ -1222,7 +1231,7 @@ mod tests {
         let settings = json!({"network": "wifi"});
         let (machine, args) = board_args(&k3, &BoardStart { name: "K3", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
                                                             net_port: Some(8401), net_more: &[], adb_port: None, chips: &[], unwired: &[] }, &mut ends);
-        assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,rotate=270,rs485-store=/m/drives.txt");
+        assert_eq!(machine, "creality-t113,screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,buzzer-pwm=2,rotate=270,rs485-store=/m/drives.txt");
         // and without the chip, where a printer's settings say so
         let (machine, _) = board_args(&k3, &BoardStart { name: "K3", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &json!({"network": "none", "wifi": "none"}),
                                                          net_port: None, net_more: &[], adb_port: None, chips: &[], unwired: &[] }, &mut ends);
@@ -1242,9 +1251,9 @@ mod tests {
         let settings = json!({"network": "none", "shell": true});
         let (machine, args) = board_args(&i7, &BoardStart { name: "i7", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
                                                             net_port: None, net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
-        assert_eq!(machine, "creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on,rotate=90");
+        assert_eq!(machine, "creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on,buzzer-pwm=5,rotate=90");
         assert_eq!(line(&args),
-                   "-M creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on,rotate=90 \
+                   "-M creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on,buzzer-pwm=5,rotate=90 \
                     -bios /m/uboot -m 256 -name scribbler: i7 -drive file=/m/disk.img,format=raw,if=sd,cache=writeback \
                     -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console \
                     -chardev socket,id=uart1,path=pad-mcu.sock,reconnect-ms=500 -serial chardev:uart1 \
@@ -1276,7 +1285,7 @@ mod tests {
         let (machine, args) = board_args(&i8, &BoardStart { name: "i8", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
                                                             net_port: None, net_more: &[], adb_port: None, chips: &chips, unwired: &[] }, &mut ends);
         assert_eq!(machine, "creality-t113,screen=480x640,panel=dsi,panel-id=540284,touch-twi=2,touch-pin=PD19,eeprom-twi=3,chip-id=6000,ledc=on,can=0,\
-                             g2d=on,storage=nand,wifi=none,sd=1,console-uart=3,rotate=90");
+                             g2d=on,storage=nand,wifi=none,sd=1,console-uart=3,buzzer-pwm=0,rotate=90");
         assert!(line(&args).ends_with("-bios /m/uboot -name scribbler: i8 -drive file=/m/disk.img,format=raw,if=mtd,cache=writeback \
                     -drive file=/m/sdcard.img,format=raw,if=sd,cache=writeback \
                     -display none -vnc unix:vnc.sock -chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console \

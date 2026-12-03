@@ -31,6 +31,7 @@
 #include "ui/input.h"
 #include "hw/intc/arm_gic.h"
 #include "hw/misc/unimp.h"
+#include "../misc/scribbler_sound.h"
 #include "hw/sd/allwinner-sdhost.h"
 #include "hw/sd/sd.h"
 #include "system/block-backend.h"
@@ -190,6 +191,12 @@ struct T113State {
     T113G2d *g2d;
     T113Dma *dma;
     T113Spi *spi;
+
+    /* the PWM channels, of which one drives the buzzer (t113_buzzer_update()) */
+    MemoryRegion pwm;
+    uint32_t pwm_regs[0x400 / 4];
+    int32_t buzzer_pwm;                 /* the buzzer's channel; -1: none */
+    int buzzer_hz, buzzer_duty;         /* what it was last told to do */
 
     /* the pins */
     MemoryRegion pio;
@@ -628,6 +635,86 @@ static void t113_pin_set(void *opaque, int n, int level)
     t113_pio_irqs(s, port);
 }
 
+/*
+ * The buzzer.  Not one of Creality's Allwinner printers has a sound card (the codec is
+ * "disabled" in every device tree); what they have is a buzzer that the screen's programs
+ * drive from Linux through sysfs, in one of two ways:
+ * - a PWM channel (0x02000c00; the Hi, the Ender-3 V4 and V3 Mega: channel 6 on PF4,
+ *   /usr/bin/buzzer.sh "6 250000 125000 ..." = 4 kHz at 50 %; the K3: channel 2, the SPARKX
+ *   i7: channel 5, the i8 on its own board: channel 0, with tunes - beep_sound.sh): a piezo
+ *   that sounds at the channel's frequency while the channel is enabled;
+ * - the same pin PF4 as a plain output (the K2 family: beep.sh, gpio164): on or off; taken
+ *   to be a buzzer that sounds by itself at the 4 kHz the script's older PWM lines name.
+ * The machine's "buzzer-pwm" says which channel (6 unless given).  Each change is told to the
+ * launcher (../misc/scribbler_sound.h); no sound is made here.
+ *
+ * The PWM block's registers, as far as they matter (Allwinner's manual for the D1, whose
+ * block this is): 0x20 + 4 * (channel / 2) the clock of a pair of channels (bits 8:7 its
+ * source: 0 the 24 MHz crystal, 1 APB0, taken as 100 MHz; bits 3:0 n: divided by 2^n), 0x80
+ * the channels' enable bits, 0x100 + 0x20 * channel its control (bits 7:0 a further divider
+ * less one), 0x104 + 0x20 * channel its period (bits 31:16 the whole cycle less one, bits
+ * 15:0 the active part), in ticks of the divided clock.  Every register reads back what was
+ * written, as the catch-all there before did not: the driver changes single bits in them.
+ */
+#define T113_PWM        0x02000c00u
+#define BUZZER_PIN      (5 * 32 + 4)    /* PF4 */
+#define BUZZER_OWN_HZ   4000
+
+static void t113_buzzer_update(T113State *s)
+{
+    int n = s->buzzer_pwm, hz = 0, duty = 0;
+
+    if (n < 0) {
+        return;
+    }
+    if (t113_pin_is_output(s, BUZZER_PIN / 32, BUZZER_PIN % 32)) {
+        if (s->pio_regs[(BUZZER_PIN / 32 * 0x30 + 0x10) / 4] & BIT(BUZZER_PIN % 32)) {
+            hz = BUZZER_OWN_HZ;
+            duty = 100;
+        }
+    } else if (s->pwm_regs[0x80 / 4] & BIT(n)) {
+        uint32_t clock = s->pwm_regs[(0x20 + (n / 2) * 4) / 4], period = s->pwm_regs[(0x104 + n * 0x20) / 4];
+        double ticks = ((clock >> 7 & 3) == 1 ? 100e6 : 24e6) / (1 << (clock & 15)) / ((s->pwm_regs[(0x100 + n * 0x20) / 4] & 0xff) + 1);
+        uint32_t whole = (period >> 16) + 1, active = period & 0xffff;
+
+        if (active && active < whole && ticks / whole >= 20 && ticks / whole <= 20000) {
+            hz = (int)(ticks / whole + 0.5);
+            duty = (int)(active * 100.0 / whole + 0.5);
+        }
+    }
+    if (hz != s->buzzer_hz || duty != s->buzzer_duty) {
+        s->buzzer_hz = hz;
+        s->buzzer_duty = duty;
+        sound_log("buzzer", g_get_real_time(), qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), hz, duty);
+    }
+}
+
+static uint64_t t113_pwm_read(void *opaque, hwaddr addr, unsigned size)
+{
+    T113State *s = opaque;
+
+    return s->pwm_regs[addr / 4];
+}
+
+static void t113_pwm_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+{
+    T113State *s = opaque;
+
+    if (getenv("SCRIBBLER_PWM_DEBUG")) {
+        fprintf(stderr, "pwm: %03x = %08x\n", (unsigned)addr, (unsigned)value);
+    }
+    s->pwm_regs[addr / 4] = value;
+    t113_buzzer_update(s);
+}
+
+static const MemoryRegionOps t113_pwm_ops = {
+    .read = t113_pwm_read,
+    .write = t113_pwm_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 4,
+    .valid.max_access_size = 4,
+};
+
 static uint64_t t113_pio_read(void *opaque, hwaddr addr, unsigned size)
 {
     T113State *s = opaque;
@@ -654,6 +741,9 @@ static void t113_pio_write(void *opaque, hwaddr addr, uint64_t value, unsigned s
         return;
     }
     s->pio_regs[addr / 4] = value;
+    if (addr / 0x30 == BUZZER_PIN / 32) {
+        t113_buzzer_update(s);
+    }
 }
 
 static const MemoryRegionOps t113_pio_ops = {
@@ -1783,6 +1873,8 @@ static void t113_init(MachineState *machine)
     memory_region_add_subregion(sysmem, T113_R_CPUCFG, &s->r_cpucfg);
     memory_region_init_io(&s->pio, OBJECT(machine), &t113_pio_ops, s, "t113.pio", sizeof(s->pio_regs));
     memory_region_add_subregion(sysmem, T113_PIO, &s->pio);
+    memory_region_init_io(&s->pwm, OBJECT(machine), &t113_pwm_ops, s, "t113.pwm", sizeof(s->pwm_regs));
+    memory_region_add_subregion(sysmem, T113_PWM, &s->pwm);
     s->pin_in = qemu_allocate_irqs(t113_pin_set, s, PIO_PORTS * 32);
     for (i = 1; i < PIO_PORTS; i++) {
         s->pio_irq[i] = qdev_get_gpio_in(s->gic, T113_IRQ_PB + (i - 1) * 2);
@@ -2133,6 +2225,25 @@ static void t113_set_wifi(Object *obj, const char *value, Error **errp)
     T113_MACHINE(obj)->wifi_rtl8189fs = !strcmp(value, "rtl8189fs");
 }
 
+static void t113_get_buzzer_pwm(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_int32(v, name, &T113_MACHINE(obj)->buzzer_pwm, errp);
+}
+
+static void t113_set_buzzer_pwm(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    int32_t value;
+
+    if (!visit_type_int32(v, name, &value, errp)) {
+        return;
+    }
+    if (value < -1 || value > 7) {
+        error_setg(errp, "buzzer-pwm: 0 to 7, or -1 for none");
+        return;
+    }
+    T113_MACHINE(obj)->buzzer_pwm = value;
+}
+
 static void t113_get_touch_twi(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
 {
     visit_type_uint32(v, name, &T113_MACHINE(obj)->touch_twi, errp);
@@ -2337,6 +2448,7 @@ static void t113_instance_init(Object *obj)
 {
     T113_MACHINE(obj)->rs485_uart = -1;
     T113_MACHINE(obj)->touch_twi = 3;
+    T113_MACHINE(obj)->buzzer_pwm = 6;
     T113_MACHINE(obj)->touch_pin = 4 * 32 + 15;     /* PE15 */
     T113_MACHINE(obj)->eeprom_twi = 1;
     T113_MACHINE(obj)->can = -1;
@@ -2409,6 +2521,9 @@ static void t113_machine_class_init(ObjectClass *oc, const void *data)
                                           "nand (a SPI-NAND chip, -drive if=mtd, and an SD card, -drive if=sd)");
     object_class_property_add_str(oc, "wifi", t113_get_wifi, t113_set_wifi);
     object_class_property_set_description(oc, "wifi", "The Wi-Fi chip on the second SD controller: aic8800dc (the default), rtl8189fs or none");
+    object_class_property_add(oc, "buzzer-pwm", "int32", t113_get_buzzer_pwm, t113_set_buzzer_pwm, NULL, NULL);
+    object_class_property_set_description(oc, "buzzer-pwm", "Which PWM channel drives the buzzer (6, the default: on PF4, which "
+                                          "some printers switch as a plain pin instead; 0 to 7; -1: no buzzer)");
     object_class_property_add(oc, "touch-twi", "uint32", t113_get_touch_twi, t113_set_touch_twi, NULL, NULL);
     object_class_property_set_description(oc, "touch-twi", "Which I2C bus the touch chip is on (3, the default; 0 to 3)");
     object_class_property_add(oc, "eeprom-twi", "uint32", t113_get_eeprom_twi, t113_set_eeprom_twi, NULL, NULL);

@@ -22,6 +22,7 @@
 #include "system/runstate.h"
 #include "hw/core/cpu.h"
 #include "x2000.h"
+#include "../misc/scribbler_sound.h"
 
 /* ---- registers of devices that have no model ---- */
 
@@ -553,7 +554,8 @@ static void gpio_update(X2000State *s, int p)
     /* a pin is an output when it is a plain GPIO (no interrupt, no device function) with direction "out" */
     uint32_t out = ~g->intr & g->mask & ~g->pat1;
     uint32_t level = (out & g->pat0) | (~out & g->in);
-    uint32_t changed = level ^ g->level;
+    uint32_t changed = level ^ g->level, was = g->level;
+    int buzzer = X2000_MACHINE_GET_CLASS(s)->buzzer_gpio;
     uint32_t irq_pins = g->intr, rise = changed & level, fall = changed & ~level;
     int i;
 
@@ -568,6 +570,15 @@ static void gpio_update(X2000State *s, int p)
         }
     }
     qemu_set_irq(s->irq[X2000_IRQ_GPIO0 - p], !!(g->flag & ~g->mask));
+    /*
+     * The Nebula Pad's buzzer (the Ender-3 V3 KE, the CR-10 SE): on a pin that the screen's
+     * programs switch with /usr/bin/beep.  It sounds by itself while the pin is high; at which
+     * pitch is not known - TONE_ACTIVE_HZ is taken.  Told to the launcher, which plays it
+     * (../misc/scribbler_sound.h).
+     */
+    if (buzzer && buzzer / 32 == p && (was ^ level) & out & (1u << buzzer % 32)) {
+        sound_log("buzzer", g_get_real_time(), qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), level >> buzzer % 32 & 1 ? TONE_ACTIVE_HZ : 0, 100);
+    }
     if (s->eth) {
         x2000_eth_gpio(s, p);           /* the Ethernet PHY's lines, and the trace */
     }

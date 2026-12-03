@@ -48,6 +48,15 @@ pub struct Built {
     pub size: u64,
 }
 
+/// What `build_with` is at: the folder being read (names seen so far), the files being written
+/// (bytes of them), the image being written out to its disk.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Phase {
+    Reading { files: u64 },
+    Writing { done: u64, total: u64 },
+    Finishing,
+}
+
 struct Node {
     name: String,
     host: PathBuf,
@@ -135,7 +144,7 @@ fn entries_of(n: &Node) -> u64 {
     if plain_83(&n.name).is_some() { 1 } else { 1 + n.name.encode_utf16().count().div_ceil(13) as u64 }
 }
 
-fn walk(dir: &Path, path: &str, out: &mut Built) -> Vec<Node> {
+fn walk(dir: &Path, path: &str, out: &mut Built, seen: &mut dyn FnMut()) -> Vec<Node> {
     let mut names: Vec<(String, PathBuf)> = match std::fs::read_dir(dir) {
         Ok(d) => d.flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), e.path())).collect(),
         Err(e) => {
@@ -169,10 +178,11 @@ fn walk(dir: &Path, path: &str, out: &mut Built) -> Vec<Node> {
             taken.push(short);
             let mtime = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
             nodes.push(Node { name, host, path: at, dir: meta.is_dir(), size: if meta.is_dir() { 0 } else { meta.len() }, mtime, children: Vec::new(), short, first: 0, clusters: 0 });
+            seen();
         }
     }
     for n in nodes.iter_mut().filter(|n| n.dir) {
-        n.children = walk(&n.host, &n.path, out);
+        n.children = walk(&n.host, &n.path, out, seen);
     }
     nodes
 }
@@ -219,12 +229,21 @@ impl Geometry {
 /// How large a stick `build` makes for a folder when it is not told: what is in it and 1 GiB
 /// to write to, in whole MiB.
 pub fn size_for(folder: &Path) -> u64 {
+    size_for_with(folder, &mut |_| {})
+}
+
+/// `size_for`, telling how far the reading of the folder is.
+pub fn size_for_with(folder: &Path, on: &mut dyn FnMut(Phase)) -> u64 {
     let mut out = Built::default();
+    let mut files = 0u64;
     fn sum(nodes: &[Node]) -> u64 {
         // each file's last cluster and each folder's own clusters, at the largest cluster size
         nodes.iter().map(|n| if n.dir { 65536 + 64 * (n.children.len() as u64 + 2) * 2 + sum(&n.children) } else { n.size.div_ceil(32768) * 32768 }).sum()
     }
-    let content = sum(&walk(folder, "", &mut out));
+    let content = sum(&walk(folder, "", &mut out, &mut || {
+        files += 1;
+        on(Phase::Reading { files });
+    }));
     ((content + content / 64 + (1 << 30)).div_ceil(1 << 20) << 20).max(MIN_SIZE)
 }
 
@@ -247,6 +266,12 @@ fn label_bytes(label: &str) -> [u8; 11] {
 /// Makes `image`, a stick of `size` bytes with a FAT32 volume named `label`, with all of
 /// `folder` on it (None: blank).
 pub fn build(folder: Option<&Path>, image: &Path, size: u64, label: &str) -> Result<Built> {
+    build_with(folder, image, size, label, &mut |_| {})
+}
+
+/// `build`, telling what it is at as it goes (`on` is called for every name read and every
+/// piece of a file written: the caller thins that out).
+pub fn build_with(folder: Option<&Path>, image: &Path, size: u64, label: &str, on: &mut dyn FnMut(Phase)) -> Result<Built> {
     let g = Geometry::of(size)?;
     let mut out = Built { size, ..Built::default() };
     let mut root = Node { name: String::new(), host: PathBuf::new(), path: String::new(), dir: true, size: 0, mtime: 0, children: Vec::new(), short: [b' '; 11], first: 0, clusters: 0 };
@@ -254,7 +279,11 @@ pub fn build(folder: Option<&Path>, image: &Path, size: u64, label: &str) -> Res
         if !f.is_dir() {
             bail!("{}: not a folder", f.display());
         }
-        root.children = walk(f, "", &mut out);
+        let mut files = 0u64;
+        root.children = walk(f, "", &mut out, &mut || {
+            files += 1;
+            on(Phase::Reading { files });
+        });
     }
     // every folder and file its clusters, one after the other
     let cb = g.cluster_bytes();
@@ -372,6 +401,9 @@ pub fn build(folder: Option<&Path>, image: &Path, size: u64, label: &str) -> Res
         g: &'a Geometry,
         out: &'a mut Built,
         now: u64,
+        done: u64,
+        total: u64,
+        on: &'a mut dyn FnMut(Phase),
     }
     fn write(n: &Node, parent: u32, label: Option<&[u8; 11]>, c: &mut Ctx) -> Result<()> {
         let mut list: Vec<u8> = Vec::new();
@@ -433,13 +465,21 @@ pub fn build(folder: Option<&Path>, image: &Path, size: u64, label: &str) -> Res
                 hash.update(&buf[..got]);
                 c.f.write_all(&buf[..got])?;
                 left -= got as u64;
+                (c.on)(Phase::Writing { done: c.done + (ch.size - left), total: c.total });
             }
+            c.done += ch.size;
             c.out.bytes += ch.size;
             c.out.files.push(Put { path: ch.path.clone(), size: ch.size, mtime: ch.mtime, sha256: hex(&hash.finalize()) });
         }
         Ok(())
     }
-    write(&root, 0, Some(&label11), &mut Ctx { f: &mut f, g: &g, out: &mut out, now })?;
+    fn sum(n: &Node) -> u64 {
+        n.size + n.children.iter().map(sum).sum::<u64>()
+    }
+    let total = sum(&root);
+    on(Phase::Writing { done: 0, total });
+    write(&root, 0, Some(&label11), &mut Ctx { f: &mut f, g: &g, out: &mut out, now, done: 0, total, on: &mut *on })?;
+    on(Phase::Finishing);
     f.sync_all()?;
     Ok(out)
 }

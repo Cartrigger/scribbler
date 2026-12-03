@@ -295,7 +295,7 @@ A printer's USB socket takes sticks that are files or folders of this computer, 
 for its next start. In the printer's window: the **USB** page. On the command line:
 
     scribbler usb ID                               what is plugged in
-    scribbler usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE]
+    scribbler usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE] [wait]
     scribbler usb ID new SIZE [name=LABEL]         a blank FAT32 stick, kept in the printer's folder
     scribbler usb ID unplug SLOT|NAME|PATH
 

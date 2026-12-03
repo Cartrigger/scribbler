@@ -5,7 +5,7 @@ use scribbler_core::machine::Machine;
 use scribbler_core::usb;
 use std::path::Path;
 
-const HOW: &str = "usb ID | usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE] | usb ID new SIZE [fat32] [name=LABEL] | usb ID unplug SLOT|NAME|PATH | usb ID pc | usb ID plug pc:VENDOR:PRODUCT|pc:BUS.PORT [keep] [--force] | usb ID unplug pc:...";
+const HOW: &str = "usb ID | usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE] [wait] | usb ID new SIZE [fat32] [name=LABEL] | usb ID unplug SLOT|NAME|PATH | usb ID pc | usb ID plug pc:VENDOR:PRODUCT|pc:BUS.PORT [keep] [--force] | usb ID unplug pc:...";
 
 pub fn run(args: &[String]) -> Result<()> {
     let Some(id) = args.get(1) else { bail!("{HOW}") };
@@ -13,6 +13,23 @@ pub fn run(args: &[String]) -> Result<()> {
     let json = args.iter().any(|a| a == "--json");
     let rest: Vec<&str> = args[2..].iter().map(String::as_str).filter(|a| *a != "--json").collect();
     let say = |l: &str| println!("{l}");
+    // what it is at, a line a step on the standard error (the stick's making at every tenth)
+    let tenth = std::cell::Cell::new(u64::MAX);
+    let step = |v: serde_json::Value| {
+        if matches!(v["step"].as_str(), Some("making" | "comparing")) {
+            let now = match v["total"].as_u64() { Some(t) if t > 0 => v["done"].as_u64().unwrap_or(0) * 10 / t, _ => 0 };
+            if tenth.replace(now) == now {
+                return;
+            }
+        } else if v["step"] == "reading" {
+            return;
+        } else {
+            tenth.set(u64::MAX);
+        }
+        if let Some(l) = usb::step_line(&v) {
+            eprintln!("{l}");
+        }
+    };
     let option = |key: &str| rest.iter().skip(2).find_map(|a| a.strip_prefix(key).and_then(|v| v.strip_prefix('=')));
     match rest.first().copied() {
         None | Some("list") => {
@@ -83,10 +100,17 @@ pub fn run(args: &[String]) -> Result<()> {
             scribbler_core::usbhost::unplug(&mut m, rest[1], &say)?;
         }
         Some("plug") => {
-            let Some(what) = rest.get(1) else { bail!("usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE]") };
+            let Some(what) = rest.get(1) else { bail!("usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE] [wait]") };
             let ro = rest.iter().skip(2).any(|a| *a == "ro");
             let size = option("size").map(usb::parse_size).transpose()?;
-            let s = usb::plug(&mut m, Path::new(what), ro, option("name"), size, &say)?;
+            let s = usb::plug(&mut m, Path::new(what), ro, option("name"), size, &say, &step)?;
+            // "wait": until the printer's Linux has mounted it (20 s at most)
+            if rest.iter().skip(2).any(|a| *a == "wait") && m.running() {
+                let end = usb::wait_mounted(&m, s["slot"].as_str().unwrap_or(""), 20.0, &step);
+                if end["step"] == "not-mounted" {
+                    std::process::exit(1);
+                }
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&s)?);
             }
@@ -94,14 +118,14 @@ pub fn run(args: &[String]) -> Result<()> {
         Some("new") => {
             let Some(size) = rest.get(1) else { bail!("usb ID new SIZE [fat32] [name=LABEL]   (SIZE as 512M, 4G)") };
             let format = rest.iter().skip(2).find(|a| !a.contains('=')).copied().unwrap_or("fat32");
-            let s = usb::new_blank(&mut m, usb::parse_size(size)?, format, option("name"), &say)?;
+            let s = usb::new_blank(&mut m, usb::parse_size(size)?, format, option("name"), &say, &step)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&s)?);
             }
         }
         Some("unplug") => {
             let Some(what) = rest.get(1) else { bail!("usb ID unplug SLOT|NAME|PATH") };
-            let r = usb::unplug(&mut m, what, &say)?;
+            let r = usb::unplug(&mut m, what, &say, &step)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&r)?);
             }

@@ -169,13 +169,16 @@ const USAGE: &str = "usage: scribbler <command>
   mv ID FROM TO                      file, links to folders are not followed. rm removes folders with all in them, without asking
   usb ID                             the USB sticks plugged into the printer's USB socket (remembered with the printer
                                      until unplugged; in `status` too)
-  usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE]
+  usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE] [wait]
                                      plug a stick in: into a running printer now (its firmware sees a stick being put
                                      in), into one that is off at its next start. FILE: a stick's image, used as it is
                                      (ro: the file stays untouched, what the printer writes is forgotten at unplug);
                                      refused while another printer has it. FOLDER: its files on a FAT32 stick made here
                                      (long names; a file of 4 GiB or more cannot be on FAT32 and is left out, said;
                                      size=: the stick's size, else the folder's plus 1 GiB), made anew at each start
+                                     wait: until the running printer's Linux has mounted it (asked through adb, 20 s at
+                                     most; status 1 if it has not). What plug, new and unplug are at is said as they
+                                     go, a line a step, on the standard error
   usb ID new SIZE [fat32] [name=LABEL]
                                      a new blank FAT32 stick (64M or more), kept in the printer's folder, plugged in
   usb ID unplug SLOT|NAME|PATH       take it out: the printer's Linux is asked to unmount it first (through our adb,

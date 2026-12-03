@@ -328,6 +328,21 @@ void nvm_copy_free(nvm_copy *c);
  * was done, for a person}. Unplugging a folder's stick copies back and can take long. */
 char *nvm_usb_json(const char *id);
 char *nvm_usb_do_json(const char *id, const char *what, const char *a, const char *options_json);
+/* The same, telling what it is at as it goes: cb gets one JSON object a call, on the thread the
+ * work runs on - a step {"slot", "step": "reading" {"files"} | "making" {"done", "total"} |
+ * "finishing" | "plugging" | "plugged" | "remembered" | "asking" | "pulling" | "pulled" |
+ * "checking" | "comparing" {"done", "total", "written"} | "out"}, or a line as it is said
+ * {"say"} (the lines are in the answer too).
+ * nvm_usb_mounts_json: what the running printer's Linux made of the sticks, asked through adb:
+ * {"ok", "asked": true, "sticks": {SLOT: {"disk", "mount" (null: not mounted)}}} or {"asked":
+ * false, "why"}.
+ * nvm_usb_wait_json: waits until the printer's Linux has mounted that stick, seconds at most;
+ * steps to cb: "waiting" (its kernel has no disk yet), "mounting" {"disk"}, and the last, also
+ * the answer's "end": "mounted" {"disk", "mount", "waited"} | "not-mounted" {"seen", "disk",
+ * "waited"} | "not-asked" {"why"}. */
+char *nvm_usb_do_steps_json(const char *id, const char *what, const char *a, const char *options_json, nvm_line_cb cb, void *user);
+char *nvm_usb_mounts_json(const char *id);
+char *nvm_usb_wait_json(const char *id, const char *slot, double seconds, nvm_line_cb cb, void *user);
 /* This computer's own USB devices for a printer (host/core usbhost.rs). nvm_usb_pc_json:
  * {"ok", "devices": [{"id": "154b:1006", "name", "bus", "port", "at": "2.8", "speed", "kinds",
  * "cannot" (why this user cannot take it), "remedy", "refuse" (why it is not plugged in unless

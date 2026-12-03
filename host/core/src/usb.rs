@@ -48,6 +48,66 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 pub const DIR: &str = "usb";
 const SLOTS: usize = 8;
 
+/// What an operation is at, told as it goes for the window's row and the command's lines:
+/// {"slot", "step", ...}. The steps: plugging in - "reading" {"files"} (the folder), "making"
+/// {"done", "total"} (bytes of files on the stick; total 0: no measure), "finishing" (the image
+/// written out to its disk), "plugging", then "plugged" or "remembered"; `wait_mounted` -
+/// "waiting" (the printer's kernel has no disk yet), "mounting" {"disk"}, "mounted" {"disk",
+/// "mount"}, "not-mounted" {"seen", "disk", "waited"}, "not-asked" {"why"}; unplugging -
+/// "asking", "pulling", "pulled", "checking", "comparing" {"done", "total", "written"}, "out".
+pub type Steps<'a> = &'a dyn Fn(Value);
+
+/// A step as a line for a person (the command's; the window has its own words).
+pub fn step_line(v: &Value) -> Option<String> {
+    let slot = v["slot"].as_str().unwrap_or("");
+    let percent = |v: &Value| match (v["done"].as_u64(), v["total"].as_u64()) {
+        (Some(d), Some(t)) if t > 0 => format!(" {} %", d * 100 / t),
+        _ => String::new(),
+    };
+    let text = match v["step"].as_str()? {
+        "reading" => format!("reading the folder... {} files", v["files"].as_u64().unwrap_or(0)),
+        "making" => format!("making the stick...{}", percent(v)),
+        "finishing" => "writing the stick's image out...".into(),
+        "plugging" => "plugging in...".into(),
+        "plugged" | "remembered" | "out" => return None, // said in full by the operation itself
+        "waiting" => "waiting for the printer to see it...".into(),
+        "mounting" => format!("the printer's kernel has it as {}; waiting for it to be mounted...", v["disk"].as_str().unwrap_or("a disk")),
+        "mounted" => format!("the printer has mounted it at {} (after {:.1} s)", v["mount"].as_str().unwrap_or("?"), v["waited"].as_f64().unwrap_or(0.0)),
+        "not-mounted" => format!("the printer has not mounted it after {:.0} s - its kernel saw the stick: {}", v["waited"].as_f64().unwrap_or(0.0),
+            match v["disk"].as_str() { Some(d) => format!("yes ({d})"), None => "no".into() }),
+        "not-asked" => format!("whether the printer mounted it is not known ({})", v["why"].as_str().unwrap_or("")),
+        "asking" => "asking the printer to let go...".into(),
+        "pulling" => "pulling it out...".into(),
+        "pulled" => "pulled".into(),
+        "checking" => "checking the stick...".into(),
+        "comparing" => format!("looking for what the printer wrote...{}{}", percent(v), match v["written"].as_u64() { Some(n) if n > 0 => format!(", {n} copied back"), _ => String::new() }),
+        _ => return None,
+    };
+    Some(if slot.is_empty() { text } else { format!("{slot}: {text}") })
+}
+
+/// Lets a step through when it is another kind than the last, or a tenth of a second after it:
+/// the builder tells of every name and every piece.
+struct Thinned<'a> {
+    to: Steps<'a>,
+    last: std::cell::RefCell<(String, Instant)>,
+}
+
+impl<'a> Thinned<'a> {
+    fn new(to: Steps<'a>) -> Thinned<'a> {
+        Thinned { to, last: std::cell::RefCell::new((String::new(), Instant::now())) }
+    }
+    fn tell(&self, v: Value) {
+        let mut last = self.last.borrow_mut();
+        let step = v["step"].as_str().unwrap_or("").to_string();
+        let whole = v["total"].as_u64().is_some_and(|t| v["done"].as_u64() == Some(t));
+        if step != last.0 || whole || last.1.elapsed() >= Duration::from_millis(100) {
+            *last = (step, Instant::now());
+            (self.to)(v);
+        }
+    }
+}
+
 fn sticks(m: &Machine) -> Vec<Value> {
     m.meta["usb"]["sticks"].as_array().cloned().unwrap_or_default()
 }
@@ -137,7 +197,7 @@ pub fn start(m: &Machine, board: &Board, say: &dyn Fn(&str)) -> (Option<String>,
         let path = PathBuf::from(s["path"].as_str().unwrap_or(""));
         let prepared = (|| -> Result<()> {
             if s["kind"] == "folder" {
-                make_folder_image(m, &s, say)?;
+                make_folder_image(m, &s, say, &|_| {})?;
             } else if !path.is_file() {
                 bail!("{} is not there", path.display());
             } else if let Some(other) = used_elsewhere(m, &path, s["ro"] == true) {
@@ -170,12 +230,12 @@ fn used_elsewhere(m: &Machine, path: &Path, ro: bool) -> Option<String> {
     None
 }
 
-fn make_folder_image(m: &Machine, s: &Value, say: &dyn Fn(&str)) -> Result<()> {
+fn make_folder_image(m: &Machine, s: &Value, say: &dyn Fn(&str), step: Steps) -> Result<()> {
     let slot = slot_of(s);
     let folder = PathBuf::from(s["path"].as_str().unwrap_or(""));
     // a stick left from a run that ended without tidying up: its files first
     if manifest_of(m, slot).is_file() {
-        let r = finish_folder(m, s);
+        let r = finish_folder(m, s, &|_| {});
         for l in report_lines(&r) {
             say(&l);
         }
@@ -184,9 +244,19 @@ fn make_folder_image(m: &Machine, s: &Value, say: &dyn Fn(&str)) -> Result<()> {
         bail!("{} is not there", folder.display());
     }
     std::fs::create_dir_all(m.dir.join(DIR))?;
-    let size = s["size"].as_u64().unwrap_or_else(|| fat::size_for(&folder));
+    let thin = Thinned::new(step);
+    let mut on = |p: fat::Phase| thin.tell(match p {
+        fat::Phase::Reading { files } => json!({"slot": slot, "step": "reading", "files": files}),
+        fat::Phase::Writing { done, total } => json!({"slot": slot, "step": "making", "done": done, "total": total}),
+        fat::Phase::Finishing => json!({"slot": slot, "step": "finishing"}),
+    });
+    on(fat::Phase::Reading { files: 0 });
+    let size = match s["size"].as_u64() {
+        Some(n) => n,
+        None => fat::size_for_with(&folder, &mut on),
+    };
     let image = image_of(m, s);
-    let built = fat::build(Some(&folder), &image, size, s["name"].as_str().unwrap_or("USB"))?;
+    let built = fat::build_with(Some(&folder), &image, size, s["name"].as_str().unwrap_or("USB"), &mut on)?;
     let manifest = json!({"folder": folder.display().to_string(),
         "files": built.files.iter().map(|f| json!({"path": f.path, "size": f.size, "mtime": f.mtime, "sha256": f.sha256})).collect::<Vec<_>>(),
         "dirs": built.dirs});
@@ -231,8 +301,9 @@ fn default_name(path: &Path) -> String {
     if n.is_empty() { "USB".into() } else { n }
 }
 
-/// Plugs a file or a folder in: now, into a running printer; remembered either way.
-pub fn plug(m: &mut Machine, what: &Path, ro: bool, name: Option<&str>, size: Option<u64>, say: &dyn Fn(&str)) -> Result<Value> {
+/// Plugs a file or a folder in: now, into a running printer; remembered either way. Whether the
+/// printer's Linux then mounted it: `wait_mounted`.
+pub fn plug(m: &mut Machine, what: &Path, ro: bool, name: Option<&str>, size: Option<u64>, say: &dyn Fn(&str), step: Steps) -> Result<Value> {
     let board = m.board()?;
     if board.usb_stick().is_none() {
         bail!("this printer's board ({}) has no USB socket in the emulator", board.name());
@@ -264,8 +335,9 @@ pub fn plug(m: &mut Machine, what: &Path, ro: bool, name: Option<&str>, size: Op
     let _ = std::fs::remove_file(report_of(m, &slot));
     if m.running() {
         if kind == "folder" {
-            make_folder_image(m, &s, say)?;
+            make_folder_image(m, &s, say, step)?;
         }
+        step(json!({"slot": slot, "step": "plugging"}));
         if let Err(e) = attach(m, &board, &s) {
             if kind == "folder" {
                 let _ = std::fs::remove_file(image_of(m, &s));
@@ -284,11 +356,12 @@ pub fn plug(m: &mut Machine, what: &Path, ro: bool, name: Option<&str>, size: Op
     let mut all = sticks(m);
     all.push(s.clone());
     set_sticks(m, all)?;
+    step(json!({"slot": slot, "step": if m.running() { "plugged" } else { "remembered" }}));
     Ok(s)
 }
 
 /// A new blank FAT32 stick of that size, kept in the printer's folder and plugged in.
-pub fn new_blank(m: &mut Machine, size: u64, format: &str, name: Option<&str>, say: &dyn Fn(&str)) -> Result<Value> {
+pub fn new_blank(m: &mut Machine, size: u64, format: &str, name: Option<&str>, say: &dyn Fn(&str), step: Steps) -> Result<Value> {
     match format {
         "fat32" | "" => {}
         "exfat" => bail!("exFAT sticks are not made here, only FAT32 (an exFAT image of your own can be plugged in as a file)"),
@@ -300,9 +373,15 @@ pub fn new_blank(m: &mut Machine, size: u64, format: &str, name: Option<&str>, s
     let stem: String = label.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(24).collect();
     let stem = if stem.is_empty() { "blank".to_string() } else { stem };
     let file = (0..).map(|n| dir.join(if n == 0 { format!("{stem}.img") } else { format!("{stem}-{n}.img") })).find(|p| !p.exists()).unwrap();
-    fat::build(None, &file, size, label)?;
+    // (which slot it gets is known only when it is plugged in)
+    step(json!({"slot": "", "step": "making", "done": 0, "total": 0}));
+    fat::build_with(None, &file, size, label, &mut |p| {
+        if p == fat::Phase::Finishing {
+            step(json!({"slot": "", "step": "finishing"}));
+        }
+    })?;
     say(&format!("a blank FAT32 stick of {} MiB: {}", size >> 20, file.display()));
-    match plug(m, &file, false, Some(label), None, say) {
+    match plug(m, &file, false, Some(label), None, say, step) {
         Ok(v) => Ok(v),
         Err(e) => {
             let _ = std::fs::remove_file(&file);
@@ -345,12 +424,107 @@ pub enum LetGo {
     NotAsked(String),
 }
 
+/// A command run by the printer's Linux through our adb, on a thread of its own: an adb that
+/// hangs costs `wait` and no more.
+fn guest(m: &Machine, script: String, wait: Duration) -> std::result::Result<String, String> {
+    if crate::adb::port(m).is_none() && crate::adb::uart_port(m).is_none() {
+        return Err("the printer was made without adb".into());
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let id = m.id.clone();
+    std::thread::spawn(move || {
+        let r = Machine::open(&id).and_then(|m| crate::adb::Connection::to(&m)).and_then(|c| c.run(&script));
+        let _ = tx.send(r);
+    });
+    match rx.recv_timeout(wait) {
+        Ok(Ok(out)) => Ok(String::from_utf8_lossy(&out).to_string()),
+        Ok(Err(e)) => Err(format!("adb: {e:#}")),
+        Err(_) => Err(format!("adb did not answer in {} s", wait.as_secs())),
+    }
+}
+
+/// What the running printer's Linux has made of our sticks, asked through adb: {"asked": true,
+/// "sticks": {SLOT: {"disk": "sda", "mount": "/tmp/udisk/sda1" or null}}} - a stick its kernel
+/// has not seen (yet) is not in it; {"asked": false, "why"} where it cannot be asked.
+pub fn mounts(m: &Machine) -> Value {
+    if !m.running() {
+        return json!({"asked": false, "why": "the printer is off"});
+    }
+    // each of our disks (by the USB serial number above it in /sys) with where it is mounted
+    let script = "for b in /sys/block/sd*; do [ -e \"$b/device\" ] || continue; d=$(cd -P \"$b/device\" 2>/dev/null && pwd); s=; \
+         while [ -n \"$d\" ] && [ \"$d\" != / ]; do if [ -f \"$d/serial\" ]; then s=$(cat \"$d/serial\"); break; fi; d=${d%/*}; done; \
+         case \"$s\" in SCRIBBLERUSB*) n=${b##*/}; mp=; while read dev p rest; do case \"$dev\" in /dev/$n*) mp=\"$mp $p\";; esac; done < /proc/mounts; \
+         echo \"SCRIBBLER-USB $s $n$mp\";; esac; done; echo SCRIBBLER-USB end";
+    match guest(m, script.to_string(), Duration::from_secs(10)) {
+        Err(why) => json!({"asked": false, "why": why}),
+        Ok(text) => match parse_mounts(&text) {
+            Some(sticks) => json!({"asked": true, "sticks": sticks}),
+            None => json!({"asked": false, "why": format!("adb's shell said: {}", text.trim().chars().take(200).collect::<String>())}),
+        },
+    }
+}
+
+/// The answer of `mounts`' script: None where it did not run to its end.
+fn parse_mounts(text: &str) -> Option<Value> {
+    let mut sticks = serde_json::Map::new();
+    let mut whole = false;
+    for l in text.lines().filter_map(|l| l.trim().strip_prefix("SCRIBBLER-USB ")) {
+        let mut w = l.split_whitespace();
+        match w.next() {
+            Some("end") => whole = true,
+            Some(serial) => {
+                let Some(slot) = serial.strip_prefix("SCRIBBLER") else { continue };
+                let Some(disk) = w.next() else { continue };
+                // (/proc/mounts writes a space in a name as \040)
+                let mount = w.next().map(|p| p.replace("\\040", " "));
+                sticks.insert(slot.to_lowercase(), json!({"disk": disk, "mount": mount}));
+            }
+            None => {}
+        }
+    }
+    whole.then_some(Value::Object(sticks))
+}
+
+/// After a stick was plugged into the running printer: waits until its Linux has mounted it,
+/// `seconds` at most (a K1C needs 3-4 s), telling the steps "waiting" (its kernel has no disk
+/// yet), "mounting" (a disk, not mounted) and at the end "mounted", "not-mounted" or
+/// "not-asked", which is also what is returned.
+pub fn wait_mounted(m: &Machine, slot: &str, seconds: f64, step: Steps) -> Value {
+    let began = Instant::now();
+    let mut told = String::new();
+    let mut disk: Option<String> = None;
+    loop {
+        let waited = (began.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+        let now = mounts(m);
+        let end = if now["asked"] != true {
+            Some(json!({"slot": slot, "step": "not-asked", "why": now["why"]}))
+        } else {
+            let mine = &now["sticks"][slot];
+            disk = mine["disk"].as_str().map(str::to_string).or(disk);
+            if mine["mount"].is_string() {
+                Some(json!({"slot": slot, "step": "mounted", "disk": mine["disk"], "mount": mine["mount"], "waited": waited}))
+            } else if began.elapsed().as_secs_f64() >= seconds {
+                Some(json!({"slot": slot, "step": "not-mounted", "seen": disk.is_some(), "disk": disk, "waited": waited}))
+            } else {
+                None
+            }
+        };
+        if let Some(end) = end {
+            step(end.clone());
+            return end;
+        }
+        let at = if disk.is_some() { "mounting" } else { "waiting" };
+        if told != at {
+            told = at.to_string();
+            step(json!({"slot": slot, "step": at, "disk": disk}));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
 /// Asks the printer's Linux, through our adb, to write out and unmount the stick with that
 /// serial number.
 fn let_go(m: &Machine, slot: &str) -> LetGo {
-    if crate::adb::port(m).is_none() && crate::adb::uart_port(m).is_none() {
-        return LetGo::NotAsked("the printer was made without adb".into());
-    }
     let script = format!(
         "S={serial}; found=; for b in /sys/block/sd*; do [ -e \"$b/device\" ] || continue; d=$(cd -P \"$b/device\" 2>/dev/null && pwd); \
          while [ -n \"$d\" ] && [ \"$d\" != / ]; do if [ -f \"$d/serial\" ]; then [ \"$(cat \"$d/serial\")\" = \"$S\" ] && found=${{b##*/}}; break; fi; d=${{d%/*}}; done; done; \
@@ -358,24 +532,14 @@ fn let_go(m: &Machine, slot: &str) -> LetGo {
          while read dev mp rest; do case \"$dev\" in /dev/$found*) mp=$(printf '%b' \"$mp\"); umount \"$mp\" 2>/dev/null || r=\"busy $mp\";; esac; done < /proc/mounts; \
          sync; echo SCRIBBLER-USB $r",
         serial = serial(slot));
-    let (tx, rx) = std::sync::mpsc::channel();
-    let id = m.id.clone();
-    std::thread::spawn(move || {
-        let r = Machine::open(&id).and_then(|m| crate::adb::Connection::to(&m)).and_then(|c| c.run(&script));
-        let _ = tx.send(r);
-    });
-    match rx.recv_timeout(Duration::from_secs(30)) {
-        Ok(Ok(out)) => {
-            let text = String::from_utf8_lossy(&out).to_string();
-            match text.lines().find_map(|l| l.trim().strip_prefix("SCRIBBLER-USB ")) {
-                Some("clean") => LetGo::Clean,
-                Some("nodisk") => LetGo::NotSeen,
-                Some(busy) => LetGo::Busy(busy.trim_start_matches("busy ").to_string()),
-                None => LetGo::NotAsked(format!("adb's shell said: {}", text.trim().chars().take(200).collect::<String>())),
-            }
-        }
-        Ok(Err(e)) => LetGo::NotAsked(format!("adb: {e:#}")),
-        Err(_) => LetGo::NotAsked("adb did not answer in 30 s".into()),
+    match guest(m, script, Duration::from_secs(30)) {
+        Ok(text) => match text.lines().find_map(|l| l.trim().strip_prefix("SCRIBBLER-USB ")) {
+            Some("clean") => LetGo::Clean,
+            Some("nodisk") => LetGo::NotSeen,
+            Some(busy) => LetGo::Busy(busy.trim_start_matches("busy ").to_string()),
+            None => LetGo::NotAsked(format!("adb's shell said: {}", text.trim().chars().take(200).collect::<String>())),
+        },
+        Err(why) => LetGo::NotAsked(why),
     }
 }
 
@@ -403,16 +567,18 @@ fn find<'a>(all: &'a [Value], what: &str) -> Result<&'a Value> {
 
 /// Takes a stick out: of the running printer now (asked to unmount first), and out of what is
 /// remembered. A folder's stick is copied back (`copy_back`) unless read-only.
-pub fn unplug(m: &mut Machine, what: &str, say: &dyn Fn(&str)) -> Result<Value> {
+pub fn unplug(m: &mut Machine, what: &str, say: &dyn Fn(&str), step: Steps) -> Result<Value> {
     let all = sticks(m);
     let s = find(&all, what)?.clone();
     let slot = slot_of(&s).to_string();
     let mut result = json!({"slot": slot, "kind": s["kind"], "path": s["path"]});
     let pad = m.endpoints().find("pad-qmp").filter(|_| m.running());
     if let Some(pad) = pad.filter(|p| plugged_ids(p).contains(&format!("{slot}dev"))) {
+        step(json!({"slot": slot, "step": "asking"}));
         let how = let_go(m, &slot);
         say(&format!("{slot}: {}", let_go_line(&how)));
         result["let_go"] = json!(let_go_line(&how));
+        step(json!({"slot": slot, "step": "pulling"}));
         ask(&pad, "device_del", json!({"id": format!("{slot}dev")}))?;
         let until = Instant::now() + Duration::from_secs(15);
         while plugged_ids(&pad).contains(&format!("{slot}dev")) {
@@ -423,11 +589,12 @@ pub fn unplug(m: &mut Machine, what: &str, say: &dyn Fn(&str)) -> Result<Value> 
         }
         // the image closed, if taking the device out has not done that
         let _ = hmp(&pad, &format!("drive_del {slot}"));
+        step(json!({"slot": slot, "step": "pulled"}));
     }
     if s["kind"] == "folder" {
         // (a stick that was only remembered, never in a printer that ran, has no image)
         if manifest_of(m, &slot).is_file() {
-            let r = finish_folder(m, &s);
+            let r = finish_folder(m, &s, step);
             for l in report_lines(&r) {
                 say(&l);
             }
@@ -440,6 +607,7 @@ pub fn unplug(m: &mut Machine, what: &str, say: &dyn Fn(&str)) -> Result<Value> 
         say(&format!("the blank stick's image stays where it is: {} (plug it in again as a file, or delete it)", s["path"].as_str().unwrap_or("")));
     }
     set_sticks(m, sticks(m).into_iter().filter(|x| slot_of(x) != slot).collect())?;
+    step(json!({"slot": slot, "step": "out"}));
     Ok(result)
 }
 
@@ -462,7 +630,7 @@ pub fn before_stop(m: &Machine) {
 pub fn stopped(m: &Machine, say: &dyn Fn(&str)) {
     for s in sticks(m) {
         if s["kind"] == "folder" && manifest_of(m, slot_of(&s)).is_file() {
-            let r = finish_folder(m, &s);
+            let r = finish_folder(m, &s, &|_| {});
             for l in report_lines(&r) {
                 say(&l);
             }
@@ -473,13 +641,17 @@ pub fn stopped(m: &Machine, say: &dyn Fn(&str)) {
 /// A folder's stick that is out of the emulator: copied back unless read-only, its image and
 /// list removed (the image kept where it was not consistent). The report is also kept as the
 /// stick's last.
-fn finish_folder(m: &Machine, s: &Value) -> Value {
+fn finish_folder(m: &Machine, s: &Value, step: Steps) -> Value {
     let slot = slot_of(s);
     let (image, manifest) = (image_of(m, s), manifest_of(m, slot));
     let mut r = if s["ro"] == true {
         json!({"slot": slot, "read_only": true})
     } else {
-        match copy_back(&image, &manifest, Path::new(s["path"].as_str().unwrap_or(""))) {
+        let thin = Thinned::new(step);
+        step(json!({"slot": slot, "step": "checking"}));
+        match copy_back_with(&image, &manifest, Path::new(s["path"].as_str().unwrap_or("")), &mut |done, total, written| {
+            thin.tell(json!({"slot": slot, "step": "comparing", "done": done, "total": total, "written": written}));
+        }) {
             Ok(v) => v,
             Err(e) => json!({"consistent": false, "problems": [format!("{e:#}")]}),
         }
@@ -557,10 +729,11 @@ fn sha_of(read: &mut dyn Read) -> Result<String> {
     }
 }
 
-struct Hashing(Sha256);
-impl Write for Hashing {
+struct Hashing<'a>(Sha256, &'a mut dyn FnMut(usize));
+impl Write for Hashing<'_> {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
         self.0.update(b);
+        (self.1)(b.len());
         Ok(b.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -587,6 +760,12 @@ fn beside(dest: &Path, sha: &str) -> Option<PathBuf> {
 /// Copies what the printer wrote on a folder's stick back into the folder, by the rule at the
 /// top of this file. `manifest`: what was put on the stick when it was made.
 pub fn copy_back(image: &Path, manifest: &Path, folder: &Path) -> Result<Value> {
+    copy_back_with(image, manifest, folder, &mut |_, _, _| {})
+}
+
+/// `copy_back`, telling how far it is once the stick is checked: bytes of the stick's files
+/// read and compared, of how many, and the files written into the folder so far.
+pub fn copy_back_with(image: &Path, manifest: &Path, folder: &Path, on: &mut dyn FnMut(u64, u64, usize)) -> Result<Value> {
     let mut v = fat::Volume::open(image)?;
     let checked = v.check();
     if !checked.problems.is_empty() {
@@ -609,7 +788,16 @@ pub fn copy_back(image: &Path, manifest: &Path, folder: &Path) -> Result<Value> 
     let mut seen: std::collections::HashSet<String> = Default::default();
     let mut items = checked.items;
     items.sort_by(|a, b| a.path.cmp(&b.path));
+    let total: u64 = items.iter().filter(|i| !i.dir).map(|i| i.size).sum();
+    let mut read = 0u64;
+    on(0, total, 0);
     for item in &items {
+        // (counted at the top: every way out of a round below has the file behind it)
+        let before = read;
+        if !item.dir {
+            read += item.size;
+        }
+        let written = copied.len() + replaced.len() + conflicts.len();
         let shown = item.path.join("/");
         if let Some(bad) = item.path.iter().find(|c| !safe_name(c)) {
             left.push(json!([shown, format!("\"{bad}\" is not a name a file can have here")]));
@@ -652,7 +840,11 @@ pub fn copy_back(image: &Path, manifest: &Path, folder: &Path) -> Result<Value> 
             left.push(json!([shown, "the folder has a folder or link by this name"]));
             continue;
         }
-        let mut h = Hashing(Sha256::new());
+        let mut within = 0u64;
+        let mut h = Hashing(Sha256::new(), &mut |n| {
+            within += n as u64;
+            on(before + within, total, written);
+        });
         v.read(item, &mut h)?;
         let on_stick = fat::hex(&h.0.finalize());
         if was.is_some_and(|w| w["sha256"] == on_stick.as_str() && w["size"].as_u64() == Some(item.size)) {
@@ -707,6 +899,7 @@ pub fn copy_back(image: &Path, manifest: &Path, folder: &Path) -> Result<Value> 
             copied.push(name);
         }
     }
+    on(total, total, copied.len() + replaced.len() + conflicts.len());
     let deleted = put.keys().filter(|k| !seen.contains(*k)).count();
     Ok(json!({"consistent": true, "dirty": v.dirty, "copied": copied, "replaced": replaced, "conflicts": conflicts, "left": left, "deleted_kept": deleted}))
 }
@@ -723,6 +916,62 @@ mod tests {
         assert_eq!(parse_size("100000000").unwrap(), 96 << 20);
         assert!(parse_size("big").is_err() && parse_size("4T").is_err());
         assert!(safe_name("a b.gcode") && !safe_name("nul.txt") && !safe_name("COM1") && !safe_name("../x") && !safe_name(".."));
+    }
+
+    #[test]
+    fn mounts_answer() {
+        let all = parse_mounts("SCRIBBLER-USB SCRIBBLERUSB1 sda /tmp/udisk/sda1\nnoise\nSCRIBBLER-USB SCRIBBLERUSB3 sdc\nSCRIBBLER-USB SCRIBBLERUSB2 sdb /mnt/my\\040stick /mnt/again\nSCRIBBLER-USB end\n").unwrap();
+        assert_eq!(all, json!({"usb1": {"disk": "sda", "mount": "/tmp/udisk/sda1"}, "usb3": {"disk": "sdc", "mount": null}, "usb2": {"disk": "sdb", "mount": "/mnt/my stick"}}));
+        assert_eq!(parse_mounts("SCRIBBLER-USB end"), Some(json!({})));
+        // cut off before its end: not an answer
+        assert_eq!(parse_mounts("SCRIBBLER-USB SCRIBBLERUSB1 sda /tmp/udisk/sda1\n"), None);
+        assert_eq!(parse_mounts("sh: not found"), None);
+    }
+
+    #[test]
+    fn steps_of_a_stick() {
+        let d = std::env::temp_dir().join(format!("scribbler-usb-steps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let folder = d.join("folder");
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        for n in 0..5 {
+            std::fs::write(folder.join(format!("sub/{n}.bin")), vec![n as u8; 3 << 20]).unwrap();
+        }
+        let image = d.join("stick.img");
+        let mut seen: Vec<fat::Phase> = Vec::new();
+        let built = fat::build_with(Some(&folder), &image, fat::MIN_SIZE, "T", &mut |p| seen.push(p)).unwrap();
+        assert_eq!(seen[0], fat::Phase::Reading { files: 1 });
+        assert!(seen.contains(&fat::Phase::Reading { files: 6 }), "the folder and its five files");
+        assert!(seen.contains(&fat::Phase::Writing { done: 0, total: 15 << 20 }));
+        assert_eq!(seen[seen.len() - 2..], [fat::Phase::Writing { done: 15 << 20, total: 15 << 20 }, fat::Phase::Finishing]);
+        let writes: Vec<u64> = seen.iter().filter_map(|p| match p { fat::Phase::Writing { done, .. } => Some(*done), _ => None }).collect();
+        assert!(writes.len() >= 15 && writes.windows(2).all(|w| w[0] <= w[1]), "never backwards");
+        // copying back: every byte of the stick's files counted once
+        let manifest = d.join("m.json");
+        // (one file on the stick is not as the list has it - "the printer wrote it" - and gone from the folder)
+        std::fs::write(&manifest, serde_json::to_vec(&json!({"files": built.files.iter().map(|f| json!({"path": f.path, "size": f.size, "mtime": f.mtime,
+            "sha256": if f.path == "sub/3.bin" { "other" } else { f.sha256.as_str() }})).collect::<Vec<_>>(), "dirs": built.dirs})).unwrap()).unwrap();
+        std::fs::remove_file(folder.join("sub/3.bin")).unwrap();
+        let mut at: Vec<(u64, u64, usize)> = Vec::new();
+        let r = copy_back_with(&image, &manifest, &folder, &mut |done, total, written| at.push((done, total, written))).unwrap();
+        assert_eq!(r["copied"], json!(["sub/3.bin".replace('/', std::path::MAIN_SEPARATOR_STR)]));
+        assert_eq!(at[0], (0, 15 << 20, 0));
+        assert_eq!(*at.last().unwrap(), (15 << 20, 15 << 20, 1));
+        assert!(at.windows(2).all(|w| w[0].0 <= w[1].0 && w[1].0 <= w[1].1));
+        // the lines of the command
+        assert_eq!(step_line(&json!({"slot": "usb1", "step": "making", "done": 5, "total": 10})).unwrap(), "usb1: making the stick... 50 %");
+        assert_eq!(step_line(&json!({"slot": "usb1", "step": "not-mounted", "disk": null, "waited": 20.0})).unwrap(), "usb1: the printer has not mounted it after 20 s - its kernel saw the stick: no");
+        assert_eq!(step_line(&json!({"slot": "usb1", "step": "plugged"})), None);
+        // thinned: a step of another kind always, the same kind not at once again - but the whole
+        let told = std::cell::RefCell::new(Vec::new());
+        let to = |v: Value| told.borrow_mut().push(v);
+        let thin = Thinned::new(&to);
+        for (step, done) in [("reading", 0), ("making", 0), ("making", 1), ("making", 2), ("making", 10), ("finishing", 0)] {
+            thin.tell(json!({"step": step, "done": done, "total": 10}));
+        }
+        let kinds: Vec<String> = told.borrow().iter().map(|v| format!("{}{}", v["step"].as_str().unwrap(), v["done"])).collect();
+        assert_eq!(kinds, ["reading0", "making0", "making10", "finishing0"]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A stick made from a folder, "written to by a printer" (a second image made from a changed

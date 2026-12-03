@@ -32,6 +32,11 @@ fi
 if ! grep -q CONFIG_KE_MAINBOARD hw/arm/meson.build; then
     for p in "$HERE"/patches/*.patch; do git apply "$p"; done
 fi
+# a tree patched before the X2600 machine came: its file joins the X2000 family's line of the patch
+if ! grep -q "'x2600.c'" hw/mips/meson.build; then
+    sed "s/files('x2000.c', /files('x2000.c', 'x2600.c', /" hw/mips/meson.build > hw/mips/meson.build.new
+    mv hw/mips/meson.build.new hw/mips/meson.build
+fi
 # our own files: linked, so that edits in this repository are what gets built
 "$HERE/tools/link-qemu-tree.sh" "$WORK/qemu" "$HERE"
 

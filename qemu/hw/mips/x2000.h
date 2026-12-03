@@ -1,5 +1,6 @@
 /*
- * Ingenic X2000E system-on-chip, as found on Creality's Nebula Pad and K1 mainboards.
+ * Ingenic X2000E system-on-chip, as found on Creality's Nebula Pad and K1 mainboards, and the
+ * parts of it its successor, the X2600 (FlashForge Creator 5), shares (x2600.c, x2600.h).
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -15,7 +16,7 @@
 #define X2000_NCPU      2
 #define X2000_NIRQ      64
 #define X2000_NGPIO     5           /* ports A to E */
-#define X2000_NUART     10
+#define X2000_NUART     10          /* the most of either chip (the X2600 has 8) */
 #define X2000_EXT_HZ    24000000    /* the crystal */
 
 /* interrupt numbers (dt-bindings/interrupt-controller/x2000-irq.h) */
@@ -52,6 +53,29 @@
 #define TYPE_X2000_MACHINE MACHINE_TYPE_NAME("x2000e")
 OBJECT_DECLARE_TYPE(X2000State, X2000MachineClass, X2000_MACHINE)
 
+/*
+ * Where the two chips differ in the parts they share (x2000_soc.c, x2000.c): a few blocks sit
+ * elsewhere, there are more or fewer of some, and the X2600 has twice the memory, its second
+ * half high up in the physical map.  Everything else - interrupt controller, core control
+ * unit, timers, UARTs, MSC, I2C, display - is at the same place and works the same way.
+ */
+typedef struct X2000Layout {
+    hwaddr gpio;                    /* port A's registers */
+    hwaddr gpio_port;               /* from one port's registers to the next */
+    bool gpio_port_shadow;          /* each port has shadow registers of its own (X2600), not the common port Z */
+    hwaddr tcu;                     /* timer unit; the watchdog's registers at its start */
+    hwaddr efuse;
+    int nuart, ni2c, nmsc;
+    int irq_i2c0;                   /* I2C n's interrupt: irq_i2c0 - n */
+    uint32_t uart_hz;               /* the UARTs' clock as the kernel's divisors take it */
+    hwaddr usb_host;                /* a second DWC2, host only (X2600), and its interrupt; 0: none */
+    int irq_usb_host;
+    uint64_t ram_max;               /* the first 256 MiB at 0, the rest at ram_high */
+    hwaddr ram_high;
+} X2000Layout;
+
+extern const X2000Layout x2000_layout;
+
 struct X2000MachineClass {
     MachineClass parent_class;
     int console_uart;               /* the UART the board's serial console is on */
@@ -60,12 +84,17 @@ struct X2000MachineClass {
     uint32_t rotate;                /* how the screen is mounted: the window's turn unless told otherwise */
     int wifi_wake_gpio;             /* the Wi-Fi chip's interrupt line to the SoC (WL_HOST_WAKE): GPIO number */
     int buzzer_gpio;                /* a buzzer that sounds while this pin is high: GPIO number; 0: none */
+    bool sdio_wifi;                 /* the Wi-Fi chip on MSC1 (Creality's boards) */
+    const X2000Layout *soc;         /* X2000E (default) or X2600 */
+    bool (*boot)(X2000State *s);    /* starts core 0 at reset; default: the boot ROM's way, from the SPL */
 };
 
 typedef struct X2000Gpio {
     uint32_t in;                    /* levels driven from outside */
     uint32_t intr, mask, pat1, pat0, flag;
-    uint32_t other[0x100 / 4];      /* pulls, drive strength... */
+    uint32_t other[0x200 / 4];      /* pulls, drive strength... (the X2600's go up to 0x1a0) */
+    uint32_t shadow[4];             /* X2600: the port's own shadow of intr, mask, pat1, pat0, */
+    uint32_t shadow_set[4];         /* ... and which of their bits were written since the last load */
     uint32_t level;                 /* last computed pin levels */
 } X2000Gpio;
 
@@ -81,9 +110,10 @@ typedef struct X2000CoreOst {
 struct X2000State {
     MachineState parent_obj;
 
+    const X2000Layout *soc;         /* the chip's layout (the class's) */
     MIPSCPU *cpu[X2000_NCPU];
     Clock *cpuclk;
-    MemoryRegion bootram, bootrom;
+    MemoryRegion bootram, bootrom, ram_low, ram_high;
     MemoryRegion io_other, io_cpm, io_tcu, io_rtc, io_gpio, io_ost, io_core_ost, io_ccu,
                  io_intc, io_core_intc, io_ddr_phy, io_ddrc;
     GHashTable *other;              /* registers of devices not modelled: read back what was written */
@@ -150,6 +180,9 @@ void x2000_ch341_plug(Object *machine, struct USBBus *bus, const char *cfs, cons
 #define TYPE_X2000_MSC "x2000-msc"
 #define TYPE_X2000_WIFI "x2000-wifi"         /* the Wi-Fi chip's -nic model (../misc/scribbler_bcm43430.c) */
 
+/* x2000.c: the machine's common set-up, for the X2600 boards' own (x2600.c) to build on */
+void x2000_init(MachineState *ms);
+
 /* x2000_soc.c */
 void x2000_soc_init(X2000State *s, MemoryRegion *sysmem);
 void x2000_soc_reset(X2000State *s);
@@ -160,7 +193,7 @@ void x2000_bl24c16_init(X2000State *s, I2CBus *bus);
 
 /* x2000_touch.c */
 void x2000_ns2009_init(X2000State *s, I2CBus *bus);
-void x2000_gt9xx_init(X2000State *s, I2CBus *bus);
+void x2000_gt9xx_init(X2000State *s, I2CBus *bus, int int_gpio, unsigned width, unsigned height);
 
 
 /* x2000_eth.c */

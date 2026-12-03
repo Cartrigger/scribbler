@@ -7938,3 +7938,79 @@ firmware (only from=SNAPSHOT takes it; `hardware=simulated` at create is the way
 so that a printer just made takes it, seen with `set`, not yet at create itself). The sweep's
 "Move queue overflow". move_count is the stock configuration's (the firmware's depends on what is
 configured: 4086 with nothing, 3794 with the K1C's; a changed printer.cfg gets the table's number). Lower idle cost. Other printers: the table in simulated-chips.md.
+
+## The window's USB page: rows that say what is being done, columns, reasons, "Allow access…" (2026-12-03)
+
+Commits 9be7fdd (steps from core/CLI/FFI), 5f8bec0 (the page's rows and columns, widgets.h
+Columns/Busy), then Allow access (core/CLI/FFI) and the window's part. Pictures:
+~/scribbler-work/usbrows-job/shots/ (the first job: before-*, c1-c6, p1-*) and shots2/ (this
+part: sheet-plug.png / sheet-unplug.png - the stick's row every half second, t2-7.png the
+dialog, t3c.png cancelled, t4c.png no agent, d3c.png a grey button's tip, col-default/-narrow).
+All on K1C "USB rows" (installed emulator), no speed tweaks (nothing printed).
+
+**Rows.** A row is there the moment a stick is asked for; its State follows the work (off the
+window's thread): reading the folder… N files / making the stick… N % of SIZE / writing the
+stick out… / plugging in… / waiting for the printer to see it… / the printer is mounting it…
+(sda) / "in the printer - mounted at /tmp/udisk/sda1" (asked through adb). Not mounted in 20 s:
+"the printer has not mounted it yet - its kernel saw the stick: yes (sda)/no". Unplugging:
+asking the printer to let go… / pulling it out… / checking the stick… / looking for what the
+printer wrote… N % (n files copied back) / "taken out - copied back: N new, M changed".
+SEEN, 1 GiB folder (302 files): made in 4.7-5.2 s, mounted 2-3 s after plugging in (plug
+asked -> mounted 8.3 s in the window); unplug 4.7-5.5 s, almost all of it the comparison.
+Main's 3.1 GB: 13 s + 4 s - the same rate. Small folder: mounted after 2.0-2.8 s (10 cycles).
+
+**K1C oops (the emulator's, not the page's; traced to QEMU's usb-storage padding a packet past
+the transfer length, fixed by the Ingenic USB job):** in 14 plug-ins of mine, 2 oopses in the
+guest's epoll (udevd: that stick and every later one never mounted until a restart; Creality's
+web-server: the stick mounted, the web server was gone). The 20 s message is what the page says
+then.
+
+**Columns** (all three lists): the describing column takes what is left, the short ones fit
+their contents, every divider drags, a double click fits, widths are remembered, every cell's
+whole text is its tip. Known: at the narrowest window with the Machine panel open the page's
+button rows are wider than the page (~760 px), so the page scrolls sideways.
+
+**A grey button says why** - in its tip, and for this computer's devices in a line under the
+list with what to do (sticks' buttons, Plug into the printer, Allow access…, the adapters'
+Add adapter / Plug in a unit / Remove, the dialogs' buttons).
+
+**Allow access…** (host/core/src/usbaccess.rs; `scribbler usb ID allow pc:VID:PID|pc:B.P
+[always]`, `usb ID allowed`, `usb ID forget VID:PID`; FFI nvm_usb_access_json; the dialog in
+gui/usb.h AllowDialog / AllowedDialog). Linux only; macOS and Windows say what is needed.
+- This time: `pkexec --disable-internal-agent /usr/bin/setfacl -m u:UID:rw /dev/bus/usb/BBB/DDD`.
+- Always: `pkexec ... /usr/bin/tee -a /etc/udev/rules.d/70-scribbler-usb.rules` (stdin: the
+  line "# added by scribbler (Allow access, always) for VVVV:PPPP" and the rule
+  `SUBSYSTEM=="usb", ATTR{idVendor}=="VVVV", ATTR{idProduct}=="PPPP", MODE="0660",
+  TAG+="uaccess"`; not written again if ours is there), `udevadm control --reload`, `udevadm
+  trigger --action=change --subsystem-match=usb --sysname-match=B-P.P`; then up to 3 s for the
+  node to open to us. Forget: `tee FILE` with the file minus our two lines (others untouched).
+- No .policy: each command is polkit's org.freedesktop.policykit.exec (auth_admin, nothing
+  kept), so the dialog says "Authentication is required to run a program as another user" with
+  the command line in its details, and "Always" may ask three times. A distribution package
+  could install a policy for these three programs with auth_admin_keep (one question) - not
+  done, not needed. One question without a policy would need one root program doing all three
+  (a fixed `sh -c` script with arguments): not done, the brief asked for argument vectors only.
+- Safety: argv only, programs from /usr/bin,/bin,/usr/sbin,/sbin (never PATH); node built
+  from bus 1-999 and address 1-127 and checked just before (under /dev/bus/usb, no link, char
+  device, major 189) and the device in /sys still that bus/address/vendor/product; vendor and
+  product numbers (text: exactly 4 hex digits); the place digits/dashes/dots; uid from getuid;
+  refused devices (keyboards, mice, hubs, the system's/mounted disks, network adapters up)
+  refused before anything is asked. pkexec exit 126 = "The password dialog was closed: nothing
+  was changed"; 127 = no agent or not allowed (pkexec cannot tell which): said, with the
+  commands by hand; no pkexec: the commands by hand.
+- Tests: unit tests of every refusal (bad hex, odd places, paths outside /dev/bus/usb, a file
+  that is no device, injected characters, a device whose name is shell code, another device at
+  the same place), the rule text and Forget, and the whole way through a stub in place of pkexec
+  (`SCRIBBLER_ELEVATE_FOR_TESTS=PROGRAM`, tests only). The window and the CLI driven with that
+  stub (cancelled, no agent, ran-but-no-access). **The real password dialog was NOT exercised**:
+  nothing was run as root and no rule was written. The owner should try "This time" on a
+  device of his, then "Always" and "Always allowed…" > Forget.
+
+**Left**
+- Skipping the rebuild of an unchanged folder: not done. The image is deleted after a clean
+  copy-back, and after the printer wrote to it it no longer equals a fresh build; doing it safely
+  means keeping a pristine image (twice the disk) or making the image from the manifest when
+  nothing changed on either side. The comparison on unplug (5 s per GiB) could likewise skip
+  files whose FAT entries and clusters did not change.
+- The "Always allowed…" dialog was not pictured (no rule of ours exists here).
+- The page's sideways scroll at the narrowest window (above).

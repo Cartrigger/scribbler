@@ -19,6 +19,7 @@ pub mod jbd2;
 mod map;
 pub mod mkfs;
 mod ops;
+mod unclean;
 
 pub use fs::{Fs, Info};
 pub use ops::{DirEntry, Kind as FileKind, Stat};

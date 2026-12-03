@@ -716,3 +716,76 @@ fn hashed_directories() {
     }
     assert!(kept_index >= 7, "names were added to hashed directories and only {kept_index} of 8 kept their index");
 }
+
+/// A file system without a journal whose machine was switched off while files were being
+/// written (the K1 family's userdata, ext2): on the disk the files have their blocks and
+/// inodes, the bitmaps do not show them as taken yet. Made here with debugfs: files written,
+/// then some of their blocks and inodes cleared in the bitmaps and the "clean" mark taken off.
+/// Writing into that must not hand those blocks out again: nothing may be claimed twice, the
+/// old files must keep their contents, and e2fsck must find the bitmaps right afterwards.
+#[test]
+fn no_journal_and_switched_off_in_use() {
+    let Some(t) = tools() else { return };
+    for (what, args) in [("ext2", &["-t", "ext2"][..]), ("ext2 1K", &["-t", "ext2", "-b", "1024", "-I", "128"][..]), ("ext4 without a journal", &["-t", "ext4", "-O", "^has_journal"][..])] {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ext4fs-unclean-{}-{}", std::process::id(), what.replace(' ', "_")));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("fs.img");
+        let out = Command::new(&t.mke2fs).args(["-q", "-F"]).args(args).arg(&image).arg("32M").output().unwrap();
+        assert!(out.status.success(), "{what}: mke2fs: {}", String::from_utf8_lossy(&out.stderr));
+        let mut r = Run { t: &t, image: image.clone(), dir: dir.clone(), model: Model::new(), rng: Rng(5), bs: 4096, what: what.to_string(), ops: 0, full: 0 };
+        let mut script = "mkdir /log\n".to_string();
+        r.model.insert("/log".into(), Entry { node: Node::Dir, mode: 0o755, uid: 0, gid: 0 });
+        for i in 0..6 {
+            let data: Vec<u8> = (0..150_000 + i * 70_001).map(|k| (k * 31 + i) as u8 | 1).collect();
+            let src = dir.join(format!("log{i}"));
+            std::fs::write(&src, &data).unwrap();
+            script += &format!("write {} /log/log{i}\n", src.display());
+            r.model.insert(format!("/log/log{i}"), Entry { node: Node::File(data), mode: 0o644, uid: 0, gid: 0 });
+        }
+        r.debugfs(true, &script);
+        r.check("files by debugfs");
+        // the bitmaps as a pulled plug leaves them: the blocks of three files and the inodes of two free again
+        let mut script = String::new();
+        for i in [1, 3, 4] {
+            let said = r.debugfs(false, &format!("blocks /log/log{i}\n"));
+            let blocks: Vec<u64> = said.lines().filter(|l| !l.starts_with("debugfs")).flat_map(|l| l.split_whitespace()).filter_map(|b| b.parse().ok()).collect();
+            assert!(blocks.len() > 30, "{what}: debugfs named no blocks: {said}");
+            for b in blocks.iter().step_by(if i == 3 { 1 } else { 5 }) {
+                script += &format!("freeb {b}\n");
+            }
+        }
+        script += "freei /log/log3\nfreei /log/log5\nssv state 0\n";
+        r.debugfs(true, &script);
+        let before = Command::new(&t.e2fsck).arg("-fn").arg(&image).output().unwrap();
+        assert!(String::from_utf8_lossy(&before.stdout).contains("bitmap differences"), "{what}: the bitmaps were not made stale");
+        // new files, as many as fill the file system three times over
+        {
+            let mut fs = open(&image);
+            for round in 0..3 {
+                let mut made = Vec::new();
+                for i in 0..400 {
+                    let data: Vec<u8> = (0..200_000).map(|k| (k * 7 + i + round) as u8 | 1).collect();
+                    let path = format!("/new-{round}-{i}");
+                    match fs.write_file(&path, &mut &data[..], 0o644, 0, 0) {
+                        Ok(_) => made.push((path, data)),
+                        Err(e) if e.kind == ErrorKind::NoSpace => break,
+                        Err(e) => panic!("{what}: {path}: {e}"),
+                    }
+                }
+                assert!(made.len() > 20 && made.len() < 400, "{what}: {} files fitted", made.len());
+                if round < 2 {
+                    for (path, _) in made {
+                        fs.remove(&path).unwrap();
+                    }
+                } else {
+                    for (path, data) in made {
+                        r.model.insert(path, Entry { node: Node::File(data), mode: 0o644, uid: 0, gid: 0 });
+                    }
+                }
+            }
+        }
+        r.check("written into after the bitmaps were completed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

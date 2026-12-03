@@ -6,6 +6,7 @@ use crate::crc::{crc16, crc32c};
 use crate::{fail, Result, Storage};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) const COMPAT_HAS_JOURNAL: u32 = 0x4;
 pub(crate) const COMPAT_SPARSE_SUPER2: u32 = 0x200;
 
 pub(crate) const INCOMPAT_FILETYPE: u32 = 0x2;
@@ -206,12 +207,32 @@ impl Fs {
 
     /// Opens it for writing. A journal with changes not yet in place is replayed first, as Linux
     /// does when it mounts ([`crate::jbd2::replay`]); where that cannot be done, or the file
-    /// system has a feature not known here, this fails and nothing is written.
+    /// system has a feature not known here, this fails and nothing is written. A file system
+    /// without a journal that was not let go of cleanly has its bitmaps completed first from
+    /// its inodes (`unclean.rs`).
     pub fn open_rw(mut dev: Box<dyn Storage>) -> Result<Fs> {
         if let Err(e) = crate::jbd2::replay(dev.as_mut()) {
             fail!(Journal, "the file system's journal could not be put in place: {e}");
         }
-        Fs::open_inner(dev, true)
+        let mut fs = Fs::open_inner(dev, true)?;
+        if fs.unclean_without_journal() {
+            fs.reconcile()?;
+        } else {
+            // the superblock's counts of what is free are only brought up to date when a file
+            // system is let go of: they are the sums of the groups' (as Linux takes them at a mount)
+            let blocks: u64 = (0..fs.groups).map(|g| fs.gd_count(g, 0x0c, 0x2c) as u64).sum();
+            let inodes: u64 = (0..fs.groups).map(|g| fs.gd_count(g, 0x0e, 0x2e) as u64).sum();
+            let i = fs.info();
+            if (i.free_blocks, i.free_inodes) != (blocks, inodes) {
+                put32(&mut fs.sb, 12, blocks as u32);
+                if fs.incompat & INCOMPAT_64BIT != 0 {
+                    put32(&mut fs.sb, 0x158, (blocks >> 32) as u32);
+                }
+                put32(&mut fs.sb, 16, inodes as u32);
+                fs.sb_dirty = true;
+            }
+        }
+        Ok(fs)
     }
 
     fn open_inner(mut dev: Box<dyn Storage>, write: bool) -> Result<Fs> {
@@ -721,6 +742,91 @@ impl Fs {
         let all = le32(&self.sb, 16) + 1;
         put32(&mut self.sb, 16, all);
         self.sb_dirty = true;
+        Ok(())
+    }
+
+    /// A whole group's inodes, as they are on the disk (those never written, where the file
+    /// system says so, as zeroes).
+    pub(crate) fn read_inode_table(&mut self, g: u64) -> Result<Vec<u8>> {
+        let mut table = vec![0u8; self.ipg as usize * self.inode_size];
+        if self.gd_flags(g) & BG_INODE_UNINIT != 0 {
+            return Ok(table);
+        }
+        let known = if self.group_csum { self.ipg.saturating_sub(self.gd_count(g, 0x1c, 0x32) as u64) as usize * self.inode_size } else { table.len() };
+        let at = self.inode_table(g) * self.bs as u64;
+        self.dev.read_at(at, &mut table[..known])?;
+        Ok(table)
+    }
+
+    /// Marks blocks as taken where the bitmap has them free (`unclean`); how many it had so.
+    pub(crate) fn mark_blocks(&mut self, start: u64, len: u64) -> Result<u64> {
+        if start < self.first_data || start + len > self.blocks {
+            fail!(Corrupt, "blocks {start}+{len} of a file are outside the file system");
+        }
+        let mut marked = 0;
+        for b in start..start + len {
+            let g = (b - self.first_data) / self.bpg;
+            self.load_block_bitmap(g)?;
+            let i = (b - self.group_start(g)) as usize;
+            let map = self.bbm.get_mut(&g).unwrap();
+            if map.data[i / 8] & (1 << (i % 8)) == 0 {
+                map.data[i / 8] |= 1 << (i % 8);
+                map.dirty = true;
+                marked += 1;
+            }
+        }
+        Ok(marked)
+    }
+
+    /// Marks an inode as taken where the bitmap has it free; whether it had.
+    pub(crate) fn mark_inode(&mut self, ino: u32) -> Result<bool> {
+        let (g, i) = ((ino as u64 - 1) / self.ipg, ((ino as u64 - 1) % self.ipg) as usize);
+        self.load_inode_bitmap(g)?;
+        let map = self.ibm.get_mut(&g).unwrap();
+        if map.data[i / 8] & (1 << (i % 8)) != 0 {
+            return Ok(false);
+        }
+        map.data[i / 8] |= 1 << (i % 8);
+        map.dirty = true;
+        Ok(true)
+    }
+
+    /// Makes the counts of every group and of the superblock those of the bitmaps; `dirs`: how
+    /// many directories each group has.
+    pub(crate) fn recount(&mut self, dirs: &[u32]) -> Result<()> {
+        let (mut all_blocks, mut all_inodes) = (0u64, 0u64);
+        for g in 0..self.groups {
+            self.load_block_bitmap(g)?;
+            self.load_inode_bitmap(g)?;
+            let free = |map: &[u8], bits: u64| (0..bits as usize).filter(|i| map[i / 8] & (1 << (i % 8)) == 0).count() as u32;
+            let (blocks, inodes) = (free(&self.bbm[&g].data, self.group_blocks(g)), free(&self.ibm[&g].data, self.ipg));
+            all_blocks += blocks as u64;
+            all_inodes += inodes as u64;
+            if self.gd_count(g, 0x0c, 0x2c) != blocks {
+                self.set_gd_count(g, 0x0c, 0x2c, blocks);
+            }
+            if self.gd_count(g, 0x0e, 0x2e) != inodes {
+                self.set_gd_count(g, 0x0e, 0x2e, inodes);
+            }
+            if self.gd_count(g, 0x10, 0x30) != dirs[g as usize] {
+                self.set_gd_count(g, 0x10, 0x30, dirs[g as usize]);
+            }
+            if self.group_csum && (self.bbm[&g].dirty || self.ibm[&g].dirty) {
+                // (a bitmap that is written is no longer one the file system has yet to make)
+                let f = self.gd_flags(g) & !(if self.bbm[&g].dirty { BG_BLOCK_UNINIT } else { 0 }) & !(if self.ibm[&g].dirty { BG_INODE_UNINIT } else { 0 });
+                put16(self.gd_mut(g), 0x12, f);
+            }
+        }
+        let wide = self.incompat & INCOMPAT_64BIT != 0;
+        let had = (le32(&self.sb, 12) as u64 | if wide { (le32(&self.sb, 0x158) as u64) << 32 } else { 0 }, le32(&self.sb, 16) as u64);
+        if had != (all_blocks, all_inodes) {
+            put32(&mut self.sb, 12, all_blocks as u32);
+            if wide {
+                put32(&mut self.sb, 0x158, (all_blocks >> 32) as u32);
+            }
+            put32(&mut self.sb, 16, all_inodes as u32);
+            self.sb_dirty = true;
+        }
         Ok(())
     }
 

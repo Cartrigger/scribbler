@@ -113,7 +113,7 @@ impl Fs {
                 map.push(lblk, pblk, len, uninit);
             } else {
                 let at = (le16(e, 8) as u64) << 32 | le32(e, 4) as u64;
-                if at == 0 || at >= self.blocks || map.meta.len() > 1_000_000 {
+                if at == 0 || at >= self.blocks || map.meta.len() as u64 > self.blocks.min(1 << 22) {
                     fail!(Corrupt, "inode {ino}: its extent tree leaves the file system");
                 }
                 let child = self.block(at)?;
@@ -134,7 +134,8 @@ impl Fs {
         if at == 0 {
             return Ok(());
         }
-        if at >= self.blocks || map.meta.len() > 10_000_000 {
+        // (a map cannot have more blocks than the file system: rubbish that points in circles ends here)
+        if at >= self.blocks || map.meta.len() as u64 > self.blocks.min(1 << 22) {
             fail!(Corrupt, "inode {ino}: a block of it is outside the file system");
         }
         if depth == 0 {

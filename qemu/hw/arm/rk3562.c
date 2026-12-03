@@ -32,6 +32,12 @@
  *   GPIO0 A7, its interrupt to the host GPIO0 B0.  The module's Bluetooth side (a UART) is not
  *   modelled.  The machine's "net-links" says whether Wi-Fi has joined a network
  *   timer 0 (0xffa50000): Linux's wake-up timer for idle processors
+ *   the display: the VOP2 (0xff400000) as far as Snapmaker's screen program uses it - one video
+ *   port, the four "Esmart" windows without scaling, frame interrupts - behind its IOMMU
+ *   (0xff407e00, whose page tables lead to the picture), a 480 x 320 panel on the MCU (8080)
+ *   interface and its backlight (PWM5); shown on a QEMU console.  See "The display" below
+ *   the touch panel's chip, a CHSC6540, on I2C2 at 0x2e (interrupt GPIO0 C3, reset GPIO0 B7),
+ *   moved by the console's pointer
  *   the chip's one-time memory (OTP 0xff930000): its name and a made-up serial number
  *   USB: the DesignWare USB3 host (xHCI, 0xfe500000) with the board's four-port hub on its
  *   first port (the tool heads' ports), and an EHCI/OHCI pair (0xfed00000, 0xfed40000)
@@ -70,6 +76,9 @@
 #include "system/reset.h"
 #include "system/runstate.h"
 #include "target/arm/gtimer.h"
+#include "ui/console.h"
+#include "ui/input.h"
+#include "ui/pixel_ops.h"
 #include <libfdt.h>
 #include "../misc/scribbler_bcm43430.h"
 
@@ -86,6 +95,10 @@
 #define RK_CRU          0xff100000u
 #define RK_CRU_END      0xff140000u
 #define RK_PMU          0xff258000u
+#define RK_VOP          0xff400000u
+#define RK_VOP_SIZE     0x2000u
+#define RK_VOP_MMU      0xff407e00u
+#define RK_PWM_LIGHT    0xff700010u     /* PWM5: the screen's backlight */
 #define RK_SARADC       0xff730000u
 #define RK_SDHCI        0xff870000u
 #define RK_SDMMC1       0xff890000u     /* the Wi-Fi module's SDIO host */
@@ -105,6 +118,7 @@
 #define RK_IRQ_TIMER0   45
 #define RK_IRQ_SDMMC1   57
 #define RK_IRQ_SDHCI    63
+#define RK_IRQ_VOP      135             /* the VOP2's and its IOMMU's, one line */
 #define RK_IRQ_DWC3     149
 #define RK_IRQ_EHCI     150
 #define RK_IRQ_OHCI     151
@@ -922,6 +936,18 @@ typedef struct RkState {
     qemu_irq wifi_wake;         /* the Wi-Fi module's interrupt line: GPIO0 B0 */
     QEMUTimer *timer0;          /* the chip's timer 0: see rk_timer0_control() */
     bool timer0_irq;
+    /* the display: see "The display" */
+    QemuConsole *con;
+    QEMUTimer *vop_frame;       /* the next frame's start, while somebody waits for one */
+    uint32_t vop_raw, vop_en;   /* the video port's interrupts: seen, and let through */
+    struct RkVopWin {
+        uint32_t ctrl, mst, vir, act, dsp, st;
+    } vop_win[4];               /* the windows as the last "configuration done" left them */
+    uint32_t mmu_status;
+    bool panel_command;         /* the byte last sent to the panel was a command... */
+    uint8_t panel_last;         /* ...this one */
+    bool panel_awake, panel_on; /* the panel's own state: out of sleep, picture on */
+    uint8_t panel_madctl;       /* its scan direction (command 0x36), kept to be seen */
 } RkState;
 
 #define TYPE_RK_MACHINE MACHINE_TYPE_NAME("snapmaker-u1")
@@ -985,6 +1011,531 @@ static void rk_timer0_control(RkState *s, uint32_t control)
 }
 
 /*
+ * ---- The display ----
+ *
+ * The VOP2 ("video output processor", RK3562 kind: one video port, four "Esmart" windows) as
+ * Linux's rockchip-drm drives it for Snapmaker's screen program, which draws through /dev/fb0
+ * (the DRM driver's fbdev stand-in: one window, 480 x 320, 32 bits a pixel).  Its registers
+ * are the machine's plain ones (read back as written) except:
+ *   0x000 "configuration done": what was written to the windows' registers counts from the
+ *     next frame's start; the port's bit reads set until then
+ *   0x060 the line being sent (upper half)
+ *   0x0a0/a4/a8/ac the video port's interrupts: enable and clear written with a mask in the
+ *     upper half; status; status without the enables.  Each frame's start sets "frame start"
+ *     (bits 0, 1, 5: the one Linux counts frames and completes page flips by) and the two
+ *     "line reached" bits (2, 3); a frame's start with the port in standby sets "display
+ *     stopped" (bit 6) instead
+ *   0xcf8/0xcfc the MCU (8080) interface to the panel: bytes written to 0xcfc go to the panel,
+ *     as a command while bit 29 of 0xcf8 is clear, as its data otherwise.
+ * Frames begin every htotal x vtotal pixels of the panel's clock (45 a second with Snapmaker's
+ * timing) on the machine's own time - but only while an interrupt of the port is let through
+ * or a configuration waits: an idle screen costs nothing.
+ *
+ * The windows' picture addresses are the IOMMU's ("rockchip,iommu-v2" at 0xff407e00), which
+ * Linux gives a two-level table: 1024 entries for 4 MiB each (DTE_ADDR), each leading to 1024
+ * for the pages; an entry's bits 31-12 are the address, bits 11-4 its bits above 32, bit 0
+ * "valid".  The model walks it for every stretch of a line it reads (the picture's pages lie
+ * anywhere in memory); with paging off addresses are the memory's.  Of the unit's commands the
+ * status follows paging and stall on/off, and the forced reset clears the table's address -
+ * what the driver checks.  It never faults: a line that cannot be read is shown black.
+ *
+ * The panel (VIEWE 3.5", 320 x 480 glass used lying down, an ST7796-kind controller) takes the
+ * tree's "panel-init-sequence" over the MCU interface.  Kept of it: sleep in/out (0x10/0x11),
+ * picture off/on (0x28/0x29) and the scan direction (0x36: 0xe8 = rows and columns swapped
+ * and both mirrored, i.e. the glass is mounted turned; the VOP sends 480 x 320 and that is
+ * what is shown).  The screen is black while the panel is asleep or off, the port in standby
+ * or the backlight's PWM (PWM5: 0x0c control bit 0 on, 0x08 the lit part of the period) dark.
+ *
+ * Not modelled: scaling, colour keys and blending between windows (a window is drawn over
+ * what is beneath it), YUV formats (such a window is not drawn), the second to fourth region
+ * of a window, gamma, write-back, the other IOMMUs of the chip.
+ */
+#define VOP_CFG_DONE    0x000
+#define VOP_LINE        0x060
+#define VOP_INT_EN      0x0a0
+#define VOP_INT_CLR     0x0a4
+#define VOP_INT_STATUS  0x0a8
+#define VOP_INT_RAW     0x0ac
+#define VOP_DSP_CTRL    0xc00           /* bit 31: standby */
+#define VOP_HTOTAL      0xc48           /* upper half */
+#define VOP_HACT        0xc4c           /* first and one past the last picture column */
+#define VOP_VTOTAL      0xc50
+#define VOP_VACT        0xc54
+#define VOP_MCU_CTRL    0xcf8           /* bit 29: the byte is data, not a command */
+#define VOP_MCU_PORT    0xcfc
+#define VOP_WIN         0x1800          /* + 0x200 * window */
+#define VOP_WIN_CTRL    0x10            /* bit 0 on, bits 1-5 format, bit 14 red and blue swapped */
+#define VOP_WIN_MST     0x14
+#define VOP_WIN_VIR     0x1c            /* a line's length in memory, in 4-byte words */
+#define VOP_WIN_ACT     0x20            /* the picture taken: height - 1, width - 1 */
+#define VOP_WIN_DSP     0x24            /* its size on the screen */
+#define VOP_WIN_ST      0x28            /* its place on the screen: y, x */
+#define VOP_INT_FRAME   0x2f            /* frame start (three kinds), line reached (two) */
+#define VOP_INT_STOPPED 0x40
+#define VOP_PIXEL_HZ    7840125         /* the panel's pixel rate (the tree's display timing) */
+#define MMU_PAGING      (1u << 0)
+#define MMU_STALL       (1u << 2)
+#define MMU_IDLE        (1u << 3)
+
+static uint32_t *rk_reg(RkState *s, hwaddr a)
+{
+    return &s->soft[(a - RK_IO) >> 2];
+}
+
+static int64_t rk_vop_period(RkState *s)
+{
+    uint64_t pixels = (uint64_t)(*rk_reg(s, RK_VOP + VOP_HTOTAL) >> 16) * (*rk_reg(s, RK_VOP + VOP_VTOTAL) >> 16);
+
+    return pixels ? MAX(muldiv64(pixels, NANOSECONDS_PER_SECOND, VOP_PIXEL_HZ), SCALE_MS) : NANOSECONDS_PER_SECOND / 45;
+}
+
+static void rk_vop_update(RkState *s)
+{
+    qemu_set_irq(qdev_get_gpio_in(s->gic, RK_IRQ_VOP), (s->vop_raw & s->vop_en) != 0);
+    /* frames are counted only while somebody waits for one */
+    if (((s->vop_en & (VOP_INT_FRAME | VOP_INT_STOPPED)) || (*rk_reg(s, RK_VOP + VOP_CFG_DONE) & 1)) &&
+        !timer_pending(s->vop_frame)) {
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), period = rk_vop_period(s);
+
+        timer_mod(s->vop_frame, now - now % period + period);
+    }
+}
+
+static void rk_vop_frame(void *opaque)
+{
+    RkState *s = opaque;
+    uint32_t *done = rk_reg(s, RK_VOP + VOP_CFG_DONE);
+    int n;
+
+    if (*rk_reg(s, RK_VOP + VOP_DSP_CTRL) & (1u << 31)) {
+        s->vop_raw |= VOP_INT_STOPPED;
+    } else {
+        s->vop_raw |= VOP_INT_FRAME;
+    }
+    if (*done & 1) {
+        *done &= ~1u;
+        for (n = 0; n < 4; n++) {
+            hwaddr win = RK_VOP + VOP_WIN + 0x200 * n;
+
+            s->vop_win[n] = (struct RkVopWin) {
+                *rk_reg(s, win + VOP_WIN_CTRL), *rk_reg(s, win + VOP_WIN_MST), *rk_reg(s, win + VOP_WIN_VIR),
+                *rk_reg(s, win + VOP_WIN_ACT), *rk_reg(s, win + VOP_WIN_DSP), *rk_reg(s, win + VOP_WIN_ST),
+            };
+        }
+    }
+    rk_vop_update(s);
+}
+
+/* a byte to the panel over the MCU interface */
+static void rk_panel_byte(RkState *s, uint8_t byte)
+{
+    if (!(*rk_reg(s, RK_VOP + VOP_MCU_CTRL) & (1u << 29))) {
+        s->panel_command = true;
+        s->panel_last = byte;
+        switch (byte) {
+        case 0x10: s->panel_awake = false; break;
+        case 0x11: s->panel_awake = true; break;
+        case 0x28: s->panel_on = false; break;
+        case 0x29: s->panel_on = true; break;
+        }
+    } else {
+        if (s->panel_command && s->panel_last == 0x36) {
+            s->panel_madctl = byte;
+        }
+        s->panel_command = false;
+    }
+}
+
+/* true when the access was the display's; a read's value in *value */
+static bool rk_vop_read(RkState *s, hwaddr a, uint32_t *value)
+{
+    if (a >= RK_VOP && a < RK_VOP + RK_VOP_SIZE) {
+        switch (a - RK_VOP) {
+        case VOP_LINE: {
+            int64_t period = rk_vop_period(s);
+            uint32_t lines = *rk_reg(s, RK_VOP + VOP_VTOTAL) >> 16;
+
+            *value = (uint32_t)(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) % period * lines / period) << 16;
+            return true;
+        }
+        case VOP_INT_EN: *value = s->vop_en; return true;
+        case VOP_INT_CLR: *value = 0; return true;
+        case VOP_INT_STATUS: *value = s->vop_raw & s->vop_en; return true;
+        case VOP_INT_RAW: *value = s->vop_raw; return true;
+        }
+    } else if (a >= RK_VOP_MMU && a < RK_VOP_MMU + 0x100) {
+        switch (a - RK_VOP_MMU) {
+        case 0x04: *value = s->mmu_status; return true;
+        case 0x14: case 0x20: *value = 0; return true;          /* no fault, ever */
+        }
+    }
+    return false;
+}
+
+static bool rk_vop_write(RkState *s, hwaddr a, uint32_t value)
+{
+    uint32_t mask = value >> 16;
+
+    if (a >= RK_VOP && a < RK_VOP + RK_VOP_SIZE) {
+        switch (a - RK_VOP) {
+        case VOP_CFG_DONE:
+            *rk_reg(s, a) = value;
+            rk_vop_update(s);
+            return true;
+        case VOP_INT_EN:
+            s->vop_en = (s->vop_en & ~mask) | (value & mask);
+            rk_vop_update(s);
+            return true;
+        case VOP_INT_CLR:
+            s->vop_raw &= ~(value & mask);
+            rk_vop_update(s);
+            return true;
+        case VOP_MCU_PORT:
+            rk_panel_byte(s, value);
+            return false;
+        }
+    } else if (a >= RK_VOP_MMU && a < RK_VOP_MMU + 0x100) {
+        if (a == RK_VOP_MMU + 0x08) {
+            switch (value) {
+            case 0: s->mmu_status |= MMU_PAGING; break;
+            case 1: s->mmu_status &= ~MMU_PAGING; break;
+            case 2: s->mmu_status |= MMU_STALL; break;
+            case 3: s->mmu_status &= ~MMU_STALL; break;
+            case 6:                                             /* forced reset */
+                s->mmu_status = MMU_IDLE;
+                *rk_reg(s, RK_VOP_MMU) = 0;
+                break;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+/* an address of the VOP's to the memory's, through the IOMMU's tables */
+static bool rk_mmu_translate(RkState *s, uint32_t iova, hwaddr *phys)
+{
+    uint32_t entry;
+    hwaddr table;
+    int level;
+
+    if (!(s->mmu_status & MMU_PAGING)) {
+        *phys = iova;
+        return true;
+    }
+    table = *rk_reg(s, RK_VOP_MMU);
+    for (level = 0; level < 2; level++) {
+        unsigned index = level ? (iova >> 12) & 0x3ff : iova >> 22;
+
+        table = (table & 0xfffff000u) | (hwaddr)(table & 0xf00) << 24 | (hwaddr)(table & 0xf0) << 32;
+        if (address_space_read(&address_space_memory, table + index * 4, MEMTXATTRS_UNSPECIFIED, &entry, 4) != MEMTX_OK ||
+            !(le32_to_cpu(entry) & 1)) {
+            return false;
+        }
+        table = le32_to_cpu(entry);
+    }
+    *phys = ((table & 0xfffff000u) | (hwaddr)(table & 0xf00) << 24 | (hwaddr)(table & 0xf0) << 32) + (iova & 0xfff);
+    return true;
+}
+
+static bool rk_vop_fetch(RkState *s, uint32_t iova, uint8_t *to, uint32_t len)
+{
+    while (len) {
+        uint32_t n = MIN(len, 0x1000 - (iova & 0xfff));
+        hwaddr phys;
+
+        if (!rk_mmu_translate(s, iova, &phys) ||
+            address_space_read(&address_space_memory, phys, MEMTXATTRS_UNSPECIFIED, to, n) != MEMTX_OK) {
+            return false;
+        }
+        iova += n;
+        to += n;
+        len -= n;
+    }
+    return true;
+}
+
+static bool rk_screen_lit(RkState *s)
+{
+    uint32_t control = *rk_reg(s, RK_PWM_LIGHT + 0x0c), lit = *rk_reg(s, RK_PWM_LIGHT + 0x08);
+
+    return s->panel_awake && s->panel_on && (control & 1) && lit &&
+           !(*rk_reg(s, RK_VOP + VOP_DSP_CTRL) & (1u << 31));
+}
+
+static bool rk_screen_update(void *opaque)
+{
+    RkState *s = opaque;
+    uint32_t hact = *rk_reg(s, RK_VOP + VOP_HACT), vact = *rk_reg(s, RK_VOP + VOP_VACT);
+    int w = (int)(hact & 0x1fff) - (int)((hact >> 16) & 0x1fff), h = (int)(vact & 0x1fff) - (int)((vact >> 16) & 0x1fff);
+    DisplaySurface *surface = qemu_console_surface(s->con);
+    g_autofree uint32_t *row = NULL;
+    g_autofree uint8_t *line = NULL;
+    bool lit = rk_screen_lit(s);
+    int n, x, y, first = -1, last = -1;
+
+    if (w <= 0 || h <= 0 || w > 2048 || h > 2048) {
+        return true;            /* no timing yet: the picture stays as it was */
+    }
+    if (surface_width(surface) != w || surface_height(surface) != h) {
+        qemu_console_resize(s->con, w, h);
+        surface = qemu_console_surface(s->con);
+        first = 0;
+        last = h - 1;
+    }
+    row = g_new(uint32_t, w);
+    line = g_malloc(w * 4);
+    for (y = 0; y < h; y++) {
+        uint32_t *to = (uint32_t *)((uint8_t *)surface_data(surface) + y * surface_stride(surface));
+
+        memset(row, 0, w * sizeof(*row));
+        for (n = 0; lit && n < 4; n++) {
+            const struct RkVopWin *win = &s->vop_win[n];
+            int format = (win->ctrl >> 1) & 0x1f, bytes = format == 0 ? 4 : format == 1 ? 3 : 2;
+            bool swap = win->ctrl & (1u << 14);
+            int wx = win->st & 0x1fff, wy = (win->st >> 16) & 0x1fff;
+            int ww = MIN((win->act & 0x1fff) + 1, (win->dsp & 0x1fff) + 1);
+            int wh = MIN(((win->act >> 16) & 0x1fff) + 1, ((win->dsp >> 16) & 0x1fff) + 1);
+
+            ww = MIN(ww, w - wx);
+            if (!(win->ctrl & 1) || format > 2 || y < wy || y >= wy + wh || ww <= 0 ||
+                !rk_vop_fetch(s, win->mst + (uint32_t)(y - wy) * (win->vir & 0xffff) * 4, line, ww * bytes)) {
+                continue;
+            }
+            for (x = 0; x < ww; x++) {
+                const uint8_t *p = line + x * bytes;
+                int r, g, b;
+
+                if (bytes == 2) {
+                    uint16_t v = lduw_le_p(p);
+
+                    r = (v >> 11) << 3 | v >> 13; g = ((v >> 5) & 0x3f) << 2 | ((v >> 9) & 3); b = (v & 0x1f) << 3 | ((v >> 2) & 7);
+                } else {
+                    r = p[2]; g = p[1]; b = p[0];
+                }
+                row[wx + x] = swap ? rgb_to_pixel32(b, g, r) : rgb_to_pixel32(r, g, b);
+            }
+        }
+        if (memcmp(to, row, w * sizeof(*row))) {
+            memcpy(to, row, w * sizeof(*row));
+            first = first < 0 ? y : first;
+            last = y;
+        }
+    }
+    /* only the rows that changed, and nothing when nothing did (see t113.c on why) */
+    if (first >= 0) {
+        qemu_console_update(s->con, 0, first, w, last - first + 1);
+    }
+    return true;
+}
+
+static const GraphicHwOps rk_screen_ops = {
+    .gfx_update = rk_screen_update,
+};
+
+/*
+ * ---- The touch panel's chip: a Chipsemi CHSC6540 on I2C2 at 0x2e ----
+ *
+ * Snapmaker's driver is the vendor's "tlsc6x" one (chsc6540.ko).  Two ways of talking:
+ *   as a touch panel: one byte chooses a register, reads follow from there.  Register 0 on:
+ *     [2] fingers down; then for each of two fingers six bytes: [3] the event in bits 7-6 (0
+ *     put down, 1 lifted, 2 held, 3 none) and x's upper four bits, [4] x, [5] the finger's
+ *     number in the upper half and y's upper bits, [6] y, [7] pressure, [8] size.  0xa3 is what
+ *     the driver's watchdog reads every few seconds and wants unchanged.
+ *   "direct" (the driver's detection and firmware update): two bytes address the chip's own
+ *     memory.  Entered by writing six bytes to 0x42bd, left by writing 5 to 0x0003; while in
+ *     it, 0x0001.. reads the I2C address times two and, two on, a 1 - how the driver tells.
+ *     Everything else there reads 0 and takes no writes: Snapmaker's driver then fails to
+ *     load its helper program into the chip ("update error: ram-code error", "get cfg-ver
+ *     fail"), leaves the firmware update alone and uses the chip as it is.
+ * The interrupt line (GPIO0 C3) falls for each report and rises when the report is read (or a
+ * few milliseconds later); a finger held is reported again every 10 ms.  The reset line
+ * (GPIO0 B7, low) ends the direct way.  The chip counts in the glass's own axes - 320 across
+ * its short side, 480 along the long one - and Snapmaker's screen program turns that into its
+ * picture's: picture x = 480 - the chip's y, picture y = the chip's x (seen in its log).  The
+ * console pointer's place in the 480 x 320 picture is turned the other way here.
+ */
+#define TYPE_RK_TOUCH "rk3562-chsc6540"
+OBJECT_DECLARE_SIMPLE_TYPE(RkTouch, RK_TOUCH)
+
+#define TOUCH_W 480
+#define TOUCH_H 320
+
+struct RkTouch {
+    I2CSlave parent;
+    qemu_irq irq;
+    bool direct;
+    unsigned byte;              /* bytes written since the start */
+    uint16_t at;
+    uint8_t head[2];
+    uint8_t report[32];
+    int ax, ay;                 /* the pointer in the window, 0..INPUT_EVENT_ABS_MAX */
+    bool down, was_down;
+    QEMUTimer *again, *release;
+};
+
+static void rk_touch_release(void *opaque)
+{
+    RkTouch *t = opaque;
+
+    qemu_set_irq(t->irq, 1);
+}
+
+static void rk_touch_report(void *opaque)
+{
+    RkTouch *t = opaque;
+    int px = CLAMP((int64_t)t->ax * TOUCH_W / (INPUT_EVENT_ABS_MAX + 1), 0, TOUCH_W - 1);
+    int py = CLAMP((int64_t)t->ay * TOUCH_H / (INPUT_EVENT_ABS_MAX + 1), 0, TOUCH_H - 1);
+    /* the glass's own axes: x along its short side, y along the long one, from the far end */
+    int x = py, y = TOUCH_W - px;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (!t->down && !t->was_down) {
+        return;
+    }
+    memset(t->report, 0, sizeof(t->report));
+    memset(t->report + 3, 0xff, 12);                    /* no finger in either place */
+    t->report[2] = t->down ? 1 : 0;
+    t->report[3] = (t->down ? (t->was_down ? 2 : 0) : 1) << 6 | x >> 8;
+    t->report[4] = x;
+    t->report[5] = y >> 8;                              /* finger 0 */
+    t->report[6] = y;
+    t->report[7] = t->down ? 0x40 : 0;
+    t->report[8] = t->down ? 0x10 : 0;
+    t->was_down = t->down;
+    qemu_set_irq(t->irq, 1);
+    qemu_set_irq(t->irq, 0);
+    timer_mod(t->release, now + 5 * SCALE_MS);
+    if (t->down) {
+        timer_mod(t->again, now + 10 * SCALE_MS);
+    }
+}
+
+static int rk_touch_event(I2CSlave *i2c, enum i2c_event event)
+{
+    if (event == I2C_START_SEND) {
+        RK_TOUCH(i2c)->byte = 0;
+    }
+    return 0;
+}
+
+static int rk_touch_send(I2CSlave *i2c, uint8_t data)
+{
+    RkTouch *t = RK_TOUCH(i2c);
+
+    if (t->byte < 2) {
+        t->head[t->byte] = data;
+    }
+    t->byte++;
+    if (t->direct) {
+        if (t->byte == 2) {
+            t->at = t->head[0] << 8 | t->head[1];
+        } else if (t->byte > 2) {
+            if (t->at == 0x0003 && data == 0x05) {
+                t->direct = false;
+            }
+            t->at++;
+        }
+    } else if (t->byte == 1) {
+        t->at = data;
+    } else if (t->byte == 3 && t->head[0] == 0x42 && t->head[1] == 0xbd) {
+        t->direct = true;
+        t->at = 0x42bd;
+    }
+    return 0;
+}
+
+static uint8_t rk_touch_recv(I2CSlave *i2c)
+{
+    RkTouch *t = RK_TOUCH(i2c);
+    uint16_t at = t->at++;
+
+    if (t->direct) {
+        return at == 0x0001 ? i2c->address << 1 : at == 0x0003 ? 0x01 : 0;
+    }
+    if ((at & 0xff) == 0) {
+        qemu_set_irq(t->irq, 1);                        /* the report is being taken */
+    }
+    return (at & 0xff) < sizeof(t->report) ? t->report[at & 0xff] : (at & 0xff) == 0xa3 ? 0x36 : 0;
+}
+
+static void rk_touch_reset_line(void *opaque, int n, int level)
+{
+    RkTouch *t = opaque;
+
+    if (!level) {
+        t->direct = false;
+        qemu_set_irq(t->irq, 1);
+    }
+}
+
+static void rk_touch_input_event(DeviceState *dev, QemuConsole *src, QemuInputEvent *evt)
+{
+    RkTouch *t = RK_TOUCH(dev);
+
+    if (evt->type == INPUT_EVENT_KIND_ABS) {
+        if (evt->abs.axis == INPUT_AXIS_X) {
+            t->ax = evt->abs.value;
+        } else if (evt->abs.axis == INPUT_AXIS_Y) {
+            t->ay = evt->abs.value;
+        }
+    } else if (evt->type == INPUT_EVENT_KIND_BTN && evt->btn.button == INPUT_BUTTON_LEFT) {
+        t->down = evt->btn.down;
+    }
+}
+
+static void rk_touch_input_sync(DeviceState *dev)
+{
+    RkTouch *t = RK_TOUCH(dev);
+
+    if (t->down != t->was_down && !timer_pending(t->again)) {
+        timer_mod(t->again, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    }
+}
+
+static const QemuInputHandler rk_touch_input = {
+    .name = "Snapmaker U1 touch panel",
+    .mask = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_ABS,
+    .event = rk_touch_input_event,
+    .sync = rk_touch_input_sync,
+};
+
+static void rk_touch_reset(DeviceState *dev)
+{
+    RkTouch *t = RK_TOUCH(dev);
+
+    t->direct = false;
+    t->byte = 0;
+    t->was_down = false;
+    memset(t->report, 0, sizeof(t->report));
+    memset(t->report + 3, 0xff, 12);
+    timer_del(t->again);
+    timer_del(t->release);
+}
+
+static void rk_touch_realize(DeviceState *dev, Error **errp)
+{
+    RkTouch *t = RK_TOUCH(dev);
+
+    t->again = timer_new_ns(QEMU_CLOCK_VIRTUAL, rk_touch_report, t);
+    t->release = timer_new_ns(QEMU_CLOCK_VIRTUAL, rk_touch_release, t);
+    qdev_init_gpio_out(dev, &t->irq, 1);
+    qdev_init_gpio_in_named(dev, rk_touch_reset_line, "reset", 1);
+    qemu_input_handler_activate(qemu_input_handler_register(dev, &rk_touch_input));
+}
+
+static void rk_touch_class_init(ObjectClass *oc, const void *data)
+{
+    I2CSlaveClass *k = I2C_SLAVE_CLASS(oc);
+
+    k->event = rk_touch_event;
+    k->send = rk_touch_send;
+    k->recv = rk_touch_recv;
+    DEVICE_CLASS(oc)->realize = rk_touch_realize;
+    device_class_set_legacy_reset(DEVICE_CLASS(oc), rk_touch_reset);
+}
+
+/*
  * Everything that has no model of its own (see the top of the file).
  */
 static uint64_t rk_soft_read(void *opaque, hwaddr addr, unsigned size)
@@ -1023,6 +1574,8 @@ static uint64_t rk_soft_read(void *opaque, hwaddr addr, unsigned size)
         v = 0;                          /* not converting */
     } else if (a >= RK_SARADC + 0x120 && a < RK_SARADC + 0x140) {
         v = s->adc[(a - RK_SARADC - 0x120) >> 2] & 0x3ff;
+    } else {
+        rk_vop_read(s, a, &v);
     }
     qemu_log_mask(LOG_UNIMP, "rk3562: read  %08" HWADDR_PRIx " = %08x\n", a, v);
     return v >> ((addr & 3) * 8);
@@ -1076,6 +1629,9 @@ static void rk_soft_write(void *opaque, hwaddr addr, uint64_t value, unsigned si
     if (a == RK_TIMER0 + 0x10) {
         s->soft[addr >> 2] = value;
         rk_timer0_control(s, value);
+        return;
+    }
+    if (rk_vop_write(s, a, value)) {
         return;
     }
     if (a == RK_DWC3 + 0xc704) {
@@ -1200,6 +1756,12 @@ static void rk_reset(void *opaque)
     s->adc_done = s->adc_irq_en = false;
     timer_del(s->timer0);
     s->timer0_irq = false;
+    timer_del(s->vop_frame);
+    s->vop_raw = s->vop_en = 0;
+    memset(s->vop_win, 0, sizeof(s->vop_win));
+    s->mmu_status = MMU_IDLE;
+    s->panel_command = s->panel_awake = s->panel_on = false;
+    s->panel_last = s->panel_madctl = 0;
 }
 
 static void rk_init(MachineState *machine)
@@ -1209,7 +1771,7 @@ static void rk_init(MachineState *machine)
     MemoryRegion *sysmem = get_system_memory();
     DriveInfo *dinfo = drive_get(IF_SD, 0, 0);
     SysBusDevice *gicbus;
-    DeviceState *mmc;
+    DeviceState *mmc, *touch;
     int i, ncpu = machine->smp.cpus;
 
     if (!machine->kernel_filename) {
@@ -1282,7 +1844,8 @@ static void rk_init(MachineState *machine)
     for (i = 0; i < ARRAY_SIZE(rk_gpio); i++) {
         s->gpio[i] = qdev_new(TYPE_RK_GPIO);
         if (i == 0) {
-            qdev_prop_set_uint32(s->gpio[i], "in-reset", 1u << 3);      /* the power chip's interrupt line rests high */
+            /* the power chip's interrupt line (A3) and the touch chip's (C3) rest high */
+            qdev_prop_set_uint32(s->gpio[i], "in-reset", 1u << 3 | 1u << 19);
         } else if (i == 3) {
             /* "power-detection" (GPIO3 B5, active low: the 24 V supply is failing): the supply is there */
             qdev_prop_set_uint32(s->gpio[i], "in-reset", 1u << 13);
@@ -1297,6 +1860,14 @@ static void rk_init(MachineState *machine)
         s->i2c[i] = sysbus_create_simple(TYPE_RK_I2C, rk_i2c[i], qdev_get_gpio_in(s->gic, RK_IRQ_I2C0 + i));
     }
     i2c_slave_create_simple(I2C_BUS(qdev_get_child_bus(s->i2c[0], "i2c")), TYPE_RK809, 0x20);
+
+    /* the screen, and the touch panel's chip: interrupt to GPIO0 C3, reset from GPIO0 B7 */
+    s->vop_frame = timer_new_ns(QEMU_CLOCK_VIRTUAL, rk_vop_frame, s);
+    s->con = qemu_graphic_console_create(NULL, 0, &rk_screen_ops, s);
+    qemu_console_resize(s->con, TOUCH_W, TOUCH_H);
+    touch = DEVICE(i2c_slave_create_simple(I2C_BUS(qdev_get_child_bus(s->i2c[2], "i2c")), TYPE_RK_TOUCH, 0x2e));
+    qdev_connect_gpio_out(touch, 0, qdev_get_gpio_in(s->gpio[0], 19));
+    qdev_connect_gpio_out(s->gpio[0], 15, qdev_get_gpio_in_named(touch, "reset", 0));
 
     /* the eMMC: "-drive if=sd,file=IMAGE,format=raw" */
     mmc = qdev_new(TYPE_SYSBUS_SDHCI);
@@ -1427,6 +1998,11 @@ static const TypeInfo rk_types[] = {
         .parent = TYPE_I2C_SLAVE,
         .instance_size = sizeof(Rk809),
         .class_init = rk809_class_init,
+    }, {
+        .name = TYPE_RK_TOUCH,
+        .parent = TYPE_I2C_SLAVE,
+        .instance_size = sizeof(RkTouch),
+        .class_init = rk_touch_class_init,
     },
 };
 

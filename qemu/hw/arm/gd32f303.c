@@ -1333,6 +1333,9 @@ static uint32_t rcu_sys_hz(GD32State *s)
     static const uint8_t ahb_shift[8] = { 1, 2, 3, 4, 6, 7, 8, 9 };
     uint32_t cfg0 = s->rcu[0x04 / 4], hz = 8000000;
 
+    if (s->at32) {
+        return at32_sys_hz(s);                  /* Artery's PLL is reckoned otherwise (at32.c) */
+    }
     if ((cfg0 & 3) == 2) {
         unsigned mf = (cfg0 >> 18 & 15) | (cfg0 >> 27 & 1) << 4 | (cfg0 >> 30 & 1) << 5;
         unsigned factor = mf < 13 ? mf + 2 : mf == 13 ? 15 : mf < 16 ? 16 : mf + 1;
@@ -1351,6 +1354,21 @@ static uint32_t tim_clk(GD32State *s)
     unsigned div = s->rcu[0x04 / 4] >> 8 & 7;
 
     return div & 4 ? (s->hz >> (div - 3)) * 2 : s->hz;
+}
+
+uint32_t gd32_tim_clk(GD32State *s)
+{
+    return tim_clk(s);
+}
+
+uint32_t gd32_usart_f303_read(GD32State *s, unsigned reg)
+{
+    return usart_read(s, reg);
+}
+
+void gd32_usart_f303_write(GD32State *s, unsigned reg, uint32_t val)
+{
+    usart_write(s, reg, val);
 }
 
 static void rcu_changed(GD32State *s)
@@ -1979,6 +1997,9 @@ static uint64_t periph_read(void *opaque, hwaddr addr, unsigned size)
     unsigned page = addr & ~0x3ff, reg = addr & 0x3fc;
     uint32_t v;
 
+    if (s->at32 && at32_periph_read(s, page, reg, &v)) {
+        return v;                               /* what an Artery chip has otherwise, or elsewhere (at32.c) */
+    }
     switch (page) {
     case FWDGT:
         return reg < 0x0c ? s->fwdgt[reg / 4] : 0;      /* status: no update pending */
@@ -2032,6 +2053,9 @@ static void periph_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     GD32State *s = opaque;
     unsigned page = addr & ~0x3ff, reg = addr & 0x3fc;
 
+    if (s->at32 && at32_periph_write(s, page, reg, val)) {
+        return;
+    }
     switch (page) {
     case FWDGT:
         if (reg < 0x0c) {
@@ -2221,6 +2245,9 @@ void gd32_reset(GD32State *s)
     if (s->stm32) {
         stm32_reset(s);
     }
+    if (s->at32) {
+        at32_reset(s);
+    }
     if (s->t2_timer) {
         s->t2_ch0cv = 0;
         s->t2_ctl0 = s->t2_inten = s->t2_intf = s->t2_psc = 0;
@@ -2259,6 +2286,9 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     g_autofree char *n_st = g_strdup_printf("%s.systick", name), *n_dwt = g_strdup_printf("%s.dwt", name);
     g_autofree char *n_gpio = g_strdup_printf("%s.gpio", name);
     DeviceState *armv7m;
+    /* a whole chip with more flash than an F303's 512 KiB, or more memory than its 64 KiB (an AT32F403A: at32.c) */
+    uint64_t flash_size = s->whole ? MAX(FLASH_SIZE, s->flash_size) : FLASH_SIZE;
+    uint64_t sram_size = s->sram_size ?: SRAM_SIZE;
 
     s->family = family;
     s->hz = h737 ? GD32H737_HZ : e230 ? 72000000 : GD32_HZ;
@@ -2273,14 +2303,14 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     } else {
         if (s->whole) {
             /* flash that the firmware can erase and write through the FMC: reads are the memory's, writes come to flash_write() */
-            memory_region_init_rom_device(&s->flash, NULL, &flash_ops, s, n_flash, FLASH_SIZE, &error_fatal);
+            memory_region_init_rom_device(&s->flash, NULL, &flash_ops, s, n_flash, flash_size, &error_fatal);
         } else {
-            memory_region_init_rom(&s->flash, NULL, n_flash, FLASH_SIZE, &error_fatal);
+            memory_region_init_rom(&s->flash, NULL, n_flash, flash_size, &error_fatal);
         }
-        memory_region_init_alias(&s->flash_alias, owner, n_alias, &s->flash, 0, FLASH_SIZE);
+        memory_region_init_alias(&s->flash_alias, owner, n_alias, &s->flash, 0, flash_size);
         memory_region_add_subregion(&s->mem, FLASH_BASE, &s->flash);
         memory_region_add_subregion(&s->mem, 0, &s->flash_alias);
-        memory_region_init_ram(&s->sram, NULL, n_sram, SRAM_SIZE, &error_fatal);
+        memory_region_init_ram(&s->sram, NULL, n_sram, sram_size, &error_fatal);
         memory_region_add_subregion(&s->mem, SRAM_BASE, &s->sram);
         memory_region_init_io(&s->io_periph, owner, e230 ? &e230_ops : &periph_ops, s, n_periph, PERIPH_SIZE);
         memory_region_add_subregion(&s->mem, PERIPH_BASE, &s->io_periph);
@@ -2303,7 +2333,7 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
 
     object_initialize_child(owner, name, &s->armv7m, TYPE_ARMV7M);
     armv7m = DEVICE(&s->armv7m);
-    qdev_prop_set_uint32(armv7m, "num-irq", h737 ? GD32H737_NIRQ : 68);
+    qdev_prop_set_uint32(armv7m, "num-irq", h737 ? GD32H737_NIRQ : s->at32 ? 96 : 68);
     qdev_prop_set_uint8(armv7m, "num-prio-bits", 4);
     qdev_prop_set_string(armv7m, "cpu-type", h737 ? ARM_CPU_TYPE_NAME("cortex-m7") : ARM_CPU_TYPE_NAME("cortex-m4"));
     qdev_prop_set_bit(armv7m, "enable-bitband", !h737);     /* a Cortex-M7 has no bit-band areas */
@@ -2327,7 +2357,7 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     memory_region_add_subregion_overlap(&s->armv7m.container, 0xe0001000, &s->io_dwt, 10);
 
     /* the E230's firmware uses USART0, the H737's USART2 */
-    s->us_irq = qdev_get_gpio_in(armv7m, e230 ? 27 : h737 ? GD32H737_USART2_IRQ : USART1_IRQ);
+    s->us_irq = qdev_get_gpio_in(armv7m, e230 ? 27 : h737 ? GD32H737_USART2_IRQ : s->us_irqn ?: USART1_IRQ);
     if (h737) {
         gd32h737_connect(s);
     }
@@ -2344,6 +2374,9 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     }
     if (s->stm32) {
         stm32_connect(s, armv7m);
+    }
+    if (s->at32) {
+        at32_connect(s, owner, name, armv7m);
     }
     if (e230) {
         s->t2_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, t2_expired, s);

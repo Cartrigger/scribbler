@@ -181,6 +181,16 @@ struct GD32State {
     bool stm32;
     struct Stm32Usb *usb;
     uint8_t (*spi_byte)(void *board, uint8_t out);      /* SPI2 sent a byte: what came back on the bus */
+
+    /* an Artery AT32F403A or AT32F415 (at32f403a(), at32f415(); at32.c): such a whole chip with Artery's own parts */
+    int at32;                       /* 0: not one; else AT32_F403A, AT32_F415 */
+    struct At32 *at;
+    uint32_t sram_size;             /* 0: an F303's 64 KiB */
+    int us_irqn;                    /* 0: USART1's own interrupt; else the one of the UART that stands in its place */
+    /* a byte sent on SPI bus `bus` (1..4, the chip's numbering): what came back */
+    uint8_t (*spi_bus_byte)(void *board, int bus, uint8_t out);
+    /* the coil of a nozzle's probe on the pin a timer counts (at32.c, "the coil"): its frequency now, Hz; 0: none */
+    double (*count_hz)(void *board, int pin);
 };
 
 /*
@@ -227,6 +237,25 @@ void stm32_connect(GD32State *s, DeviceState *armv7m);
 void stm32_reset(GD32State *s);
 bool stm32_periph_read(GD32State *s, unsigned page, unsigned reg, uint32_t *v);
 bool stm32_periph_write(GD32State *s, unsigned page, unsigned reg, uint32_t val);
+
+/*
+ * Artery's AT32F403A and AT32F415 (at32.c).  Before gd32_init(), in place of gd32_whole(): chip
+ * number `index` of its printer, its USB port on `usb` (NULL: nothing plugged in).  The family
+ * given to gd32_init() is GD32_F303.  An F403A's line to the printer is its UART5, on the
+ * character device given to gd32_init(); an F415's is its USB port alone.
+ */
+enum { AT32_F403A = 403, AT32_F415 = 415 };
+void at32f403a(GD32State *s, int index, Chardev *usb);
+void at32f415(GD32State *s, int index, Chardev *usb);
+void at32_connect(GD32State *s, Object *owner, const char *name, DeviceState *armv7m);
+void at32_reset(GD32State *s);
+uint32_t at32_sys_hz(GD32State *s);
+bool at32_periph_read(GD32State *s, unsigned page, unsigned reg, uint32_t *v);
+bool at32_periph_write(GD32State *s, unsigned page, unsigned reg, uint32_t val);
+/* the F303's USART1 and timers, for a chip that has them at other addresses */
+uint32_t gd32_usart_f303_read(GD32State *s, unsigned reg);
+void gd32_usart_f303_write(GD32State *s, unsigned reg, uint32_t val);
+uint32_t gd32_tim_clk(GD32State *s);
 
 /* register layouts the H737 shares with the E230, for gd32h737.c */
 uint32_t gd32_gpio_e230_read(GD32State *s, int n, unsigned reg);

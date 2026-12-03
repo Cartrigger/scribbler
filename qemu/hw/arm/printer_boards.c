@@ -1988,7 +1988,7 @@ int main(void)
 #define TYPE_BOARDS_MACHINE MACHINE_TYPE_NAME("printer-boards")
 OBJECT_DECLARE_SIMPLE_TYPE(BoardState, BOARDS_MACHINE)
 
-#define NMCU            3
+#define NMCU            5           /* the Snapmaker U1 has five: the mainboard's and one in each of four tool heads */
 #define NDRIVER         8           /* the Sovol SV08 has seven: X, Y, four on Z, the extruder */
 #define NFAN            3           /* the hot end's, the model's, and (the Hi) a second on the model fan's drive */
 #define NGAUGE          4
@@ -2061,6 +2061,7 @@ typedef struct BoardDesc {
     const char *behind[NMCU];           /* RS-485 boards on the chip's second serial port, as t113_rs485.c describes them; or NULL */
     GD32Family family[NMCU];
     bool stm32[NMCU];                   /* an STM32F103 on USB (the Sovol SV08's two): family GD32_F303 with stm32f103() */
+    int at32[NMCU];                     /* an Artery chip (the Snapmaker U1's): AT32_F403A, AT32_F415 (at32.c); 0: not one */
     /*
      * CoreXY: the X and Y entries are the two belt motors, A = x + y and B = x - y.
      * Sensorless: no end switches; a motor that is driven against the end of its travel
@@ -5937,6 +5938,7 @@ static char *boards_get_description(Object *obj, Error **errp)
     g_string_append_printf(o, "\"name\": \"%s\", \"mcus\": [", d->desc);
     for (i = 0; i < d->nmcu; i++) {
         g_string_append_printf(o, "%s{\"name\": \"%s\", \"family\": \"%s\"}", i ? ", " : "", d->mcu_name[i],
+                               d->at32[i] == AT32_F403A ? "at32f403a" : d->at32[i] == AT32_F415 ? "at32f415" :
                                d->stm32[i] ? "stm32f103" : d->family[i] == GD32_E230 ? "gd32e230" : d->family[i] == GD32_H737 ? "gd32h737" : "gd32f303");
     }
     g_string_append_printf(o, "], \"corexy\": %s, \"sensorless\": %s, \"travel\": [[%g, %g], [%g, %g]], \"start\": [%g, %g, %g], ",
@@ -6238,6 +6240,8 @@ static const BoardDesc *desc_load(const char *path)
                 d->behind[d->nmcu] = g_strdup(qdict_get_try_str(sub, "behind"));
                 d->mcu_name[d->nmcu] = g_strdup(qdict_get_try_str(sub, "name") ?: "mcu");
                 d->stm32[d->nmcu] = !g_strcmp0(qdict_get_try_str(sub, "family"), "stm32f103");
+                d->at32[d->nmcu] = !g_strcmp0(qdict_get_try_str(sub, "family"), "at32f403a") ? AT32_F403A :
+                                   !g_strcmp0(qdict_get_try_str(sub, "family"), "at32f415") ? AT32_F415 : 0;
                 d->family[d->nmcu++] = !g_strcmp0(qdict_get_try_str(sub, "family"), "gd32e230") ? GD32_E230 :
                                        !g_strcmp0(qdict_get_try_str(sub, "family"), "gd32h737") ? GD32_H737 : GD32_F303;
             }
@@ -6691,8 +6695,14 @@ static void boards_init(MachineState *machine)
     if (d->stm32[s->chip]) {
         /* its line to the printer is its USB port: the first "serial" is that cable (usb_chip_link.h), no UART */
         stm32f103(mcu, s->chip, serial_hd(0));
+    } else if (d->at32[s->chip] == AT32_F403A) {
+        /* Klipper's line is its UART, the first "serial"; its USB port's cable (a CAN bridge that names the firmware) the third, if any */
+        at32f403a(mcu, s->chip, serial_hd(2));
+    } else if (d->at32[s->chip] == AT32_F415) {
+        at32f415(mcu, s->chip, serial_hd(0));   /* on USB alone, as an STM32F103 */
     }
-    gd32_init(mcu, OBJECT(machine), d->mcu_name[s->chip], d->family[s->chip], d->stm32[s->chip] ? NULL : serial_hd(0));
+    gd32_init(mcu, OBJECT(machine), d->mcu_name[s->chip], d->family[s->chip],
+              d->stm32[s->chip] || d->at32[s->chip] == AT32_F415 ? NULL : serial_hd(0));
     if (d->behind[s->chip]) {
         /* RS-485 boards on this chip's second serial port (the K2's extruder drive) */
         char *bad = NULL;
@@ -6702,8 +6712,8 @@ static void boards_init(MachineState *machine)
             exit(1);
         }
     }
-    if (machine->kernel_filename && d->stm32[s->chip]) {
-        stm32_load(mcu, machine->kernel_filename);
+    if (machine->kernel_filename && (d->stm32[s->chip] || d->at32[s->chip])) {
+        stm32_load(mcu, machine->kernel_filename);  /* (an Artery chip's firmware too is its flash from the start) */
     } else if (machine->kernel_filename) {
         gd32_load_app(mcu, machine->kernel_filename);
     }

@@ -719,6 +719,17 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     if !coils.is_empty() {
         d.insert("coils".into(), Value::Array(coils));
     }
+    // The mains watch ([power_loss_check] pin: PB7 - a signal from the power supply on the mainboard's chip - and
+    // [power_loss_check e0] pin: e0:PB8 ..., a line to each tool head's chip: the Snapmaker U1's power-loss recovery;
+    // the simulator's mains_tick()). What the signal looks like is not published: two pulses a cycle of 50 Hz mains,
+    // high for 0.7 of the time, which the firmware takes for 230 V.
+    if let Some(pin) = p.sec("power_loss_check").and_then(|s| p.pin(s.get("pin"))) {
+        let lost: Vec<Value> = cfg.iter().filter(|(n, _)| n.starts_with("power_loss_check "))
+            .filter_map(|(_, s)| p.pin(s.get("pin"))).map(|pin| json!({"pin": pin})).collect();
+        d.insert("mains".into(), json!({"pin": pin, "hz": 100, "high": 0.7, "lost": lost}));
+        guesses.push("the mains signal the firmware's power-loss watch looks at: 100 pulses a second (50 Hz mains, both half-waves), high for \
+                      0.7 of the time (read as 230 V); the tool heads' lines low while there is power - not measured on a printer".into());
+    }
     if !analog.is_empty() {
         d.insert("analog".into(), Value::Array(analog));
     }

@@ -1699,7 +1699,7 @@ static bool tim_wanted(GD32Timer *t)
 
 static void tim_update(GD32Timer *t)
 {
-    qemu_set_irq(t->irq, t->reg[TIM_INTF] & t->reg[TIM_DMAINTEN] & 1);
+    qemu_set_irq(t->irq, (t->reg[TIM_INTF] & t->reg[TIM_DMAINTEN] & 0x1f) != 0);    /* the update and the four channels (gd32_capture()) */
     if ((t->reg[TIM_CTL0] & 1) && tim_wanted(t)) {
         timer_mod(t->timer, t->t0 + tim_period_ns(t));
     } else {
@@ -1771,6 +1771,26 @@ static void tim_write(GD32Timer *t, unsigned reg, uint32_t val)
         t->reg[reg / 4] = val;
         break;
     }
+    tim_update(t);
+}
+
+/*
+ * An edge on a pin that is a timer's capture input (a whole chip's; the board made the edge
+ * with gd32_set_pin()).  Only what has been needed: PB6 to PB9, channels 1 to 4 of the timer at
+ * 0x40000800 (an F103's TIM4, Artery's TMR4, GigaDevice's TIMER3) in the pins' usual places.  A
+ * channel that is switched on takes the count and raises its flag - and its interrupt, if
+ * asked for; which edges count is not looked at (the U1's mains watch asks for both).
+ */
+void gd32_capture(GD32State *s, int pin)
+{
+    GD32Timer *t = &s->tim[2];
+    int ch = pin - GD32_PIN('B', 6);
+
+    if (!s->whole || ch < 0 || ch > 3 || !(t->reg[TIM_CTL0] & 1) || !(t->reg[0x20 / 4] >> (4 * ch) & 1)) {
+        return;
+    }
+    t->reg[0x34 / 4 + ch] = tim_read(t, TIM_CNT * 4);
+    t->reg[TIM_INTF] |= 2 << ch;
     tim_update(t);
 }
 

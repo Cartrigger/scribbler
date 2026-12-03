@@ -231,6 +231,7 @@ void gd32_line_rate(GD32State *s, bool on);
 uint64_t gd32_cycles(GD32State *s);                     /* CPU cycles since power-on */
 int64_t gd32_cycles_time(GD32State *s, uint64_t cyc);   /* when that count is (or was) `cyc`, in the machine's time */
 void gd32_set_pin(GD32State *s, int pin, int level);    /* the board drives a pin; -1: lets go */
+void gd32_capture(GD32State *s, int pin);                /* ... and the edge it just made there, for a timer that captures on that pin */
 void gd32_set_idle(GD32State *s, int pin, int level);
 int gd32_get_pin(GD32State *s, int pin);                /* the level on a pin */
 int gd32_pin_pull(GD32State *s, int pin);               /* the chip's own pull resistor there: 1 up, 0 down, -1 none */

@@ -2247,6 +2247,15 @@ typedef struct BoardDesc {
         double hz;                  /* its frequency with nothing near */
     } coil[NPLACE];
     /*
+     * The mains watch (the Snapmaker U1's power-loss recovery; "mains"): a signal from the power
+     * supply on a capture input of the mainboard's chip, and a line to each tool head's chip that
+     * is low while there is power.  See mains_tick().  pin NOPIN: none.
+     */
+    struct {
+        int pin, lost[NPLACE];
+        double hz, high;            /* the signal's frequency, and the share of its period it is high */
+    } mains;
+    /*
      * Tool heads that each have a dock (the Snapmaker U1; "docks"): see docks_update().  n 0: none.
      * From the configuration: where the carriage stands when it is in a head's dock (x, y:
      * [extruder] xy_park_position), the sideways travel that latches the head onto the carriage
@@ -2623,6 +2632,7 @@ typedef struct World {
     int32_t head_out, dock_jam, dock_in, plate_off;
     float head_off[NPLACE][3];
     int64_t epos[NPLACE];
+    int32_t mains_off;              /* the mains are cut (control mains=off): see mains_tick() */
 } World;
 
 /* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
@@ -2725,6 +2735,10 @@ struct BoardState {
     uint32_t lag_seen[NMCU];
     int lag_quiet[NMCU], lag_peak_pct, lag_peak_us, lag_worst;
     int64_t lag_since;
+    /* the mains watch's signal: see mains_tick() */
+    QEMUTimer *mains_timer;
+    bool mains_high;
+    int mains_lost;                 /* what the tool heads' lines were last told; -1: nothing yet */
     /* Klipper's deadlines on this chip's line: see kw_tick() */
     KWatch kw;
     QEMUTimer *kw_timer;
@@ -3994,6 +4008,50 @@ static void board_slow(BoardState *s, int reason, bool on, const char *why)
 }
 
 /*
+ * The mains, as the Snapmaker U1's firmware watches them for its power-loss recovery
+ * (u1-klipper src/stm32/power_loss_check.c).  The mainboard's chip has a signal from the power
+ * supply on a timer's capture input (PB7, TMR4 channel 2, both edges; the timer counts 0.1 ms
+ * and every edge sets it back to 0): with no edge for power_loss_trigger_time (25 ms) the timer
+ * runs over, and once a print is on the chip saves the steppers' places to its flash, pulls its
+ * outputs to their safe levels and tells Klipper, which stops ("mcu: Power loss triggered").
+ * From the two times between edges it also tells 110 V from 230 V mains (high for more than
+ * duty_threshold, 0.6, of the period: 230 V) for the bed's PID.  Each tool head's chip looks at
+ * a line of its own every 2 ms (PB8): high twice running is power lost.
+ *   What the circuit is nobody has published.  Assumed: a detector across the rectified mains,
+ * so two pulses a mains cycle - 100 Hz at 50 Hz mains - high for 0.7 of the period, which the
+ * firmware reads as 230 V; and the heads' lines low while there is power.  control mains=off
+ * cuts it: the signal stays low with no more edges, and the heads' lines go high; =on.
+ */
+static void mains_tick(void *opaque)
+{
+    BoardState *s = opaque;
+    const typeof(s->d->mains) *m = &s->d->mains;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), period = NANOSECONDS_PER_SECOND / m->hz;
+
+    if (s->w->mains_off && !s->mains_high) {
+        timer_mod(s->mains_timer, now + SCALE_MS);      /* nothing comes; looked at again for =on */
+        return;
+    }
+    s->mains_high = !s->mains_high;
+    pin_set(s, m->pin, s->mains_high);
+    gd32_capture(pin_mcu(s, m->pin), m->pin & 0xff);
+    timer_mod(s->mains_timer, now + (int64_t)(period * (s->mains_high ? m->high : 1 - m->high)));
+}
+
+/* the tool heads' "power lost" lines, each in its own chip's emulator */
+static void mains_lines(BoardState *s)
+{
+    int i, lost = s->w->mains_off != 0;
+
+    if (s->d && lost != s->mains_lost) {
+        s->mains_lost = lost;
+        for (i = 0; i < NPLACE; i++) {
+            pin_set(s, s->d->mains.lost[i], lost);
+        }
+    }
+}
+
+/*
  * Keeping the chips' emulators together.  Each keeps to the host's time by itself, and on a
  * busy host one falls behind - the tool head's first, it computes all the time - and then
  * runs to catch up.  Klipper, which reckons each chip's clock from the SoC's, sees that
@@ -4024,6 +4082,7 @@ static void lag_tick(void *opaque)
     w->lag_us[s->chip] = MAX(lag, 0);
     w->lag_seq[s->chip]++;
     probe_descent_rest(s, now);
+    mains_lines(s);
     if (s->chip == 0) {
         int max_pct = slow_factor_pct("LAG_SLOW", 2000), worst = 0, worst_chip = 0, want, cur = MAX(w->lag_pct, 100);
 
@@ -6305,7 +6364,18 @@ static void board_init(BoardState *s)
         s->lag_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, lag_tick, s);
         timer_mod(s->lag_timer, now + NANOSECONDS_PER_SECOND);     /* not while the emulators are being started */
     }
+    s->mains_lost = -1;
+    if (s->d && pin_here(s, s->d->mains.pin) && s->d->mains.hz > 0) {
+        s->mains_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, mains_tick, s);
+        timer_mod(s->mains_timer, now + SCALE_MS);
+    }
     kw_reset(&s->kw);
+    if (scribbler_getenv("KW_TRACE") && s->d) {
+        /* SCRIBBLER_KW_TRACE=PREFIX: the moves that arrive with the chip's queue nearly full, into PREFIX-CHIP.log */
+        g_autofree char *path = g_strdup_printf("%s-%s.log", scribbler_getenv("KW_TRACE"), s->d->mcu_name[s->chip]);
+
+        s->kw.trace = fopen(path, "a");
+    }
     s->stall_chip = -1;
     if (s->world_path) {
         QemuThread beat;
@@ -7128,6 +7198,27 @@ static const BoardDesc *desc_load(const char *path)
             }
         }
     }
+    d->mains.pin = NOPIN;
+    for (i = 0; i < NPLACE; i++) {
+        d->mains.lost[i] = NOPIN;
+    }
+    sub = qdict_get_qdict(o, "mains");
+    if (sub) {
+        d->mains.pin = desc_pin(sub, "pin");
+        d->mains.hz = desc_num(sub, "hz", 100);
+        d->mains.high = MIN(MAX(desc_num(sub, "high", 0.7), 0.05), 0.95);
+        l = qdict_get_qlist(sub, "lost");
+        i = 0;
+        if (l) {
+            QLIST_FOREACH_ENTRY(l, e) {
+                QDict *line = qobject_to(QDict, qlist_entry_obj(e));
+
+                if (line && i < NPLACE) {
+                    d->mains.lost[i++] = desc_pin(line, "pin");
+                }
+            }
+        }
+    }
     sub = qdict_get_qdict(o, "docks");
     l = sub ? qdict_get_qlist(sub, "heads") : NULL;
     d->dock.n = 0;
@@ -7524,6 +7615,8 @@ static void boards_set_control(Object *obj, const char *value, Error **errp)
             w->dock_jam = !strcmp(v, "jam") ? w->dock_jam | 1 << n : w->dock_jam & ~(1 << n);
         } else if (!strcmp(words[i], "plate")) {
             w->plate_off = !strcmp(v, "off");   /* the build plate taken off the bed; =on */
+        } else if (!strcmp(words[i], "mains")) {
+            w->mains_off = !strcmp(v, "off");   /* the mains cut, for the firmware's power-loss recovery; =on */
         } else if (!strcmp(words[i], "bed_tilt_x")) {
             w->bed_tilt[0] = g_ascii_strtod(v, NULL);
         } else if (!strcmp(words[i], "bed_tilt_y")) {

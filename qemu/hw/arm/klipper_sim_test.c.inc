@@ -678,8 +678,16 @@ static void test_probe(void)
     for (i = 0; i < 4; i++) {
         T.gauge[i] = 83000 + i;
     }
-    CMD(1000, "deal_avgs_prtouch", L(0), L(8));
-    t_run(20000);
+    {
+        /* the averaging holds the line: no acknowledgement, and the next command not run, until its answer is out */
+        int acks = t_count(-2);
+
+        CMD(1000, "deal_avgs_prtouch", L(0), L(8));
+        CMD(1001, "get_clock");
+        CHECK(t_count(-2) == acks && t_count(KR_CLOCK) == 0);
+        t_run(20000);
+        CHECK(t_count(-2) == acks + 2 && t_count(KR_CLOCK) == 1 && t_last(KR_CLOCK)->v[0] > 8000);
+    }
     m = t_last(KR_DEAL_AVGS);
     CHECK(m && m->v[1] == 83000 && m->v[4] == 83003);
     CMD(20001, "read_pres_prtouch", L(0), L(12), L(3));
@@ -707,8 +715,8 @@ static void test_probe(void)
     CHECK(m->v[1] == 30 && m->v[3] == 15 && m->v[10] == m->v[2] && m->v[11] > 2500 && m->v[2] > 20000 && m->v[2] < 20100);
     m = t_last(KR_RUN_STEP);
     /* the motor stopped within a step or two of the wire: its last record is the stop */
-    CHECK(m->v[1] == 28 && m->v[6] == m->v[2] && T.edges[22] - steps_at_touch <= 4 && T.edges[22] > 5000);
-    CHECK((int)m->v[10] == 100000 - T.edges[22]);
+    CHECK(m->v[1] == 28 && m->v[6] == m->v[2] && T.edges[22] - steps_at_touch <= 8 && T.edges[22] > 10000);
+    CHECK((int)m->v[10] == 100000 - T.edges[22] / 2);
     CMD(t + 400001, "manual_get_steps", L(1), L(28));
     CHECK(t_last(KR_MANUAL_STEPS) && t_last(KR_MANUAL_STEPS)->v[10] == m->v[10]);
     CMD(t + 400002, "start_pres_prtouch", L(0), L(0), L(0), L(0), L(0), L(0), L(0), L(0), L(0));

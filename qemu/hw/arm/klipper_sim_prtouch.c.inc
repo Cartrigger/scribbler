@@ -158,6 +158,7 @@ static void ks_pres_event(KSim *k, KsTimer *tm)
                 o->u.pres.base[i] = o->u.pres.avg_sum[i] / o->u.pres.avg_n;
             }
             KS_SEND(k, KR_DEAL_AVGS, o->oid, o->u.pres.base[0], o->u.pres.base[1], o->u.pres.base[2], o->u.pres.base[3]);
+            ks_release(k);
         }
         return;
     }
@@ -271,6 +272,8 @@ static void ks_deal_avgs_prtouch(KSim *k, const int64_t *a, const uint8_t *data,
         return;
     }
     ks_pr_debug(k, o->oid, a[1], 0, 0, 0, 0);
+    /* the firmware reads its gauges there and then and comes back with the answer: the line waits */
+    ks_hold(k);
     memset(o->u.pres.avg_sum, 0, sizeof(o->u.pres.avg_sum));
     o->u.pres.avg_n = 0;
     o->u.pres.avg_left = a[1] > 0 ? a[1] : 1;
@@ -388,9 +391,10 @@ static void ks_zs_event(KSim *k, KsTimer *tm)
         ks_zs_finish(k, o);
         return;
     }
+    /* a whole pulse a step: two edges, which the drivers here count as two microsteps (Klipper's own steps are an edge each) */
     for (i = 0; i < o->u.zs.n; i++) {
-        o->u.zs.level[i] = !k->pin_level[o->u.zs.step[i] & 0xff];
-        ks_pin_out(k, o->u.zs.step[i], o->u.zs.level[i]);
+        ks_pin_out(k, o->u.zs.step[i], !k->pin_level[o->u.zs.step[i] & 0xff]);
+        ks_pin_out(k, o->u.zs.step[i], !k->pin_level[o->u.zs.step[i] & 0xff]);
     }
     o->u.zs.done++;
     k->steps++;

@@ -112,6 +112,15 @@ const USAGE: &str = "usage: scribbler <command>
                                      engine; touch over USB); both - the knob LCD and the touch screen)
                                      heat_soak (on|off: SimpleAF's heat soak in START_PRINT; live), skip_bed_mesh (on|off:
                                      a saved flat mesh at the print start; needs the printer agent, step 2): see tweak.
+                                     chips (simulated|emulated: every controller chip of the printer as our own model of
+                                     its Klipper firmware - no emulated processor, far less of this computer - or as its
+                                     real firmware in emulation, the default), chip.NAME (the same for one chip: mcu,
+                                     nozzle, bed as status lists them; any mix runs). The Creality GD32 chips on the
+                                     board's serial ports; seen through a print on the K1C. A simulated chip gives out
+                                     the dictionary of the printer's own firmware file; it has none of the firmware's
+                                     faults, takes no new program, has no processor to overload, and stops with an
+                                     error naming the command when Klipper sends one it has no model of (set that chip
+                                     back to emulated). From the next start
                                      print=accurate|balanced|fast, hardware=emulated|mixed|simulated: the presets (below)
   tweaks ID [--json]                 the printer's tweaks: each with its state (read from Klipper or the settings), whether
                                      it can be changed now and why not, what it needs afterwards; a staged Klipper restart
@@ -129,8 +138,8 @@ const USAGE: &str = "usage: scribbler <command>
                                      heating, soak, meshing), balanced (fast_heat on only), fast (fast_heat on, heat_soak
                                      off, skip_bed_mesh on); hardware=emulated (filament units on their own firmware
                                      where the printer has one that can: cfs_emulation / feed_unit_emulation=firmware),
-                                     mixed (the model's default), simulated (=model). Simulated controller chips do not
-                                     exist yet. A dial reads \"custom\" once its settings are changed one by one
+                                     mixed (the model's default), simulated (=model, and on the K1C chips=simulated).
+                                     A dial reads \"custom\" once its settings are changed one by one
   log ID [WHICH [LINES]]             klippy, console, launch, pad, a chip's name, wire-<chip>; unit-console (the feed
                                      unit's own program's log) and unit, where it runs its own program
   console ID [shell]                 a terminal on the running printer's serial console - or, with \"shell\", on our root shell

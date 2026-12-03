@@ -292,8 +292,9 @@ struct KSim {
     const uint8_t *blob;                /* identify's data: the dictionary compressed, as the firmware has it */
     uint32_t blob_len;
     /* the line */
-    uint8_t rx[2 * KS_BLOCK_MAX];
+    uint8_t rx[4096];
     int rx_len;
+    bool held;                          /* a command is still being done: nothing further is taken or acknowledged until it is (ks_release()) */
     uint8_t seq;                        /* the sequence number expected next */
     /* time */
     uint64_t now, arrived;              /* the clock of the event being run; of the command being run */
@@ -534,6 +535,8 @@ static void ks_send_block(KSim *k, const uint8_t *msg, int len)
 }
 
 static void ks_shutdown(KSim *k, const char *why);
+static void ks_hold(KSim *k);
+static void ks_release(KSim *k);
 
 /* a response: `v` are its arguments in the engine's order (for bytes: their count), `data` its bytes */
 static void ks_send(KSim *k, int which, const int64_t *v, const uint8_t *data, int dlen)
@@ -608,6 +611,7 @@ static void ks_shutdown(KSim *k, const char *why)
     }
     k->moves = 0;
     KS_SEND(k, KR_SHUTDOWN, (uint32_t)k->now, k->shutdown_id);
+    ks_release(k);
 }
 
 /* the text of the error for a command without a model; the dictionary given to the engine has it as a static string (ks_dict_augment()) */
@@ -1011,9 +1015,9 @@ static bool ks_step_load(KSim *k, KsObj *o)
     o->u.st.interval = m->interval;
     o->u.st.add = m->add;
     o->u.st.left = m->count;
-    if (m->dir != o->u.st.dir) {
-        o->u.st.dir = m->dir;
-        ks_pin_out(k, o->u.st.dir_pin, m->dir);
+    o->u.st.dir = m->dir;
+    if (k->pin_level[o->u.st.dir_pin & 0xff] != m->dir) {
+        ks_pin_out(k, o->u.st.dir_pin, m->dir);     /* (the pin as it stands: Creality's probe steps the same motor by itself) */
     }
     return true;
 }
@@ -2426,6 +2430,7 @@ static void ks_clear(KSim *k)
     k->moves = 0;
     k->move_count = 0;
     k->rx_len = 0;
+    k->held = false;
     k->seq = 0;
     k->error[0] = 0;
 }
@@ -2558,58 +2563,83 @@ static void ks_message(KSim *k, const uint8_t *m, int len, int *i)
     c->fn(k, a, data, dlen);
 }
 
+/* the blocks that have come are run, one after another, until one's command holds the line (ks_release()) */
+static void ks_pump(KSim *k)
+{
+    while (k->rx_len && !k->held && !k->restarting) {
+        int blen = k->rx[0], at = 2;
+        uint16_t crc;
+
+        if (blen < 5 || blen > KS_BLOCK_MAX) {
+            /* not a block's start: on to the byte after the next end mark */
+            uint8_t *e = memchr(k->rx, 0x7e, k->rx_len);
+            int drop = e ? e + 1 - k->rx : k->rx_len;
+
+            memmove(k->rx, k->rx + drop, k->rx_len - drop);
+            k->rx_len -= drop;
+            if (e) {
+                ks_send_block(k, NULL, 0);              /* "this is where I am": the sender sends again */
+            }
+            continue;
+        }
+        if (k->rx_len < blen) {
+            break;
+        }
+        crc = ks_crc16(k->rx, blen - 3);
+        if (k->rx[blen - 1] != 0x7e || k->rx[blen - 3] != crc >> 8 || k->rx[blen - 2] != (crc & 0xff) || (k->rx[1] & 0xf0) != 0x10) {
+            k->rx[0] = 0;                               /* dropped as above */
+            continue;
+        }
+        if ((k->rx[1] & 0xf) == (k->seq & 0xf)) {
+            k->seq = (k->seq + 1) & 0xf;
+            while (at < blen - 3 && !k->restarting) {
+                ks_message(k, k->rx, blen - 3, &at);
+            }
+        }
+        if (k->restarting) {
+            return;                                     /* the chip is gone: ksim_restart() comes */
+        }
+        memmove(k->rx, k->rx + blen, k->rx_len - blen);
+        k->rx_len -= blen;
+        if (!k->held) {
+            ks_send_block(k, NULL, 0);
+        }
+    }
+}
+
+/*
+ * A command the firmware does not come back from until it is done (Creality's probe averaging
+ * its gauges): the block it came in is acknowledged only then, and what came after it waits -
+ * which is what keeps Klipper from asking again while the answer is still being made.
+ */
+static void ks_hold(KSim *k)
+{
+    k->held = true;
+}
+
+static void ks_release(KSim *k)
+{
+    if (k->held) {
+        k->held = false;
+        ks_send_block(k, NULL, 0);
+        k->arrived = k->now;
+        ks_pump(k);
+    }
+}
+
 /* bytes from the printer's computer, come at the chip's clock `now` */
 static void ksim_rx(KSim *k, const uint8_t *buf, int len, uint64_t now)
 {
-    int i;
-
     ksim_run(k, now);
-    k->arrived = now;
-    for (i = 0; i < len; i++) {
-        if (k->rx_len < (int)sizeof(k->rx)) {
-            k->rx[k->rx_len++] = buf[i];
-        }
-        for (;;) {
-            int blen = k->rx_len ? k->rx[0] : 0, at = 2;
-            uint16_t crc;
-
-            if (!k->rx_len) {
-                break;
-            }
-            if (blen < 5 || blen > KS_BLOCK_MAX) {
-                /* not a block's start: on to the next byte after a block's end mark */
-                uint8_t *e = memchr(k->rx, 0x7e, k->rx_len);
-                int drop = e ? e + 1 - k->rx : k->rx_len;
-
-                memmove(k->rx, k->rx + drop, k->rx_len - drop);
-                k->rx_len -= drop;
-                if (e) {
-                    ks_send_block(k, NULL, 0);          /* "this is where I am": the sender sends again */
-                }
-                continue;
-            }
-            if (k->rx_len < blen) {
-                break;
-            }
-            crc = ks_crc16(k->rx, blen - 3);
-            if (k->rx[blen - 1] != 0x7e || k->rx[blen - 3] != crc >> 8 || k->rx[blen - 2] != (crc & 0xff) || (k->rx[1] & 0xf0) != 0x10) {
-                k->rx[0] = 0;                           /* dropped as above */
-                continue;
-            }
-            if ((k->rx[1] & 0xf) == (k->seq & 0xf)) {
-                k->seq = (k->seq + 1) & 0xf;
-                while (at < blen - 3 && !k->restarting) {
-                    ks_message(k, k->rx, blen - 3, &at);
-                }
-            }
-            if (k->restarting) {
-                return;                                 /* the chip is gone: ksim_restart() comes */
-            }
-            ks_send_block(k, NULL, 0);
-            memmove(k->rx, k->rx + blen, k->rx_len - blen);
-            k->rx_len -= blen;
-        }
+    if (!k->held) {
+        k->arrived = now;
     }
+    if (len > (int)sizeof(k->rx) - k->rx_len) {
+        len = sizeof(k->rx) - k->rx_len;
+    }
+    memcpy(k->rx + k->rx_len, buf, len);
+    k->rx_len += len;
+    ks_pump(k);
     ksim_wake(k);
 }
 

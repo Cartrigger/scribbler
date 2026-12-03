@@ -1,12 +1,13 @@
 // macOS only: an "activity" told to the system for as long as a printer's screen exists.
 //
 // macOS puts an application that is not in front, or whose windows are covered, down for a nap
-// (App Nap): its timers come late, and the programs it started - a printer's run process and
-// emulators, which have no window of their own - are held to the same slow timer tiers. A
-// printer keeps time in milliseconds whether its window is looked at or not, so while one is
+// (App Nap): its timers - the screen's refresh, the 3D view - come late, and what that does to
+// the programs it started (a printer's run process and emulators) has not been measured. A
+// printer is shown and kept in time whether its window is looked at or not, so while one is
 // shown the window says: started by the user, latency critical (NSProcessInfo
-// beginActivityWithOptions:reason:). The computer may still go to sleep. The emulators and the
-// run process say the same for themselves (qemu/hw/misc/scribbler_darwin.h, timing_macos.rs).
+// beginActivityWithOptions:reason:). The computer may still go to sleep. Not measured: the
+// release workflow's runner cannot hide a window behind another. The emulators keep their own
+// time by waits that end when asked (qemu/hw/misc/scribbler_darwin.h), whatever this does.
 #pragma once
 #include <QtGlobal>
 #ifdef Q_OS_MACOS

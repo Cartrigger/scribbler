@@ -12,8 +12,15 @@
  * host and slow time for (printer_boards.c lag_tick(): "keeping chips in sync", up to 20
  * times), and the chips' signs of life come more than 8 ms apart (stall_beat).
  *
- * What an emulator does about it, each part switched by a letter in SCRIBBLER_MAC_TIMING (not set:
- * MAC_TIMING_DEFAULT; "0": nothing, as before):
+ * What an emulator can do about it, each part switched by a letter in SCRIBBLER_MAC_TIMING (not set:
+ * MAC_TIMING_DEFAULT, "wr"; "0": nothing, as before).  Measured on GitHub's runner (macOS 26.7, a
+ * virtual machine; `scribbler timing --emulators`, two chips at rest): started from the runner's
+ * shell (a launchd job's child: timer tier 3, class of service clamped to "utility") the chips ran
+ * at 0.09 of real time before, at 1.00 with w; started by the application at 0.84 before (the
+ * whole milliseconds alone), at 1.00 with w.  q, i, t and a changed nothing by themselves in
+ * either place (the clamp and the tier are not the process's to lift) and are not in the default;
+ * they stay for a Mac where they may matter.  r: a 1 ms sleeper on the strict timer still came
+ * over 8 ms apart now and then on the runner (2 to 4 times in 2 s), never under the real-time policy.
  *   q  every thread at the "user interactive" class of service (pthread_set_qos_class_self_np),
  *   i  ... or at "user initiated" (q wins if both)
  *   t  the process's own timer and throughput tiers at their best (task_policy_set)
@@ -38,7 +45,7 @@
 #include <sys/event.h>
 #include <dlfcn.h>
 
-#define MAC_TIMING_DEFAULT      "itawr"
+#define MAC_TIMING_DEFAULT      "wr"
 #define MAC_WAIT_BELOW_NS       1000000000LL    /* longer waits may end late */
 
 static inline bool scribbler_mac(char part)

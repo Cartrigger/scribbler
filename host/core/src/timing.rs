@@ -475,8 +475,8 @@ pub fn report(with_emulators: bool, secs: u64, guest: Option<&std::path::Path>, 
             // each part of what the emulators do about macOS's put-off waits by itself, then all; then the same
             // with the chips' watch of each other's sign of life on (it is off without Klipper: =2 has it on)
             let ways: [(&str, &str); 8] = [("as before (0)", "0"), ("threads user-initiated (i)", "i"), ("threads user-interactive (q)", "q"),
-                ("task's tiers best (t)", "t"), ("activity (a)", "a"), ("waits that end when asked (w)", "w"), ("w + user-initiated (iw)", "iw"),
-                ("all (itawr), as started", "")];
+                ("task's tiers best (t)", "t"), ("activity (a)", "a"), ("waits that end when asked (w)", "w"), ("all (itawr)", "itawr"),
+                ("as started (wr)", "")];
             for (name, parts) in ways {
                 let env: &[(&str, &str)] = if parts.is_empty() { &[] } else { &[("SCRIBBLER_MAC_TIMING", parts)] };
                 if let Err(e) = emulators(&mut out, name, &guest, secs, env) {
@@ -484,8 +484,9 @@ pub fn report(with_emulators: bool, secs: u64, guest: Option<&std::path::Path>, 
                 }
                 say(&mut out)?;
             }
-            for (name, parts) in [("stall watch on: as before (0)", "0"), ("stall watch on: w", "w"), ("stall watch on: w + r", "wr"), ("stall watch on: all (itawr)", "itawr")] {
-                if let Err(e) = emulators(&mut out, name, &guest, secs, &[("SCRIBBLER_MAC_TIMING", parts), ("SCRIBBLER_STALL_WATCH", "2")]) {
+            for (name, parts) in [("stall watch on: as before (0)", "0"), ("stall watch on: w", "w"), ("stall watch on: all (itawr)", "itawr"), ("stall watch on: as started", "")] {
+                let both = [("SCRIBBLER_MAC_TIMING", parts), ("SCRIBBLER_STALL_WATCH", "2")];
+                if let Err(e) = emulators(&mut out, name, &guest, secs, if parts.is_empty() { &both[1..] } else { &both[..] }) {
                     out.push_str(&format!("  {name:<30} failed: {e:#}\n"));
                 }
                 say(&mut out)?;

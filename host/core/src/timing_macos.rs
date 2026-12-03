@@ -444,12 +444,13 @@ pub struct Fine {
     _activity: Option<Activity>,
 }
 
-/// For the printer's run process, which carries every byte between Klipper and the chips: the
-/// task's timer and throughput tiers at their best, this thread at "user initiated", and an
-/// activity that keeps macOS from napping it. SCRIBBLER_MAC_TIMING as for the emulators (t, i/q, a;
-/// "0": nothing).
+/// For the printer's run process, which carries every byte between Klipper and the chips. It
+/// waits for bytes, not for times, and what it could ask for - the task's tiers (t), its class
+/// of service (i, q), an activity (a) - changed nothing where measured (GitHub's runner,
+/// 2026-12-03: the emulators' rows with each alone), so by default it asks for nothing; the
+/// letters in SCRIBBLER_MAC_TIMING still switch each on, as for the emulators.
 pub fn fine() -> Fine {
-    let parts = std::env::var("SCRIBBLER_MAC_TIMING").unwrap_or_else(|_| "ita".into());
+    let parts = std::env::var("SCRIBBLER_MAC_TIMING").unwrap_or_default();
     if parts.contains('t') {
         task_tiers_best();
     }

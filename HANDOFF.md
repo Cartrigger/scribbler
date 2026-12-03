@@ -6722,3 +6722,160 @@ byte-identical (24 files) against the installed program; the workflow parses as 
 - $SCRIBBLER_ADBD is one file for every processor (as before); `create` refuses a wrong one.
 - Bumping the daemon: change NOCRY_COMMIT (and the three expected sums in the adbd job, or
   live with the warning).
+
+## The Snapmaker U1 on firmware built by others: SnapmakerU1-Extended-Firmware tried (2026-12-03)
+
+Follows "The Snapmaker U1 prints". Commit 9b2e0b0 (the launcher), and this section's. The project:
+github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware (GPL-3.0-or-later; read for facts,
+nothing of it is in the repository) - Snapmaker's update unpacked, overlays applied to its root
+file system, packed again as an update file a printer installs from a USB stick. Study notes:
+~/scribbler-work/src/snapmaker-u1.md section 15. Scratch: ~/scribbler-work/src/u1-extended-job/
+(bin/hdr.py prints an update's headers; bin/myhunks.py filters a diff's hunks by keyword;
+shots/, print1/); the files: ~/scribbler-work/firmware/snapmaker-u1/extended/.
+
+**The releases tried** (profile "extended"; there are also extended-afc and extended-multiace
+on the rolling build):
+
+| | v2.0.0-paxx12-24 ("Latest", 2026-10-25) | rolling, 2.1.2-paxx12-develop-2fa1cb2 (pre-release, rebuilt at every push) |
+| --- | --- | --- |
+| file | U1_extended_2.0.0-paxx12-24_upgrade.bin | U1_extended_2.1.2-paxx12-develop-2fa1cb2_upgrade.bin |
+| bytes, SHA-256 | 253893376, 42dcf59e06ef0f6fab20745883322f24ddd3c1a09da07449b356dd9dab943070 | 256363050, 2050af66cd246d4145f1f4a7422af44da9c2d4a22decae7614e92fcf97b7ad49 |
+| Snapmaker base | 2.0.0.205 (20260914173503) | 2.1.2.159 (20261110113009) |
+| wrapper's version text | 2.0.0.2050de1a77 (base + their commit, run together) | 2.1.2.1592fa1cb2 |
+| chip files | at32f403a, at32f415, MCU_DESC 20260914170131-3ebf909a39; no gd32h757.bin | the three of 2.1.2.159, byte-identical, MCU_DESC 20261110105617-27a6d37c18 |
+| kernel, device tree | Snapmaker's of 2.0.0.205 | Snapmaker's of 2.1.2.159, byte-identical |
+| root file system | squashfs zstd, 204 MiB (stock 2.1.2: 170 MiB; the partition is 300 MiB) | 207 MiB |
+
+**What the launcher needed** (host/core/src/snapmaker.rs, machine.rs, cli):
+- *The Rockchip header.* Their packer (rk2918_tools' img_maker) writes 0x50 where Rockchip's
+  writes the chip's digits ("3562"); `new_printer` said "for another board (Rockchip "P")".
+  `Rockchip::for_rk3562()`: the outer header where it names a chip (four digits), else the
+  archive's board name (RKAF "RK3562"). Everything else read as it was: the SNMK wrapper (with
+  and without the extension entry), parameter.txt (unchanged), the FIT, LZ4, the squashfs.
+- *`create NAME snapmaker-u1 FILE`:* IMAGE was only ever a copy of an eMMC image; a file that
+  begins with Snapmaker's mark is now taken as the update the printer is made from.
+- *`install-update ID FILE`* (`snapmaker::install_update`, `machine::install_update`): see below
+  why. Both slots' uboot/boot/system written (zeros too: `copy_span`'s holes are for new images
+  only), misc/oem/userdata kept (`KEPT`), the layout checked against the printer's own table
+  before anything is written, kernel.img / board.dtb / fw / cfg replaced, /oem/overlay emptied
+  and /oem/.debug removed (`remove_tree`: debugfs rm/rmdir bottom-up; e2fsck clean in the unit
+  test), adb's three things put back when the printer had them (`put_adb`), the Wi-Fi network
+  stored again for an adb printer, machine.json's firmware fields, `prepare`.
+- *Port 22* forwarded as one of MORE_GUEST_PORTS (status: net_more "22"; every model, from a
+  printer's next start by a launcher of this build) and left out of the web-page probe.
+- A stock U1 made by the changed launcher against one made by v0.1.4: kernel.img, board.dtb, fw,
+  cfg, machine.json equal; disk.img equal but 29 bytes inside oem (debugfs's time stamps of the
+  Wi-Fi store, as before).
+
+**A printer made straight from their file does not work, and it is their firmware's doing.**
+SEEN (v2.0.0-paxx12-24, `create ... FILE adb=...`): boots, screen, touch, Wi-Fi joined, the chip
+check "All passed" (the five chips on the update's own 2.0.0 files), then Klipper "Internal
+error during connect: [Errno 111] Connection refused", coded 0003-0522-0000-0007, from
+klippy/extras/mqtt.py: the MQTT broker is not running. mosquitto.log: "Unable to load CA
+certificates ... certs/mqtt_ca.crt". S49mqtt-broker makes the certificates at a first start
+with a date cut out of /etc/FULLVERSION ("2.1.2.159_20261110113009" on stock); their build
+rewrites that file to "2.0.0-paxx12-24" and keeps Snapmaker's in /etc/BASE_VERSION, so the
+console has "ca_tool.py generate: error: argument not_before: invalid value '2.0.0-pa'" three
+times. The screen's first start then reaches Device Calibration and shows **"Toolhead 1
+Malfunction"** (its head check, with Klipper in error; no head is at fault). A real printer has
+the certificates from its stock firmware; ours, made empty, has none. Hence install-update: a
+printer that has run Snapmaker's firmware once, then their update over it - which is also how
+it gets onto a real printer.
+
+**Why the overlay must go at an update.** A printer made with adb has /oem/.debug, which keeps
+/oem/overlay. With a new root file system under it the kernel refuses the mount ("overlayfs:
+failed to verify origin (/, ino=13290, err=-116)", "failed to verify upper root origin"), init
+goes on with a read-only root (nginx, mosquitto's chown, our adb script: all fail). Snapmaker's
+updater removes the switch for this reason. SEEN by hand before install-update existed.
+
+**SEEN on "U1 extended"** = from=u1-stock + `install-update` of the rolling build; started by the
+owner's launcher and by a private CLI build (`start` + `--show`); installed emulators; fast
+heating on, nothing else:
+
+| | stock 2.1.2.159 (from u1-stock) | extended rolling 2fa1cb2 over it |
+| --- | --- | --- |
+| start to Klipper ready | 52 s | 64 s |
+| chips | accepted, none re-flashed | the same ("Check MCU version and restore... All passed") |
+| screen, touch | home screen | home screen, same program (/usr/bin/gui); calibration passes kept |
+| Wi-Fi | scribbler, 10.0.2.15 | the same; their watchdog `iw ... power_save off` runs |
+| G28 | 74 s | 77 s |
+| tool changes | T1 T3 T0 T2: 7-9 s each | T1, T3, T0, T2, T0 passed; before that one "extruder3 pickup failed" with "MCU 'mcu' shutdown: Timer too close" (Klippy 74 ms late, host load 8), not seen again |
+| four-colour test print (run-test, SET_PRINT_USED_EXTRUDERS 0,1,2,3) | complete, 929 s printing / 1060 s (the print job's run, no speed-up) | complete, 700 s / 800 s (fast heating), no error |
+| listening | 80, 7125, 1884, 8883, 5555 (ours) | plus 22 once SSH is on, 9091 (firmware-config, local), 8080 (local) |
+| web | Fluidd | Fluidd or Mainsail (switched through firmware-config and back: titles "Mainsail", "fluidd") |
+| Moonraker components | - | plus timelapse, pushraker |
+| Klipper objects | 197 | 206: plus fan_generic circulation_fan / exhaust_fan, PAUSE / RESUME, their _NTFY hook macros |
+
+v2.0.0-paxx12-24 installed over u1-stock (a base downgrade, 2.1.2 -> 2.0.0; printer deleted
+again): Klipper ready in 64 s, "All passed" with the 2.0.0 chip files, the firmware's "restore
+changed config file" for printer.cfg / fluidd.cfg / moonraker.conf, G28 89 s, T2, T0. No print.
+
+**Its extras in the emulator** (rolling build):
+- *SSH:* off by default (extended2.cfg `[remote_access] ssh: false`; S50dropbear is Snapmaker's
+  with its "debug builds only" test commented out). Switched on through firmware-config: dropbear
+  on 22; through the forwarded port the banner "SSH-2.0-dropbear_2022.83". Not logged in (the
+  owner's rule). The kept printer has it on.
+- *firmware-config* (python, 127.0.0.1:9091 behind nginx at /firmware-config/): starts only with
+  /oem/printer_data/.fluidd, which is the screen's Settings > Maintenance > Advanced Mode - set
+  here by `touch` over adb, not by the screen. Then the page (40 kB) and its API answer through
+  net_port: api/status (Base 2.1.2.159_20261110113009, Version, Profile extended; it says
+  "Active Firmware: B" while the command line says _a), api/settings (web frontend, camera,
+  SSH, VPN, cloud, RFID, upgrade channel, AFC, Spoolman, chamber heater, GUI, tweaks,
+  per-toolhead bypass), POST api/settings/NAME/VALUE (used for SSH and the frontend).
+- *Camera / timelapse:* their v4l2-mpp services start (capture, WebRTC, HTTP, control) because
+  /dev/video11 exists; with no sensor the capture is retried every 3 s for good
+  ("rkisp_isp_sd_s_power on:1 failed:-22" in the kernel log: 187 lines in ten minutes, stock
+  has 7). /webcam/ serves its page, snapshot.jpg is empty. Moonraker lists the webcam "case".
+  Timelapse: the component loads; no pictures to take. `camera internal: none` would quiet it.
+- *Klipper:* five upstream commits and theirs in klippy; extras AFC*.py, panda_breath.py,
+  dragonbreath.py, spoollink.py, filament_protocol_ndef.py, off until configured. The "toolhead
+  MCU simulator" (S59toolhead-sim) starts only for a head marked faulty in firmware-config.
+- *Remote screen* (/screen/, fb-http), HelixScreen, Tailscale, OctoEverywhere, OpenRFID, the
+  Prometheus exporter: all off by default; not tried.
+- *Its own update mechanism:* firmware-config's upload / URL and the channel check end in
+  Snapmaker's /home/lava/bin/systemUpgrade.sh (update_engine: the other slot, then a restart).
+  **Not tried, and it cannot work here:** the emulator starts the kernel from the printer's
+  folder with root= system_a every time (no U-Boot, no slots), and the chips' re-flashing is not
+  played. `install-update` is its stand-in. The Snapmaker update check is off by default
+  ("lmd with firmware-upgrade check disabled").
+- *adb:* /oem/.debug works as on stock (S01aoverlayfs and S48sm-adbd are Snapmaker's,
+  unchanged); adb over the serial line and the network. Their SSH is a second way in, with a
+  password login - not a replacement for a launcher that must not log in anywhere.
+
+**Seen once, not explained:** on the first start of the installed printer (the owner's launcher
+running it), 138 s in, "the emulator of chip "mcu" ended (exit status: 0) while the printer ran:
+the printer is stopped" - seconds after firmware-config was started by hand over adb. Status 0
+is what the emulator gives on a terminate signal as well as on a reset. Not seen in the next
+run of 25 min (two homings, ten tool changes, the print) nor on the two other printers.
+
+**Offering it in the launcher - options, nothing decided:**
+1. As now: documented in `help` (`create NAME snapmaker-u1 FILE`, `install-update ID FILE`).
+   The user downloads the file. `install-update` is a provisional name.
+2. A recipe "u1-extended" from the golden printer u1-stock (as k1c-simpleaf from k1c-stock): a
+   step that fetches the release file by a pinned SHA-256 and installs it, start, wait ready,
+   snapshot. Needs a recipe step for install-update and a fetch entry; fits what is there.
+3. A firmware line in models.json ("line_of": "snapmaker-u1", fetch {file, url, sha256} at
+   github.com/.../releases/download/v2.0.0-paxx12-24/...): `create` from it gives the printer
+   that does not work (no certificates) unless create first makes and runs a stock printer -
+   which create does not do for any model. Not recommended without option 2's route.
+   For the owner to choose: the name; which build (the tagged v2.0.0-paxx12-24 on base 2.0.0.205
+   can be pinned; the rolling one on 2.1.2.159 is replaced at every push and cannot); whether
+   `create ... FILE` should warn when the file is not Snapmaker's own (BUILD_PROFILE in the
+   root file system tells); whether port 22 should be forwarded for every model (it is now).
+
+**Checks:** cargo test 158 passed with the other session's uncommitted work in the tree, 156 on
+the staged tree alone (exported with checkout-index); cargo check x86_64-pc-windows-gnu both;
+the ignored real-file test (SCRIBBLER_U1_UPDATE=...) on Snapmaker's 2.1.2.159 and both of
+theirs. **Not run:** the emulators' builds, the stand-alone C tests, chip-check, describe-all
+(no emulator or description code touched); the GUI (no change; its New-printer dialog has no
+field for an update file).
+
+**Open / mind:**
+- **"U1 extended" is kept, switched off** (rolling build over u1-stock; Advanced Mode's marker
+  and SSH on, adb, fast heating on). The comparison printers are deleted.
+- `scribbler logs` on a switched-off U1 does not find klippy.log (2.1.2 keeps it in
+  /oem/klippylogs behind two links) - met, not fixed.
+- After install-update the chips simply run the new files; a real printer re-flashes them over
+  USB at the next start. A version whose chip protocol changed would show here as it would
+  there only if the chip models lack something.
+- A printer whose overlay holds a file name with a space is refused by install-update (debugfs).

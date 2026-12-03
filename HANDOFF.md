@@ -5654,3 +5654,126 @@ chip-check and the stand-alone C tests were not run (nothing of theirs was touch
 `--tty` accept a line its own parent holds open (today any other process having it open refuses
 it), so the service's shell loop can hold it; or announce the end on the line at SIGTERM; (2) on
 a serial line, offer a smaller largest payload by itself (the host does it now: 16 KiB).
+
+## The Snapmaker U1: Wi-Fi, and the printer in the launcher (2026-12-03)
+
+Follows "The Snapmaker U1: its Linux board starts". Study: ~/scribbler-work/src/snapmaker-u1.md
+(section 13 has this job's findings). Commits b5d91af (Wi-Fi), 358eeb4 (launcher), b8e4f6b (the
+window's note). Still nothing of Snapmaker's in the repository.
+
+**The Wi-Fi card model is shared now.** `qemu/hw/misc/scribbler_bcm43430.c` (was
+hw/mips/x2000_wifi.c; built with scribbler_wifi_ap.c under CONFIG_SCRIBBLER_WIFI_AP, which
+SNAPMAKER_U1 selects too). A board calls `scribbler_bcm43430_init(sdbus, &wake_irq, nic_model,
+has_reg_on)`: the SDIO bus, where its line for the chip's interrupt is kept (host wake: level,
+high while the chip has something to say), the name a `-nic ...,model=` gives the chip its network
+by, and whether the board drives WL_REG_ON (`scribbler_bcm43430_reg_on`, a qemu_irq handler: low
+= the chip answers no command and is reset). The X2000 boards: MSC1, their wake GPIO, model
+"x2000-wifi", no enable line - as before. `scribbler_bcm43430_up()` feeds both machines'
+"net-links". One chip a process (the card object cannot carry state: SDState is sd.c's own).
+
+**On the U1** (qemu/hw/arm/rk3562.c): the module on `rk3562-dw-mshc`; GPIO0 A7 = WL_REG_ON (the
+tree's sdio-pwrseq, reset-gpios active low), GPIO0 B0 = host wake (wireless-wlan's
+WIFI,host_wake_irq; Rockchip's bcmdhd uses this out-of-band interrupt, not the SDIO one). What the
+DesignWare host lacked: **data by hand through the FIFO** (0x200). Linux's dw_mmc gives the
+internal DMA only transfers of 16 bytes and more with whole-word sizes; an SDIO card's small
+CMD53s go through the FIFO: a read's data is fetched from the card as the command is written,
+"data over" at once, STATUS bits 17-29 count the words left (at most 256, the FIFO's depth); a
+write raises "transmit data request" until BYTCNT bytes have come, then the card gets them and
+"data over" follows. The card interrupt is bit 24 (Rockchip's slot 8), not 16. Machine property
+`net-links` = {"wifi": bool}.
+
+**SEEN** (private build `<work>/src/snapmaker-u1-work/build`, nothing installed; no speed-ups -
+nothing heats or moves): "mmc2: new high speed SDIO card", 02d0:a9a6, the firmware's
+wifibt-util.sh picks "Broadcom AP6212A bcmdhd.ko", dhd 101.10.591 loads fw_bcm43438a1.bin and
+nvram_ap6212a.txt from the root file system, wlan0 up; `wpa_cli scan_results` lists scribbler and
+scribbler-open; scribbler joined (WPA2-PSK CCMP, COMPLETED), dhcpcd 10.0.2.15, default route;
+`nslookup github.com` and `wget http://example.com/` rc 0; `iw dev wlan0 get power_save` on / `set
+... off` / off; `iw link` -48 dBm 72 Mbit/s. Commands the chip model answers "unsupported"
+without harm (SCRIBBLER_WIFI_DEBUG=1): event_log_set_type, scan_ver, wlc_ver, interface_create
+(p2p, wlan1), stbc, roamscan_mode, mkeep_alive and a few more.
+K1 family on the moved model: a K1C from k1c-stock (network=wifi) scans, joins scribbler, DHCP,
+adb over Wi-Fi, Klipper ready; a k1max-cfsc from k1max-cfsc-stock (network=both) rejoins - see the
+open problem below.
+
+**Where the U1 keeps Wi-Fi.** Not in /etc: that is the overlay, emptied at every start
+(S01aoverlayfs, unless /oem/.debug exists). ifupdown starts wpa_supplicant with the empty
+/etc/wpa_supplicant.conf; about two minutes into the start (emulated) the screen program `gui`
+"opens Wi-Fi" through Rockchip's librkwifibt: it kills that wpa_supplicant and starts its own
+with `/home/lava/printer_data/gui/wpa_supplicant.conf` (= /oem/printer_data/gui/, ext4; made from
+/etc's when missing or empty; `update_config=1`, so a join on the screen is saved there). That file
+with a `network={ssid, psk, key_mgmt=WPA-PSK}` block is the pre-join: `snapmaker::join_wifi`
+writes it into the image's oem partition at `create` (model "network": "wifi").
+
+**The launcher** (host/core/src/snapmaker.rs; boards.json "rk3562"; models.json "snapmaker-u1").
+- Image kind "snapmaker-update". `snapmaker::new_printer(update, dir)`: the wrapper (SNMK: header
+  and entries through the substitution table, big-endian, MD5 of each part checked; the fifth file
+  as a named extension entry), RKFW -> RKAF (the partitions' contents as stretches of the update
+  file; parameter.txt behind eight bytes of framing), parameter.txt's `mtdparts` and
+  `uuid:rootfs`, a GPT of 29880 MiB (both tables; GUIDs made from the names, system_a with
+  614e0000-0000-4b53-8000-1d28000054a9), partitions copied sparse, both slots; the FIT of boot_a
+  (`fit_images`: data-position / data-offset / data, sha256 hash nodes checked), the kernel
+  LZ4-unpacked (`unlz4`: frames, xxHash32 of header and contents checked) -> `kernel.img`, the tree
+  -> `board.dtb`; `fw/at32f403a.bin`, `fw/at32f415.bin`, `fw/gd32h757.bin`, `fw/MCU_DESC` (**the
+  chips job finds the three chips' firmware there**; machine.json has chip_firmware_version);
+  `cfg/*.cfg` out of the squashfs (home/lava/origin_printer_data/config; zstd by ruzstd as a
+  custom compressor of backhand - backhand's own zstd is a C library). 0.7 s for 2.1.2.159.
+  All Rust, no external program but debugfs for the oem write (as every ext4 write here).
+- boards.json "kernel": {"image", "dtb", "append"} -> `Board::kernel()` -> the runner's
+  -kernel/-dtb/-append. Command line as phase 0's. `-M snapmaker-u1,hwver=1`. Console = UART0 =
+  the firmware's own root shell (no "shell" entry needed); "uarts": 2 (UART1 gets "null"; the
+  machine switches ttyS1 on whenever it has a -serial: the adb line's place). Data = the oem
+  partition (read_config finds /printer_data/config there once the printer has started once).
+- Fetch: models.json firmware.fetch {file, url, description, size, sha256};
+  `firmware::fetch_checked` asks Snapmaker's `..._upgrade_firmware_desc.json` first (its sha256
+  must be the one models.json has), downloads, keeps the file only with that SHA-256. Found again
+  by "U1_*_upgrade.bin" in the firmware folders (also snapmaker-u1/ and snapmaker-u1/dl/ below them).
+- model "controllers": "absent" (prepare writes a printer.json without chips); "screen_note":
+  status carries it and ScreenView draws it in the picture's place (gui/widgets.h setNote).
+- `create NAME snapmaker-u1 IMAGE` (a copy of an eMMC image) takes kernel, tree, chips and
+  configuration from the update all the same; not tried.
+
+**SEEN through the launcher** (`scribbler create "U1 bring-up" snapmaker-u1`, started with
+`scribbler start` and SCRIBBLER_QEMU = the private build, one --view window of a private GUI
+build): kernel.img, board.dtb, the chip files and printer.cfg byte-identical to phase 0's script
+output, the partitions' first MiB too; boot on the console; Wi-Fi joined by itself at the first
+start (services appear in status 2 min 50 s after the start: "job": moonraker, "web": fluidd);
+after stop + start again (wpa_state COMPLETED, 10.0.2.15); Fluidd 200 on net_port, Moonraker on
+net_port + 3. **Without chips:** `wait ID running` at once; `wait ID ready` says "running, Klipper
+startup", after about 45 s "Klipper error", and ends with exit 2 once that has lasted the grace:
+`Klipper error: {"coded": "0003-0522-0001-0006", ...} mcu 'mcu': Unable to connect`. status:
+klippy "startup" then "error". The fetch: SCRIBBLER_FETCH_DIR=<empty folder> cargo test --release
+-- --ignored the_u1s_update_fetched (217 MB, 2.5 s here).
+Regression: cargo test (136), cargo check --target x86_64-pc-windows-gnu, describe-all
+byte-identical against 834c57c (24 files), the four emulators build (private directory), the GUI
+builds. Not run: the stand-alone C tests and chip-check (nothing of theirs touched).
+
+**Open problems / mind:**
+- **Nothing is installed**: <work>/vm/build's qemu-system-aarch64 has no Wi-Fi card for the U1
+  (a U1 started with it boots without a network); the shared QEMU tree already has the meson and
+  Kconfig changes, so the next build there has it.
+- **k1max-cfsc's first join attempts fail** ("wl_notify_connect_status_sta : discard obsolete
+  event:3/7/16/0", then "connect failed at 19" ten seconds later, once or twice, then it joins):
+  seen with the installed emulator from before this change just the same, on the same golden
+  printer. The join's events come right behind the answer to the join, before this driver has
+  noted its own request; a short delay as for scan results (wifi_scan) would likely cure it.
+  Not changed here (the brief: no change to the K1 family's behaviour).
+- adb on the U1: not done. The root file system is a read-only squashfs, its overlay is emptied
+  at every start, and no start-up script runs anything from /oem or /userdata. The way in is
+  Snapmaker's own debug switch: `/oem/.debug` keeps the overlay, then an init script and the
+  daemon can live in /oem/overlay/upper (etc/init.d/S49..., nocry-adbd --tty /dev/ttyS1 --tcp
+  0.0.0.0:5555). It makes every write to / persistent, which a stock printer does not do: the
+  owner's call. boards.json then needs "adb": {"network": true, "guest_port": 5555, "arch":
+  "aarch64", "uart": 1}; an aarch64 nocry-adbd is not in <work>/vm/tools yet.
+- Wi-Fi comes late (about 2 min after the start): it waits for the screen program, which is slow
+  because every display commit times out (no VOP2 vblank: phase 2).
+- Snapmaker's LAN protocol ports (mosquitto 1884, 8883) are not forwarded (GUEST_PORTS has 80,
+  9999, 4408, 7125).
+- After a guest `reboot` the kernel's time stamps go on from the old count (the counter is not
+  reset); it starts all the same.
+- `set ID rotate=N` would hand the machine an option it does not have.
+
+**Next:** phase 2, the screen (VOP2 vblank, the IOMMU's handshake, the frame out of the plane's
+address; CHSC6540 touch) - then the screen_note goes; the chips (AT32F415 x 4 on the hub's ports,
+the AT32F403A on UART6: "uarts" must then reach 7 and the chips get "serial"/"usb" entries from
+printer.cfg's [mcu] sections - cfg.rs does not know the U1's configuration yet, hence
+controllers absent); adb as above; a golden printer once the screen can be driven.

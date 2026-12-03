@@ -35,6 +35,7 @@ pub mod rfb;
 pub mod runner;
 pub mod snapmaker;
 pub mod snapshot;
+pub mod sound;
 pub mod services;
 pub mod sovol;
 pub mod term;

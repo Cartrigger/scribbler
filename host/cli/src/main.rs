@@ -144,6 +144,11 @@ const USAGE: &str = "usage: scribbler <command>
   gcode ID COMMAND                   a G-code command to the running printer's Klipper (over its network), and its answer
   messages ID [--follow]             what Klipper said and was told lately, as a console shows it (through Moonraker);
                                      --follow: then what comes, until the printer is off
+  sound ID [--follow | --json | --wav FILE]
+                                     the tones the printer's buzzer has made since it was switched on: when (the
+                                     machine's time), which buzzer, pitch, duty, how long; --follow: and those to come;
+                                     --wav FILE: as a sound file. The launcher's window plays them on this computer's
+                                     sound card (set ID sound=on|off, sound_volume=0..100; not set: as its Preferences say)
 For scripts and test jobs (exit status: 0 reached/passed, 1 timed out, 2 an error state, 3 could not be done):
   wait ID STATE [--timeout S] [--grace S] [--quiet]
                                      until the printer is: running | ready (Klipper ready) | idle (ready, not printing, no
@@ -365,6 +370,37 @@ fn go(args: &[String]) -> Result<()> {
         "rm" => files::rm(&id()?, &args[2.min(args.len())..])?,
         "mv" => files::mv(&id()?, &args[2.min(args.len())..])?,
         "mkdir" => files::mkdir(&id()?, &args[2.min(args.len())..])?,
+        "sound" => {
+            // the tones the printer's buzzers have made since it was switched on; --follow: and those to come;
+            // --wav FILE: the same as a sound file (the silences between them cut to a quarter second)
+            let m = id()?;
+            let run = m.run_dir();
+            if let Some(file) = args.iter().position(|a| a == "--wav").and_then(|i| args.get(i + 1)) {
+                let t = scribbler_core::sound::tones_of(&run);
+                std::fs::write(file, scribbler_core::sound::wav(&t, 48000, 250.0))?;
+                println!("{} tones in {file}", t.len());
+            } else if args.iter().any(|a| a == "--json") {
+                show(&serde_json::json!(scribbler_core::sound::tones_of(&run).iter().map(|t| serde_json::json!({
+                    "source": t.source, "hz": t.hz, "duty": t.duty, "at_ms": t.machine_ms, "ms": t.ms, "here_ms": t.here_ms})).collect::<Vec<_>>()));
+            } else {
+                let mut log = scribbler_core::sound::Log::new(&run, false);
+                let mut events = log.poll();
+                let mut said = 0;
+                loop {
+                    let t = scribbler_core::sound::tones(&events);
+                    // (a tone still sounding is said when it has ended)
+                    while said < t.len() && (t[said].ms.is_some() || !args.iter().any(|a| a == "--follow")) {
+                        println!("{}", scribbler_core::sound::tone_line(&t[said]));
+                        said += 1;
+                    }
+                    if !args.iter().any(|a| a == "--follow") {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    events.extend(log.poll());
+                }
+            }
+        }
         "delete" => id()?.delete()?,
         "wait" => jobs::wait(args)?,
         "run-test" => jobs::run_test(args)?,

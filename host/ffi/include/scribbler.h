@@ -144,6 +144,20 @@ void nvm_screen_pointer(const nvm_screen *s, int x, int y, int down);
 /* the mouse wheel at x, y: so many notches, up if above zero (a printer whose screen has a knob: its turns) */
 void nvm_screen_wheel(const nvm_screen *s, int x, int y, int steps);
 
+/* The printers' sounds: what their buzzers do, as samples for this computer's sound card. One
+ * mix for the whole program: a printer is taken into it (on: heard; volume 0..1) from what its
+ * buzzers do from then on, and taken out again; nvm_sound_set changes its switch and volume.
+ * nvm_sound_render fills `frames` samples (one channel, -1..1, `rate` a second) that follow on
+ * those of the last call - call it as often as the sound card wants more - and returns whether
+ * anything is heard in them. nvm_sound_heard: whether a buzzer of the printer sounds now (also
+ * when it is switched off here), and how many tones it began since it was added. A tone has
+ * its real pitch and lasts as long as it did on this computer's clock, 80 ms late. */
+void nvm_sound_add(const char *id, int on, float volume);
+void nvm_sound_remove(const char *id);
+void nvm_sound_set(const char *id, int on, float volume);
+int nvm_sound_render(uint32_t rate, float *out, uint64_t frames);
+int nvm_sound_heard(const char *id, uint64_t *tones);
+
 /* What the machine did: the head's place and the plastic laid, from the running printer's record. */
 typedef struct nvm_motion nvm_motion;
 nvm_motion *nvm_motion_open(const char *id);

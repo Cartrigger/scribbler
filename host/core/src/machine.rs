@@ -844,6 +844,10 @@ impl Machine {
             }
         }
         if running {
+            // what its buzzers have played since the start (`sound`)
+            if let Some(v) = crate::sound::summary(&self.run_dir()) {
+                s["sound"] = v;
+            }
             s["paused"] = json!(self.paused());
             s["printer"] = self
                 .first_chip_qmp()
@@ -1137,6 +1141,16 @@ impl Machine {
                     bail!("{k}: {}", if k == "eth_fault" { "off or pb28_phy_wedge" } else { "on or off" });
                 }
                 self.meta["settings"][k] = v.clone();
+            } else if k == "sound" {
+                // the printer's buzzer on this computer's sound card (`sound`): the launcher's window plays it, at once
+                if !matches!(v.as_str(), Some("on" | "off")) {
+                    bail!("sound: on or off (not set: as the launcher's Preferences say)");
+                }
+                self.meta["settings"][k] = v.clone();
+            } else if k == "sound_volume" {
+                let n = v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).filter(|n| *n <= 100);
+                let Some(n) = n else { bail!("sound_volume: 0..100 (not set: as the launcher's Preferences say)") };
+                self.meta["settings"][k] = json!(n);
             } else if k == "fast_heat" || k == "heat_scale" {
                 // the simulated heaters (heat_description): from the next start
                 self.meta["settings"][k] = check_heat_setting(k, v)?;

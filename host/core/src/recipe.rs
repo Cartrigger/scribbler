@@ -22,7 +22,10 @@
 //! log followed), push, git (a repository on the printer, from a URL or a bundle file of this
 //! computer), control, set, tap (with what must follow it: a line in one of the printer's logs,
 //! or a change of the screen's picture, computed here at run time), wait_log, mark, message
-//! (Klipper's), sleep, note (a line in the log). Common: say, timeout, tries, optional, if ("${param}" not empty),
+//! (Klipper's), sleep, note (a line in the log), fetch (a file from an https address, kept only
+//! if it has the SHA-256 the recipe names; "local": a file of this computer in its place),
+//! install_update (a firmware update file installed on the switched-off printer, as
+//! `scribbler install-update`). Common: say, timeout, tries, optional, if ("${param}" not empty),
 //! when ({"log", "match", "within"}: only if that line comes). "${name}" in any string: a
 //! parameter, a value captured by an earlier step, or id / name / model.
 //!
@@ -52,17 +55,19 @@ const SHIPPED: &[(&str, &str)] = &[
     ("k3-stock.json", include_str!("../recipes/k3-stock.json")),
     ("k1max-cfsc-stock.json", include_str!("../recipes/k1max-cfsc-stock.json")),
     ("u1-stock.json", include_str!("../recipes/u1-stock.json")),
+    ("u1-extended.json", include_str!("../recipes/u1-extended.json")),
 ];
 
 /// The kinds of step.
 const KINDS: &[&str] = &[
     "start", "stop", "power_cycle", "wait", "gcode", "adb", "adb_bg", "push", "git", "control", "set", "tap", "wait_log", "mark", "message", "sleep", "note",
+    "fetch", "install_update",
 ];
 
 /// What else a step may say.
 const COMMON: &[&str] = &[
     "say", "timeout", "tries", "optional", "if", "when", "within", "expect", "capture", "until", "every", "settle", "grace", "log", "to", "ref", "origin",
-    "match", "screen", "connect", "comment", "back",
+    "match", "screen", "connect", "comment", "back", "file", "sha256", "size", "local",
 ];
 
 const TOP: &[&str] = &["id", "title", "about", "models", "firmware", "from", "settings", "speedups", "params", "logs", "screen", "steps", "result", "comment"];
@@ -163,6 +168,14 @@ pub fn validate(v: &Value) -> Result<()> {
         }
         if s.get("wait").is_some() {
             s["wait"].as_str().unwrap_or("").parse::<Want>().map_err(|e| anyhow!("{id}: step {}: {e}", i + 1))?;
+        }
+        if s.get("fetch").is_some() {
+            // only a file that is pinned: an address that always gives the same bytes, and their hash
+            let sha = s["sha256"].as_str().unwrap_or("");
+            if !s["fetch"].as_str().is_some_and(|u| u.starts_with("https://")) || s["file"].as_str().map_or(true, str::is_empty)
+                || sha.len() != 64 || !sha.bytes().all(|c| c.is_ascii_hexdigit()) || !s["size"].is_u64() || !s["capture"].is_string() {
+                bail!("{id}: step {}: fetch: an https address, with \"file\" (the name to keep it under), \"sha256\" (64 hex digits), \"size\" (bytes) and \"capture\" (the name the file's path gets)", i + 1);
+            }
         }
     }
     if !v["result"]["snapshot"].is_string() {
@@ -318,6 +331,11 @@ const CURSORS: &str = "recipe-cursors.json";
 /// The run's log files: `<work>/recipe-logs/`.
 pub fn logs_dir() -> PathBuf {
     paths::work().join("recipe-logs")
+}
+
+/// Where recipes keep what they fetch: beside the downloaded firmware, in a folder of its own.
+pub fn fetch_dir() -> PathBuf {
+    nocry_core::catalog::default_data_dir().join("firmware").join("recipes")
 }
 
 impl<'a> Run<'a> {
@@ -692,6 +710,19 @@ impl<'a> Run<'a> {
                 }
             }
             "message" => self.message(s),
+            "fetch" => self.fetch(s),
+            "install_update" => {
+                let file = PathBuf::from(self.s(v)?);
+                let mut m = self.m()?;
+                let lines = std::cell::RefCell::new(Vec::new());
+                let r = machine::install_update(&mut m, &file, &|l| lines.borrow_mut().push(l.to_string()));
+                for l in lines.into_inner() {
+                    // (what the user is told about the file - not the maker's own build - is said here too)
+                    if l.starts_with("note: ") { self.line(&format!("      {l}")) } else { self.quiet(&l) }
+                }
+                r?;
+                Ok(format!("firmware {}", text(&m.meta["firmware_version"])))
+            }
             "tap" => self.tap(s),
             _ => bail!("unknown step"),
         }
@@ -881,6 +912,30 @@ impl<'a> Run<'a> {
             self.vars.insert(var.to_string(), last.split_whitespace().next().unwrap_or("").to_string());
         }
         Ok(format!("{to} at {last}"))
+    }
+
+    /// A file from an https address, kept only if it has the SHA-256 the recipe names (a copy
+    /// fetched before is used as it is); its path on this computer becomes `capture`. "local":
+    /// a file of this computer taken in its place, as it is (another build, given by the user).
+    /// Downloads are kept in their own folder, apart from the models' own firmware, so that no
+    /// model's file pattern finds them.
+    fn fetch(&mut self, s: &Value) -> Result<String> {
+        let var = s["capture"].as_str().unwrap_or("file").to_string();
+        let local = self.s(&s["local"])?;
+        if !local.trim().is_empty() {
+            let p = PathBuf::from(local.trim());
+            if !p.is_file() {
+                bail!("no such file: {}", p.display());
+            }
+            self.vars.insert(var.clone(), p.to_string_lossy().to_string());
+            return Ok(format!("{var} = {} (a file of this computer, taken as it is)", p.display()));
+        }
+        let (url, file, sha) = (self.s(&s["fetch"])?, self.s(&s["file"])?, self.s(&s["sha256"])?);
+        // (its progress as it comes; the outcome is the step's line in the log)
+        let say = self.say;
+        let p = crate::firmware::fetch_checked(&url, &file, s["size"].as_u64().unwrap_or(0), &sha, None, &fetch_dir(), &|l| say(&format!("      {l}")))?;
+        self.vars.insert(var.clone(), p.to_string_lossy().to_string());
+        Ok(format!("{var} = {} (SHA-256 as the recipe names it)", p.display()))
     }
 
     fn message(&mut self, s: &Value) -> Result<String> {
@@ -1237,5 +1292,15 @@ mod tests {
         let mut b = good.clone();
         b["bogus"] = json!(1);
         assert!(validate(&b).is_err());
+        // a fetch: only over https and only pinned by its hash and size
+        let fetch = json!({"fetch": "https://example.invalid/a.bin", "file": "a.bin", "size": 3, "capture": "update",
+                           "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"});
+        let with = |f: Value| { let mut b = good.clone(); b["steps"] = json!([f, {"install_update": "${update}"}]); b };
+        validate(&with(fetch.clone())).unwrap();
+        for (k, v) in [("fetch", json!("http://example.invalid/a.bin")), ("sha256", json!("ba78")), ("sha256", Value::Null), ("size", Value::Null), ("file", json!("")), ("capture", Value::Null)] {
+            let mut f = fetch.clone();
+            f[k] = v;
+            assert!(validate(&with(f)).is_err(), "{k}");
+        }
     }
 }

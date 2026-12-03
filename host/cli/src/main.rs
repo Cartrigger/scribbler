@@ -209,6 +209,9 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
                                      a snapshot taken, the printer deleted (--keep: kept). A failed run keeps the printer,
                                      switched off. --adbd: an adb daemon of one's own for a new printer (else the one
                                      that comes with this program, as create's adb=on). Each run's log in <work>/recipe-logs
+                                     Recipes for firmware built by others fetch it themselves: only a release that stays
+                                     as it is, named in the recipe by its SHA-256 and size (u1-extended: the project's
+                                     tagged release; update_file=FILE installs a file of yours in its place, as it is)
   golden list                        each recipe's golden printer and whether it has been made
   lan ID [--via creality|moonraker] status | files | send FILE | upload FILE | print NAME | pause | resume | stop |
          gcode CMD | nozzle N | bed N
@@ -228,7 +231,18 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
                                      another version and for firmware built from them by others, which expects a printer
                                      that has run Snapmaker's: make the printer (or take one from=u1-stock), then install.
                                      `create NAME snapmaker-u1 FILE` makes a new, empty printer from such a file instead.
-                                     Where the firmware runs an SSH server, its port 22 is at status's net_more \"22\"
+                                     It stands in for the firmware's own updater (the screen's, Fluidd's, or another
+                                     firmware's update page), which cannot work here: that writes the other boot slot and
+                                     restarts into it, and the emulator starts every printer from the first slot.
+                                     A FILE that was not built by Snapmaker is said so in one line (\"note: this update
+                                     file says it is ... It was not built by Snapmaker; scribbler goes on with it as it
+                                     is.\") and installed all the same - by create too; status then has firmware_says.
+                                     It is told by what the file says of itself (the version in its header, its packer,
+                                     the version files in its root file system): no proof either way - an update file
+                                     carries nothing that could prove who built it.
+                                     Where the firmware runs an SSH server, its port 22 is at status's net_more \"22\".
+                                     The recipe u1-extended does all this for the community's Extended Firmware
+                                     (`golden make u1-extended`, from the golden printer u1-stock)
   delete ID
   run ID                             be the printer: start its emulators and stay until it is switched off
 Printers are kept in $SCRIBBLER_WORK (see `scribbler where`).";

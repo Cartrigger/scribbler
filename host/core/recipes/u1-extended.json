@@ -1,0 +1,34 @@
+{
+  "id": "u1-extended",
+  "title": "Snapmaker U1 on the community's Extended Firmware (paxx12's SnapmakerU1-Extended-Firmware)",
+  "about": "The community's Extended Firmware for the Snapmaker U1 (github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware, GPL-3.0-or-later: Snapmaker's firmware with Mainsail beside Fluidd, a settings page, SSH, camera and timelapse services and more, all its own project's work - nothing of it is in this program) installed over the stock golden printer u1-stock, as it is installed on a real printer that has run Snapmaker's firmware: `scribbler install-update` in the place of the USB stick and the printer's updater. The file is fetched from the project's releases on GitHub and kept only if it is the one named here by SHA-256 and size. That can only be a tagged release, which stays as it is: v2.0.0-paxx12-24 (the project's 'Latest', 2026-10-25), built from Snapmaker's 2.0.0.205. The golden printer u1-stock runs Snapmaker's 2.1.2.159, so this is also a step back in Snapmaker's version: the printer's own data (first-start pages done, the calibrations, Wi-Fi) is kept and the firmware puts its own printer.cfg, fluidd.cfg and moonraker.conf back; the controller chips run 2.0.0.205's programs. The project's rolling build of its develop branch is on 2.1.2.159 but is rebuilt at every push, so no hash of it can be named: download it yourself and give it with update_file=FILE (and --as NAME for another golden printer's name). The firmware's own settings are left as it sets them: Fluidd as the web page (Mainsail is on it, chosen on its settings page), SSH off, its settings page behind the screen's Advanced Mode. The firmware's own update page cannot be used in the emulator (it writes the other boot slot and restarts into it; the emulator starts the first slot every time): install-update stands in for it.",
+  "models": ["snapmaker-u1"],
+  "firmware": ["U1_*_upgrade.bin"],
+  "from": {"recipe": "u1-stock"},
+  "settings": {"network": "wifi"},
+  "params": {
+    "update_file": {"default": "", "about": "an update file of this computer to install in place of the tagged release (the project's rolling build, another variant, a build of your own): taken as it is, no hash checked"}
+  },
+  "steps": [
+    {"fetch": "https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware/releases/download/v2.0.0-paxx12-24/U1_extended_2.0.0-paxx12-24_upgrade.bin", "file": "U1_extended_2.0.0-paxx12-24_upgrade.bin", "size": 253893376, "sha256": "42dcf59e06ef0f6fab20745883322f24ddd3c1a09da07449b356dd9dab943070", "local": "${update_file}", "capture": "update", "say": "the Extended Firmware's update file: the tagged release v2.0.0-paxx12-24 from the project's releases (254 MB, kept only with the SHA-256 named here), or the file given"},
+    {"install_update": "${update}", "say": "installed as an update on the printer is: the system anew, the printer's own data kept"},
+    {"start": true, "say": "switch it on"},
+    {"wait": "ready", "timeout": "15m", "grace": "3m", "say": "Klipper ready with all five chips on the update's programs"},
+    {"adb": "cat /etc/FULLVERSION", "expect": "(\\S+)", "capture": "firmware", "say": "what the firmware calls itself"},
+    {"adb": "cat /etc/BUILD_PROFILE", "expect": "(\\S+)", "capture": "variant", "say": "its variant (a file Snapmaker's firmware does not have)"},
+    {"adb": "cat /etc/BASE_VERSION", "expect": "(\\d+\\.\\d+\\.\\d+\\.\\d+)", "capture": "base", "say": "the Snapmaker firmware it was built from"},
+    {"adb": "ls /home/lava/mainsail/index.html /etc/nginx/sites-available/mainsail", "say": "Mainsail is on it, beside Fluidd"},
+    {"adb": "sed -n 's/^frontend: *//p' /oem/printer_data/config/extended/extended2.cfg", "expect": "(\\w+)", "capture": "frontend", "say": "its settings file is written; the web page it has chosen"},
+    {"adb": "sed -n 's/^ssh: *//p' /oem/printer_data/config/extended/extended2.cfg", "expect": "(\\w+)", "capture": "ssh", "say": "... and whether its SSH server is on (left as the firmware sets it)"},
+    {"adb": "curl -s http://127.0.0.1/ | grep -o '<title>[^<]*</title>'", "expect": "(?i)<title>\\s*(?:fluidd|mainsail)", "say": "the web page answers on the printer"},
+    {"adb": "curl -s http://127.0.0.1:7125/server/info", "expect": "\"components\": *\\[[^\\]]*\"timelapse\"", "say": "Moonraker has the firmware's timelapse component"},
+    {"adb": "cat /oem/printer_data/config/gui_config.json", "expect": "\"guide_pass\":\\s*1[\\s\\S]*\"offset_pass\":\\s*1,\\s*\"bedmesh_pass\":\\s*1,\\s*\"shaper_pass\":\\s*1", "say": "the first start and the three calibrations are still as done"},
+    {"gcode": "G28", "timeout": "15m", "say": "home all axes"},
+    {"wait": "idle", "timeout": "10m", "say": "homed"},
+    {"stop": true}
+  ],
+  "result": {
+    "snapshot": "u1-extended",
+    "note": "Snapmaker U1 on the community's Extended Firmware ${firmware} (variant ${variant}, built from Snapmaker's ${base}; github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware - not built by Snapmaker), installed with install-update over the stock golden printer u1-stock (Snapmaker's 2.1.2.159): first-start pages and the calibrations kept, homed once, Klipper ready, Moonraker on Wi-Fi 'scribbler'. As the firmware sets itself: web page ${frontend} (Mainsail is on it too, chosen on its settings page), SSH ${ssh} (true = on; its port 22 would be at status's net_more), its settings page (firmware-config) behind the screen's Advanced Mode, which is off. adb (nocry-adbd; Snapmaker's debug switch /oem/.debug is on). The firmware's own update page cannot work in the emulator: scribbler install-update ID FILE. This part took ${took}."
+  }
+}

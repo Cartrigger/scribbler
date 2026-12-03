@@ -127,7 +127,7 @@ fn lifeline(c: &mut Command) {
     c.stdin(Stdio::piped()).env("SCRIBBLER_LIFELINE", "1");
 }
 
-fn emulator(name: &str, run: &Path) -> Result<Command> {
+pub(crate) fn emulator(name: &str, run: &Path) -> Result<Command> {
     let mut c = Command::new(crate::paths::emulator(name)?);
     c.current_dir(run);
     // what the printer's buzzers do goes into sound-<pid>.log there (`sound`)
@@ -392,6 +392,9 @@ fn tied() {
 pub fn run(m: &Machine) -> Result<()> {
     catch_signals();
     tied();
+    // Windows: a 1 ms clock tick and no throttling for this program, which passes every byte
+    // between Klipper and the chips, for as long as the printer runs (nothing elsewhere)
+    let _fine = crate::timing::fine_timers();
     if m.running() {
         // a second set of emulators on one image ruins it, and the first set's shared files
         // (the clock they slow down by together) must never be made anew under them

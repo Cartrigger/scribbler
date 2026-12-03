@@ -38,6 +38,10 @@ const USAGE: &str = "usage: scribbler <command>
                                      daemon lives there); a U1 made without adb= is as the update makes it
   where [--tools]                    the folder the printers are kept in; --tools: also the emulators, debugfs and the
                                      adb daemons this program would use, and where it looks for them
+  timing [--emulators] [--seconds N]  how exact this computer's waits are and what a message between emulators costs;
+                                     --emulators: also two chips' emulators with a small program of ours (no
+                                     firmware needed): their clocks against this computer's, how far behind they
+                                     run, the slow-down that makes, messages a second. For reports of a slow printer
   start ID | stop ID                 switch a printer on (it goes on running by itself) or off
   status ID                          what it is and what the simulated machine is doing
   control ID WORDS                   do something to the machine by hand: filament0=out, fan0=blocked,
@@ -289,6 +293,12 @@ fn go(args: &[String]) -> Result<()> {
                 println!("{:<16} {:<16} {:<9} firmware {}{line}", m["id"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""), m["state"].as_str().unwrap_or(""),
                     if m["firmware_at_hand"] == true { "at hand" } else if m["can_fetch"] == true { "can be fetched" } else { "missing" });
             }
+        }
+        "timing" => {
+            let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
+            let secs = value("--seconds").and_then(|s| s.parse().ok()).unwrap_or(10);
+            let guest = value("--guest").map(std::path::PathBuf::from);
+            scribbler_core::timing::report(args.iter().any(|a| a == "--emulators"), secs, guest.as_deref(), &mut std::io::stdout())?;
         }
         "where" => {
             println!("{}", scribbler_core::paths::work().display());

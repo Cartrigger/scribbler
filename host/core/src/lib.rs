@@ -42,6 +42,7 @@ pub mod sound;
 pub mod services;
 pub mod sovol;
 pub mod term;
+pub mod timing;
 pub mod tools;
 pub mod tweaks;
 pub mod ubifs;

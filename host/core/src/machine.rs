@@ -1468,6 +1468,12 @@ impl Machine {
             _ => bail!("unknown request: {action}"),
         }
         out["job"] = m.job()?;
+        // (the Snapmaker U1: a calibration step that waits for a hand, for the window to point at its control)
+        if action == "status" && self.board().map(|b| b.image_kind() == crate::snapmaker::KIND).unwrap_or(false) {
+            if let Some(asks) = m.asks() {
+                out["asks"] = asks;
+            }
+        }
         Ok(out)
     }
 

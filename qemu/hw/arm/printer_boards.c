@@ -2262,6 +2262,16 @@ typedef struct BoardDesc {
         double hz, high;            /* the signal's frequency, and the share of its period it is high */
     } mains;
     /*
+     * Filament feeders with wheels that the filament turns on its way to a tool head (the Snapmaker
+     * U1's; "feeders"): each wheel a pin of the mainboard's chip that pulses as the filament
+     * passes.  See feeder_wheels().  nfeeder 0: none.
+     */
+    struct {
+        int head, wheel[2];
+        double mm;                  /* filament from one edge on a wheel's pin to the next */
+    } feeder[NPLACE];
+    int nfeeder;
+    /*
      * Tool heads that each have a dock (the Snapmaker U1; "docks"): see docks_update().  n 0: none.
      * From the configuration: where the carriage stands when it is in a head's dock (x, y:
      * [extruder] xy_park_position), the sideways travel that latches the head onto the carriage
@@ -2639,6 +2649,7 @@ typedef struct World {
     float head_off[NPLACE][3];
     int64_t epos[NPLACE];
     int32_t mains_off;              /* the mains are cut (control mains=off): see mains_tick() */
+    int64_t fpos[NPLACE];           /* all that each head's extruder has moved, wherever the head was, microsteps: see feeder_wheels() */
 } World;
 
 /* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
@@ -2745,6 +2756,7 @@ struct BoardState {
     QEMUTimer *mains_timer;
     bool mains_high;
     int mains_lost;                 /* what the tool heads' lines were last told; -1: nothing yet */
+    int8_t wheel_told[NPLACE];      /* the feeders' wheels: the level last told; -1: nothing yet */
     /* Klipper's deadlines on this chip's line: see kw_tick() */
     KWatch kw;
     QEMUTimer *kw_timer;
@@ -4058,6 +4070,34 @@ static void mains_lines(BoardState *s)
 }
 
 /*
+ * The feeders' wheels (the Snapmaker U1's [filament_feed left/right], two channels each).  The
+ * filament of each tool head runs over two small wheels in its feeder, each with a sensor that
+ * gives 6 pulses a turn (31.4 mm of filament), counted by the mainboard's chip.  The firmware
+ * reads them while it loads - "did the extruder take the filament: 20 mm fed, at least 2 pulses"
+ * - and against the feeder's motor.  Here the filament is always in the head (the heads'
+ * filament sensors say so unless control filamentN=out), so the wheels turn as that head's
+ * extruder moves it, both alike.  The feeder's own motor, its speed signal and the port's
+ * sensor are not simulated (the port reads "filament in").
+ */
+static void feeder_wheels(BoardState *s)
+{
+    const BoardDesc *d = s->d;
+    int i, n;
+
+    for (i = 0; d && i < d->nfeeder; i++) {
+        double mm = s->w->fpos[d->feeder[i].head] / s->axis[AXIS_E].steps_per_mm;
+        int level = (int64_t)floor(mm / d->feeder[i].mm) & 1;
+
+        if (level != s->wheel_told[i]) {
+            s->wheel_told[i] = level;
+            for (n = 0; n < 2; n++) {
+                pin_set(s, d->feeder[i].wheel[n], level);
+            }
+        }
+    }
+}
+
+/*
  * Keeping the chips' emulators together.  Each keeps to the host's time by itself, and on a
  * busy host one falls behind - the tool head's first, it computes all the time - and then
  * runs to catch up.  Klipper, which reckons each chip's clock from the SoC's, sees that
@@ -4089,6 +4129,7 @@ static void lag_tick(void *opaque)
     w->lag_seq[s->chip]++;
     probe_descent_rest(s, now);
     mains_lines(s);
+    feeder_wheels(s);
     if (s->chip == 0) {
         int max_pct = slow_factor_pct("LAG_SLOW", 2000), worst = 0, worst_chip = 0, want, cur = MAX(w->lag_pct, 100);
 
@@ -5545,6 +5586,9 @@ static void axis_step(BoardState *s, int axis, int level)
         axis_step_give(s, axis, up);
         return;
     }
+    if (axis == AXIS_E) {
+        s->w->fpos[0] += up ? 1 : -1;
+    }
     if (axis == AXIS_E && d->dock.n && s->w->tool_on != 1) {
         s->w->epos[0] += up ? 1 : -1;           /* the first head's extruder turns in its dock: nothing lands on the part */
         return;
@@ -5859,6 +5903,7 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
 
             if (level || (dr >= 0 && (s->driver[dr].reg[CHOPCONF] & (1u << 29)))) {
                 *(s->w->tool_on == i + 1 ? &s->w->pos[AXIS_E] : &s->w->epos[i]) += up ? 1 : -1;
+                s->w->fpos[i] += up ? 1 : -1;
             }
             return;
         }
@@ -6371,6 +6416,7 @@ static void board_init(BoardState *s)
         timer_mod(s->lag_timer, now + NANOSECONDS_PER_SECOND);     /* not while the emulators are being started */
     }
     s->mains_lost = -1;
+    memset(s->wheel_told, -1, sizeof(s->wheel_told));
     if (s->d && pin_here(s, s->d->mains.pin) && s->d->mains.hz > 0) {
         s->mains_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, mains_tick, s);
         timer_mod(s->mains_timer, now + SCALE_MS);
@@ -7201,6 +7247,30 @@ static const BoardDesc *desc_load(const char *path)
                 d->coil[i].pin = desc_pin(sub, "pin");
                 d->coil[i].head = desc_num(sub, "head", i);
                 d->coil[i++].hz = desc_num(sub, "hz", 0);
+            }
+        }
+    }
+    l = qdict_get_qlist(o, "feeders");
+    d->nfeeder = 0;
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && d->nfeeder < NPLACE) {
+                const QList *wheels = qdict_get_qlist(sub, "wheels");
+                const QListEntry *we;
+                int n = 0;
+
+                i = d->nfeeder++;
+                d->feeder[i].head = MIN(MAX(desc_num(sub, "head", i), 0), NPLACE - 1);
+                d->feeder[i].mm = MAX(desc_num(sub, "mm", 2.618), 0.01);
+                d->feeder[i].wheel[0] = d->feeder[i].wheel[1] = NOPIN;
+                if (wheels) {
+                    QLIST_FOREACH_ENTRY(wheels, we) {
+                        if (n < 2) {
+                            d->feeder[i].wheel[n++] = desc_pin(qobject_to(QDict, qlist_entry_obj(we)), "pin");
+                        }
+                    }
+                }
             }
         }
     }

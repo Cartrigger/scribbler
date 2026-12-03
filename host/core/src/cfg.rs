@@ -730,6 +730,24 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         guesses.push("the mains signal the firmware's power-loss watch looks at: 100 pulses a second (50 Hz mains, both half-waves), high for \
                       0.7 of the time (read as 230 V); the tool heads' lines low while there is power - not measured on a printer".into());
     }
+    // The feeders' wheels ([filament_feed left] filament_ch_1: 1, wheel_tach_ch_1_1_pin: PE5, wheel_tach_ch_1_2_pin: PE6 ...:
+    // the Snapmaker U1's, two channels a feeder, two wheels a channel; the simulator's feeder_wheels()). The wheel's size
+    // is in the firmware's code (FEED_WHEEL_CIRCUMFERENCE 31.4159 mm), its pulses a turn in the configuration.
+    let mut feeders = Vec::new();
+    for (_, s) in cfg.iter().filter(|(n, _)| n.starts_with("filament_feed ")) {
+        for ch in 1..=2 {
+            let wheels: Vec<Value> = (1..=2).filter_map(|w| p.pin(s.get(&format!("wheel_tach_ch_{ch}_{w}_pin")))).map(|pin| json!({"pin": pin})).collect();
+            let head = s.get(&format!("filament_ch_{ch}")).and_then(|v| v.trim().parse::<i64>().ok());
+            if let (Some(head), false) = (head, wheels.is_empty()) {
+                feeders.push(json!({"head": head, "wheels": wheels, "mm": round3(31.4159 / num(Some(s), "wheel_tach_ppr", 6.0).max(1.0) / 2.0)}));
+            }
+        }
+    }
+    if !feeders.is_empty() {
+        guesses.push(format!("{} filament feeder channels: their wheels turn as the tool head's extruder moves the filament (it is always in \
+                              the head); the feeders' motors, their speed signals and the ports' sensors are not simulated", feeders.len()));
+        d.insert("feeders".into(), Value::Array(feeders));
+    }
     if !analog.is_empty() {
         d.insert("analog".into(), Value::Array(analog));
     }

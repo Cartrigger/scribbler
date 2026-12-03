@@ -19,10 +19,12 @@ env:
   ZIG_VERSION: "0.17.1"
   ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
   # what the packages' emulators are built without: every window of QEMU's own (the manager
-  # shows the screen itself), and what no printer here uses
+  # shows the screen itself), and what no printer here uses. With libusb: this computer's own
+  # USB devices for a printer (`scribbler usb ID pc`); the library is bundled like the others,
+  # its licence text beside ours
   SCRIBBLER_CONFIGURE: >-
     --disable-gtk --disable-sdl --disable-cocoa --disable-opengl --disable-curses --disable-spice
-    --disable-vte --disable-virglrenderer --disable-brlapi --disable-libusb --disable-usb-redir
+    --disable-vte --disable-virglrenderer --disable-brlapi --enable-libusb --disable-usb-redir
     --disable-smartcard --disable-capstone --disable-gnutls --disable-nettle --disable-gcrypt
     --disable-curl --disable-libssh --disable-rbd --disable-libiscsi --disable-libnfs
     --disable-vde --disable-xen --disable-kvm --disable-hvf --disable-whpx --disable-rdma
@@ -111,7 +113,11 @@ jobs:
           ls "$K/en-us"
           cp gui/packaging/scribbler.desktop $A/usr/share/applications/
           cp gui/packaging/scribbler.png $A/usr/share/icons/hicolor/256x256/apps/
-          cp LICENSE $A/usr/share/scribbler/
+          cp LICENSE packaging/licences/libusb-LGPL-2.1.txt $A/usr/share/scribbler/
+          # libusb (the emulators' usb-host) goes in by hand: it is on the AppImage tools' list of libraries
+          # "every system has", and a system without it must still start a printer. (Its own libudev.so.1 is
+          # left to the system: every Linux with udev has it.)
+          mkdir -p $A/usr/lib && cp -L "$(ldd work/build/qemu-system-arm | awk '/libusb-1.0/ { print $3 }')" $A/usr/lib/
           wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
           chmod +x linuxdeploy*.AppImage
@@ -130,6 +136,11 @@ jobs:
           ls -l shot.png
           ./scribbler-*.AppImage --appimage-extract >/dev/null
           squashfs-root/usr/bin/qemu/qemu-system-arm -M help | grep printer-boards
+          # this computer's USB devices for a printer: the emulators have usb-host, and libusb came along
+          for e in mipsel arm aarch64; do squashfs-root/usr/bin/qemu/qemu-system-$e -device help | grep '"usb-host"'; done
+          find squashfs-root -name 'libusb-1.0*' | grep . && ls -l squashfs-root/usr/share/scribbler/libusb-LGPL-2.1.txt
+          # ... and it is the package's own libusb they load, not this machine's
+          LD_LIBRARY_PATH= ldd squashfs-root/usr/bin/qemu/qemu-system-arm | grep libusb-1.0 | tee /dev/stderr | grep -q squashfs-root
           squashfs-root/usr/bin/qemu/qemu-system-mipsel -M help | grep -E "nebula|k1"
           squashfs-root/usr/bin/qemu/qemu-system-riscv64 -M help | grep t113-c906
           squashfs-root/usr/bin/qemu/qemu-system-aarch64 -M help | grep sovol-sv08
@@ -180,7 +191,7 @@ jobs:
             git patch diffutils make flex bison
             mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-python-pip mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-glib2 mingw-w64-ucrt-x86_64-pixman
-            mingw-w64-ucrt-x86_64-libslirp mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-libpng mingw-w64-ucrt-x86_64-ntldd
+            mingw-w64-ucrt-x86_64-libslirp mingw-w64-ucrt-x86_64-zlib mingw-w64-ucrt-x86_64-libpng mingw-w64-ucrt-x86_64-ntldd mingw-w64-ucrt-x86_64-libusb
       - uses: actions/cache@v4
         id: qemu
         with:
@@ -224,7 +235,7 @@ jobs:
           $v = if ($env:GITHUB_REF -like 'refs/tags/*') { $env:GITHUB_REF_NAME.TrimStart('v') } else { 'dev' }
           $d = "scribbler-$v-windows-x64"
           New-Item -ItemType Directory $d | Out-Null
-          Copy-Item gui/build/scribbler-gui.exe, host/target/release/scribbler.exe, LICENSE $d/
+          Copy-Item gui/build/scribbler-gui.exe, host/target/release/scribbler.exe, LICENSE, packaging/licences/libusb-LGPL-2.1.txt $d/
           Copy-Item -Recurse qemu-stage/* $d/
           # the adb daemons (the printers' programs) and what says where they come from
           New-Item -ItemType Directory $d/tools | Out-Null
@@ -245,6 +256,12 @@ jobs:
           $d = (Get-ChildItem -Directory scribbler-*-windows-x64).FullName
           # the adb daemons: found by the packaged program for each of the printers' processors, and as they were built
           & "$d\scribbler.exe" where --tools | Tee-Object tools.txt
+          # this computer's USB devices for a printer: the emulators have usb-host, libusb's DLL and licence came along,
+          # and the list of devices is made (a GitHub machine has few or none: the command must not fail)
+          if (-not (& "$d\qemu\qemu-system-arm.exe" -device help | Select-String '"usb-host"')) { throw 'qemu-system-arm has no usb-host' }
+          if (-not (Test-Path "$d\qemu\libusb-1.0.dll")) { throw 'libusb-1.0.dll is not in the package' }
+          if (-not (Test-Path "$d\libusb-LGPL-2.1.txt")) { throw 'libusb licence text is not in the package' }
+          "info usbhost`nquit`n" | & "$d\qemu\qemu-system-arm.exe" -M none -display none -serial none -monitor stdio -S
           foreach ($a in @('arm +.*tools.nocry-adbd-arm ', 'mips +.*tools.nocry-adbd-mipsel ', 'aarch64 +.*tools.nocry-adbd-aarch64 ', "nocry commit: $env:NOCRY_COMMIT")) {
             if (-not (Select-String -Quiet -Pattern $a tools.txt)) { Write-Error "where --tools: no line $a"; exit 1 }
           }
@@ -294,7 +311,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { name: adbd, path: adbd }
-      - run: brew install ninja meson pkg-config glib pixman libslirp e2fsprogs dylibbundler create-dmg
+      - run: brew install ninja meson pkg-config glib pixman libslirp libusb e2fsprogs dylibbundler create-dmg
       - uses: actions/cache@v4
         id: qemu
         with:
@@ -327,6 +344,7 @@ jobs:
           cp host/target/release/scribbler $APP/Contents/MacOS/scribbler-cli
           cp work/build/qemu-system-mipsel work/build/qemu-system-arm work/build/qemu-system-aarch64 work/build/qemu-system-riscv64 $APP/Contents/Resources/qemu/
           cp "$(brew --prefix e2fsprogs)/sbin/debugfs" $APP/Contents/Resources/tools/
+          cp packaging/licences/libusb-LGPL-2.1.txt $APP/Contents/Resources/
           # QEMU's keyboard maps, where the emulators look for them (every VNC screen loads en-us)
           K="$($APP/Contents/Resources/qemu/qemu-system-arm -L help | tail -1)/keymaps"; mkdir -p "$K"
           find work/qemu/pc-bios/keymaps -type f ! -name meson.build -exec cp {} "$K/" \;
@@ -356,6 +374,10 @@ jobs:
         run: |
           APP=gui/build/scribbler.app
           $APP/Contents/Resources/qemu/qemu-system-arm -M help | grep printer-boards
+          # this computer's USB devices for a printer: the emulators have usb-host, libusb and its licence came along
+          $APP/Contents/Resources/qemu/qemu-system-arm -device help | grep '"usb-host"'
+          ls $APP/Contents/libs/libusb-1.0*.dylib $APP/Contents/Resources/libusb-LGPL-2.1.txt
+          printf 'info usbhost\nquit\n' | $APP/Contents/Resources/qemu/qemu-system-arm -M none -display none -serial none -monitor stdio -S
           $APP/Contents/Resources/qemu/qemu-system-mipsel -M help | grep -E "nebula|k1"
           $APP/Contents/Resources/qemu/qemu-system-aarch64 -M help | grep sovol-sv08
           $APP/Contents/Resources/qemu/qemu-system-riscv64 -M help | grep t113-c906

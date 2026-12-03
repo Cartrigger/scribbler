@@ -217,6 +217,14 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
   describe PRINTER.CFG [FW-DIR] [model=MODEL] [CHIP=DONOR ...]
                                      the simulator's description of a Klipper configuration; bed_mcu=nozzle_mcu:
                                      a chip without firmware of its own runs another's (as the Hi's does)
+  install-update ID FILE             on a Snapmaker U1 that is switched off: install the update file FILE as an update on
+                                     the printer does - both slots' boot and system partitions anew, the printer's own
+                                     data (settings, calibrations, Wi-Fi, files) kept, the root file system's kept overlay
+                                     cleared (adb, on a printer made with it, is put back). For Snapmaker's own updates of
+                                     another version and for firmware built from them by others, which expects a printer
+                                     that has run Snapmaker's: make the printer (or take one from=u1-stock), then install.
+                                     `create NAME snapmaker-u1 FILE` makes a new, empty printer from such a file instead.
+                                     Where the firmware runs an SSH server, its port 22 is at status's net_more \"22\"
   delete ID
   run ID                             be the printer: start its emulators and stay until it is switched off
 Printers are kept in $SCRIBBLER_WORK (see `scribbler where`).";
@@ -317,6 +325,10 @@ fn go(args: &[String]) -> Result<()> {
                 Machine::open(&id)?.set_settings(&dials)?;
             }
             println!("made: {id}");
+        }
+        "install-update" => {
+            let Some(file) = args.get(2) else { bail!("install-update ID FILE") };
+            machine::install_update(&mut id()?, Path::new(file), &|l| println!("{l}"))?;
         }
         "start" => {
             if let Some(note) = id()?.start()? {

@@ -20,8 +20,12 @@ pub const GUEST_PORTS: [u16; 4] = [80, 9999, 4408, 7125];
 
 /// The printer's ports added since GUEST_PORTS, each at a port of this computer of its own
 /// (the machine's "net_more": {"4409": port}), so that the ports printers already had stay as
-/// they were: Mainsail beside Fluidd, as SimpleAF puts it.
-pub const MORE_GUEST_PORTS: [u16; 1] = [4409];
+/// they were: Mainsail beside Fluidd, as SimpleAF puts it; and the printer's SSH server, where
+/// its firmware runs one (`ssh -p PORT root@127.0.0.1`, the port in status's net_more under "22").
+pub const MORE_GUEST_PORTS: [u16; 2] = [4409, SSH_GUEST_PORT];
+
+/// The SSH server's port on a printer: forwarded, and no web page.
+pub const SSH_GUEST_PORT: u16 = 22;
 
 /// Where the ports of MORE_GUEST_PORTS are given from (below them: net_port's, from 8401 up)
 const MORE_PORTS_FROM: u64 = 8701;
@@ -1288,7 +1292,7 @@ impl Machine {
         let network = self.meta["settings"]["network"].as_str().unwrap_or("none");
         let p = self.meta["net_port"].as_u64().filter(|_| network != "none")? as u16;
         let mut web = vec![(p, 80)];
-        web.extend(self.net_more().into_iter().map(|(g, h)| (h as u16, g)));
+        web.extend(self.net_more().into_iter().filter(|(g, _)| *g != SSH_GUEST_PORT).map(|(g, h)| (h as u16, g)));
         web.push((p + 2, 4408));
         Some(crate::services::Ports { web, moonraker: p + 3, creality: p + 1 })
     }
@@ -1621,6 +1625,12 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     let whole = board.image_kind() == crate::sovol::KIND;
     // Snapmaker's update file, unpacked into an eMMC image, the kernel and the chips' firmware (`snapmaker`)
     let snapmaker = board.image_kind() == crate::snapmaker::KIND;
+    // an update file given in the image's place (Snapmaker's own of another version, or one built
+    // from it by someone else): the printer is made from it as from the model's own firmware
+    let (update, source) = match source {
+        Some(file) if snapmaker && crate::snapmaker::is_update(file) => (Some(file), None),
+        other => (None, other),
+    };
     let without: Vec<String> = match &options["without"] {
         Value::String(s) => s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect(),
         Value::Array(a) => a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect(),
@@ -1697,7 +1707,10 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     let dir = paths::machines().join(&id);
     std::fs::create_dir_all(&dir)?;
     let made = (|| -> Result<()> {
-        let os = firmware::for_model(&m, say)?;
+        let os = match update {
+            Some(file) => file.to_path_buf(),
+            None => firmware::for_model(&m, say)?,
+        };
         say(&format!("firmware: {}", os.file_name().unwrap_or_default().to_string_lossy()));
         let image = dir.join("disk.img");
         // the U1: the kernel, its device tree, the chips' firmware and the configuration come out of
@@ -1840,6 +1853,42 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         return Err(e);
     }
     Ok(id)
+}
+
+/// Installs a firmware update file on a printer that exists and is switched off, keeping the
+/// printer's own data (its settings, calibrations, files), as an update on the printer does:
+/// for printers made from an update file (the Snapmaker U1: `snapmaker::install_update`) - an
+/// update of another version, or one built from the maker's by someone else.
+pub fn install_update(m: &mut Machine, update: &Path, say: &dyn Fn(&str)) -> Result<()> {
+    let model = model(m.meta["model"].as_str().unwrap_or("")).ok_or_else(|| anyhow!("unknown model"))?;
+    let board = Board::of_model(&model).ok_or_else(|| anyhow!("the model's board is not known"))?;
+    if board.image_kind() != crate::snapmaker::KIND {
+        bail!("the {} is not made from an update file that could be installed this way; it updates itself as the real printer does", model["name"].as_str().unwrap_or("printer"));
+    }
+    if !crate::snapmaker::is_update(update) {
+        bail!("{} is not a Snapmaker update file", update.display());
+    }
+    if m.running() {
+        bail!("Switch the printer off first (scribbler stop {}).", m.id);
+    }
+    if !crate::runner::wait_gone(&m.dir, std::time::Duration::from_secs(10)) {
+        bail!("The printer's run has not ended yet; try again in a moment.");
+    }
+    say(&format!("firmware: {}", update.file_name().unwrap_or_default().to_string_lossy()));
+    let made = crate::snapmaker::install_update(update, &m.dir, say)?;
+    let adb = m.meta["settings"]["adb"] == true;
+    if adb && m.meta["settings"]["network"] == "wifi" {
+        // (with the debug switch the screen keeps its networks in the overlay, which is new)
+        crate::snapmaker::join_wifi(&m.image(), &m.dir, true)?;
+        say(&format!("Wi-Fi: the network \"{}\" stored again", crate::snapmaker::WIFI_SSID));
+    }
+    m.meta["firmware"] = json!(update.file_name().unwrap_or_default().to_string_lossy());
+    m.meta["firmware_version"] = json!(made.version);
+    m.meta["chip_firmware_version"] = json!(made.chip_version);
+    m.save()?;
+    m.prepare()?;
+    say("installed");
+    Ok(())
 }
 
 /// Whole eMMC images in the work directory's "images", to make printers from.

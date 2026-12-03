@@ -1,7 +1,8 @@
 # scribbler
 
-An emulator for Creality's Linux-based 3D printers, for trying firmware without a printer:
-Creality's own, NebulaOS, SimpleAF, nocryboot and nocry-rescue.
+An emulator for Klipper / Linux based 3D printers, for trying firmware without a printer:
+Creality's own, NebulaOS, SimpleAF, nocryboot and nocry-rescue. Initially mostly Creality, but
+expect that to change.
 
 (Named after Tom Stanton's description of how a 3D printer works: it scribbles one layer, moves
 up, and scribbles the next)

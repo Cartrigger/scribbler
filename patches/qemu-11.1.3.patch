@@ -597,7 +597,7 @@ index 4233a80..9102303 100644
 +arm_common_ss.add(when: 'CONFIG_SNAPMAKER_U1', if_true: files('rk3562.c', 'usb_chip_link.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('t113_rs485.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('creality_cfs.c', 'creality_nano.c'))
-+arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'gd32h737.c', 'printer_boards.c', 'unit_frame.c', 'nano_board.c', 'lite_board.c', 'mini_board.c', 'cfs_board.c', 'unit_bus.c', 'bxcan.c', 'stm32_usbfs.c', 'at32.c'))
++arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'gd32h737.c', 'n32g4xx.c', 'printer_boards.c', 'unit_frame.c', 'nano_board.c', 'lite_board.c', 'mini_board.c', 'cfs_board.c', 'unit_bus.c', 'bxcan.c', 'stm32_usbfs.c', 'at32.c'))
  arm_common_ss.add(when: 'CONFIG_ZYNQ', if_true: files('xilinx_zynq.c'))
  arm_common_ss.add(when: 'CONFIG_SABRELITE', if_true: files('sabrelite.c'))
  

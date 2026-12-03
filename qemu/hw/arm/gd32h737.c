@@ -39,6 +39,15 @@
  * itself (addresses in brackets are of its code as it runs, at 0; ~/scribbler-work/src/
  * k3-controller.md has the study).  What is inferred from the firmware's use alone says so.
  *
+ * The FlashForge Creator 5's mainboard (GD32H737VGT6; GD32State.h7_creator5) has the same chip
+ * and the same kind of motor control, wired otherwise.  Its firmware - FlashForge's
+ * mainBoardGD.hex and Kalico's build of it for OpenCreator (src/stm32/gd32h7*.c,
+ * c5_mainboardgd.c there) - is linked at the start of the flash (no boot loader in front of it:
+ * the chip's own ROM loader is entered from the printer's system with BOOT0), talks to the
+ * printer on USART0 (PA9/PA10, interrupt 37) instead of USART2, waits for the 32 kHz oscillator
+ * of the watchdog, and keeps a 32-bit time stamp of its motor control in TIMER22 (100 MHz).
+ * Its motors and their samples: below.
+ *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "qemu/osdep.h"
@@ -67,6 +76,7 @@
 #define AHB4_SIZE       0x00028000
 
 #define USART2          0x04800
+#define USART0          0x11000             /* the Creator 5's */
 #define ADC0            0x12400
 #define TRIGSEL         0x18400
 #define DMA0            0x20000
@@ -77,6 +87,7 @@
 
 #define ADC0_1_IRQ      18
 #define DMA0_CH1_IRQ    12
+#define DMA0_CH0_IRQ    11
 #define DMA1_CH0_IRQ    56
 
 /* the timers the firmware's library knows; those marked count 32 bits */
@@ -153,7 +164,7 @@ struct GD32H7 {
     H7Timer timer[NTIMER];
     uint32_t adc[3][0x400 / 4];
     uint32_t dma[2][0x100 / 4];
-    qemu_irq adc01_irq, dma0_ch1_irq, dma1_ch0_irq;
+    qemu_irq adc01_irq, dma0_ch0_irq, dma0_ch1_irq, dma1_ch0_irq;
 
     /* the edges of a signal on TIMER1's capture input, counted by DMA1: see h7_capture_start() */
     QEMUTimer *capture_timer;
@@ -163,7 +174,10 @@ struct GD32H7 {
     /* the motor control's samples */
     QEMUTimer *sample_timer;
     uint64_t sample_from;           /* the CPU cycle TIMER2 was started at */
-    uint64_t sample_at[3];          /* the CPU cycle of each of the three events' next turn */
+    uint64_t sample_at[4];          /* the CPU cycle of each event's next turn */
+    const struct H7Sample *sample;  /* the board's routes (k3_samples, c5_samples), and how many */
+    int nsample;
+    const int *motor_timer;         /* each motor's timer (k3_motor_timer, c5_motor_timer) */
     uint64_t samples;               /* how many there were (for whoever measures) */
     bool sample_exact;              /* each at its own moment, not the three of a period together */
 };
@@ -299,6 +313,7 @@ static void h7_adc_write(GD32H7 *h, int u, unsigned reg, uint32_t val)
 
 static void h7_dma_irq(GD32H7 *h)
 {
+    qemu_set_irq(h->dma0_ch0_irq, (h->dma[0][DMA_INTF0] & DMA_CH0_FTF) && (h->dma[0][DMA_CH0CTL] & (1 << 4)));
     qemu_set_irq(h->dma0_ch1_irq, (h->dma[0][DMA_INTF0] & DMA_CH1_FTF) && (h->dma[0][DMA_CH1CTL] & (1 << 4)));
     qemu_set_irq(h->dma1_ch0_irq, (h->dma[1][DMA_INTF0] & DMA_CH0_FTF) && (h->dma[1][DMA_CH0CTL] & (1 << 4)));
 }
@@ -434,14 +449,37 @@ static void h7_dma_write(GD32H7 *h, int u, unsigned reg, uint32_t val)
  * h7_coil_volts() reads them out of the motor's timer.  A board that has no motor there: the
  * middle of the converter's range, 8192 of 14 bits, which is "no current" to the firmware (it
  * measures its zero level from the first 2000 samples of each motor [0xe08]).
+ *
+ * The Creator 5 (FlashForge's mainBoardGD and Kalico's c5_mainboardgd.c, which says it does
+ * what FlashForge's does): TIMER2 and TIMER4 with the same period, TIMER2's compare values
+ * 1000, 4750, 8500, 12250 restarting the motors' timers (TIMER7, TIMER3, TIMER1, TIMER0),
+ * TIMER4's 1120, 4870, 8620, 12370 the converters (Kalico's setup_timer_routing()):
+ *   TIMER4 channel 0 -> ADC1's routine group, by DMA0's channel 1: Z (its step "pin" PJ8)
+ *   TIMER4 channel 1 -> ADC1's inserted group: nothing the firmware uses (it clears the flag)
+ *   TIMER4 channel 2 -> ADC0's routine group, by DMA0's channel 0: the motor of PJ0 (TIMER7)
+ *   TIMER4 channel 3 -> ADC0's inserted group: the motor of PJ4 (TIMER3)
+ * DMA0's channel 0 has interrupt 11.  Klipper's [stepper_x] steps PJ4 and [stepper_y] PJ0
+ * there (a CoreXY's belts); the motors are numbered by their step "pins" as on the K3.
  */
-static uint64_t h7_sample_period(GD32H7 *h);
+typedef struct H7Sample {
+    int channel;                    /* TIMER4's compare channel that triggers it */
+    int adc;                        /* the converter */
+    bool inserted;                  /* its inserted group; else its routine group, carried by DMA0's channel `dma` */
+    int dma;
+    int motor;                      /* whose currents (-1: none - "no current", 8192) */
+} H7Sample;
 
-enum { SAMPLE_ADC1_INSERTED, SAMPLE_ADC0_INSERTED, SAMPLE_ADC1_ROUTINE, NSAMPLE };
-static const int sample_channel[NSAMPLE] = { 0, 2, 3 };     /* TIMER4's compare channel of each */
-/* the firmware's motors "A", "B", "C" (their step "pins" PJ0, PJ4, PJ8): each one's timer, and the sample that is its */
-static const int motor_timer[3] = { T0, T7, T3 };
-static const int sample_motor[NSAMPLE] = { 2, 1, 0 };
+static const H7Sample k3_samples[] = {
+    { 0, 1, true, -1, 2 }, { 2, 0, true, -1, 1 }, { 3, 1, false, 1, 0 },
+};
+static const H7Sample c5_samples[] = {
+    { 0, 1, false, 1, 2 }, { 1, 1, true, -1, -1 }, { 2, 0, false, 0, 0 }, { 3, 0, true, -1, 1 },
+};
+/* the motors (their step "pins" PJ0, PJ4, PJ8): each one's timer */
+static const int k3_motor_timer[3] = { T0, T7, T3 };
+static const int c5_motor_timer[3] = { T7, T3, T1 };
+
+static uint64_t h7_sample_period(GD32H7 *h);
 
 #define TIMER_CHCTL2    (0x20 / 4)
 #define TIMER_CH0COMV   (0x64 / 4)      /* CH0COMV_ADD ..: a channel's second compare value ("composite PWM") */
@@ -467,7 +505,7 @@ static const int sample_motor[NSAMPLE] = { 2, 1, 0 };
  */
 static bool h7_coil_volts(GD32H7 *h, int motor, double volts[2])
 {
-    const uint32_t *r = h->timer[motor_timer[motor]].reg;
+    const uint32_t *r = h->timer[h->motor_timer[motor]].reg;
     double p = r[TIMER_CAR], share[4];
     int ch;
 
@@ -486,18 +524,17 @@ static bool h7_coil_volts(GD32H7 *h, int motor, double volts[2])
     return true;
 }
 
-static void h7_motor_currents(GD32H7 *h, int event, uint32_t v[2])
+static void h7_motor_currents(GD32H7 *h, int motor, uint32_t v[2])
 {
     GD32State *s = h->chip;
     double volts[2], sense[2];
     int i;
 
     v[0] = v[1] = 8192;
-    if (!s->motor_sense) {
+    if (!s->motor_sense || motor < 0) {
         return;
     }
-    s->motor_sense(s->board, sample_motor[event], h7_coil_volts(h, sample_motor[event], volts), volts,
-                   h7_sample_period(h) / (double)s->hz, sense);
+    s->motor_sense(s->board, motor, h7_coil_volts(h, motor, volts), volts, h7_sample_period(h) / (double)s->hz, sense);
     for (i = 0; i < 2; i++) {
         /* 14 bits of 3.3 V */
         v[i] = MAX(0, MIN(16383, lrint(sense[i] / 3.3 * 16384)));
@@ -527,8 +564,8 @@ static void h7_sample_arm(GD32H7 *h)
         timer_del(h->sample_timer);
         return;
     }
-    for (i = 0; i < NSAMPLE; i++) {
-        uint64_t at = h->sample_from + (uint64_t)t->reg[TIMER_CH0CV + sample_channel[i]] * ((t->reg[TIMER_PSC] & 0xffff) + 1) * 2;
+    for (i = 0; i < h->nsample; i++) {
+        uint64_t at = h->sample_from + (uint64_t)t->reg[TIMER_CH0CV + h->sample[i].channel] * ((t->reg[TIMER_PSC] & 0xffff) + 1) * 2;
 
         if (at <= now) {
             at += ((now - at) / period + 1) * period;
@@ -537,11 +574,14 @@ static void h7_sample_arm(GD32H7 *h)
         next = MIN(next, at);
     }
     if (!h->sample_exact) {
-        /* all three at the time of the last of them in a period */
-        uint64_t last = MAX(h->sample_at[0], MAX(h->sample_at[1], h->sample_at[2]));
+        /* all at the time of the last of them in a period */
+        uint64_t last = 0;
 
-        for (i = 0; i < NSAMPLE; i++) {
-            /* (each within a period before the last: the three compare values are below the period) */
+        for (i = 0; i < h->nsample; i++) {
+            last = MAX(last, h->sample_at[i]);
+        }
+        for (i = 0; i < h->nsample; i++) {
+            /* (each within a period before the last: the compare values are below the period) */
             h->sample_at[i] = last;
         }
         next = last;
@@ -551,13 +591,12 @@ static void h7_sample_arm(GD32H7 *h)
 
 static void h7_sample(GD32H7 *h, int event)
 {
-    uint32_t v[2], *adc;
+    const H7Sample *e = &h->sample[event];
+    uint32_t v[2], *adc = h->adc[e->adc], *dma = h->dma[0];
+    unsigned ctl = (0x10 + 0x18 * e->dma) / 4, m0 = (0x1c + 0x18 * e->dma) / 4;
 
-    h7_motor_currents(h, event, v);
-    switch (event) {
-    case SAMPLE_ADC1_INSERTED:
-    case SAMPLE_ADC0_INSERTED:
-        adc = h->adc[event == SAMPLE_ADC1_INSERTED];
+    h7_motor_currents(h, e->motor, v);
+    if (e->inserted) {
         /* the converter is on and its inserted group waits for a trigger's edge (CTL1 bits 21-20) */
         if (!(adc[ADC_CTL1] & 1) || !(adc[ADC_CTL1] & (3 << 20))) {
             return;
@@ -566,20 +605,17 @@ static void h7_sample(GD32H7 *h, int event)
         adc[ADC_IDATA0 + 1] = v[1];
         adc[ADC_STAT] |= ADC_EOIC | 1 << 3;
         h7_adc_irq(h);
-        break;
-    case SAMPLE_ADC1_ROUTINE:
-        adc = h->adc[1];
+    } else {
         /* likewise the routine group (CTL1 bits 29-28), with DMA (bit 8), and the channel enabled */
-        if (!(adc[ADC_CTL1] & 1) || !(adc[ADC_CTL1] & (3 << 28)) || !(adc[ADC_CTL1] & (1 << 8)) ||
-            !(h->dma[0][DMA_CH1CTL] & 1)) {
+        if (!(adc[ADC_CTL1] & 1) || !(adc[ADC_CTL1] & (3 << 28)) || !(adc[ADC_CTL1] & (1 << 8)) || !(dma[ctl] & 1)) {
             return;
         }
         v[0] = cpu_to_le32(v[0]);
         v[1] = cpu_to_le32(v[1]);
-        address_space_write(&h->as, h->dma[0][DMA_CH1M0ADDR], MEMTXATTRS_UNSPECIFIED, v, sizeof(uint32_t) * 2);
-        h->dma[0][DMA_INTF0] |= DMA_CH1_FTF | 1 << 10;
+        address_space_write(&h->as, dma[m0], MEMTXATTRS_UNSPECIFIED, v, sizeof(uint32_t) * 2);
+        /* the channel's "complete" and "half complete" (channel 0: bits 5, 4; channel 1: 11, 10) */
+        dma[DMA_INTF0] |= (DMA_CH0_FTF | DMA_CH0_FTF >> 1) << (6 * e->dma);
         h7_dma_irq(h);
-        break;
     }
     h->samples++;
 }
@@ -593,7 +629,7 @@ static void h7_sample_timer(void *opaque)
     if (!h7_sampling(h)) {
         return;
     }
-    for (i = 0; i < NSAMPLE; i++) {
+    for (i = 0; i < h->nsample; i++) {
         if (h->sample_at[i] <= now) {
             h7_sample(h, i);
             /* one that is late by more than a period is not made up for */
@@ -771,6 +807,9 @@ static uint64_t h7_ahb4_read(void *opaque, hwaddr addr, unsigned size)
         return gd32_gpio_e230_read(h->chip, (page - GPIOA) / 0x400, reg);
     case RCU:
         v = h->rcu[reg / 4];
+        if (reg == 0x74) {
+            v |= (v & 1) << 1;                  /* RSTSCK: the watchdog's 32 kHz oscillator is stable when on (the Creator 5's firmware waits) */
+        }
         if (reg == 0x00) {
             /*
              * CTL: each oscillator and PLL (enable bits 0, 16, 24, 26, 28, 30) is stable (the
@@ -951,7 +990,11 @@ void gd32h737_map(GD32State *s, Object *owner, const char *name)
         h->page_kind[h7_timer_at[i].page / 0x400] = PAGE_TIMER;
         h->page_index[h7_timer_at[i].page / 0x400] = i;
     }
-    h->page_kind[USART2 / 0x400] = PAGE_USART;
+    /* the USART to the printer: the K3's USART2, the Creator 5's USART0 */
+    h->page_kind[(s->h7_creator5 ? USART0 : USART2) / 0x400] = PAGE_USART;
+    h->sample = s->h7_creator5 ? c5_samples : k3_samples;
+    h->nsample = s->h7_creator5 ? ARRAY_SIZE(c5_samples) : ARRAY_SIZE(k3_samples);
+    h->motor_timer = s->h7_creator5 ? c5_motor_timer : k3_motor_timer;
     for (i = 0; i < 3; i++) {
         h->page_kind[ADC0 / 0x400 + i] = PAGE_ADC;
         h->page_index[ADC0 / 0x400 + i] = i;
@@ -1002,6 +1045,7 @@ void gd32h737_connect(GD32State *s)
     memory_region_add_subregion_overlap(&s->armv7m.container, 0xe000edfc, &h->io_demcr, 10);
 
     s->h7->adc01_irq = qdev_get_gpio_in(armv7m, ADC0_1_IRQ);
+    s->h7->dma0_ch0_irq = qdev_get_gpio_in(armv7m, DMA0_CH0_IRQ);
     s->h7->dma0_ch1_irq = qdev_get_gpio_in(armv7m, DMA0_CH1_IRQ);
     s->h7->dma1_ch0_irq = qdev_get_gpio_in(armv7m, DMA1_CH0_IRQ);
 }

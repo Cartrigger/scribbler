@@ -21,9 +21,10 @@ typedef struct GD32H7 GD32H7;
 
 /*
  * the families Creality's boards use: F303 (Cortex-M4, 120 MHz), E230 (Cortex-M23, 72 MHz) and
- * H737 (Cortex-M7, 600 MHz; what only it has is in gd32h737.c)
+ * H737 (Cortex-M7, 600 MHz; what only it has is in gd32h737.c); and Nations' N32G455 and
+ * N32G430 (Cortex-M4F, 144 and 128 MHz; FlashForge's Creator 5: n32g4xx.c)
  */
-typedef enum { GD32_F303, GD32_E230, GD32_H737 } GD32Family;
+typedef enum { GD32_F303, GD32_E230, GD32_H737, GD32_N32G455, GD32_N32G430 } GD32Family;
 
 typedef struct GD32Timer {
     struct GD32State *chip;
@@ -191,6 +192,11 @@ struct GD32State {
     uint8_t (*spi_bus_byte)(void *board, int bus, uint8_t out);
     /* the coil of a nozzle's probe on the pin a timer counts (at32.c, "the coil"): its frequency now, Hz; 0: none */
     double (*count_hz)(void *board, int pin);
+    /* an H737 on the FlashForge Creator 5's mainboard, not Creality's K3's (gd32h737_creator5()) */
+    bool h7_creator5;
+    struct N32 *n32;                /* N32G455, N32G430: the rest of the chip (n32g4xx.c) */
+    /* a byte the chip sent on a second serial port (an N32G455's USART2 or USART3: its stepper driver; n32g4xx.c) */
+    void (*uart_out)(void *board, int uart, uint8_t byte);
 };
 
 /*
@@ -206,6 +212,11 @@ uint8_t *gd32_flash(GD32State *s);  /* the flash's contents, from 0x08000000 */
 void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family, Chardev *usart);
 /* Klipper firmware as Creality ships it: the application, started the way their boot loader does */
 void gd32_load_app(GD32State *s, const char *file);
+/*
+ * A whole firmware image into the flash: Intel HEX (each record says where it goes) or, any
+ * other file, raw at RAW_AT; the lowest address written (the image's vector table)
+ */
+uint32_t gd32_load_image(GD32State *s, const char *file, uint32_t raw_at);
 void gd32_reset(GD32State *s);
 /* the chip has Creality's boot loader, which gives VERSION as the board's and the firmware's (25 characters) */
 void gd32_boot_loader(GD32State *s, const char *version);
@@ -252,15 +263,17 @@ void at32_reset(GD32State *s);
 uint32_t at32_sys_hz(GD32State *s);
 bool at32_periph_read(GD32State *s, unsigned page, unsigned reg, uint32_t *v);
 bool at32_periph_write(GD32State *s, unsigned page, unsigned reg, uint32_t val);
-/* the F303's USART1 and timers, for a chip that has them at other addresses */
+/* the F303's USART1 and timers, for a chip that has them at other addresses (and the N32s: n32g4xx.c) */
 uint32_t gd32_usart_f303_read(GD32State *s, unsigned reg);
 void gd32_usart_f303_write(GD32State *s, unsigned reg, uint32_t val);
 uint32_t gd32_tim_clk(GD32State *s);
 
-/* register layouts the H737 shares with the E230, for gd32h737.c */
+/* register layouts the H737 shares with the E230, for gd32h737.c, and the N32s with either (n32g4xx.c) */
 uint32_t gd32_gpio_e230_read(GD32State *s, int n, unsigned reg);
 void gd32_gpio_e230_write(GD32State *s, int n, unsigned reg, uint32_t val);
 uint32_t gd32_usart_e230_read(GD32State *s, unsigned reg);
 void gd32_usart_e230_write(GD32State *s, unsigned reg, uint32_t val);
+uint32_t gd32_gpio_f303_read(GD32State *s, int n, unsigned reg);
+void gd32_gpio_f303_write(GD32State *s, int n, unsigned reg, uint32_t val);
 
 #endif

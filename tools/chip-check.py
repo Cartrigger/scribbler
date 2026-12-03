@@ -18,6 +18,10 @@ A chip whose line to the printer is its USB port (an STM32F103, as on the Sovol 
 USB cable on that socket instead of a serial line: it is found out by itself, the chip's device
 is enumerated as a computer would (usb_chip_host.py, beside this file), `basics` prints what it
 says it is, and Klipper's protocol then goes over its two bulk endpoints.
+
+A chip that is held by FlashForge's boot stage (the Creator 5's N32 boards, n32g4xx.c) says
+"Ready" until it is woken: it is woken first, as the printer's system does ("A", answered
+0x06), and `basics` says so.
 """
 import importlib.util, json, os, re, socket, sys, time
 
@@ -36,7 +40,31 @@ class Mcu(kp.Mcu):
         self.usb = self.s if isinstance(self.s, usb_chip_host.UsbHost) else None
         self.s.settimeout(0.05)
         self.buf, self.seq, self.dict, self.acked = bytearray(), 0, kp.Dictionary(), 0
+        self.woken = False if self.usb else self.wake()
         self.hello()
+
+    def wake(self, wait=1.5):
+        """FlashForge's boot stage, if it holds the chip: "A" when it has said "Ready"; True if it answered 0x06."""
+        seen, end = b'', time.time() + wait
+        while time.time() < end:
+            try:
+                seen += self.s.recv(4096)
+            except socket.timeout:
+                continue
+            if b'Ready' in seen:
+                break
+        if b'Ready' not in seen:
+            return False
+        self.s.sendall(b'A')
+        end = time.time() + 1.0
+        while time.time() < end:
+            try:
+                if b'\x06' in self.s.recv(4096):
+                    time.sleep(0.2)             # the application starts
+                    return True
+            except socket.timeout:
+                continue
+        raise SystemExit('the boot stage said "Ready" but did not answer "A"')
 
     def hello(self):
         """An empty block: the answer names the sequence number expected."""
@@ -118,6 +146,9 @@ class Mcu(kp.Mcu):
                 pass
         except socket.timeout:
             pass
+        woken = self.wake()
+        if woken:
+            print('boot stage: said "Ready" after the reset, woken')
         self.s.sendall(kp.block(0, b''))
         self.poll(0.3)
         self.seq = self.acked
@@ -146,6 +177,8 @@ def basics(path, dict_file):
             print('USB: interface %d class %d/%d/%d: %s' % (i['number'], i['class'], i['subclass'], i['protocol'],
                                                          ', '.join('%s %s %d' % (e['address'], e['type'], e['max_packet']) for e in i['endpoints'])))
         ok &= u.device['vendor'] == '1d50' and u.device['product'] == '614e' and len(u.strings['serial']) == 24
+    if m.woken:
+        print('boot stage: said "Ready", woken ("A", answered 0x06)')
     d = m.identify()
     print('identify: version %s, MCU %s, %d commands, %d responses' % (d['version'], d['config'].get('MCU'), len(d['commands']), len(d['responses'])))
     if dict_file:

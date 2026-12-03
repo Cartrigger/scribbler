@@ -128,7 +128,16 @@ pub fn cli() -> PathBuf {
             }
         }
     }
-    // a build from source: the window in gui/build, this in host/target/release
+    // a build from source: the window in gui/build, this in host/target/release - found from
+    // where the window is, so that a window built elsewhere and copied in still finds it
+    if let Some(d) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
+        for kind in ["release", "debug"] {
+            let c = d.join("../../host/target").join(kind).join(&file);
+            if c.is_file() {
+                return c;
+            }
+        }
+    }
     if let Some(p) = option_env!("CARGO_MANIFEST_DIR") {
         for kind in ["release", "debug"] {
             let c = Path::new(p).join("../target").join(kind).join(&file);

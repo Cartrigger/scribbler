@@ -11,6 +11,7 @@ pub mod allwinner;
 pub mod board;
 pub mod cfg;
 pub mod cfs;
+pub mod developer;
 pub mod nano;
 pub mod units;
 pub mod disk;

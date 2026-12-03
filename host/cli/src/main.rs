@@ -15,7 +15,7 @@ const USAGE: &str = "usage: scribbler <command>
   list                               the printers
   models [--all]                     the printers that can be made and have been seen to work; --all: also the
                                      untested ones, and those the emulator cannot run yet, with the reason
-  create NAME MODEL [IMAGE] [boot=factory|nocryboot] [shell=on] [adb=ADBD] [without=LINK,LINK...] [print=P] [hardware=H]
+  create NAME MODEL [IMAGE] [boot=factory|nocryboot] [shell=on] [adb=on|ADBD] [without=LINK,LINK...] [print=P] [hardware=H]
                                      make a printer (from MODEL's firmware, or a copy of the eMMC image IMAGE).
                                      A printer with several firmware lines has a MODEL for each (see models).
                                      boot: the boot loader of a new Ingenic printer (the Nebula Pad's and the K1's
@@ -24,15 +24,20 @@ const USAGE: &str = "usage: scribbler <command>
                                      Creality); nocryboot: the nocry project's open loader, fetched from its releases.
                                      For development, on boards that have it (the Hi, K2, i7, K3; the Ingenic printers):
                                      a shell on the spare UART (the socket \"shell\" of the running printer), the adb
-                                     daemon ADBD put on it (adb connect 127.0.0.1:PORT, see status; ADBD: nocry-adbd,
-                                     built by tools/hi/build-adbd.sh - with --mips for the Ingenic printers - from the
-                                     nocry repository's tools/adbd, with zig; no password or key), start-up links switched
-                                     off. A printer that starts from NAND (the K3) gets them in its UBIFS overlay;
+                                     daemon put on it (adb connect 127.0.0.1:PORT, see status; no password or key),
+                                     start-up links switched off. adb=on: the daemon that comes with this program for
+                                     the model's processor (nocry-adbd, in the packages' tools folder; `where --tools`
+                                     lists them); adb=ADBD: a build of one's own (tools/hi/build-adbd.sh - with --mips
+                                     for the Ingenic printers, --aarch64 for the SV08 and U1 - from the nocry
+                                     repository's tools/adbd, with zig). The window's \"Developer access\" is adb=on shell=on. A printer that starts from NAND (the K3) gets them in its UBIFS overlay;
                                      adb_via=stick: on the firmware's USB-stick door. On the Ingenic printers adb goes
-                                     over the printer's own network: Ethernet at once, Wi-Fi once joined on its screen.
-                                     On the Snapmaker U1 (ADBD built with --aarch64) adb= also sets Snapmaker's debug
-                                     switch /oem/.debug, which makes the firmware keep what is written to its root file
-                                     system: the daemon lives there; a U1 made without adb= is as the update makes it
+                                     over the serial line at once, and over the printer's own network: Ethernet at once,
+                                     Wi-Fi once joined on its screen.
+                                     On the Snapmaker U1 adb= also turns on Snapmaker's debug mode (/oem/.debug): an IP
+                                     address and a status line on the screen, and changes to the system persist (the
+                                     daemon lives there); a U1 made without adb= is as the update makes it
+  where [--tools]                    the folder the printers are kept in; --tools: also the emulators, debugfs and the
+                                     adb daemons this program would use, and where it looks for them
   start ID | stop ID                 switch a printer on (it goes on running by itself) or off
   status ID                          what it is and what the simulated machine is doing
   control ID WORDS                   do something to the machine by hand: filament0=out, fan0=blocked,
@@ -198,8 +203,8 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
                                      make a golden printer from your own firmware: a new printer (or one from the golden
                                      printer the recipe starts from; --with-base makes that first), the recipe run on it,
                                      a snapshot taken, the printer deleted (--keep: kept). A failed run keeps the printer,
-                                     switched off. --adbd: the adb daemon for a new printer (nocry-adbd; else
-                                     $SCRIBBLER_ADBD or <work>/tools/nocry-adbd-ARCH). Each run's log in <work>/recipe-logs
+                                     switched off. --adbd: an adb daemon of one's own for a new printer (else the one
+                                     that comes with this program, as create's adb=on). Each run's log in <work>/recipe-logs
   golden list                        each recipe's golden printer and whether it has been made
   lan ID [--via creality|moonraker] status | files | send FILE | upload FILE | print NAME | pause | resume | stop |
          gcode CMD | nozzle N | bed N
@@ -279,10 +284,22 @@ fn go(args: &[String]) -> Result<()> {
         }
         "where" => {
             println!("{}", scribbler_core::paths::work().display());
+            if args.iter().any(|a| a == "--tools") {
+                for name in ["qemu-system-mipsel", "qemu-system-arm", "qemu-system-aarch64", "qemu-system-riscv64"] {
+                    match scribbler_core::paths::emulator(name) {
+                        Ok(p) => println!("emulator {name}: {}", p.display()),
+                        Err(e) => println!("emulator {name}: not found ({e})"),
+                    }
+                }
+                println!("debugfs: {}", scribbler_core::paths::tool("debugfs").display());
+                for l in scribbler_core::developer::report() {
+                    println!("{l}");
+                }
+            }
         }
         "create" if args.iter().skip(2).any(|a| a.starts_with("from=")) => jobs::create_from(args, pairs)?,
         "create" => {
-            let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE] [boot=factory|nocryboot] [shell=on] [adb=ADBD] [without=LINK,LINK...]") };
+            let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE] [boot=factory|nocryboot] [shell=on] [adb=on|ADBD] [without=LINK,LINK...]") };
             let (options, image): (Vec<String>, Vec<String>) = args[3..].iter().cloned().partition(|a| a.contains('=') && !Path::new(a).exists());
             let mut chosen = serde_json::json!({});
             // the two dials (print=accurate|balanced|fast, hardware=emulated|mixed|simulated): set once it is made

@@ -52,6 +52,8 @@ pub fn models_listed() -> Value {
         }
         // the boot loaders a new one can be given, the usual one first (none where the firmware brings its own)
         m["boot_loaders"] = json!(firmware::boot_loaders(m));
+        // the window's "Developer access" for it (`developer::access`)
+        m["developer"] = crate::developer::access(m);
     }
     // A printer with several firmware lines (each a model of its own here, as its files and
     // settings differ): every model of it lists them all, the printer's first line first.
@@ -1598,7 +1600,7 @@ fn chosen(v: &Value) -> bool {
 
 /// The same, with what can only be chosen now (`options`), for development on boards that
 /// have it: "shell" (on: a shell on the board's spare UART), "adb" (the adb daemon to put on
-/// the printer, a file of this computer), "without" (start-up links of the firmware to switch
+/// the printer: "on" - the one that comes with this program, `developer` - or a file of this computer), "without" (start-up links of the firmware to switch
 /// off: "S99app,S55klipper"). And for all: "boot" (the boot loader of a new image, one of
 /// `firmware::boot_loaders`: "factory", "nocryboot").
 pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &Value, say: &dyn Fn(&str)) -> Result<String> {
@@ -1628,7 +1630,7 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         model: m["identity"]["model"].as_str().unwrap_or("").to_string(),
         board: m["identity"]["board"].as_str().unwrap_or("").to_string(),
         shell: chosen(&options["shell"]),
-        adb: options["adb"].as_str().filter(|a| !a.is_empty()).map(PathBuf::from),
+        adb: crate::developer::adb_option(&options["adb"], &m, &board)?,
         adb_uart: None,
         adb_keep: false,
         adb_uart_node: None,
@@ -1656,7 +1658,7 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     }
     for k in options.as_object().into_iter().flatten().map(|(k, _)| k) {
         if !matches!(k.as_str(), "shell" | "adb" | "without" | "adb_via" | "boot") {
-            bail!("unknown option \"{k}\" (shell=on, adb=FILE, without=LINK,LINK..., adb_via=overlay|stick, boot=factory|nocryboot)");
+            bail!("unknown option \"{k}\" (shell=on, adb=on|FILE, without=LINK,LINK..., adb_via=overlay|stick, boot=factory|nocryboot)");
         }
     }
     // the boot loader: chosen for a new image of a board that has a choice

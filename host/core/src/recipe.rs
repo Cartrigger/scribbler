@@ -279,27 +279,11 @@ pub fn show_in_launcher(id: &str) {
     }
 }
 
-/// The adb daemon to put on a new printer of `model`: `given`, else $SCRIBBLER_ADBD, else
-/// nocry-adbd-<arch> beside this program (tools/) or in `<work>/tools/`.
+/// The adb daemon to put on a new printer of `model`: `given`, else the one that comes with
+/// this program for the model's processor (`developer::find_adbd`).
 pub fn find_adbd(model: &str, given: Option<&Path>) -> Result<PathBuf> {
-    if let Some(g) = given {
-        return Ok(g.to_path_buf());
-    }
-    if let Some(e) = std::env::var_os("SCRIBBLER_ADBD") {
-        return Ok(PathBuf::from(e));
-    }
     let m = machine::model(model).ok_or_else(|| anyhow!("unknown model {model}"))?;
-    let arch = crate::board::Board::of_model(&m).and_then(|b| b.adb_arch().map(str::to_string)).unwrap_or_else(|| "arm".into());
-    let names: Vec<String> = if arch == "mips" { vec!["nocry-adbd-mipsel".into(), "nocry-adbd-mips".into()] } else { vec![format!("nocry-adbd-{arch}")] };
-    for n in &names {
-        for p in [paths::tool(n), paths::work().join("tools").join(n)] {
-            if p.is_file() {
-                return Ok(p);
-            }
-        }
-    }
-    bail!("this recipe makes the printer with our adb service: give the daemon with --adbd FILE (nocry-adbd, built by tools/hi/build-adbd.sh{}), or put it in {} as {}",
-          if arch == "mips" { " --mips" } else { "" }, paths::work().join("tools").display(), names[0])
+    crate::developer::find_adbd(&m, given)
 }
 
 // ---- running a recipe

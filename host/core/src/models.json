@@ -1,80 +1,1066 @@
 [
- {"id": "ender3-v3-ke", "name": "Ender-3 V3 KE", "maker": "Creality", "pad": "nebula", "kinematics": "cartesian",
-  "screen": [272, 480], "bed": [220, 220, 240], "config": "F005", "fwdir": "F005", "network": "wifi",
-  "firmware": {"files": ["Ender-3_V3_KE_*.ingenic", "*Ender-3_V3_KE_F005_ota_img_*.img"], "fetch": "F005", "boot": ["Ender-3_V3_KE_*.ingenic"]},
-  "state": "works", "about": "Bed slinger with a Nebula Pad. One chip on the mainboard, CR-Touch for the mesh, a strain gauge at the nozzle for the Z offset.",
-  "proven": "Re-tested 2026-12-01 (1.1.0.12, from this program): boot picture and interface, Klipper ready, Wi-Fi scanned and joined from the screen (also forgotten and joined again), G28 and heating over Creality's LAN protocol, the whole first-start self-check from the screen - nozzle and bed heating, nozzle cleaning, Z offset (1.696), 5 x 5 mesh, all points 0.000, no \"Timer too close\" - and the first eight layers of OrcaSlicer's KE Benchy, sent over the LAN protocol, to \"Print complete\". Earlier (2026-11-28/29): a complete Benchy."},
- {"id": "cr10-se", "name": "CR-10 SE", "maker": "Creality", "pad": "nebula", "kinematics": "cartesian",
-  "screen": [272, 480], "bed": [220, 220, 265], "config": "F003", "fwdir": "F003", "network": "wifi",
-  "firmware": {"files": ["*CR-10_SE_F003_ota_img_*.img"], "fetch": "F003", "boot": ["Ender-3_V3_KE_*.ingenic"]},
-  "state": "works", "about": "Bed slinger with a Nebula Pad. Two chips: mainboard and tool head, with the CR-Touch and a piezo sensor on the tool head.",
-  "proven": "Re-tested 2026-12-01 (update 1.1.0.28 on the KE's boot loader): boot, Wi-Fi joined from the screen, Klipper ready with both chips, heating over Creality's LAN protocol, and the whole first-start self-check from the screen - nozzle and bed heating, Z offset (1.744), 7 x 7 mesh, X-axis input shaping (mzv 47.2 Hz) at full speed - with probe_slow=3 set by hand: without it a G28 ended in \"Communication timeout during homing z\" (the CR-Touch is on the tool head's chip, the Z motor on the mainboard's), on a host busy with other emulators. No print tried."},
- {"id": "k1", "name": "K1", "maker": "Creality", "pad": "k1", "kinematics": "corexy",
-  "screen": [800, 480], "bed": [220, 220, 250], "config": "K1_CR4CU220812S12", "fwdir": "K1", "network": "wifi", "networks": ["wifi", "none", "ethernet"],
-  "firmware": {"files": ["CR4CU220812S11_*.ingenic", "*CR4CU220812S11_ota_img_V1.3.3.5.img"], "fetch": {"file": "CR4CU220812S11_ota_img_V1.3.3.5.img", "url": "https://file2-cdn.creality.com/file/0c96dc76c1455460ef66a8adaa367902/CR4CU220812S11_ota_img_V1.3.3.5.img", "size": 130539786}, "boot": ["CR4CU220812S11_*.ingenic"]},
-  "restore": ["--model", "CR-K1", "--board", "CR4CU220812S12"],
-  "state": "works", "about": "Enclosed CoreXY. Three chips: mainboard, tool head, and one under the bed for the four load cells it probes with. Wi-Fi as on a real K1; network=ethernet is a convenience of the emulator (the firmware loads the Ethernet driver, but a real K1 has no Ethernet socket).",
-  "proven": "Re-tested 2026-12-01 (1.3.3.5): boot, Klipper ready with its three chips, Wi-Fi scanned and joined from the screen, G28 on the load cells and heating over Creality's LAN protocol on Wi-Fi, the whole first-start self-check from the screen - heating, both fans, input shaping (ei, 52.4 Hz), 5 x 5 mesh - and Creality's shipped 600S-TEST-7m.gcode, started over the LAN protocol, to its end. Input shaping only with busy_slow=3 set by hand: at full speed the sweep ended twice in \"Move queue overflow\" (near 81 and 107 Hz), at busy_slow=2 once more (host load 12). Earlier (2026-11-29): Creality's sample Benchy to the end."},
- {"id": "k1-max", "name": "K1 Max", "line": "1.3 (the K1 family's first line)", "maker": "Creality", "pad": "k1", "kinematics": "corexy",
-  "screen": [800, 480], "bed": [300, 300, 300], "config": "K1_MAX_CR4CU220812S12", "fwdir": "K1", "network": "ethernet", "networks": ["ethernet", "wifi", "both", "none"],
-  "firmware": {"files": ["CR4CU220812S11_*.ingenic", "*CR4CU220812S11_ota_img_V1.3.3.5.img"], "fetch": {"file": "CR4CU220812S11_ota_img_V1.3.3.5.img", "url": "https://file2-cdn.creality.com/file/0c96dc76c1455460ef66a8adaa367902/CR4CU220812S11_ota_img_V1.3.3.5.img", "size": 130539786}, "boot": ["CR4CU220812S11_*.ingenic"]},
-  "restore": ["--model", "CR-K1 Max", "--board", "CR4CU220812S12"],
-  "state": "works", "about": "The K1 with a 300 mm bed, an Ethernet port and a lidar (the lidar is not emulated). `set ID network=both`: the Ethernet cable and Wi-Fi at once, as on the real printer.",
-  "proven": "2026-12-01 (1.3.3.5): boot, Klipper ready with its three chips, the first-start pages, G28 and heating over Creality's LAN protocol on Ethernet, the whole first-start self-check from the screen - heating, both fans, input shaping (ei, 52.6 Hz), 6 x 6 mesh - and Creality's shipped 3DBenchy_HyperPLA_16m42s.gcode, started from the screen, to \"Print complete\". Input shaping with busy_slow=3 set by hand (not tried at full speed: the K1 and K1C fail there). The LAN protocol's print request was not taken by this printer (state stayed idle); the K1 took the same request."},
- {"id": "k1c", "name": "K1C", "line": "1.3 (the K1 family's first line)", "maker": "Creality", "pad": "k1", "kinematics": "corexy",
-  "screen": [800, 480], "bed": [220, 220, 250], "config": "K1C_CR4CU220812S12", "fwdir": "K1", "network": "wifi", "networks": ["wifi", "none", "ethernet"],
-  "firmware": {"files": ["CR4CU220812S11_*.ingenic", "*CR4CU220812S11_ota_img_V1.3.3.5.img"], "fetch": {"file": "CR4CU220812S11_ota_img_V1.3.3.5.img", "url": "https://file2-cdn.creality.com/file/0c96dc76c1455460ef66a8adaa367902/CR4CU220812S11_ota_img_V1.3.3.5.img", "size": 130539786}, "boot": ["CR4CU220812S11_*.ingenic"]},
-  "restore": ["--model", "K1C", "--board", "CR4CU220812S12"],
-  "state": "untested", "about": "The K1 with a hardened nozzle and a camera (the camera is not emulated); X and Y move 40 mm a turn where the K1's move 72. Wi-Fi as on a real K1C; network=ethernet is a convenience of the emulator (the firmware loads the Ethernet driver, but a real K1C has no Ethernet socket).",
-  "proven": "First run 2026-12-01 (1.3.3.5, the K1 family's firmware): boot, Klipper ready with all four controllers, the first-start pages, the self-check past its heating and fan items to input shaping, Auto Leveling from the screen (5 x 5 mesh), and Creality's shipped 600S-TEST-7m.gcode, started from the screen, to \"Print complete\". Input shaping did NOT pass: \"Move queue overflow\" at full speed (near 85 Hz) and twice at busy_slow=3 set by hand (85 and 102 Hz), on a host busy with other emulators (load 7 to 15). With network \"none\" its network page opens with an empty list. Network over Wi-Fi not tried on it (the K1's was)."},
- {"id": "k1-se", "name": "K1 SE", "maker": "Creality", "pad": "k1", "kinematics": "corexy",
-  "screen": [800, 480], "bed": [220, 220, 250], "config": "K1_SE_CR4CU220812S12", "fwdir": "K1", "network": "wifi", "networks": ["wifi", "none", "ethernet"],
-  "firmware": {"files": ["*CR4CU220812S11_ota_img_V1.3.3.46.img", "*CR4CU220812S11_ota_img_V1.3.3.4?.img", "*CR4CU220812S11_ota_img_V1.3.3.3[89].img"], "fetch": {"file": "CR4CU220812S11_ota_img_V1.3.3.46.img", "url": "https://file2-cdn.creality.com/file/808cb39dab5935b98cd9297b6595500b/CR4CU220812S11_ota_img_V1.3.3.46.img", "size": 135906314}, "boot": ["CR4CU220812S11_*.ingenic"],
-               "where": "The K1 SE needs a K1-family update of 1.3.3.38 or later (1.3.3.5 has no K1 SE configuration): Creality's CR4CU220812S11_ota_img_V1.3.3.46.img (https://file2-cdn.creality.com/file/808cb39dab5935b98cd9297b6595500b/CR4CU220812S11_ota_img_V1.3.3.46.img, 135906314 bytes, sha256 409f2f2ec8728372f61e407a479ffa482b837ff3fcb8d9d4ebbe9d64695c1f1c), beside the K1 family's 1.3.3.5 .ingenic package for its boot loader."},
-  "restore": ["--model", "K1 SE", "--board", "CR4CU220812S12"],
-  "state": "untested", "about": "The K1's lower-cost sibling: the K1C's frame and head without the chamber's temperature sensor and fan and without the auxiliary and chamber fans (its printer.cfg comments them out), no camera. Runs Creality's K1-family update 1.3.3.46 (the update file carries no boot loader: the 1.3.3.5 package's is used, as for the K1C on the CFS-C line). Wi-Fi as on a real K1 SE; network=ethernet is a convenience of the emulator.",
-  "proven": "First run 2026-12-01 (1.3.3.46): boot, Klipper ready with its three chips, the first-start pages and the self-check from the screen - nozzle and bed heating, both fans passed; input shaping ended in Move queue overflow as on the K1C. SimpleAF installed (root from the screen, its installer through adb): its updater wrote Kalico into the three chips; load cells calibrated, G28, probe accuracy, a 5 x 5 mesh and a test print."},
- {"id": "k1c-cfsc", "name": "K1C (CFS-C firmware)", "line_of": "k1c", "line": "1.1.0.27 (the CFS-C line, Linux 5.10)", "maker": "Creality", "pad": "k1", "cfs": {"version": "cfsc_100_G32-cfsc_000_027", "tube": 1000}, "kinematics": "corexy",
-  "screen": [800, 480], "bed": [220, 220, 250], "config": "k1c-x2000-cfs-c", "config_dir": "apps/usr/share/klipper/config", "fwdir": "", "fw_dir": "apps/lib/firmware",
-  "network": "wifi", "networks": ["wifi", "none", "ethernet"],
+ {
+  "id": "ender3-v3-ke",
+  "name": "Ender-3 V3 KE",
+  "maker": "Creality",
+  "pad": "nebula",
+  "kinematics": "cartesian",
+  "screen": [
+   272,
+   480
+  ],
+  "bed": [
+   220,
+   220,
+   240
+  ],
+  "config": "F005",
+  "fwdir": "F005",
+  "network": "wifi",
+  "firmware": {
+   "files": [
+    "Ender-3_V3_KE_*.ingenic",
+    "*Ender-3_V3_KE_F005_ota_img_*.img"
+   ],
+   "fetch": "F005",
+   "boot": [
+    "Ender-3_V3_KE_*.ingenic"
+   ]
+  },
+  "state": "works",
+  "about": "Bed slinger with a Nebula Pad. One chip on the mainboard, CR-Touch for the mesh, a strain gauge at the nozzle for the Z offset.",
+  "proven": "Re-tested 2026-12-01 (1.1.0.12, from this program): boot picture and interface, Klipper ready, Wi-Fi scanned and joined from the screen (also forgotten and joined again), G28 and heating over Creality's LAN protocol, the whole first-start self-check from the screen - nozzle and bed heating, nozzle cleaning, Z offset (1.696), 5 x 5 mesh, all points 0.000, no \"Timer too close\" - and the first eight layers of OrcaSlicer's KE Benchy, sent over the LAN protocol, to \"Print complete\". Earlier (2026-11-28/29): a complete Benchy."
+ },
+ {
+  "id": "cr10-se",
+  "name": "CR-10 SE",
+  "maker": "Creality",
+  "pad": "nebula",
+  "kinematics": "cartesian",
+  "screen": [
+   272,
+   480
+  ],
+  "bed": [
+   220,
+   220,
+   265
+  ],
+  "config": "F003",
+  "fwdir": "F003",
+  "network": "wifi",
+  "firmware": {
+   "files": [
+    "*CR-10_SE_F003_ota_img_*.img"
+   ],
+   "fetch": "F003",
+   "boot": [
+    "Ender-3_V3_KE_*.ingenic"
+   ]
+  },
+  "state": "works",
+  "about": "Bed slinger with a Nebula Pad. Two chips: mainboard and tool head, with the CR-Touch and a piezo sensor on the tool head.",
+  "proven": "Re-tested 2026-12-01 (update 1.1.0.28 on the KE's boot loader): boot, Wi-Fi joined from the screen, Klipper ready with both chips, heating over Creality's LAN protocol, and the whole first-start self-check from the screen - nozzle and bed heating, Z offset (1.744), 7 x 7 mesh, X-axis input shaping (mzv 47.2 Hz) at full speed - with probe_slow=3 set by hand: without it a G28 ended in \"Communication timeout during homing z\" (the CR-Touch is on the tool head's chip, the Z motor on the mainboard's), on a host busy with other emulators. No print tried."
+ },
+ {
+  "id": "k1",
+  "name": "K1",
+  "maker": "Creality",
+  "pad": "k1",
+  "kinematics": "corexy",
+  "screen": [
+   800,
+   480
+  ],
+  "bed": [
+   220,
+   220,
+   250
+  ],
+  "config": "K1_CR4CU220812S12",
+  "fwdir": "K1",
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none",
+   "ethernet"
+  ],
+  "firmware": {
+   "files": [
+    "CR4CU220812S11_*.ingenic",
+    "*CR4CU220812S11_ota_img_V1.3.3.5.img"
+   ],
+   "fetch": {
+    "file": "CR4CU220812S11_ota_img_V1.3.3.5.img",
+    "url": "https://file2-cdn.creality.com/file/0c96dc76c1455460ef66a8adaa367902/CR4CU220812S11_ota_img_V1.3.3.5.img",
+    "size": 130539786
+   },
+   "boot": [
+    "CR4CU220812S11_*.ingenic"
+   ]
+  },
+  "restore": [
+   "--model",
+   "CR-K1",
+   "--board",
+   "CR4CU220812S12"
+  ],
+  "state": "works",
+  "about": "Enclosed CoreXY. Three chips: mainboard, tool head, and one under the bed for the four load cells it probes with. Wi-Fi as on a real K1; network=ethernet is a convenience of the emulator (the firmware loads the Ethernet driver, but a real K1 has no Ethernet socket).",
+  "proven": "Re-tested 2026-12-01 (1.3.3.5): boot, Klipper ready with its three chips, Wi-Fi scanned and joined from the screen, G28 on the load cells and heating over Creality's LAN protocol on Wi-Fi, the whole first-start self-check from the screen - heating, both fans, input shaping (ei, 52.4 Hz), 5 x 5 mesh - and Creality's shipped 600S-TEST-7m.gcode, started over the LAN protocol, to its end. Input shaping only with busy_slow=3 set by hand: at full speed the sweep ended twice in \"Move queue overflow\" (near 81 and 107 Hz), at busy_slow=2 once more (host load 12). Earlier (2026-11-29): Creality's sample Benchy to the end."
+ },
+ {
+  "id": "k1-max",
+  "name": "K1 Max",
+  "line": "1.3 (the K1 family's first line)",
+  "maker": "Creality",
+  "pad": "k1",
+  "kinematics": "corexy",
+  "screen": [
+   800,
+   480
+  ],
+  "bed": [
+   300,
+   300,
+   300
+  ],
+  "config": "K1_MAX_CR4CU220812S12",
+  "fwdir": "K1",
+  "network": "ethernet",
+  "networks": [
+   "ethernet",
+   "wifi",
+   "both",
+   "none"
+  ],
+  "firmware": {
+   "files": [
+    "CR4CU220812S11_*.ingenic",
+    "*CR4CU220812S11_ota_img_V1.3.3.5.img"
+   ],
+   "fetch": {
+    "file": "CR4CU220812S11_ota_img_V1.3.3.5.img",
+    "url": "https://file2-cdn.creality.com/file/0c96dc76c1455460ef66a8adaa367902/CR4CU220812S11_ota_img_V1.3.3.5.img",
+    "size": 130539786
+   },
+   "boot": [
+    "CR4CU220812S11_*.ingenic"
+   ]
+  },
+  "restore": [
+   "--model",
+   "CR-K1 Max",
+   "--board",
+   "CR4CU220812S12"
+  ],
+  "state": "works",
+  "about": "The K1 with a 300 mm bed, an Ethernet port and a lidar (the lidar is not emulated). `set ID network=both`: the Ethernet cable and Wi-Fi at once, as on the real printer.",
+  "proven": "2026-12-01 (1.3.3.5): boot, Klipper ready with its three chips, the first-start pages, G28 and heating over Creality's LAN protocol on Ethernet, the whole first-start self-check from the screen - heating, both fans, input shaping (ei, 52.6 Hz), 6 x 6 mesh - and Creality's shipped 3DBenchy_HyperPLA_16m42s.gcode, started from the screen, to \"Print complete\". Input shaping with busy_slow=3 set by hand (not tried at full speed: the K1 and K1C fail there). The LAN protocol's print request was not taken by this printer (state stayed idle); the K1 took the same request."
+ },
+ {
+  "id": "k1c",
+  "name": "K1C",
+  "line": "1.3 (the K1 family's first line)",
+  "maker": "Creality",
+  "pad": "k1",
+  "kinematics": "corexy",
+  "screen": [
+   800,
+   480
+  ],
+  "bed": [
+   220,
+   220,
+   250
+  ],
+  "config": "K1C_CR4CU220812S12",
+  "fwdir": "K1",
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none",
+   "ethernet"
+  ],
+  "firmware": {
+   "files": [
+    "CR4CU220812S11_*.ingenic",
+    "*CR4CU220812S11_ota_img_V1.3.3.5.img"
+   ],
+   "fetch": {
+    "file": "CR4CU220812S11_ota_img_V1.3.3.5.img",
+    "url": "https://file2-cdn.creality.com/file/0c96dc76c1455460ef66a8adaa367902/CR4CU220812S11_ota_img_V1.3.3.5.img",
+    "size": 130539786
+   },
+   "boot": [
+    "CR4CU220812S11_*.ingenic"
+   ]
+  },
+  "restore": [
+   "--model",
+   "K1C",
+   "--board",
+   "CR4CU220812S12"
+  ],
+  "state": "untested",
+  "about": "The K1 with a hardened nozzle and a camera (the camera is not emulated); X and Y move 40 mm a turn where the K1's move 72. Wi-Fi as on a real K1C; network=ethernet is a convenience of the emulator (the firmware loads the Ethernet driver, but a real K1C has no Ethernet socket).",
+  "proven": "First run 2026-12-01 (1.3.3.5, the K1 family's firmware): boot, Klipper ready with all four controllers, the first-start pages, the self-check past its heating and fan items to input shaping, Auto Leveling from the screen (5 x 5 mesh), and Creality's shipped 600S-TEST-7m.gcode, started from the screen, to \"Print complete\". Input shaping did NOT pass: \"Move queue overflow\" at full speed (near 85 Hz) and twice at busy_slow=3 set by hand (85 and 102 Hz), on a host busy with other emulators (load 7 to 15). With network \"none\" its network page opens with an empty list. Network over Wi-Fi not tried on it (the K1's was)."
+ },
+ {
+  "id": "k1-se",
+  "name": "K1 SE",
+  "maker": "Creality",
+  "pad": "k1",
+  "kinematics": "corexy",
+  "screen": [
+   800,
+   480
+  ],
+  "bed": [
+   220,
+   220,
+   250
+  ],
+  "config": "K1_SE_CR4CU220812S12",
+  "fwdir": "K1",
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none",
+   "ethernet"
+  ],
+  "firmware": {
+   "files": [
+    "*CR4CU220812S11_ota_img_V1.3.3.46.img",
+    "*CR4CU220812S11_ota_img_V1.3.3.4?.img",
+    "*CR4CU220812S11_ota_img_V1.3.3.3[89].img"
+   ],
+   "fetch": {
+    "file": "CR4CU220812S11_ota_img_V1.3.3.46.img",
+    "url": "https://file2-cdn.creality.com/file/808cb39dab5935b98cd9297b6595500b/CR4CU220812S11_ota_img_V1.3.3.46.img",
+    "size": 135906314
+   },
+   "boot": [
+    "CR4CU220812S11_*.ingenic"
+   ],
+   "where": "The K1 SE needs a K1-family update of 1.3.3.38 or later (1.3.3.5 has no K1 SE configuration): Creality's CR4CU220812S11_ota_img_V1.3.3.46.img (https://file2-cdn.creality.com/file/808cb39dab5935b98cd9297b6595500b/CR4CU220812S11_ota_img_V1.3.3.46.img, 135906314 bytes, sha256 409f2f2ec8728372f61e407a479ffa482b837ff3fcb8d9d4ebbe9d64695c1f1c), beside the K1 family's 1.3.3.5 .ingenic package for its boot loader."
+  },
+  "restore": [
+   "--model",
+   "K1 SE",
+   "--board",
+   "CR4CU220812S12"
+  ],
+  "state": "untested",
+  "about": "The K1's lower-cost sibling: the K1C's frame and head without the chamber's temperature sensor and fan and without the auxiliary and chamber fans (its printer.cfg comments them out), no camera. Runs Creality's K1-family update 1.3.3.46 (the update file carries no boot loader: the 1.3.3.5 package's is used, as for the K1C on the CFS-C line). Wi-Fi as on a real K1 SE; network=ethernet is a convenience of the emulator.",
+  "proven": "First run 2026-12-01 (1.3.3.46): boot, Klipper ready with its three chips, the first-start pages and the self-check from the screen - nozzle and bed heating, both fans passed; input shaping ended in Move queue overflow as on the K1C. SimpleAF installed (root from the screen, its installer through adb): its updater wrote Kalico into the three chips; load cells calibrated, G28, probe accuracy, a 5 x 5 mesh and a test print."
+ },
+ {
+  "id": "k1c-cfsc",
+  "name": "K1C (CFS-C firmware)",
+  "line_of": "k1c",
+  "line": "1.1.0.27 (the CFS-C line, Linux 5.10)",
+  "maker": "Creality",
+  "pad": "k1",
+  "cfs": {
+   "version": "cfsc_100_G32-cfsc_000_027",
+   "tube": 1000
+  },
+  "kinematics": "corexy",
+  "screen": [
+   800,
+   480
+  ],
+  "bed": [
+   220,
+   220,
+   250
+  ],
+  "config": "k1c-x2000-cfs-c",
+  "config_dir": "apps/usr/share/klipper/config",
+  "fwdir": "",
+  "fw_dir": "apps/lib/firmware",
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none",
+   "ethernet"
+  ],
   "development": "initramfs",
-  "firmware": {"files": ["*CR4CU220812S12_ota_X2000E_V1.1.0.27.*.img", "survey/K1_Max_CFS-C.img"], "fetch": {"file": "CR4CU220812S12_ota_X2000E_V1.1.0.27.20260703.img", "url": "https://file2-cdn.creality.com/file/59408b76b9e4be19d87d31f318825c94/CR4CU220812S12_ota_X2000E_V1.1.0.27.20260703.img", "size": 161629288}, "boot": ["CR4CU220812S11_*.ingenic"]},
-  "restore": ["--model", "K1C", "--board", "CR4CU220812S12"],
-  "state": "works", "about": "The original K1C on Creality's CFS-C firmware line (V1.1.0.27 for the X2000E boards: Linux 5.10 with its root file system inside the kernel, the interface vectorp). The update carries no boot loader: the K1 package's is used, as the partition layout is the K1's. The bed's four pressure sensors are read as HX711s, as this line's bed chip firmware reads them. The CFS-C kit can be fitted (`set cfs=on`): its USB-to-CAN adapter on the SoC's USB controller, the kit's CAN bus, one box and the cutter-and-buffer module, all in the emulator (answering as their programs would, not running them); `cfs_slots=...`, `control ID cfs1a=out`, `cfs_cutter=off`. Not emulated: the devices' loaders, so Creality's update check of the kit says \"CFS-C upgrade failed\" at start. Wi-Fi as on a real K1C (this line's Cypress driver, cywdhd); network=ethernet is a convenience of the emulator. Development services as on the other Ingenic printers (`create ... adb=ADBD shell=on`): this line's system is the kernel's initramfs, so their start-up scripts are put into it by rebuilding the kernel image on the printer's own disk (kimage.rs), and nocry-adbd goes onto rootfs_data, which this firmware does not use.",
-  "proven": "Boots to Creality's interface (Linux 5.10, vectorp); the three chips with the kit's firmware, Klipper ready; the first-start pages and the whole self-check from the screen: heating, both fans, input shaping (ei 53.4 Hz, no move-queue overflow), 7 x 7 levelling - \"Self-Check Completed\"; a two-layer test print by G-code to its end. With the kit: found and addressed by Klipper, four spools on the home page, a load and an unload with the module's cut by G-code, a two-colour test print (T0, T1) to its end. Not tried: the kit's pages on the screen, a sliced model, running out. Wi-Fi (2026-12-02, 20260703): both networks on the first start's network page, scribbler-open joined from the screen. Development services (2026-12-02, 20260703, adb=nocry-adbd shell=on): the kernel's initramfs rebuilt at create; on the first start nocry-adbd from rootfs_data and the shell on ttyS3; adb once scribbler was joined on the first start's network page (this K1C firmware brings up no eth0, so network=ethernet gives no adb): uname, push of 3 MiB with SHA-256 equal, ls; Klipper ready."},
- {"id": "k1max-cfsc", "name": "K1 Max (CFS-C firmware)", "line_of": "k1-max", "line": "1.1.0.27 (the CFS-C line, Linux 5.10)", "maker": "Creality", "pad": "k1", "cfs": {"version": "cfsc_100_G32-cfsc_000_027", "tube": 1000}, "kinematics": "corexy",
-  "screen": [800, 480], "bed": [300, 300, 300], "config": "k1max-x2000-cfs-c", "config_dir": "apps/usr/share/klipper/config", "fwdir": "", "fw_dir": "apps/lib/firmware",
-  "network": "ethernet", "networks": ["ethernet", "wifi", "both", "none"],
+  "firmware": {
+   "files": [
+    "*CR4CU220812S12_ota_X2000E_V1.1.0.27.*.img",
+    "survey/K1_Max_CFS-C.img"
+   ],
+   "fetch": {
+    "file": "CR4CU220812S12_ota_X2000E_V1.1.0.27.20260703.img",
+    "url": "https://file2-cdn.creality.com/file/59408b76b9e4be19d87d31f318825c94/CR4CU220812S12_ota_X2000E_V1.1.0.27.20260703.img",
+    "size": 161629288
+   },
+   "boot": [
+    "CR4CU220812S11_*.ingenic"
+   ]
+  },
+  "restore": [
+   "--model",
+   "K1C",
+   "--board",
+   "CR4CU220812S12"
+  ],
+  "state": "works",
+  "about": "The original K1C on Creality's CFS-C firmware line (V1.1.0.27 for the X2000E boards: Linux 5.10 with its root file system inside the kernel, the interface vectorp). The update carries no boot loader: the K1 package's is used, as the partition layout is the K1's. The bed's four pressure sensors are read as HX711s, as this line's bed chip firmware reads them. The CFS-C kit can be fitted (`set cfs=on`): its USB-to-CAN adapter on the SoC's USB controller, the kit's CAN bus, one box and the cutter-and-buffer module, all in the emulator (answering as their programs would, not running them); `cfs_slots=...`, `control ID cfs1a=out`, `cfs_cutter=off`. Not emulated: the devices' loaders, so Creality's update check of the kit says \"CFS-C upgrade failed\" at start. Wi-Fi as on a real K1C (this line's Cypress driver, cywdhd); network=ethernet is a convenience of the emulator. Development services as on the other Ingenic printers (`create ... adb=ADBD shell=on`): this line's system is the kernel's initramfs, so their start-up scripts are put into it by rebuilding the kernel image on the printer's own disk (kimage.rs), and nocry-adbd goes onto rootfs_data, which this firmware does not use.",
+  "proven": "Boots to Creality's interface (Linux 5.10, vectorp); the three chips with the kit's firmware, Klipper ready; the first-start pages and the whole self-check from the screen: heating, both fans, input shaping (ei 53.4 Hz, no move-queue overflow), 7 x 7 levelling - \"Self-Check Completed\"; a two-layer test print by G-code to its end. With the kit: found and addressed by Klipper, four spools on the home page, a load and an unload with the module's cut by G-code, a two-colour test print (T0, T1) to its end. Not tried: the kit's pages on the screen, a sliced model, running out. Wi-Fi (2026-12-02, 20260703): both networks on the first start's network page, scribbler-open joined from the screen. Development services (2026-12-02, 20260703, adb=nocry-adbd shell=on): the kernel's initramfs rebuilt at create; on the first start nocry-adbd from rootfs_data and the shell on ttyS3; adb once scribbler was joined on the first start's network page (this K1C firmware brings up no eth0, so network=ethernet gives no adb): uname, push of 3 MiB with SHA-256 equal, ls; Klipper ready."
+ },
+ {
+  "id": "k1max-cfsc",
+  "name": "K1 Max (CFS-C firmware)",
+  "line_of": "k1-max",
+  "line": "1.1.0.27 (the CFS-C line, Linux 5.10)",
+  "maker": "Creality",
+  "pad": "k1",
+  "cfs": {
+   "version": "cfsc_100_G32-cfsc_000_027",
+   "tube": 1000
+  },
+  "kinematics": "corexy",
+  "screen": [
+   800,
+   480
+  ],
+  "bed": [
+   300,
+   300,
+   300
+  ],
+  "config": "k1max-x2000-cfs-c",
+  "config_dir": "apps/usr/share/klipper/config",
+  "fwdir": "",
+  "fw_dir": "apps/lib/firmware",
+  "network": "ethernet",
+  "networks": [
+   "ethernet",
+   "wifi",
+   "both",
+   "none"
+  ],
   "development": "initramfs",
-  "firmware": {"files": ["*CR4CU220812S12_ota_X2000E_V1.1.0.27.*.img", "survey/K1_Max_CFS-C.img"], "fetch": {"file": "CR4CU220812S12_ota_X2000E_V1.1.0.27.20260703.img", "url": "https://file2-cdn.creality.com/file/59408b76b9e4be19d87d31f318825c94/CR4CU220812S12_ota_X2000E_V1.1.0.27.20260703.img", "size": 161629288}, "boot": ["CR4CU220812S11_*.ingenic"]},
-  "restore": ["--model", "CR-K1 Max", "--board", "CR4CU220812S12"],
-  "state": "untested", "about": "The K1 Max on Creality's CFS-C firmware line (V1.1.0.27, as the K1C's): its Ethernet socket with the board's PHY, a Realtek RTL8201F (identifier 001cc816, its pages and reset line, x2000_eth.c), which 20260428 and later drive (20251225 leaves Ethernet off). Wi-Fi as on the K1C (`set ID network=wifi`: Wi-Fi alone, no Ethernet cable; `network=both`: the cable and Wi-Fi at once, as on the real printer). The lidar and the AI camera are not emulated. The CFS-C kit as on the K1C (`set cfs=on`). Development services as on the other Ingenic printers (`create ... adb=ADBD shell=on`): this line's system is the kernel's initramfs, so their start-up scripts are put into it by rebuilding the kernel image on the printer's own disk (kimage.rs), and nocry-adbd goes onto rootfs_data, which this firmware does not use.",
-  "proven": "2026-12-02 (20260703), network=wifi: the network page of the first start lists scribbler and scribbler-open; scribbler joined from the screen with its password, DHCP, DNS through the Wi-Fi's resolv.conf, HTTPS downloads from the internet; rejoined by itself after a power cycle. Klipper and the self-check were not tried on this model. Development services (2026-12-02, adb=nocry-adbd shell=on, the kernel's initramfs rebuilt at create): adb over Ethernet 20 s after the first start, push/pull of 3 MiB with SHA-256 equal, ls, the shell on ttyS3, again after a power cycle. Its stock first start and self-check (recipe k1max-cfsc-stock, network=both): the pages, scribbler joined on the network page with its password, nozzle and bed heating, both fans, input shaping, auto leveling 7 x 7 - \"Self-Check Completed\"; the self-check's Klipper restart leaves the mainboard chip shut down (as on the K1C of this line), FIRMWARE_RESTART brings Klipper to ready. No AI camera item on this line."},
- {"id": "hi", "name": "Hi", "maker": "Creality", "pad": "t113", "variant": "hi", "cfs": {"version": "cfs0_050_G30-cfs0_000_152"}, "kinematics": "cartesian",
-  "screen": [320, 240], "bed": [260, 260, 300], "config": "F018_CR4NU200360C20", "fwdir": "F018", "network": "wifi", "networks": ["wifi", "none"],
-  "firmware": {"files": ["CR4NU200360C20_ota_img_*.img", "????????????????????????????????_CR4NU200360C20_ota_img_*.img", "hi/CR4NU200360C20_ota_img_*.img"],
-               "fetch": {"series": "77814183", "internal": "F018", "prefix": "CR4NU200360C20_"}},
-  "identity": {"model": "F018", "board": "CR4NU200360C20"},
-  "stand_in": {"bed_mcu": "nozzle_mcu"}, "x_stop": "direct",
-  "state": "works", "about": "Bed slinger on an Allwinner T113 mainboard with a small screen, Wi-Fi only. Three chips (mainboard, tool head, one under the bed), closed-loop motors for X and Y on an RS-485 line, two Z motors, a pressure sensor in the nozzle. No camera is emulated. A filament box (CFS) can be fitted, one to four: `set cfs=on` (see `set` and `control`). The chip under the bed runs the tool head's firmware (Creality ships none for it); partition table, boot environment and identity are made up, as an update does not carry them.",
-  "proven": "The whole first-start self-check except its camera item: heating, fans, homing, the nozzle probe, the 81-point mesh, the filament cutter's position, input shaping. Wi-Fi with and without a password. The boot picture. All of that with the project's scripts; started from this program it reaches its interface with Klipper ready and all motors normal, and with a filament box fitted: load, change of filament (also as the first thing after a start with a filament left loaded), unload, a two-colour job."},
- {"id": "ender3-v4", "name": "Ender-3 V4", "maker": "Creality", "pad": "t113", "variant": "v4", "kinematics": "cartesian",
-  "screen": [320, 240], "bed": [220, 220, 240], "config": "F009_CR4NU200360C20", "fwdir": "F009", "network": "wifi", "networks": ["wifi", "none"],
-  "firmware": {"files": ["CR4NU200360C20_ota_img_*.img_GJ", "????????????????????????????????_CR4NU200360C20_ota_img_*.img_GJ", "survey/F009.img"],
-               "fetch": {"series": "2", "internal": "F009", "prefix": "CR4NU200360C20_"}},
-  "identity": {"model": "F009", "board": "CR4NU200360C20"},
-  "stand_in": {"bed_mcu": "nozzle_mcu"}, "unwired_uarts": [5], "fan_signals": {"fan0_pin": "hotend", "fan1_pin": "model"}, "cut_switch": true,
-  "state": "works", "about": "Bed slinger on the Hi's mainboard (the same device tree, byte for byte), Wi-Fi only, its 240 x 320 screen mounted the other way round from the Hi's. Three chips (mainboard, tool head, one under the bed), TMC2209 drivers on X and Y, one Z motor, a pressure sensor in the nozzle, two LIS2DW accelerometers. Simulated with it: the X end switch on the tool head (its chip copies it to the mainboard), the filament cutter's lever and the frame at the other end of X, both found by the X driver's stall output, the switch at the cutter, the filament switch (`control ID filament0=out`). The chip under the bed runs the tool head's firmware (Creality ships none for it, as for the Hi). Nothing answers on its RS-485 line: no filament box. Not emulated: the camera. Partition table, boot environment and identity are made up, as an update does not carry them; the update's start-up picture is written where the update writes it.",
-  "proven": "Started from this program (update 1.1.0.57): the start-up picture from U-Boot on, the interface by touch, Wi-Fi (scan, join, DHCP), all three chips through the printer's own update tool, Klipper ready. The first-start pages and the whole self-check from the screen, with no filament loaded: nozzle heating, hot-bed heating, heat-break fan, model fan, cutter check (the cutter and the place it purges at, by the stall output), input shaping and auto-levelling (7 x 7) passed; the camera check fails (no camera). A print: Creality's sample \"Wheel logo\" from the printer's own files, started from the screen after setting the spool holder's filament (Generic PLA), with its levelling before the print, to its end three times: Klipper \"Finished SD card print\", the screen's \"Print complete\". Not tried: loading filament from the screen, a longer print."},
- {"id": "ender3-v3-mega", "name": "Ender-3 V3 Mega", "maker": "Creality", "kinematics": "cartesian", "screen": [320, 240], "bed": [420, 420, 428], "firmware": {"files": ["F027_CR4NU200360C20_ota_img_*.img", "????????????????????????????????_F027_CR4NU200360C20_ota_img_*.img", "survey/F027.img"], "fetch": {"series": "2", "internal": "F027", "prefix": "F027_CR4NU200360C20_"}}, "state": "not yet", "about": "Large bed slinger on the Hi's mainboard (the same device tree), two Y motors.", "why": "Its update carries no firmware for its controller chips (the directory for it is empty: they keep what the factory flashed), so there is nothing to run them with. The simulator also has no second Y motor.", "proven": "Nothing: it cannot be started yet."},
- {"id": "k2", "name": "K2", "maker": "Creality", "pad": "t113", "variant": "k2", "cfs": {"version": "cfs0_050_G30-cfs0_000_150"}, "kinematics": "corexy", "screen": [480, 800], "bed": [260, 260, 270], "config": "F021_CR0CN200400C10", "fwdir": "F012", "network": "wifi", "networks": ["wifi", "none"], "firmware": {"files": ["CR0CN200400C10_*_ota_img_*.img", "????????????????????????????????_CR0CN200400C10_*_ota_img_*.img", "survey/F021.img"], "fetch": {"series": "9", "internal": "F021", "prefix": "CR0CN200400C10_"}}, "identity": {"model": "F021", "board": "CR0CN200400C10"}, "fan_signals": {"fan0_pin": "none", "fan1_pin": "hotend", "fan2_pin": "model"}, "state": "works", "about": "Enclosed CoreXY on an Allwinner T113 mainboard with a 480 x 800 screen on MIPI-DSI. Two chips (mainboard, tool head); closed-loop motors for X and Y on the RS-485 line and for the extruder behind the tool head's chip, an RFID board, a pressure sensor in the nozzle, a nozzle wiper, one Z motor with a limit switch. Not emulated: camera, Ethernet (its driver finds no PHY and gives up). A filament box (CFS) can be fitted, one to four: `set cfs=on`. The belt-tension modules its configuration names are very probably fitted to the K2 Plus only: left out, `set belt_modules=on` fits them. Partition table, boot environment and identity are made up, as an update does not carry them.", "proven": "Started from this program: the boot pictures, the interface by touch, Wi-Fi (also with a password), the controller chips through the printer's own update tool, Klipper ready with all motors normal, and the whole first-start self-check: heating, both fans, homing, the nozzle wiper's sensor check, cutter position, input shaping, Z alignment and the 9 x 9 mesh (that run had the belt modules fitted; without them start-up and Klipper were seen, and the K2 Pro's whole self-check). With a filament box fitted: load, change of filament, unload."},
- {"id": "k2-pro", "name": "K2 Pro", "maker": "Creality", "pad": "t113", "variant": "k2-pro", "cfs": {"version": "cfs0_050_G30-cfs0_000_150"}, "kinematics": "corexy", "screen": [480, 800], "bed": [300, 300, 303], "config": "F012_CR0CN200400C10", "fwdir": "F012", "network": "wifi", "networks": ["wifi", "none"], "firmware": {"files": ["CR0CN200400C10_*_ota_img_*.img", "????????????????????????????????_CR0CN200400C10_*_ota_img_*.img", "survey/F021.img"], "fetch": {"series": "9", "internal": "F012", "prefix": "CR0CN200400C10_"}}, "identity": {"model": "F012", "board": "CR0CN200400C10"}, "fan_signals": {"fan0_pin": "!PB14", "fan1_pin": "hotend", "fan2_pin": "model"}, "state": "works", "about": "The K2 with a 300 mm bed and a chamber heater; the same firmware file and mainboard. The chamber heater is not simulated (its thermistor reads the room, a little warmed by the bed); otherwise as the K2.", "proven": "Started from this program, without belt modules: boot, interface, the controller chips, Klipper ready, and the first-start self-check to its end - heating, fans, homing, the wiper's sensor check, input shaping, Z alignment and mesh. In that run the cutter's position came out 0.1 mm outside what the firmware allows (the lever was put in the wrong place); with the lever moved the cutter item passed in a second run, which was not continued to the end."},
- {"id": "k2-plus", "name": "K2 Plus", "maker": "Creality", "kinematics": "corexy", "screen": [480, 800], "bed": [350, 350, 360], "firmware": {"files": ["CR0CN240110C10_*_ota_img_*.img", "????????????????????????????????_CR0CN240110C10_*_ota_img_*.img", "survey/F008.img"], "fetch": {"series": "9", "internal": "F008", "prefix": "CR0CN240110C10_"}}, "state": "not yet", "about": "Enclosed CoreXY with a 350 mm bed on an Allwinner T113 mainboard: closed-loop motors on every axis and the extruder, two Z motors, a chamber heater.", "why": "Not set up yet. The board can now show its 480 x 800 screen and has the belt-tension modules; still missing are its Broadcom Wi-Fi chip on this board and the closed-loop motors of Z on the RS-485 line, and nothing of it has been run.", "proven": "Nothing: it cannot be started yet."},
- {"id": "k3", "name": "K3", "maker": "Creality", "pad": "t113", "variant": "k3", "feed_unit": {"version": "cfs4_300_G31-cfs4_326_000", "default": true}, "kinematics": "corexy", "screen": [480, 800], "bed": [260, 260, 270], "config": "F039_CR0CUF039C13", "fwdir": "F039", "network": "wifi", "networks": ["wifi", "none"], "firmware": {"files": ["CR0CUF039C13_*_ota_img_*.img", "????????????????????????????????_CR0CUF039C13_*_ota_img_*.img", "survey/F039.img"], "fetch": {"series": "9", "internal": "F039", "prefix": "CR0CUF039C13_"}}, "identity": {"model": "F039", "board": "CR0CUF039C13"}, "fan_signals": {"fan0_pin": "none", "fan1_pin": "hotend", "fan2_pin": "model"}, "state": "works", "about": "Enclosed CoreXY with a nozzle changer: four hot ends on a rack at the back, picked up and put back by the head. An Allwinner T113 mainboard that starts from a SPI-NAND flash chip and has an SD card; Wi-Fi (RTL8189FS). Two chips: a GD32H737 that drives the X, Y and Z motors itself (coil currents by PWM and ADC, no driver chips) and the tool head's. It homes X and Y without switches, by the motors' back-EMF and the tool head's motion sensor. Simulated with it: the rack, the clamp, the eddy sensor it measures nozzle offsets with, the filament cutter, and its feed unit (CFS nano, the screen's \"Filament Feed System\"): a board on the RS-485 line that feeds four filaments, one to each hot end - fitted unless `set feed_unit=off`; `control ID nano_a=out` and the like are the person at it. The unit comes in two kinds: a model that answers the line as the unit's program would (the default), or, with `set feed_unit_emulation=firmware`, the unit's own program from this printer's firmware in an emulated chip behind a boot loader of ours, its motors, cam and sensors simulated (the real program in a pretend world; `feed_unit_hardware=300|200` chooses the board, `feed_unit_program=blank` lets the printer write the program at power-on). The board that reads the spools' tags is there too: a tagged spool shows on the Filament page with its colour and material when its filament is pushed into the unit (`set feed_unit_tags=A=petg/00FF00/40,B=none`, `control ID tag_a=off`); a spool without a tag is set on the screen. Not emulated: the camera. The changer's mechanics, the unit's geometry and its timing are partly assumed. The flash chip's layout, the boot environment and the identity are made up, as an update does not carry them.", "proven": "Started from this program: boot from the flash chip, the interface by touch, Wi-Fi (scan, join, DHCP), both chips through the printer's own update tool, Klipper ready, homing of all axes. Nozzle changes by G-code (NOZZLE_LOAD, Creality's offset calibration of all four nozzles). The first-start self-check from the screen with no filament: nozzle and bed heating, both fans, \"Nozzle pick/place calibration\" and \"Cutter calibration\" were seen to pass, and the printer came to its home screen; the items after those were not read. With the feed unit: found by the update tool and by Klipper, four filaments on the Filament page, a slot loaded and unloaded from the screen with the cut. A print: Creality's four-colour Benchy from the SD card, started from the screen - the printer loaded all four filaments, changed nozzle three times and came to \"Print completed\"; no error of the feed unit's. With the tag board: found by the update tool, four slots in their tags' colours, the used length written to the tags through a second such print."},
- {"id": "sparkx-i7", "name": "SPARKX i7", "maker": "Creality", "pad": "t113", "variant": "i7", "feed_unit": {"version": "cfs4_015_G31-cfs4_154_000", "heads": 1, "path": 550}, "cfs": {"version": "cfs2_030_G31-cfs2_000_054", "tube": 550}, "kinematics": "cartesian", "screen": [640, 480], "bed": [260, 260, 260], "config": "F022_CR3CN250101C13", "fwdir": "F022", "network": "wifi", "networks": ["wifi", "none"], "firmware": {"files": ["CR3CN250101C13_ota_img_*.img", "????????????????????????????????_CR3CN250101C13_ota_img_*.img", "survey/F022.img"], "fetch": {"series": "44558989", "internal": "F022", "prefix": "CR3CN250101C13_"}}, "identity": {"model": "F022", "board": "CR3CN250101C13"}, "state": "works", "about": "Bed slinger on an Allwinner T113-S4 mainboard (256 MiB) with a 640 x 480 screen on MIPI-DSI, Wi-Fi only. Three chips with Creality's own firmware (mainboard, tool head, one under the bed), TMC drivers, a pressure sensor in the nozzle, the X end switch on the tool head, the filament cutter found by the X driver's stall output. Emulated with it: the LED strip controller (the strip's twenty lights are shown in the printer's window) and the CAN controller its filament units hang on; the bus acknowledges every frame, as no real bus without a unit would. Two filament units can be fitted, one at a time, both off unless set: the CFS nano (`set feed_unit=on`; four inlets joining before the one tool head; `control ID nano_a=out` and the like are the person at it) and the CFS lite (`set cfs=on`; `cfs_slots=...`, `control ID cfs1a=out`). Both are boards that answer the bus, not their own firmware: the nano from its program and the printer's plain-source module, the lite from its command table with its way of feeding assumed to be the filament box's. Also emulated: the chip's 2D accelerator as far as the screen program uses it (it has every picture it shows copied by it). Not emulated: the CFS mini, the camera. The chip's identity (0x6800) and what the first loader tells the secure firmware about it are worked out from that firmware's checks; partition table, boot environment and identity are made up, as an update does not carry them.", "proven": "Started from this program: boot pictures, the interface by touch, Wi-Fi (scan, join, DHCP), the LED strip driven without errors, the CAN interface up and the printer's power-on tool through its search for units in bounded time, all three chips through the printer's own update tool, Klipper ready. The first-start pages and the whole self-check from the screen, with no filament loaded: nozzle heating, hot-end fan, model fan, bed heating, homing, cutter calibration, input shaping - \"Self-Check Completed\", then the home screen. By G-code afterwards: Creality's G29 (nozzle wipe, 9 x 9 mesh, saved). With the CFS nano on the CAN bus: found by the power-on tool and by Klipper, four slots on the screen's \"CFS nano\" tab (set by hand: the unit reads no tags); from the screen a load, a change to another slot with the cut and the pull-back, and an unload; a short hand-made job with three slots, started by G-code, changed filament twice and finished (started from the screen it is refused: the page wants the slicer's colour table, and the firmware ships no multi-colour job). With the CFS lite instead: found by the tool and by Klipper, the \"CFS lite\" tab with four spools and the humidity, a load and an unload of one slot from the screen; its slots have to be set by hand (the tags' text reaches Klipper but not the page), and no change between slots or print was tried. No print of a sliced model yet."},
- {"id": "sparkx-i8", "name": "SPARKX i8", "maker": "Creality", "pad": "t113", "variant": "i7", "kinematics": "cartesian", "screen": [640, 480], "bed": [260, 260, 270], "config": "F030_CR3CN250101C13_1", "fwdir": "F030", "network": "wifi", "networks": ["wifi", "none"], "firmware": {"files": ["CR3CN250101C13_ota_img_*.img", "????????????????????????????????_CR3CN250101C13_ota_img_*.img", "survey/F022.img"], "fetch": {"series": "44558989", "internal": "F022", "prefix": "CR3CN250101C13_"}}, "identity": {"model": "F030", "board": "CR3CN250101C13"}, "fan_signals": {"fan0_pin": "hotend", "fan1_pin": "model"}, "state": "works", "about": "Bed slinger with a four-way filament selector on its tool head (a disc a DC motor turns to one of four places, read by three light barriers; the four filaments share one extruder), here on the SPARKX i7's mainboard: the i7's firmware serves it, picking the i8's configuration and chip firmware by the identity's model F030. Emulated as the i7 (T113-S4, 256 MiB, 640 x 480 screen on MIPI-DSI, LED strip, CAN, Wi-Fi, three chips with Creality's firmware) plus the selector, which the tool head's own firmware drives. Time runs three times slower on this printer (\"slow\": 3): its X is homed on the tool head's switch while the mainboard's chip steps it, a homing across two chips with 25 ms to pass each one's word on, which the emulated board kept only one time in three at full speed. Partition table, boot environment and identity are made up, as an update does not carry them.", "why": "This is the i8 on the i7's board, run with the i7's firmware and the i8's identity, as Creality's own i7 package configures it. The i8 on its own board (CR3SUF030C10, firmware 2.0.x, main controller on the T113's RISC-V core) is the separate entry \"SPARKX i8 (own board)\".", "proven": "Started from the i7's update 1.1.5.10 with the i8's identity: boot pictures, the interface by touch, Wi-Fi joined, LED strip, CAN, all three chips through the update tool, Klipper ready (about 2 min 40 s at the slowed time). The selector by G-code from every place to every other. The first-start pages and the self-check from the screen: nozzle heating, hot-end fan, model fan, bed heating, homing and input shaping ticked; cutter calibration fails, and must on this firmware: its configuration wants the cutter between -25 and -35 and its module tests min <= x <= max, which no place satisfies (Creality's own fault; the i8's own firmware has -40 .. -34). A print of the shipped block_PLA_17m.gcode, started by G-code, to its end (\"Print completed\", 29 min of print time), the selector turning through all four places at its start. Not seen: loading from the screen's filament page (its four slots stay disabled; the spool holder's load heated and flushed but did not finish), a multi-colour job (the firmware ships none), the CAN filament units with the i8."},
- {"id": "sparkx-i8-own", "name": "SPARKX i8 (own board)", "maker": "Creality", "pad": "t113", "variant": "i8", "kinematics": "cartesian", "screen": [640, 480], "bed": [260, 260, 270], "config": "F030_CR3SUF030C10_i", "fwdir": "F030", "network": "none", "networks": ["none"], "firmware": {"files": ["CR3SUF030C10_*_ota_img_*.img", "????????????????????????????????_CR3SUF030C10_*_ota_img_*.img", "survey/F030.img"], "fetch": {"series": "44558989", "internal": "F030", "prefix": "CR3SUF030C10_"}}, "identity": {"model": "F030", "board": "CR3SUF030C10"}, "state": "untested", "about": "The SPARKX i8 on its own mainboard (CR3SUF030C10) with its own firmware: an Allwinner T113-i that starts from a SPI-NAND flash chip, an SD card for the printer's files, Wi-Fi on USB (not emulated: no network). Its main controller is the T113's own RISC-V core, which runs Creality's program for it in an emulator of its own; nothing is on that core's pins yet - its motors, end switches and bed heater are not simulated and the bed always reads 25 C - so Klipper is ready but cannot home or heat the bed. The tool head and bed chips run their own firmware. The flash chip's layout, the boot environment and the identity are made up, as an update does not carry them.", "proven": "Started from this program (update 2.0.1.5.1): boot from the flash chip, the language page, adb, Klipper ready with the RISC-V core, the tool head and the bed chip; FIRMWARE_RESTART restarts the core through Linux's remoteproc; the nozzle heated to 80 C. Heating the bed ends in its \"not heating at expected rate\" error, as it must while the core's pins are not simulated."},
- {"id": "mbox", "name": "mBox", "maker": "Creality", "kinematics": "corexy", "screen": [480, 800], "bed": [150, 150, 156], "firmware": {"files": ["CR4SUF038C04_ota_img_*.img", "????????????????????????????????_CR4SUF038C04_ota_img_*.img", "survey/F038.img"], "fetch": {"series": "21060357", "internal": "F038", "prefix": "CR4SUF038C04_"}}, "state": "not yet", "about": "Small CoreXY without a heated bed, on an Allwinner T113 mainboard.", "why": "Not set up yet. Its storage (SPI-NAND with UBI, its data in UBIFS - which the launcher can now read and write, as for the K3) and its Wi-Fi chip are there, from the K3; the board itself (its pins, chips and screen wiring) has not been set up and nothing of it has been run.", "proven": "Nothing: it cannot be started yet."},
- {"id": "sovol-sv08", "name": "SV08", "maker": "Sovol", "pad": "h616", "kinematics": "corexy", "screen": [512, 256], "bed": [350, 350, 345], "network": "wifi", "networks": ["wifi", "none"], "firmware": {"files": ["H616_*_debian_sovol-*.img", "sv08/image/H616_*_debian_sovol-*.img", "sv08/H616_*_debian_sovol-*.img"], "where": "Sovol publishes the SV08's eMMC image (H616_2.3.3_debian_sovol-2.3.3.img, 5.2 GB) in a Google Drive folder linked from wiki.sovol3d.com/en/SV08 (\"SV08 image file\"); it cannot be fetched automatically. Download it yourself and put it there."}, "chip_firmware": "Sv08_klipper_*.bin", "web_ui": "Mainsail", "chip_firmware_where": "Sovol publishes the two controller chips' firmware (one file for both, Sv08_klipper_7.22.bin) in the Google Drive folder \"Burning Firmware\" linked from wiki.sovol3d.com/en/How-to-burn-firmware-to-the-motherboard-adapter-board; download it yourself.", "state": "works", "about": "Sovol's CoreXY with a flying gantry on four Z motors (a Voron 2.4 derivative). Its main board is BigTreeTech's CB1 design: an Allwinner H616 (four 64-bit Cortex-A53) running Debian with Klipper, Moonraker and Mainsail, and two STM32F103 controller chips on USB. Emulated: Sovol's own disk image, used as it is published (you supply it - see `create`; it is Sovol's, not part of this program), started by its own TF-A and U-Boot; Wi-Fi (RTL8189FS), joined at the first start by Sovol's documented way, a wifi.cfg on a USB stick that this program plugs in; both controller chips running Sovol's own chip firmware (a second file you supply, beside the image), each on its own USB port to the board; the machine they move: sensorless X and Y, four Z motors with the gantry askew at the start, the inductive probe beside the nozzle, the nozzle's pressure switch, both heaters, the hot-end fan's speed signal; the knob LCD, drawn by the main chip, in the window with its knob under it (mouse wheel or drag: turn, click its middle: press; with the mouse over it the arrow keys and Enter). Mainsail is at the address in `status` (net_port). Setting `screen`: knob (the default: the standard printer without the optional HDMI touch screen; KlipperScreen, which would restart every second for ever without a screen, is switched off in this printer's copy of the image), stock (the image untouched), touch (Sovol's optional 5-inch HDMI touch screen alone, 800 x 480, with KlipperScreen on it) or both (the knob LCD and the touch screen, the touch screen above the LCD). For the touch screen a framebuffer stands in for the HDMI display engine: the H616's display engine, TCON and HDMI controller are not emulated; the machine gives the kernel a simple-framebuffer in its device tree as it starts (nothing in Sovol's files is changed), and the touch is a USB multi-touch panel - the mouse is the finger. Time is slowed threefold while Z comes down on the probe (setting probe_slow). No accelerometer, Ethernet, camera or sound.", "proven": "Seen with Sovol's image 2.3.3 and chip firmware 7.22: both chips found by Sovol's kernel as Klipper's USB devices and put into printer.cfg by Sovol's own start script; Klipper ready; G28 (sensorless X and Y, Z on the probe); QUAD_GANTRY_LEVEL from 0.74 mm to 0.03 mm in one round; Sovol's Z_OFFSET_CALIBRATION on the pressure switch; a 9 x 9 bed mesh; bed to 65 and hot end to 220 degrees with the fan's speed read; Sovol's boot picture, Klipper's status screen and, after a press of the knob, Sovol's menu on the LCD. After a press of the knob Sovol's menu, through the window: the cursor both ways by wheel, drag and keys, the Prepare submenu in and out, Preheat PLA heating and Cooldown. Sovol's sample Benchy (3DBenchy_Fast_12m.gcode) printed to its end twice in a row through Moonraker: START_PRINT's heating, gantry levelling, adaptive mesh and purge, then 692 s of printing and 3570 mm of filament each time, on a host with nothing else heavy running. With screen=touch: KlipperScreen drawn on the touch screen and in touch with Klipper, taps through its panels, Home All from it homing the machine, a list scrolled by a drag; with screen=both: Preheat PLA from the knob shown on the touch screen, Preheat ABS and Cooldown from the touch screen shown on the LCD. NOT yet: on a busy host the gantry levelling at the print's start can time out (\"Communication timeout during homing probe\"), and once, with the host's disk busy, the board stood still for about a minute two thirds into a print (not understood)."},
- {"id": "snapmaker-u1", "name": "U1", "maker": "Snapmaker", "pad": "rk3562", "kinematics": "corexy", "screen": [480, 320], "bed": [270, 270, 270], "network": "wifi", "networks": ["wifi", "none"], "chips": {"mcu": {"firmware": "at32f403a.bin", "family": "at32f403a"}, "e?": {"firmware": "at32f415.bin", "family": "at32f415"}}, "firmware": {"files": ["U1_*_upgrade.bin", "snapmaker-u1/U1_*_upgrade.bin", "snapmaker-u1/dl/U1_*_upgrade.bin"], "fetch": {"file": "U1_2.1.2.159_20261110113009_upgrade.bin", "url": "https://public.resource.snapmaker.com/firmware/U1/U1_2.1.2.159_20261110113009_upgrade.bin", "description": "https://public.resource.snapmaker.com/firmware/U1/U1_2.1.2.159_20261110113009_upgrade_firmware_desc.json", "size": 217567786, "sha256": "9c50d511014937a07c0e9778fccfe36fbd3ad8c33f07877fa23b3227d75ca566"}}, "web_ui": "Fluidd", "state": "untested", "about": "Snapmaker's tool changer with four tool heads. Its main board has a Rockchip RK3562 (four 64-bit Cortex-A53) running Snapmaker's Linux with Klipper, Moonraker and Fluidd, a main controller chip (Artery AT32F403A, or a GigaDevice GD32H757 on a later board) and a chip in each tool head (AT32F415). Emulated: the Linux board with its screen and touch, and the five controller chips running Snapmaker's own firmware (the main chip on the board's UART6 and USB, each tool head's chip on its own USB port behind the hub). The printer is made from Snapmaker's own update file (fetched from Snapmaker's server and checked, or one you put into the firmware folder; it is Snapmaker's, not part of this program): the eMMC as a new board has it, started with the update's own kernel and device tree (the board's loader and U-Boot are not run yet). Wi-Fi (the board's AMPAK AP6212) joins the emulator's network \"scribbler\" by itself, stored where the printer's screen stores a network it has joined; Fluidd and Moonraker are at the address in `status` (net_port). The 3.5-inch screen (480 x 320) shows Snapmaker's own interface and takes the mouse as a finger. Klipper becomes ready: the firmware's version check finds all five chips with the update's firmware and re-flashes none, the four heads read as parked in their docks, thermistors read the room. NOT simulated yet: tool changing (the docks' latches) - homing wants a head on the carriage, which `control ID tool=0` puts there by hand (X and Y then home by their drivers' stall lines, the bed goes down to its stall and the nozzle's coil finds the bed; a nozzle heats) - the coil's calibration and the plate's hole, the heads' accelerometers, the filament feeders, the purifier, mains for the power-loss watch, the chips' re-flashing over USB (DFU), the camera, the spool tag readers. Six emulators run for this printer: about three processor cores at rest. The serial console (the Console tab, `console ID`) is the firmware's own root shell. Made with `adb=FILE` (nocry-adbd for 64-bit ARM: tools/hi/build-adbd.sh --aarch64) the printer has adb as well, on a spare serial port from the first seconds and on its network: for that, and only then, Snapmaker's debug switch /oem/.debug is set, which makes the firmware keep what is written to its root file system; a printer made without it is as the update makes it. The chips run the firmware files of the update (the printer's fw folder); the board answers as hardware version 1 (AT32F403A main chip).", "proven": "2026-12-03 (update 2.1.2.159): the printer made by `create` from the fetched update, boot to the console's shell, the Wi-Fi chip found (02d0:a9a6, bcmdhd), \"scribbler\" joined with DHCP at the first start and again after a power cycle, `iw dev wlan0 get/set power_save`, Moonraker and Fluidd through the forwarded ports; the screen's first-start pages by touch (language, region, terms, network, account) up to \"Device Calibration\", which fails without the chips; adb over the serial line and the network on a printer made with adb=. With the chips (2026-12-03): no re-flash, Klipper ready 60 s after the start, no start-up error on the screen, Fluidd; with tool=0 by hand G28 to its end and nozzle 0 at 200 C. No print, no tool change."}
+  "firmware": {
+   "files": [
+    "*CR4CU220812S12_ota_X2000E_V1.1.0.27.*.img",
+    "survey/K1_Max_CFS-C.img"
+   ],
+   "fetch": {
+    "file": "CR4CU220812S12_ota_X2000E_V1.1.0.27.20260703.img",
+    "url": "https://file2-cdn.creality.com/file/59408b76b9e4be19d87d31f318825c94/CR4CU220812S12_ota_X2000E_V1.1.0.27.20260703.img",
+    "size": 161629288
+   },
+   "boot": [
+    "CR4CU220812S11_*.ingenic"
+   ]
+  },
+  "restore": [
+   "--model",
+   "CR-K1 Max",
+   "--board",
+   "CR4CU220812S12"
+  ],
+  "state": "untested",
+  "about": "The K1 Max on Creality's CFS-C firmware line (V1.1.0.27, as the K1C's): its Ethernet socket with the board's PHY, a Realtek RTL8201F (identifier 001cc816, its pages and reset line, x2000_eth.c), which 20260428 and later drive (20251225 leaves Ethernet off). Wi-Fi as on the K1C (`set ID network=wifi`: Wi-Fi alone, no Ethernet cable; `network=both`: the cable and Wi-Fi at once, as on the real printer). The lidar and the AI camera are not emulated. The CFS-C kit as on the K1C (`set cfs=on`). Development services as on the other Ingenic printers (`create ... adb=ADBD shell=on`): this line's system is the kernel's initramfs, so their start-up scripts are put into it by rebuilding the kernel image on the printer's own disk (kimage.rs), and nocry-adbd goes onto rootfs_data, which this firmware does not use.",
+  "proven": "2026-12-02 (20260703), network=wifi: the network page of the first start lists scribbler and scribbler-open; scribbler joined from the screen with its password, DHCP, DNS through the Wi-Fi's resolv.conf, HTTPS downloads from the internet; rejoined by itself after a power cycle. Klipper and the self-check were not tried on this model. Development services (2026-12-02, adb=nocry-adbd shell=on, the kernel's initramfs rebuilt at create): adb over Ethernet 20 s after the first start, push/pull of 3 MiB with SHA-256 equal, ls, the shell on ttyS3, again after a power cycle. Its stock first start and self-check (recipe k1max-cfsc-stock, network=both): the pages, scribbler joined on the network page with its password, nozzle and bed heating, both fans, input shaping, auto leveling 7 x 7 - \"Self-Check Completed\"; the self-check's Klipper restart leaves the mainboard chip shut down (as on the K1C of this line), FIRMWARE_RESTART brings Klipper to ready. No AI camera item on this line."
+ },
+ {
+  "id": "hi",
+  "name": "Hi",
+  "maker": "Creality",
+  "pad": "t113",
+  "variant": "hi",
+  "cfs": {
+   "version": "cfs0_050_G30-cfs0_000_152"
+  },
+  "kinematics": "cartesian",
+  "screen": [
+   320,
+   240
+  ],
+  "bed": [
+   260,
+   260,
+   300
+  ],
+  "config": "F018_CR4NU200360C20",
+  "fwdir": "F018",
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none"
+  ],
+  "firmware": {
+   "files": [
+    "CR4NU200360C20_ota_img_*.img",
+    "????????????????????????????????_CR4NU200360C20_ota_img_*.img",
+    "hi/CR4NU200360C20_ota_img_*.img"
+   ],
+   "fetch": {
+    "series": "77814183",
+    "internal": "F018",
+    "prefix": "CR4NU200360C20_"
+   }
+  },
+  "identity": {
+   "model": "F018",
+   "board": "CR4NU200360C20"
+  },
+  "stand_in": {
+   "bed_mcu": "nozzle_mcu"
+  },
+  "x_stop": "direct",
+  "state": "works",
+  "about": "Bed slinger on an Allwinner T113 mainboard with a small screen, Wi-Fi only. Three chips (mainboard, tool head, one under the bed), closed-loop motors for X and Y on an RS-485 line, two Z motors, a pressure sensor in the nozzle. No camera is emulated. A filament box (CFS) can be fitted, one to four: `set cfs=on` (see `set` and `control`). The chip under the bed runs the tool head's firmware (Creality ships none for it); partition table, boot environment and identity are made up, as an update does not carry them.",
+  "proven": "The whole first-start self-check except its camera item: heating, fans, homing, the nozzle probe, the 81-point mesh, the filament cutter's position, input shaping. Wi-Fi with and without a password. The boot picture. All of that with the project's scripts; started from this program it reaches its interface with Klipper ready and all motors normal, and with a filament box fitted: load, change of filament (also as the first thing after a start with a filament left loaded), unload, a two-colour job."
+ },
+ {
+  "id": "ender3-v4",
+  "name": "Ender-3 V4",
+  "maker": "Creality",
+  "pad": "t113",
+  "variant": "v4",
+  "kinematics": "cartesian",
+  "screen": [
+   320,
+   240
+  ],
+  "bed": [
+   220,
+   220,
+   240
+  ],
+  "config": "F009_CR4NU200360C20",
+  "fwdir": "F009",
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none"
+  ],
+  "firmware": {
+   "files": [
+    "CR4NU200360C20_ota_img_*.img_GJ",
+    "????????????????????????????????_CR4NU200360C20_ota_img_*.img_GJ",
+    "survey/F009.img"
+   ],
+   "fetch": {
+    "series": "2",
+    "internal": "F009",
+    "prefix": "CR4NU200360C20_"
+   }
+  },
+  "identity": {
+   "model": "F009",
+   "board": "CR4NU200360C20"
+  },
+  "stand_in": {
+   "bed_mcu": "nozzle_mcu"
+  },
+  "unwired_uarts": [
+   5
+  ],
+  "fan_signals": {
+   "fan0_pin": "hotend",
+   "fan1_pin": "model"
+  },
+  "cut_switch": true,
+  "state": "works",
+  "about": "Bed slinger on the Hi's mainboard (the same device tree, byte for byte), Wi-Fi only, its 240 x 320 screen mounted the other way round from the Hi's. Three chips (mainboard, tool head, one under the bed), TMC2209 drivers on X and Y, one Z motor, a pressure sensor in the nozzle, two LIS2DW accelerometers. Simulated with it: the X end switch on the tool head (its chip copies it to the mainboard), the filament cutter's lever and the frame at the other end of X, both found by the X driver's stall output, the switch at the cutter, the filament switch (`control ID filament0=out`). The chip under the bed runs the tool head's firmware (Creality ships none for it, as for the Hi). Nothing answers on its RS-485 line: no filament box. Not emulated: the camera. Partition table, boot environment and identity are made up, as an update does not carry them; the update's start-up picture is written where the update writes it.",
+  "proven": "Started from this program (update 1.1.0.57): the start-up picture from U-Boot on, the interface by touch, Wi-Fi (scan, join, DHCP), all three chips through the printer's own update tool, Klipper ready. The first-start pages and the whole self-check from the screen, with no filament loaded: nozzle heating, hot-bed heating, heat-break fan, model fan, cutter check (the cutter and the place it purges at, by the stall output), input shaping and auto-levelling (7 x 7) passed; the camera check fails (no camera). A print: Creality's sample \"Wheel logo\" from the printer's own files, started from the screen after setting the spool holder's filament (Generic PLA), with its levelling before the print, to its end three times: Klipper \"Finished SD card print\", the screen's \"Print complete\". Not tried: loading filament from the screen, a longer print."
+ },
+ {
+  "id": "ender3-v3-mega",
+  "name": "Ender-3 V3 Mega",
+  "maker": "Creality",
+  "kinematics": "cartesian",
+  "screen": [
+   320,
+   240
+  ],
+  "bed": [
+   420,
+   420,
+   428
+  ],
+  "firmware": {
+   "files": [
+    "F027_CR4NU200360C20_ota_img_*.img",
+    "????????????????????????????????_F027_CR4NU200360C20_ota_img_*.img",
+    "survey/F027.img"
+   ],
+   "fetch": {
+    "series": "2",
+    "internal": "F027",
+    "prefix": "F027_CR4NU200360C20_"
+   }
+  },
+  "state": "not yet",
+  "about": "Large bed slinger on the Hi's mainboard (the same device tree), two Y motors.",
+  "why": "Its update carries no firmware for its controller chips (the directory for it is empty: they keep what the factory flashed), so there is nothing to run them with. The simulator also has no second Y motor.",
+  "proven": "Nothing: it cannot be started yet."
+ },
+ {
+  "id": "k2",
+  "name": "K2",
+  "maker": "Creality",
+  "pad": "t113",
+  "variant": "k2",
+  "cfs": {
+   "version": "cfs0_050_G30-cfs0_000_150"
+  },
+  "kinematics": "corexy",
+  "screen": [
+   480,
+   800
+  ],
+  "bed": [
+   260,
+   260,
+   270
+  ],
+  "config": "F021_CR0CN200400C10",
+  "fwdir": "F012",
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none"
+  ],
+  "firmware": {
+   "files": [
+    "CR0CN200400C10_*_ota_img_*.img",
+    "????????????????????????????????_CR0CN200400C10_*_ota_img_*.img",
+    "survey/F021.img"
+   ],
+   "fetch": {
+    "series": "9",
+    "internal": "F021",
+    "prefix": "CR0CN200400C10_"
+   }
+  },
+  "identity": {
+   "model": "F021",
+   "board": "CR0CN200400C10"
+  },
+  "fan_signals": {
+   "fan0_pin": "none",
+   "fan1_pin": "hotend",
+   "fan2_pin": "model"
+  },
+  "state": "works",
+  "about": "Enclosed CoreXY on an Allwinner T113 mainboard with a 480 x 800 screen on MIPI-DSI. Two chips (mainboard, tool head); closed-loop motors for X and Y on the RS-485 line and for the extruder behind the tool head's chip, an RFID board, a pressure sensor in the nozzle, a nozzle wiper, one Z motor with a limit switch. Not emulated: camera, Ethernet (its driver finds no PHY and gives up). A filament box (CFS) can be fitted, one to four: `set cfs=on`. The belt-tension modules its configuration names are very probably fitted to the K2 Plus only: left out, `set belt_modules=on` fits them. Partition table, boot environment and identity are made up, as an update does not carry them.",
+  "proven": "Started from this program: the boot pictures, the interface by touch, Wi-Fi (also with a password), the controller chips through the printer's own update tool, Klipper ready with all motors normal, and the whole first-start self-check: heating, both fans, homing, the nozzle wiper's sensor check, cutter position, input shaping, Z alignment and the 9 x 9 mesh (that run had the belt modules fitted; without them start-up and Klipper were seen, and the K2 Pro's whole self-check). With a filament box fitted: load, change of filament, unload."
+ },
+ {
+  "id": "k2-pro",
+  "name": "K2 Pro",
+  "maker": "Creality",
+  "pad": "t113",
+  "variant": "k2-pro",
+  "cfs": {
+   "version": "cfs0_050_G30-cfs0_000_150"
+  },
+  "kinematics": "corexy",
+  "screen": [
+   480,
+   800
+  ],
+  "bed": [
+   300,
+   300,
+   303
+  ],
+  "config": "F012_CR0CN200400C10",
+  "fwdir": "F012",
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none"
+  ],
+  "firmware": {
+   "files": [
+    "CR0CN200400C10_*_ota_img_*.img",
+    "????????????????????????????????_CR0CN200400C10_*_ota_img_*.img",
+    "survey/F021.img"
+   ],
+   "fetch": {
+    "series": "9",
+    "internal": "F012",
+    "prefix": "CR0CN200400C10_"
+   }
+  },
+  "identity": {
+   "model": "F012",
+   "board": "CR0CN200400C10"
+  },
+  "fan_signals": {
+   "fan0_pin": "!PB14",
+   "fan1_pin": "hotend",
+   "fan2_pin": "model"
+  },
+  "state": "works",
+  "about": "The K2 with a 300 mm bed and a chamber heater; the same firmware file and mainboard. The chamber heater is not simulated (its thermistor reads the room, a little warmed by the bed); otherwise as the K2.",
+  "proven": "Started from this program, without belt modules: boot, interface, the controller chips, Klipper ready, and the first-start self-check to its end - heating, fans, homing, the wiper's sensor check, input shaping, Z alignment and mesh. In that run the cutter's position came out 0.1 mm outside what the firmware allows (the lever was put in the wrong place); with the lever moved the cutter item passed in a second run, which was not continued to the end."
+ },
+ {
+  "id": "k2-plus",
+  "name": "K2 Plus",
+  "maker": "Creality",
+  "kinematics": "corexy",
+  "screen": [
+   480,
+   800
+  ],
+  "bed": [
+   350,
+   350,
+   360
+  ],
+  "firmware": {
+   "files": [
+    "CR0CN240110C10_*_ota_img_*.img",
+    "????????????????????????????????_CR0CN240110C10_*_ota_img_*.img",
+    "survey/F008.img"
+   ],
+   "fetch": {
+    "series": "9",
+    "internal": "F008",
+    "prefix": "CR0CN240110C10_"
+   }
+  },
+  "state": "not yet",
+  "about": "Enclosed CoreXY with a 350 mm bed on an Allwinner T113 mainboard: closed-loop motors on every axis and the extruder, two Z motors, a chamber heater.",
+  "why": "Not set up yet. The board can now show its 480 x 800 screen and has the belt-tension modules; still missing are its Broadcom Wi-Fi chip on this board and the closed-loop motors of Z on the RS-485 line, and nothing of it has been run.",
+  "proven": "Nothing: it cannot be started yet."
+ },
+ {
+  "id": "k3",
+  "name": "K3",
+  "maker": "Creality",
+  "pad": "t113",
+  "variant": "k3",
+  "feed_unit": {
+   "version": "cfs4_300_G31-cfs4_326_000",
+   "default": true
+  },
+  "kinematics": "corexy",
+  "screen": [
+   480,
+   800
+  ],
+  "bed": [
+   260,
+   260,
+   270
+  ],
+  "config": "F039_CR0CUF039C13",
+  "fwdir": "F039",
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none"
+  ],
+  "firmware": {
+   "files": [
+    "CR0CUF039C13_*_ota_img_*.img",
+    "????????????????????????????????_CR0CUF039C13_*_ota_img_*.img",
+    "survey/F039.img"
+   ],
+   "fetch": {
+    "series": "9",
+    "internal": "F039",
+    "prefix": "CR0CUF039C13_"
+   }
+  },
+  "identity": {
+   "model": "F039",
+   "board": "CR0CUF039C13"
+  },
+  "fan_signals": {
+   "fan0_pin": "none",
+   "fan1_pin": "hotend",
+   "fan2_pin": "model"
+  },
+  "state": "works",
+  "about": "Enclosed CoreXY with a nozzle changer: four hot ends on a rack at the back, picked up and put back by the head. An Allwinner T113 mainboard that starts from a SPI-NAND flash chip and has an SD card; Wi-Fi (RTL8189FS). Two chips: a GD32H737 that drives the X, Y and Z motors itself (coil currents by PWM and ADC, no driver chips) and the tool head's. It homes X and Y without switches, by the motors' back-EMF and the tool head's motion sensor. Simulated with it: the rack, the clamp, the eddy sensor it measures nozzle offsets with, the filament cutter, and its feed unit (CFS nano, the screen's \"Filament Feed System\"): a board on the RS-485 line that feeds four filaments, one to each hot end - fitted unless `set feed_unit=off`; `control ID nano_a=out` and the like are the person at it. The unit comes in two kinds: a model that answers the line as the unit's program would (the default), or, with `set feed_unit_emulation=firmware`, the unit's own program from this printer's firmware in an emulated chip behind a boot loader of ours, its motors, cam and sensors simulated (the real program in a pretend world; `feed_unit_hardware=300|200` chooses the board, `feed_unit_program=blank` lets the printer write the program at power-on). The board that reads the spools' tags is there too: a tagged spool shows on the Filament page with its colour and material when its filament is pushed into the unit (`set feed_unit_tags=A=petg/00FF00/40,B=none`, `control ID tag_a=off`); a spool without a tag is set on the screen. Not emulated: the camera. The changer's mechanics, the unit's geometry and its timing are partly assumed. The flash chip's layout, the boot environment and the identity are made up, as an update does not carry them.",
+  "proven": "Started from this program: boot from the flash chip, the interface by touch, Wi-Fi (scan, join, DHCP), both chips through the printer's own update tool, Klipper ready, homing of all axes. Nozzle changes by G-code (NOZZLE_LOAD, Creality's offset calibration of all four nozzles). The first-start self-check from the screen with no filament: nozzle and bed heating, both fans, \"Nozzle pick/place calibration\" and \"Cutter calibration\" were seen to pass, and the printer came to its home screen; the items after those were not read. With the feed unit: found by the update tool and by Klipper, four filaments on the Filament page, a slot loaded and unloaded from the screen with the cut. A print: Creality's four-colour Benchy from the SD card, started from the screen - the printer loaded all four filaments, changed nozzle three times and came to \"Print completed\"; no error of the feed unit's. With the tag board: found by the update tool, four slots in their tags' colours, the used length written to the tags through a second such print."
+ },
+ {
+  "id": "sparkx-i7",
+  "name": "SPARKX i7",
+  "maker": "Creality",
+  "pad": "t113",
+  "variant": "i7",
+  "feed_unit": {
+   "version": "cfs4_015_G31-cfs4_154_000",
+   "heads": 1,
+   "path": 550
+  },
+  "cfs": {
+   "version": "cfs2_030_G31-cfs2_000_054",
+   "tube": 550
+  },
+  "kinematics": "cartesian",
+  "screen": [
+   640,
+   480
+  ],
+  "bed": [
+   260,
+   260,
+   260
+  ],
+  "config": "F022_CR3CN250101C13",
+  "fwdir": "F022",
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none"
+  ],
+  "firmware": {
+   "files": [
+    "CR3CN250101C13_ota_img_*.img",
+    "????????????????????????????????_CR3CN250101C13_ota_img_*.img",
+    "survey/F022.img"
+   ],
+   "fetch": {
+    "series": "44558989",
+    "internal": "F022",
+    "prefix": "CR3CN250101C13_"
+   }
+  },
+  "identity": {
+   "model": "F022",
+   "board": "CR3CN250101C13"
+  },
+  "state": "works",
+  "about": "Bed slinger on an Allwinner T113-S4 mainboard (256 MiB) with a 640 x 480 screen on MIPI-DSI, Wi-Fi only. Three chips with Creality's own firmware (mainboard, tool head, one under the bed), TMC drivers, a pressure sensor in the nozzle, the X end switch on the tool head, the filament cutter found by the X driver's stall output. Emulated with it: the LED strip controller (the strip's twenty lights are shown in the printer's window) and the CAN controller its filament units hang on; the bus acknowledges every frame, as no real bus without a unit would. Two filament units can be fitted, one at a time, both off unless set: the CFS nano (`set feed_unit=on`; four inlets joining before the one tool head; `control ID nano_a=out` and the like are the person at it) and the CFS lite (`set cfs=on`; `cfs_slots=...`, `control ID cfs1a=out`). Both are boards that answer the bus, not their own firmware: the nano from its program and the printer's plain-source module, the lite from its command table with its way of feeding assumed to be the filament box's. Also emulated: the chip's 2D accelerator as far as the screen program uses it (it has every picture it shows copied by it). Not emulated: the CFS mini, the camera. The chip's identity (0x6800) and what the first loader tells the secure firmware about it are worked out from that firmware's checks; partition table, boot environment and identity are made up, as an update does not carry them.",
+  "proven": "Started from this program: boot pictures, the interface by touch, Wi-Fi (scan, join, DHCP), the LED strip driven without errors, the CAN interface up and the printer's power-on tool through its search for units in bounded time, all three chips through the printer's own update tool, Klipper ready. The first-start pages and the whole self-check from the screen, with no filament loaded: nozzle heating, hot-end fan, model fan, bed heating, homing, cutter calibration, input shaping - \"Self-Check Completed\", then the home screen. By G-code afterwards: Creality's G29 (nozzle wipe, 9 x 9 mesh, saved). With the CFS nano on the CAN bus: found by the power-on tool and by Klipper, four slots on the screen's \"CFS nano\" tab (set by hand: the unit reads no tags); from the screen a load, a change to another slot with the cut and the pull-back, and an unload; a short hand-made job with three slots, started by G-code, changed filament twice and finished (started from the screen it is refused: the page wants the slicer's colour table, and the firmware ships no multi-colour job). With the CFS lite instead: found by the tool and by Klipper, the \"CFS lite\" tab with four spools and the humidity, a load and an unload of one slot from the screen; its slots have to be set by hand (the tags' text reaches Klipper but not the page), and no change between slots or print was tried. No print of a sliced model yet."
+ },
+ {
+  "id": "sparkx-i8",
+  "name": "SPARKX i8",
+  "maker": "Creality",
+  "pad": "t113",
+  "variant": "i7",
+  "kinematics": "cartesian",
+  "screen": [
+   640,
+   480
+  ],
+  "bed": [
+   260,
+   260,
+   270
+  ],
+  "config": "F030_CR3CN250101C13_1",
+  "fwdir": "F030",
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none"
+  ],
+  "firmware": {
+   "files": [
+    "CR3CN250101C13_ota_img_*.img",
+    "????????????????????????????????_CR3CN250101C13_ota_img_*.img",
+    "survey/F022.img"
+   ],
+   "fetch": {
+    "series": "44558989",
+    "internal": "F022",
+    "prefix": "CR3CN250101C13_"
+   }
+  },
+  "identity": {
+   "model": "F030",
+   "board": "CR3CN250101C13"
+  },
+  "fan_signals": {
+   "fan0_pin": "hotend",
+   "fan1_pin": "model"
+  },
+  "state": "works",
+  "about": "Bed slinger with a four-way filament selector on its tool head (a disc a DC motor turns to one of four places, read by three light barriers; the four filaments share one extruder), here on the SPARKX i7's mainboard: the i7's firmware serves it, picking the i8's configuration and chip firmware by the identity's model F030. Emulated as the i7 (T113-S4, 256 MiB, 640 x 480 screen on MIPI-DSI, LED strip, CAN, Wi-Fi, three chips with Creality's firmware) plus the selector, which the tool head's own firmware drives. Time runs three times slower on this printer (\"slow\": 3): its X is homed on the tool head's switch while the mainboard's chip steps it, a homing across two chips with 25 ms to pass each one's word on, which the emulated board kept only one time in three at full speed. Partition table, boot environment and identity are made up, as an update does not carry them.",
+  "why": "This is the i8 on the i7's board, run with the i7's firmware and the i8's identity, as Creality's own i7 package configures it. The i8 on its own board (CR3SUF030C10, firmware 2.0.x, main controller on the T113's RISC-V core) is the separate entry \"SPARKX i8 (own board)\".",
+  "proven": "Started from the i7's update 1.1.5.10 with the i8's identity: boot pictures, the interface by touch, Wi-Fi joined, LED strip, CAN, all three chips through the update tool, Klipper ready (about 2 min 40 s at the slowed time). The selector by G-code from every place to every other. The first-start pages and the self-check from the screen: nozzle heating, hot-end fan, model fan, bed heating, homing and input shaping ticked; cutter calibration fails, and must on this firmware: its configuration wants the cutter between -25 and -35 and its module tests min <= x <= max, which no place satisfies (Creality's own fault; the i8's own firmware has -40 .. -34). A print of the shipped block_PLA_17m.gcode, started by G-code, to its end (\"Print completed\", 29 min of print time), the selector turning through all four places at its start. Not seen: loading from the screen's filament page (its four slots stay disabled; the spool holder's load heated and flushed but did not finish), a multi-colour job (the firmware ships none), the CAN filament units with the i8."
+ },
+ {
+  "id": "sparkx-i8-own",
+  "name": "SPARKX i8 (own board)",
+  "maker": "Creality",
+  "pad": "t113",
+  "variant": "i8",
+  "kinematics": "cartesian",
+  "screen": [
+   640,
+   480
+  ],
+  "bed": [
+   260,
+   260,
+   270
+  ],
+  "config": "F030_CR3SUF030C10_i",
+  "fwdir": "F030",
+  "network": "none",
+  "networks": [
+   "none"
+  ],
+  "firmware": {
+   "files": [
+    "CR3SUF030C10_*_ota_img_*.img",
+    "????????????????????????????????_CR3SUF030C10_*_ota_img_*.img",
+    "survey/F030.img"
+   ],
+   "fetch": {
+    "series": "44558989",
+    "internal": "F030",
+    "prefix": "CR3SUF030C10_"
+   }
+  },
+  "identity": {
+   "model": "F030",
+   "board": "CR3SUF030C10"
+  },
+  "state": "untested",
+  "about": "The SPARKX i8 on its own mainboard (CR3SUF030C10) with its own firmware: an Allwinner T113-i that starts from a SPI-NAND flash chip, an SD card for the printer's files, Wi-Fi on USB (not emulated: no network). Its main controller is the T113's own RISC-V core, which runs Creality's program for it in an emulator of its own; nothing is on that core's pins yet - its motors, end switches and bed heater are not simulated and the bed always reads 25 C - so Klipper is ready but cannot home or heat the bed. The tool head and bed chips run their own firmware. The flash chip's layout, the boot environment and the identity are made up, as an update does not carry them.",
+  "proven": "Started from this program (update 2.0.1.5.1): boot from the flash chip, the language page, adb, Klipper ready with the RISC-V core, the tool head and the bed chip; FIRMWARE_RESTART restarts the core through Linux's remoteproc; the nozzle heated to 80 C. Heating the bed ends in its \"not heating at expected rate\" error, as it must while the core's pins are not simulated."
+ },
+ {
+  "id": "mbox",
+  "name": "mBox",
+  "maker": "Creality",
+  "kinematics": "corexy",
+  "screen": [
+   480,
+   800
+  ],
+  "bed": [
+   150,
+   150,
+   156
+  ],
+  "firmware": {
+   "files": [
+    "CR4SUF038C04_ota_img_*.img",
+    "????????????????????????????????_CR4SUF038C04_ota_img_*.img",
+    "survey/F038.img"
+   ],
+   "fetch": {
+    "series": "21060357",
+    "internal": "F038",
+    "prefix": "CR4SUF038C04_"
+   }
+  },
+  "state": "not yet",
+  "about": "Small CoreXY without a heated bed, on an Allwinner T113 mainboard.",
+  "why": "Not set up yet. Its storage (SPI-NAND with UBI, its data in UBIFS - which the launcher can now read and write, as for the K3) and its Wi-Fi chip are there, from the K3; the board itself (its pins, chips and screen wiring) has not been set up and nothing of it has been run.",
+  "proven": "Nothing: it cannot be started yet."
+ },
+ {
+  "id": "sovol-sv08",
+  "name": "SV08",
+  "maker": "Sovol",
+  "pad": "h616",
+  "kinematics": "corexy",
+  "screen": [
+   512,
+   256
+  ],
+  "bed": [
+   350,
+   350,
+   345
+  ],
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none"
+  ],
+  "firmware": {
+   "files": [
+    "H616_*_debian_sovol-*.img",
+    "sv08/image/H616_*_debian_sovol-*.img",
+    "sv08/H616_*_debian_sovol-*.img"
+   ],
+   "where": "Sovol publishes the SV08's eMMC image (H616_2.3.3_debian_sovol-2.3.3.img, 5.2 GB) in a Google Drive folder linked from wiki.sovol3d.com/en/SV08 (\"SV08 image file\"); it cannot be fetched automatically. Download it yourself and put it there."
+  },
+  "chip_firmware": "Sv08_klipper_*.bin",
+  "web_ui": "Mainsail",
+  "chip_firmware_where": "Sovol publishes the two controller chips' firmware (one file for both, Sv08_klipper_7.22.bin) in the Google Drive folder \"Burning Firmware\" linked from wiki.sovol3d.com/en/How-to-burn-firmware-to-the-motherboard-adapter-board; download it yourself.",
+  "state": "works",
+  "about": "Sovol's CoreXY with a flying gantry on four Z motors (a Voron 2.4 derivative). Its main board is BigTreeTech's CB1 design: an Allwinner H616 (four 64-bit Cortex-A53) running Debian with Klipper, Moonraker and Mainsail, and two STM32F103 controller chips on USB. Emulated: Sovol's own disk image, used as it is published (you supply it - see `create`; it is Sovol's, not part of this program), started by its own TF-A and U-Boot; Wi-Fi (RTL8189FS), joined at the first start by Sovol's documented way, a wifi.cfg on a USB stick that this program plugs in; both controller chips running Sovol's own chip firmware (a second file you supply, beside the image), each on its own USB port to the board; the machine they move: sensorless X and Y, four Z motors with the gantry askew at the start, the inductive probe beside the nozzle, the nozzle's pressure switch, both heaters, the hot-end fan's speed signal; the knob LCD, drawn by the main chip, in the window with its knob under it (mouse wheel or drag: turn, click its middle: press; with the mouse over it the arrow keys and Enter). Mainsail is at the address in `status` (net_port). Setting `screen`: knob (the default: the standard printer without the optional HDMI touch screen; KlipperScreen, which would restart every second for ever without a screen, is switched off in this printer's copy of the image), stock (the image untouched), touch (Sovol's optional 5-inch HDMI touch screen alone, 800 x 480, with KlipperScreen on it) or both (the knob LCD and the touch screen, the touch screen above the LCD). For the touch screen a framebuffer stands in for the HDMI display engine: the H616's display engine, TCON and HDMI controller are not emulated; the machine gives the kernel a simple-framebuffer in its device tree as it starts (nothing in Sovol's files is changed), and the touch is a USB multi-touch panel - the mouse is the finger. Time is slowed threefold while Z comes down on the probe (setting probe_slow). No accelerometer, Ethernet, camera or sound.",
+  "proven": "Seen with Sovol's image 2.3.3 and chip firmware 7.22: both chips found by Sovol's kernel as Klipper's USB devices and put into printer.cfg by Sovol's own start script; Klipper ready; G28 (sensorless X and Y, Z on the probe); QUAD_GANTRY_LEVEL from 0.74 mm to 0.03 mm in one round; Sovol's Z_OFFSET_CALIBRATION on the pressure switch; a 9 x 9 bed mesh; bed to 65 and hot end to 220 degrees with the fan's speed read; Sovol's boot picture, Klipper's status screen and, after a press of the knob, Sovol's menu on the LCD. After a press of the knob Sovol's menu, through the window: the cursor both ways by wheel, drag and keys, the Prepare submenu in and out, Preheat PLA heating and Cooldown. Sovol's sample Benchy (3DBenchy_Fast_12m.gcode) printed to its end twice in a row through Moonraker: START_PRINT's heating, gantry levelling, adaptive mesh and purge, then 692 s of printing and 3570 mm of filament each time, on a host with nothing else heavy running. With screen=touch: KlipperScreen drawn on the touch screen and in touch with Klipper, taps through its panels, Home All from it homing the machine, a list scrolled by a drag; with screen=both: Preheat PLA from the knob shown on the touch screen, Preheat ABS and Cooldown from the touch screen shown on the LCD. NOT yet: on a busy host the gantry levelling at the print's start can time out (\"Communication timeout during homing probe\"), and once, with the host's disk busy, the board stood still for about a minute two thirds into a print (not understood)."
+ },
+ {
+  "id": "snapmaker-u1",
+  "name": "U1",
+  "maker": "Snapmaker",
+  "pad": "rk3562",
+  "kinematics": "corexy",
+  "screen": [
+   480,
+   320
+  ],
+  "bed": [
+   270,
+   270,
+   270
+  ],
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none"
+  ],
+  "chips": {
+   "mcu": {
+    "firmware": "at32f403a.bin",
+    "family": "at32f403a"
+   },
+   "e?": {
+    "firmware": "at32f415.bin",
+    "family": "at32f415"
+   }
+  },
+  "firmware": {
+   "files": [
+    "U1_*_upgrade.bin",
+    "snapmaker-u1/U1_*_upgrade.bin",
+    "snapmaker-u1/dl/U1_*_upgrade.bin"
+   ],
+   "fetch": {
+    "file": "U1_2.1.2.159_20261110113009_upgrade.bin",
+    "url": "https://public.resource.snapmaker.com/firmware/U1/U1_2.1.2.159_20261110113009_upgrade.bin",
+    "description": "https://public.resource.snapmaker.com/firmware/U1/U1_2.1.2.159_20261110113009_upgrade_firmware_desc.json",
+    "size": 217567786,
+    "sha256": "9c50d511014937a07c0e9778fccfe36fbd3ad8c33f07877fa23b3227d75ca566"
+   }
+  },
+  "web_ui": "Fluidd",
+  "state": "untested",
+  "about": "Snapmaker's tool changer with four tool heads. Its main board has a Rockchip RK3562 (four 64-bit Cortex-A53) running Snapmaker's Linux with Klipper, Moonraker and Fluidd, a main controller chip (Artery AT32F403A, or a GigaDevice GD32H757 on a later board) and a chip in each tool head (AT32F415). Emulated: the Linux board with its screen and touch, and the five controller chips running Snapmaker's own firmware (the main chip on the board's UART6 and USB, each tool head's chip on its own USB port behind the hub). The printer is made from Snapmaker's own update file (fetched from Snapmaker's server and checked, or one you put into the firmware folder; it is Snapmaker's, not part of this program): the eMMC as a new board has it, started with the update's own kernel and device tree (the board's loader and U-Boot are not run yet). Wi-Fi (the board's AMPAK AP6212) joins the emulator's network \"scribbler\" by itself, stored where the printer's screen stores a network it has joined; Fluidd and Moonraker are at the address in `status` (net_port). The 3.5-inch screen (480 x 320) shows Snapmaker's own interface and takes the mouse as a finger. Klipper becomes ready: the firmware's version check finds all five chips with the update's firmware and re-flashes none, the four heads read as parked in their docks, thermistors read the room. NOT simulated yet: tool changing (the docks' latches) - homing wants a head on the carriage, which `control ID tool=0` puts there by hand (X and Y then home by their drivers' stall lines, the bed goes down to its stall and the nozzle's coil finds the bed; a nozzle heats) - the coil's calibration and the plate's hole, the heads' accelerometers, the filament feeders, the purifier, mains for the power-loss watch, the chips' re-flashing over USB (DFU), the camera, the spool tag readers. Six emulators run for this printer: about three processor cores at rest. The serial console (the Console tab, `console ID`) is the firmware's own root shell. Made with `adb=FILE` (nocry-adbd for 64-bit ARM: tools/hi/build-adbd.sh --aarch64) the printer has adb as well, on a spare serial port from the first seconds and on its network: for that, and only then, Snapmaker's debug switch /oem/.debug is set, which makes the firmware keep what is written to its root file system; a printer made without it is as the update makes it. The chips run the firmware files of the update (the printer's fw folder); the board answers as hardware version 1 (AT32F403A main chip).",
+  "proven": "2026-12-03 (update 2.1.2.159): the printer made by `create` from the fetched update, boot to the console's shell, the Wi-Fi chip found (02d0:a9a6, bcmdhd), \"scribbler\" joined with DHCP at the first start and again after a power cycle, `iw dev wlan0 get/set power_save`, Moonraker and Fluidd through the forwarded ports; the screen's first-start pages by touch (language, region, terms, network, account) up to \"Device Calibration\", which fails without the chips; adb over the serial line and the network on a printer made with adb=. With the chips (2026-12-03): no re-flash, Klipper ready 60 s after the start, no start-up error on the screen, Fluidd; with tool=0 by hand G28 to its end and nozzle 0 at 200 C. No print, no tool change."
+ },
+ {
+  "id": "flashforge-creator5",
+  "name": "Creator 5",
+  "maker": "FlashForge",
+  "pad": "creator5",
+  "kinematics": "corexy",
+  "screen": [
+   480,
+   800
+  ],
+  "bed": [
+   280,
+   280,
+   280
+  ],
+  "config": "creator5",
+  "fwdir": "creator5",
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none"
+  ],
+  "chips": {
+   "mcu": {
+    "firmware": "mainBoardGD.hex",
+    "family": "gd32h737",
+    "board": "creator5"
+   },
+   "e*": {
+    "firmware": "eBoard.hex",
+    "family": "n32g455"
+   },
+   "h*": {
+    "firmware": "heaterBoard.hex",
+    "family": "n32g455"
+   },
+   "l*": {
+    "firmware": "levelBoard.hex",
+    "family": "n32g430"
+   }
+  },
+  "firmware": {
+   "files": [
+    "Creator5-*.tgz",
+    "Creator5Pro-*.tgz"
+   ],
+   "fetch": {
+    "file": "Creator5-2.0.0-1.3.1-20261014.tgz",
+    "url": "https://github.com/FlashForge-C5-Modding-Group/creator-5-firmware-archive/releases/latest/download/Creator5-2.0.0-1.3.1-20261014.tgz",
+    "size": 63559704
+   },
+   "boot": [
+    "Creator5-*.tgz"
+   ]
+  },
+  "state": "not yet",
+  "about": "Enclosed CoreXY with four swappable toolheads. Ingenic X2600 SoC, GD32H737 mainboard (MCLib field-oriented motor control), N32G455 eBoard and heaterBoard, N32G430 levelBoard. Four tools on a rack at the back.",
+  "proven": "Kernel boots to userspace from eMMC. Chips identify on both stock and Kalico firmware. Not yet integrated."
+ },
+ {
+  "id": "flashforge-creator5-pro",
+  "name": "Creator 5 Pro",
+  "maker": "FlashForge",
+  "pad": "creator5",
+  "kinematics": "corexy",
+  "screen": [
+   480,
+   800
+  ],
+  "bed": [
+   280,
+   280,
+   280
+  ],
+  "config": "creator5pro",
+  "fwdir": "creator5pro",
+  "network": "wifi",
+  "networks": [
+   "wifi",
+   "none"
+  ],
+  "chips": {
+   "mcu": {
+    "firmware": "mainBoardGD.hex",
+    "family": "gd32h737",
+    "board": "creator5"
+   },
+   "e*": {
+    "firmware": "eBoard.hex",
+    "family": "n32g455"
+   },
+   "h*": {
+    "firmware": "heaterBoard.hex",
+    "family": "n32g455"
+   },
+   "l*": {
+    "firmware": "levelBoard.hex",
+    "family": "n32g430"
+   }
+  },
+  "firmware": {
+   "files": [
+    "Creator5Pro-*.tgz",
+    "Creator5-*.tgz"
+   ],
+   "fetch": {
+    "file": "Creator5Pro-1.9.9-1.3.0-20260907.gz",
+    "url": "https://github.com/FlashForge-C5-Modding-Group/creator-5-pro-firmware-archive/releases/latest/download/Creator5Pro-1.9.9-1.3.0-20260907.gz",
+    "size": 62822424
+   },
+   "boot": [
+    "Creator5Pro-*.tgz"
+   ]
+  },
+  "state": "not yet",
+  "about": "The Creator 5 with a chamber heater and filtration. Same X2600 SoC and four-chip architecture as the Creator 5.",
+  "proven": "Nothing yet beyond the Creator 5's kernel boot and chip identification."
+ }
 ]

@@ -1,90 +1,410 @@
 {
  "nebula": {
-  "name": "Nebula Pad", "soc": "Ingenic X2000E", "family": "ingenic-x2000",
-  "emulator": "qemu-system-mipsel", "machine": "nebula",
-  "uarts": 10, "console": 4, "rotate": 90, "tb_size": 1024,
+  "name": "Nebula Pad",
+  "soc": "Ingenic X2000E",
+  "family": "ingenic-x2000",
+  "emulator": "qemu-system-mipsel",
+  "machine": "nebula",
+  "uarts": 10,
+  "console": 4,
+  "rotate": 90,
+  "tb_size": 1024,
   "image": "creality-ingenic",
-  "data": {"partition": "userdata", "overlay": "rootfs_data"},
-  "networks": {"wifi": {"nic": "user"}, "ethernet": {"nic": "user", "option": "ethernet=on"}},
-  "shell": {"uart": 5, "option": ""},
-  "adb": {"network": true, "guest_port": 5555, "arch": "mips", "uart": 6}
+  "data": {
+   "partition": "userdata",
+   "overlay": "rootfs_data"
+  },
+  "networks": {
+   "wifi": {
+    "nic": "user"
+   },
+   "ethernet": {
+    "nic": "user",
+    "option": "ethernet=on"
+   }
+  },
+  "shell": {
+   "uart": 5,
+   "option": ""
+  },
+  "adb": {
+   "network": true,
+   "guest_port": 5555,
+   "arch": "mips",
+   "uart": 6
+  }
  },
  "k1": {
-  "name": "K1 mainboard", "soc": "Ingenic X2000E", "family": "ingenic-x2000",
-  "emulator": "qemu-system-mipsel", "machine": "k1",
-  "uarts": 10, "console": 2, "rotate": null, "tb_size": 1024,
+  "name": "K1 mainboard",
+  "soc": "Ingenic X2000E",
+  "family": "ingenic-x2000",
+  "emulator": "qemu-system-mipsel",
+  "machine": "k1",
+  "uarts": 10,
+  "console": 2,
+  "rotate": null,
+  "tb_size": 1024,
   "image": "creality-ingenic",
-  "data": {"partition": "userdata", "overlay": "rootfs_data"},
-  "networks": {"wifi": {"nic": "user"}, "ethernet": {"nic": "user", "option": "ethernet=on"},
-               "both": {"nic": "user,model=npcm-gmac", "option": "ethernet=on", "links": ["ethernet", "wifi"],
-                        "second": "user,model=x2000-wifi,net=10.0.3.0/24"}},
-  "shell": {"uart": 3, "option": ""},
-  "adb": {"network": true, "guest_port": 5555, "arch": "mips", "uart": 5},
-  "chips": {"bootloader": true, "writable": true}
+  "data": {
+   "partition": "userdata",
+   "overlay": "rootfs_data"
+  },
+  "networks": {
+   "wifi": {
+    "nic": "user"
+   },
+   "ethernet": {
+    "nic": "user",
+    "option": "ethernet=on"
+   },
+   "both": {
+    "nic": "user,model=npcm-gmac",
+    "option": "ethernet=on",
+    "links": [
+     "ethernet",
+     "wifi"
+    ],
+    "second": "user,model=x2000-wifi,net=10.0.3.0/24"
+   }
+  },
+  "shell": {
+   "uart": 3,
+   "option": ""
+  },
+  "adb": {
+   "network": true,
+   "guest_port": 5555,
+   "arch": "mips",
+   "uart": 5
+  },
+  "chips": {
+   "bootloader": true,
+   "writable": true
+  }
  },
  "t113": {
-  "name": "T113 mainboard", "soc": "Allwinner T113-i", "family": "allwinner-t113",
-  "emulator": "qemu-system-arm", "machine": "creality-t113",
-  "uarts": 5, "console": 0, "rotate": null, "tb_size": null,
-  "image": "creality-allwinner", "bios": "uboot",
-  "data": {"partition": "UDISK", "overlay": "rootfs_data"},
-  "networks": {"wifi": {"nic": "user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15"}},
-  "wifi": {"option": "wifi", "chips": ["aic8800dc", "rtl8189fs", "none"],
-           "networks": {"wifi": {"nic": "user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15"}}},
-  "chips": {"bootloader": true, "reconnect_ms": 500, "line_rate": true},
-  "options": {"rs485-store": "drives.txt"},
-  "shell": {"uart": 1, "option": "debug-uart=on", "bare_lf": true},
-  "adb": {"device": "usb-net", "guest_port": 5555, "arch": "arm", "uart": 1, "uart_option": "debug-uart=on"},
+  "name": "T113 mainboard",
+  "soc": "Allwinner T113-i",
+  "family": "allwinner-t113",
+  "emulator": "qemu-system-arm",
+  "machine": "creality-t113",
+  "uarts": 5,
+  "console": 0,
+  "rotate": null,
+  "tb_size": null,
+  "image": "creality-allwinner",
+  "bios": "uboot",
+  "data": {
+   "partition": "UDISK",
+   "overlay": "rootfs_data"
+  },
+  "networks": {
+   "wifi": {
+    "nic": "user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15"
+   }
+  },
+  "wifi": {
+   "option": "wifi",
+   "chips": [
+    "aic8800dc",
+    "rtl8189fs",
+    "none"
+   ],
+   "networks": {
+    "wifi": {
+     "nic": "user,model=t113-wifi,net=10.0.3.0/24,dhcpstart=10.0.3.15"
+    }
+   }
+  },
+  "chips": {
+   "bootloader": true,
+   "reconnect_ms": 500,
+   "line_rate": true
+  },
+  "options": {
+   "rs485-store": "drives.txt"
+  },
+  "shell": {
+   "uart": 1,
+   "option": "debug-uart=on",
+   "bare_lf": true
+  },
+  "adb": {
+   "device": "usb-net",
+   "guest_port": 5555,
+   "arch": "arm",
+   "uart": 1,
+   "uart_option": "debug-uart=on"
+  },
   "variants": {
-   "hi": {"name": "Hi mainboard", "machine": "creality-hi"},
-   "v4": {"name": "Hi mainboard (Ender-3 V4)", "machine": "creality-hi", "rotate": 90},
-   "k2": {"name": "K2 mainboard", "rotate": 270, "machine_options": "screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5",
-          "data_options": {"rs485-boards": "rs485-k2.txt"}, "adb": {"device": "usb-net", "guest_port": 5555, "arch": "arm", "uart": 4},
-          "fitted": {"belt_modules": {"rs485-boards": "rs485-k2-belts.txt"}}, "behind": {"nozzle_mcu": "rs485-k2-extruder.txt"}},
-   "k2-pro": {"name": "K2 Pro mainboard", "rotate": 270, "machine_options": "screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5",
-          "data_options": {"rs485-boards": "rs485-k2.txt"}, "adb": {"device": "usb-net", "guest_port": 5555, "arch": "arm", "uart": 4},
-          "fitted": {"belt_modules": {"rs485-boards": "rs485-k2-belts.txt"}}, "behind": {"nozzle_mcu": "rs485-k2-extruder.txt"}},
-   "k3": {"name": "K3 mainboard", "rotate": 270,
-          "machine_options": "screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,buzzer-pwm=2",
-          "image": "creality-allwinner-nand", "card": "sdcard.img", "shell": null,
-          "adb": {"device": "usb-net", "guest_port": 5555, "stick": "dev-stick.img", "arch": "arm", "uart": 4, "uart_node": "/soc@3000000/uart@2501000"}, "behind": {"nozzle_mcu": "rs485-k2-extruder.txt"},
-          "data": {"partition": "", "overlay": "", "card_dir": "/cxsw",
-                   "config_volume": "UDISK", "config_dir": "/printer_data/config", "overlay_volume": "rootfs_data"}},
-   "i7": {"name": "SPARKX i7 mainboard", "soc": "Allwinner T113-S4", "rotate": 90, "memory": 256,
-          "machine_options": "screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on,buzzer-pwm=5",
-          "options": {}, "shell": {"uart": 2, "option": "", "bare_lf": true},
-          "adb": {"device": "usb-net", "guest_port": 5555, "arch": "arm", "uart": 2}},
-   "i8": {"name": "SPARKX i8 mainboard (CR3SUF030C10)", "rotate": 90, "uarts": 6, "console": 3,
-          "machine_options": "screen=480x640,panel=dsi,panel-id=540284,touch-twi=2,touch-pin=PD19,eeprom-twi=3,chip-id=6000,ledc=on,can=0,g2d=on,storage=nand,wifi=none,sd=1,console-uart=3,buzzer-pwm=0",
-          "image": "creality-allwinner-nand", "card": "sdcard.img", "shell": null, "networks": {}, "wifi": null, "options": {},
-          "adb": {"device": "usb-net", "guest_port": 5555, "arch": "arm", "uart": 2, "uart_node": "/soc@3000000/uart@2500800"},
-          "nand": {"rest": "user_data", "card": "blank", "env": {"console": "ttyS3,115200", "earlycon": "uart8250,mmio32,0x02500c00"}},
-          "data": {"partition": "", "overlay": "", "config_volume": "user_data", "config_dir": "/printer_data/config", "overlay_volume": "rootfs_data"}}
+   "hi": {
+    "name": "Hi mainboard",
+    "machine": "creality-hi"
+   },
+   "v4": {
+    "name": "Hi mainboard (Ender-3 V4)",
+    "machine": "creality-hi",
+    "rotate": 90
+   },
+   "k2": {
+    "name": "K2 mainboard",
+    "rotate": 270,
+    "machine_options": "screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5",
+    "data_options": {
+     "rs485-boards": "rs485-k2.txt"
+    },
+    "adb": {
+     "device": "usb-net",
+     "guest_port": 5555,
+     "arch": "arm",
+     "uart": 4
+    },
+    "fitted": {
+     "belt_modules": {
+      "rs485-boards": "rs485-k2-belts.txt"
+     }
+    },
+    "behind": {
+     "nozzle_mcu": "rs485-k2-extruder.txt"
+    }
+   },
+   "k2-pro": {
+    "name": "K2 Pro mainboard",
+    "rotate": 270,
+    "machine_options": "screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5",
+    "data_options": {
+     "rs485-boards": "rs485-k2.txt"
+    },
+    "adb": {
+     "device": "usb-net",
+     "guest_port": 5555,
+     "arch": "arm",
+     "uart": 4
+    },
+    "fitted": {
+     "belt_modules": {
+      "rs485-boards": "rs485-k2-belts.txt"
+     }
+    },
+    "behind": {
+     "nozzle_mcu": "rs485-k2-extruder.txt"
+    }
+   },
+   "k3": {
+    "name": "K3 mainboard",
+    "rotate": 270,
+    "machine_options": "screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15,buzzer-pwm=2",
+    "image": "creality-allwinner-nand",
+    "card": "sdcard.img",
+    "shell": null,
+    "adb": {
+     "device": "usb-net",
+     "guest_port": 5555,
+     "stick": "dev-stick.img",
+     "arch": "arm",
+     "uart": 4,
+     "uart_node": "/soc@3000000/uart@2501000"
+    },
+    "behind": {
+     "nozzle_mcu": "rs485-k2-extruder.txt"
+    },
+    "data": {
+     "partition": "",
+     "overlay": "",
+     "card_dir": "/cxsw",
+     "config_volume": "UDISK",
+     "config_dir": "/printer_data/config",
+     "overlay_volume": "rootfs_data"
+    }
+   },
+   "i7": {
+    "name": "SPARKX i7 mainboard",
+    "soc": "Allwinner T113-S4",
+    "rotate": 90,
+    "memory": 256,
+    "machine_options": "screen=480x640,panel=dsi,panel-id=540284,touch-twi=1,touch-pin=PD19,eeprom-twi=3,chip-id=6800,ledc=on,can=1,g2d=on,buzzer-pwm=5",
+    "options": {},
+    "shell": {
+     "uart": 2,
+     "option": "",
+     "bare_lf": true
+    },
+    "adb": {
+     "device": "usb-net",
+     "guest_port": 5555,
+     "arch": "arm",
+     "uart": 2
+    }
+   },
+   "i8": {
+    "name": "SPARKX i8 mainboard (CR3SUF030C10)",
+    "rotate": 90,
+    "uarts": 6,
+    "console": 3,
+    "machine_options": "screen=480x640,panel=dsi,panel-id=540284,touch-twi=2,touch-pin=PD19,eeprom-twi=3,chip-id=6000,ledc=on,can=0,g2d=on,storage=nand,wifi=none,sd=1,console-uart=3,buzzer-pwm=0",
+    "image": "creality-allwinner-nand",
+    "card": "sdcard.img",
+    "shell": null,
+    "networks": {},
+    "wifi": null,
+    "options": {},
+    "adb": {
+     "device": "usb-net",
+     "guest_port": 5555,
+     "arch": "arm",
+     "uart": 2,
+     "uart_node": "/soc@3000000/uart@2500800"
+    },
+    "nand": {
+     "rest": "user_data",
+     "card": "blank",
+     "env": {
+      "console": "ttyS3,115200",
+      "earlycon": "uart8250,mmio32,0x02500c00"
+     }
+    },
+    "data": {
+     "partition": "",
+     "overlay": "",
+     "config_volume": "user_data",
+     "config_dir": "/printer_data/config",
+     "overlay_volume": "rootfs_data"
+    }
+   }
   }
  },
  "h616": {
-  "name": "SV08 main board", "soc": "Allwinner H616", "family": "allwinner-h616",
-  "emulator": "qemu-system-aarch64", "machine": "sovol-sv08",
-  "uarts": 4, "console": 0, "rotate": null, "tb_size": 1024,
+  "name": "SV08 main board",
+  "soc": "Allwinner H616",
+  "family": "allwinner-h616",
+  "emulator": "qemu-system-aarch64",
+  "machine": "sovol-sv08",
+  "uarts": 4,
+  "console": 0,
+  "rotate": null,
+  "tb_size": 1024,
   "image": "sovol-disk",
-  "data": {"dir": "/home/sovol", "mbr_partition": 2},
-  "networks": {"wifi": {"nic": "user,model=sv08-wifi", "stick": "wifi-stick.img"}},
-  "shell": {"uart": 3, "option": ""},
-  "adb": {"network": true, "guest_port": 5555, "arch": "aarch64", "uart": 3},
-  "chips": {"reconnect_ms": 500, "usb": {"bus": "usb-bus.5", "order": ["extra_mcu", "mcu"]}, "screen": "mcu"}
+  "data": {
+   "dir": "/home/sovol",
+   "mbr_partition": 2
+  },
+  "networks": {
+   "wifi": {
+    "nic": "user,model=sv08-wifi",
+    "stick": "wifi-stick.img"
+   }
+  },
+  "shell": {
+   "uart": 3,
+   "option": ""
+  },
+  "adb": {
+   "network": true,
+   "guest_port": 5555,
+   "arch": "aarch64",
+   "uart": 3
+  },
+  "chips": {
+   "reconnect_ms": 500,
+   "usb": {
+    "bus": "usb-bus.5",
+    "order": [
+     "extra_mcu",
+     "mcu"
+    ]
+   },
+   "screen": "mcu"
+  }
  },
  "rk3562": {
-  "name": "U1 main board", "soc": "Rockchip RK3562", "family": "rockchip-rk3562",
-  "emulator": "qemu-system-aarch64", "machine": "snapmaker-u1", "machine_options": "hwver=1",
-  "uarts": 7, "console": 0, "rotate": null, "tb_size": 1024,
+  "name": "U1 main board",
+  "soc": "Rockchip RK3562",
+  "family": "rockchip-rk3562",
+  "emulator": "qemu-system-aarch64",
+  "machine": "snapmaker-u1",
+  "machine_options": "hwver=1",
+  "uarts": 7,
+  "console": 0,
+  "rotate": null,
+  "tb_size": 1024,
   "image": "snapmaker-update",
-  "chips": {"reconnect_ms": 500,
-            "usb": {"bus": "usb-bus.0", "order": ["e3", "e2", "e0", "e1"], "ports": {"e3": "1.1", "e2": "1.2", "e0": "1.3", "e1": "1.4"}},
-            "usb_also": {"mcu": {"bus": "usb-bus.2", "port": "1"}}},
-  "kernel": {"image": "kernel.img", "dtb": "board.dtb",
-             "append": "earlycon=uart8250,mmio32,0xff210000 root=PARTUUID=614e0000-0000 rootfstype=squashfs ro rootwait delayacct storagemedia=emmc androidboot.storagemedia=emmc androidboot.mode=normal androidboot.verifiedbootstate=orange android_slotsufix=_a vertype=rel androidboot.fwver=ddr-v1.07-6e9ae14bbb,bl31-v1.21,bl32-v1.07,uboot-scribbler"},
-  "data": {"partition": "oem", "overlay": ""},
-  "networks": {"wifi": {"nic": "user"}},
-  "adb": {"network": true, "guest_port": 5555, "arch": "aarch64", "uart": 1}
+  "chips": {
+   "reconnect_ms": 500,
+   "usb": {
+    "bus": "usb-bus.0",
+    "order": [
+     "e3",
+     "e2",
+     "e0",
+     "e1"
+    ],
+    "ports": {
+     "e3": "1.1",
+     "e2": "1.2",
+     "e0": "1.3",
+     "e1": "1.4"
+    }
+   },
+   "usb_also": {
+    "mcu": {
+     "bus": "usb-bus.2",
+     "port": "1"
+    }
+   }
+  },
+  "kernel": {
+   "image": "kernel.img",
+   "dtb": "board.dtb",
+   "append": "earlycon=uart8250,mmio32,0xff210000 root=PARTUUID=614e0000-0000 rootfstype=squashfs ro rootwait delayacct storagemedia=emmc androidboot.storagemedia=emmc androidboot.mode=normal androidboot.verifiedbootstate=orange android_slotsufix=_a vertype=rel androidboot.fwver=ddr-v1.07-6e9ae14bbb,bl31-v1.21,bl32-v1.07,uboot-scribbler"
+  },
+  "data": {
+   "partition": "oem",
+   "overlay": ""
+  },
+  "networks": {
+   "wifi": {
+    "nic": "user"
+   }
+  },
+  "adb": {
+   "network": true,
+   "guest_port": 5555,
+   "arch": "aarch64",
+   "uart": 1
+  }
+ },
+ "creator5": {
+  "name": "Creator 5 mainboard",
+  "soc": "Ingenic X2600",
+  "family": "ingenic-x2600",
+  "emulator": "qemu-system-mipsel",
+  "machine": "creator5",
+  "uarts": 8,
+  "console": 0,
+  "rotate": null,
+  "tb_size": 1024,
+  "image": "flashforge-creator5",
+  "data": {
+   "partition": "mmcblk0p7",
+   "overlay": "usr/data"
+  },
+  "networks": {
+   "wifi": {
+    "nic": "user"
+   }
+  },
+  "shell": {
+   "uart": 3,
+   "option": ""
+  },
+  "adb": {
+   "network": true,
+   "guest_port": 5555,
+   "arch": "mips"
+  },
+  "chips": {
+   "bootloader": true,
+   "writable": true
+  }
  }
 }

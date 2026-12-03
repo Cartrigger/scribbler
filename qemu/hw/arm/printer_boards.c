@@ -43,6 +43,7 @@
 #include "qapi/error.h"
 #include "qemu/main-loop.h"
 #include "system/cpu-timers.h"
+#include "hw/misc/scribbler_darwin.h"
 #include "qapi/visitor.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
@@ -4322,9 +4323,13 @@ static void *stall_beat(void *opaque)
 {
     BoardState *s = opaque;
 
+#ifdef __APPLE__
+    /* (macOS puts a thread's waits off by its standing, up to 9 ms for this one: a thread that only keeps time says so) */
+    scribbler_mac_thread_keeps_time(SCALE_MS);
+#endif
     for (;;) {
         qatomic_set(&s->w->beat_rt[s->chip], get_clock_realtime());
-        qemu_sleep_ns_precise(SCALE_MS);        /* (g_usleep() but on Windows: 1 ms there, not 1 to 2 - or 15.6, every beat a "stall") */
+        qemu_sleep_ns_precise(SCALE_MS);        /* (g_usleep() but on Windows and macOS: 1 ms there, not 1 to 2 - or 9, or 15.6, every beat a "stall") */
     }
     return NULL;
 }
@@ -4336,9 +4341,9 @@ static int stall_pct(BoardState *s, int64_t rt, int max_pct)
     int i, silent = -1;
 
     if (on < 0) {
-        on = !scribbler_getenv("STALL_WATCH") || atoi(scribbler_getenv("STALL_WATCH")) != 0;
+        on = !scribbler_getenv("STALL_WATCH") ? 1 : atoi(scribbler_getenv("STALL_WATCH"));
     }
-    if (!on || !s->d || !s->w || !qatomic_read(&cpu_clock_shared()->klipper)) {
+    if (!on || !s->d || !s->w || (on != 2 && !qatomic_read(&cpu_clock_shared()->klipper))) {
         return 100;
     }
     for (i = 0; i < s->d->nmcu && i < NMCU; i++) {

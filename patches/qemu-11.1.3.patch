@@ -1,5 +1,5 @@
 diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
-index b2f4c80..917133d 100644
+index b2f4c80..910794c 100644
 --- a/accel/tcg/cpu-exec.c
 +++ b/accel/tcg/cpu-exec.c
 @@ -37,6 +37,7 @@
@@ -23,7 +23,7 @@ index b2f4c80..917133d 100644
  
  static void align_clocks(SyncClocks *sc, CPUState *cpu)
  {
-@@ -83,18 +90,24 @@ static void align_clocks(SyncClocks *sc, CPUState *cpu)
+@@ -83,18 +90,30 @@ static void align_clocks(SyncClocks *sc, CPUState *cpu)
      sc->diff_clk += icount_to_ns(sc->last_cpu_icount - cpu_icount);
      sc->last_cpu_icount = cpu_icount;
  
@@ -35,6 +35,12 @@ index b2f4c80..917133d 100644
 -        sleep_delay.tv_nsec = sc->diff_clk % 1000000000LL;
 +        int64_t host_ns = sc->diff_clk / 100 * cpu_clock_slow_pct;
 +
++#ifdef __APPLE__
++        /* scribbler: nanosleep() is put off by macOS: the sleep that is not, where there is one (util/qemu-timer.c) */
++        qemu_sleep_ns_precise(host_ns);
++        sc->diff_clk = 0;
++        return;
++#endif
 +        sleep_delay.tv_sec = host_ns / 1000000000LL;
 +        sleep_delay.tv_nsec = host_ns % 1000000000LL;
          if (nanosleep(&sleep_delay, &rem_delay) < 0) {
@@ -53,7 +59,7 @@ index b2f4c80..917133d 100644
          sc->diff_clk = 0;
  #endif
      }
-@@ -374,10 +387,30 @@ static inline bool check_for_breakpoints(CPUState *cpu, vaddr pc,
+@@ -374,10 +393,30 @@ static inline bool check_for_breakpoints(CPUState *cpu, vaddr pc,
   * If found, return the code pointer.  If not found, return
   * the tcg epilogue so that we return into cpu_tb_exec.
   */
@@ -84,7 +90,7 @@ index b2f4c80..917133d 100644
  
      /*
       * By definition we've just finished a TB, so I/O is OK.
-@@ -389,22 +422,30 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+@@ -389,22 +428,30 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
      cpu->neg.can_do_io = true;
  
      TCGTBCPUState s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
@@ -2021,7 +2027,7 @@ index 53b9c83..3365525 100644
 +    return &none;
 +}
 diff --git a/system/cpu-timers.c b/system/cpu-timers.c
-index 9919b46..c54746d 100644
+index 9919b46..d2851ab 100644
 --- a/system/cpu-timers.c
 +++ b/system/cpu-timers.c
 @@ -23,6 +23,9 @@
@@ -2034,7 +2040,7 @@ index 9919b46..c54746d 100644
  #include "qemu/cutils.h"
  #include "migration/vmstate.h"
  #include "qapi/error.h"
-@@ -31,12 +34,14 @@
+@@ -31,12 +34,15 @@
  #include "qemu/main-loop.h"
  #include "qemu/option.h"
  #include "qemu/seqlock.h"
@@ -2046,10 +2052,11 @@ index 9919b46..c54746d 100644
  #include "system/cpu-timers-internal.h"
  #include "exec/icount.h"
 +#include "qemu/rcu.h"
++#include "hw/misc/scribbler_darwin.h"
  
  /* clock and ticks */
  
-@@ -71,13 +76,135 @@ int64_t cpu_get_ticks(void)
+@@ -71,13 +77,135 @@ int64_t cpu_get_ticks(void)
      return ticks;
  }
  
@@ -2186,7 +2193,7 @@ index 9919b46..c54746d 100644
      }
  
      return time;
-@@ -110,7 +237,7 @@ void cpu_enable_ticks(void)
+@@ -110,7 +238,7 @@ void cpu_enable_ticks(void)
                         &timers_state.vm_clock_lock);
      if (!timers_state.cpu_ticks_enabled) {
          timers_state.cpu_ticks_offset -= cpu_get_host_ticks();
@@ -2195,7 +2202,7 @@ index 9919b46..c54746d 100644
          timers_state.cpu_ticks_enabled = 1;
      }
      seqlock_write_unlock(&timers_state.vm_clock_seqlock,
-@@ -266,9 +393,183 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
+@@ -266,9 +394,186 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
  
  TimersState timers_state;
  
@@ -2357,6 +2364,9 @@ index 9919b46..c54746d 100644
 +    const char *slow = scribbler_getenv("SLOW"), *file = scribbler_getenv("CLOCK_FILE");
 +
 +    lifeline_init();
++#ifdef __APPLE__
++    scribbler_mac_process();    /* scribbler: this emulator's waits are not to be put off by macOS */
++#endif
 +
 +    if (slow && atof(slow) >= 1) {
 +        slow_base = slow_local.wanted = atof(slow) * 100 + 0.5;
@@ -4116,11 +4126,41 @@ index 4d15d1a..4a3898b 100644
  void tcg_gen_lookup_and_goto_ptr(void)
  {
      TCGv_ptr ptr;
+diff --git a/util/qemu-thread-posix.c b/util/qemu-thread-posix.c
+index 089606c..a8723c7 100644
+--- a/util/qemu-thread-posix.c
++++ b/util/qemu-thread-posix.c
+@@ -17,6 +17,7 @@
+ #include "qemu-thread-common.h"
+ #include "qemu/tsan.h"
+ #include "qemu/bitmap.h"
++#include "hw/misc/scribbler_darwin.h"
+ 
+ #if defined(CONFIG_PTHREAD_SET_NAME_NP) || defined(CONFIG_PTHREAD_GET_NAME_NP)
+ #include <pthread_np.h>
+@@ -388,6 +389,9 @@ static void *qemu_thread_start(void *args)
+     void *arg = qemu_thread_args->arg;
+     void *r;
+ 
++#ifdef __APPLE__
++    scribbler_mac_thread();     /* scribbler: macOS times a thread's waits by its class of service */
++#endif
+     if (qemu_thread_args->name) {
+         qemu_thread_set_name(qemu_thread_args->name);
+     }
 diff --git a/util/qemu-timer.c b/util/qemu-timer.c
-index d93a020..3b4f5c3 100644
+index d93a020..c871f85 100644
 --- a/util/qemu-timer.c
 +++ b/util/qemu-timer.c
-@@ -240,6 +240,11 @@ int64_t timerlist_deadline_ns(QEMUTimerList *timer_list)
+@@ -31,6 +31,7 @@
+ #include "system/replay.h"
+ #include "system/cpus.h"
+ #include "hw/core/cpu.h"
++#include "hw/misc/scribbler_darwin.h"
+ 
+ #ifdef CONFIG_POSIX
+ #include <pthread.h>
+@@ -240,6 +241,11 @@ int64_t timerlist_deadline_ns(QEMUTimerList *timer_list)
      if (delta <= 0) {
          return 0;
      }
@@ -4132,7 +4172,7 @@ index d93a020..3b4f5c3 100644
  
      return delta;
  }
-@@ -321,6 +326,68 @@ int qemu_timeout_ns_to_ms(int64_t ns)
+@@ -321,11 +327,90 @@ int qemu_timeout_ns_to_ms(int64_t ns)
  }
  
  
@@ -4179,7 +4219,9 @@ index d93a020..3b4f5c3 100644
 +/*
 + * scribbler: a thread's sleep of so many nanoseconds.  g_usleep() elsewhere; on Windows, where
 + * that is Sleep() in whole milliseconds ending at a clock tick (1 ms asked: 1 to 2, and 15.6
-+ * when the tick is the system's own), the high-resolution timer above.
++ * when the tick is the system's own), the high-resolution timer above; on macOS, where a sleep
++ * is put off by a share of its time that goes by who started the program (8 times it for a
++ * launchd job's), a timer that is not (hw/misc/scribbler_darwin.h).
 + */
 +void qemu_sleep_ns_precise(int64_t ns)
 +{
@@ -4194,6 +4236,11 @@ index d93a020..3b4f5c3 100644
 +    }
 +    Sleep((ns + SCALE_MS - 1) / SCALE_MS);
 +#else
++#ifdef __APPLE__
++    if (scribbler_mac_sleep_ns(ns)) {
++        return;
++    }
++#endif
 +    g_usleep(ns / 1000);
 +#endif
 +}
@@ -4201,7 +4248,22 @@ index d93a020..3b4f5c3 100644
  /* qemu implementation of g_poll which uses a nanosecond timeout but is
   * otherwise identical to g_poll
   */
-@@ -343,6 +410,28 @@ int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout)
+ int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout)
+ {
++#ifdef __APPLE__
++    /* scribbler: the time to wait as a timer among what is waited for, not as g_poll()'s whole milliseconds put off by macOS */
++    {
++        int ret = scribbler_mac_poll_ns(fds, nfds, timeout);
++
++        if (ret != -2) {
++            return ret;
++        }
++    }
++#endif
+ #ifdef CONFIG_PPOLL
+     if (timeout < 0) {
+         return ppoll((struct pollfd *)fds, nfds, NULL, NULL);
+@@ -343,6 +428,28 @@ int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout)
          return ppoll((struct pollfd *)fds, nfds, &ts, NULL);
      }
  #else

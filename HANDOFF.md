@@ -7612,3 +7612,117 @@ the seconds below are upper bounds)**
 - A stick's label is not checked against what the firmware shows; `new` makes FAT32 only.
 - Copy-back of a very large folder runs inside `stop`'s tidy-up: a start right after may wait.
 - `Machine::stop` now asks the guest to unmount rw sticks first (up to 30 s if adb hangs).
+
+## The Snapmaker U1's hand actions in the window: "Tool heads and build plate" (2026-12-03)
+
+Follows "The Snapmaker U1: the docks" and "The Snapmaker U1 in the 3D view". Commits 51b0ab2,
+1cac391, fba1023 (three small fixes), ad60594 (status), 0fdeec1 (the firmware's asks), ad0b3b4
+(the window), e5a1d9b (the 3D view's plate) and this section's. Pictures:
+~/scribbler-work/src/u1-hands-job/shots/ (s00-s16); logs beside them.
+
+**What it is.** What `scribbler control ID plate=off` and its fellows do had no place in the
+window; the firmware's Device Calibration asks "Remove the PEI sheet" and one had to go to a
+terminal. The printer window's "At the printer" panel now begins, on a printer whose status has
+`docks`, with a section "Tool heads and build plate" (gui/u1hands.h, class U1Hands; main.cpp
+only makes it in buildHands(), calls its sync() in display() and its asked() in lan()):
+- **Build plate taken off the bed** (also in the "At the printer" menu): `plate=off|on`;
+- for each head 1-4 (T0-T3) **Where it is**: In its dock / On the carriage / Taken away
+  (`headN=in`, `tool=N`, `headN=out`); **Dock jammed** (`dockN=jam|ok`); **Filament out**
+  (`filamentN=out|in`);
+- **Mains cut** (also in the menu): `mains=off|on`;
+- folded away, **Nozzle offsets (advanced)**: X, Y, Z of each head (`headN_offset=x/y/z`).
+Every control is the same `control` word (PrinterWindow::control) and shows what status
+reports twice a second, so a change from the command line and a head the firmware's own tool
+change fetched show too. Heads are named as the screen names them (1-4) with the G-code's T0-T3.
+
+**Nothing is switched off for a reason, on purpose.** The simulator takes every one of these
+words at any time (printer_boards.c boards_set_control): `tool=N` with another head carried puts
+that one into its dock, the plate comes off during a print, a head goes onto the carriage while
+it stands in a dock. The window mirrors that and says in tooltips what a word does beyond the
+obvious; a rule of the window's own would be invented. Mains and Filament out are greyed, with
+the reason, only when the printer's emulator does not report them (an emulator older than
+ad60594: **the installed emulators until the next install**).
+
+**Status gained two things** (printer_boards.c, no World or description change): `printer.mains`
+(true: on; only on a printer that watches the mains) and `printer.docks.filament` ([true for a
+head with filament in it]) - `control mains=off` and `filamentN=out` were not reported back.
+
+**The hint** (a framed line above the controls, the control's label bold). The core asks the
+printer's Klipper (moonraker.rs `asks`, `asks_of`; `lan status` gains "asks" on a U1 - one more
+Moonraker query every 3 s on this model only):
+- `extruder_offset_calibration.calibration_step` = `plate_detection_error`: the check found the
+  plate - "The printer is asking for the build plate to be taken off";
+- `save_result_completed`: the offsets are saved - "... to be put back";
+- `..._wait_cooled` that has lasted 6 s: the step after which the screen shows "Remove the PEI
+  sheet" (between two nozzles it lasts a moment; the screen's page itself is the firmware's GUI
+  program's and is not readable through Moonraker - gui.log has it, which needs adb);
+- `exception_manager` with error 523 / 40 (code 0002-0523-000N-0040, "Toolhead N+1 detached"):
+  "... asking for tool head N+1 to be put back into its dock".
+Each only while the simulated machine is not already so (the firmware's list keeps an error
+after its cause is gone).
+
+**The 3D view** shows the plate taken off: looks.json parts with `"plate": true` (the U1's rim,
+tab and text) and the plate with its lines are left out, a darker bed 0.7 mm lower is drawn
+(view3d.h setPlate; a reshape when it changes). Not drawn: the bed's calibration hole. Printed
+plastic stays where it was.
+
+**Small fixes on the way.**
+- `upload` / `files` on a switched-off U1: printer_data is on the oem partition and its gcodes a
+  link to /userdata/gcodes - `Machine::data_place` goes to the partition the link's first part
+  names (51b0ab2). SEEN: uploaded off, listed by `files` and by Moonraker after the start.
+- `scribbler logs` on a switched-off printer takes moonraker.log from its storage
+  (`Machine::stored_log`, through the same link; 1cac391). SEEN on the U1.
+- `create NAME snapmaker-u1 FILE` with a file not built by Snapmaker: the note ends with "A
+  printer made straight from such a file may not start: make one from Snapmaker's own update
+  first and put this file on it with install-update, or use a recipe that does" (fba1023;
+  install-update's note is as it was). SEEN with the Extended Firmware's tagged release.
+
+**SEEN** ("U1 hands job" = `create from=u1-stock fast_heat=on`; **fast heating on**, nothing
+else; a private qemu-system-arm with the status change by SCRIBBLER_QEMU and a private launcher;
+shown in the owner's launcher by --show; the controls clicked with xdotool in one --view window
+on a private Xvfb; host load 20-40 for most of it, time up to 10 times slower):
+- **Plate.** `EXTRUDER_OFFSET_ACTION_DETECT_PLATE PRESENCE=0` (the command behind the page's
+  Next) with the plate on: "The plate has not been removed", the screen "Heated Bed Detection
+  Anomaly ... PEI sheet detected as not removed", step plate_detection_error, the hint (s01,
+  s15). The checkbox ticked: status plate false; the same command passes, plate_detected, -0.650
+  beside and -2.750 over the hole (s02, s03); the view with the bare bed (s04, s16). The screen's
+  own wizard was not driven to that page (the recipe u1-stock does that with `control`).
+- **A head taken away.** Head 4 "Taken away", T3: "Extruder extruder3 is not allowed to switch,
+  detected that extruder3 is detached", extruder3 UNKNOWN, the screen "Toolhead 4 detached.
+  Manually reinstall the toolhead into its dock" (s05, s06); the hint for it (s14).
+- **A head on the carriage by hand.** Head 3 "On the carriage": status at [dock, dock, carriage,
+  dock], tool 2; the firmware extruder2 ACTIVATE (active and grab-valid pins), extruder PARKED;
+  the view with head 3 on the carriage and its dock empty (s07-s09).
+- **A dock jammed.** Dock 2 ticked, T1: "extruder1 pickup failed" (error 523 / 23), as from the
+  command line (s10, s11).
+- **Mains cut during a print** (u1-square-1.gcode by run-test, cut after the first 20 mm of
+  filament): "mcu: Power loss triggered" (0003-0522-0000-0017), Klipper shut down,
+  power_loss_flag 1 (s12, s13). Mains on, FIRMWARE_RESTART: ready again, and the screen asks
+  "recovery printing - The printer was powered off during printing, do you want to resume
+  printing?" (s14) - not answered; the recovery itself is still untried.
+- Filament 2 "out": filament_motion_sensor e1_filament filament_detected false (s14, with the
+  offsets folded out showing 0.12/-0.08/0.04 and the others).
+**Built, not seen:** the "put the plate back" hint (save_result_completed) and the lasting
+`_wait_cooled` one - both need the screen's offset calibration (40 min and more); changing an
+offset from the window; the two menu entries; the greyed controls with an older emulator; macOS
+and Windows (the code is plain Qt widgets; no variable named near/far/small/interface).
+**Checks:** cargo test 168 + 15 + 7 + 2 + 2 passed; cargo check x86_64-pc-windows-gnu;
+describe-all byte-identical (24 files); the GUI builds (private directory); qemu-system-arm
+builds (private directory; the other three emulators not rebuilt - the change is in
+printer_boards.c's status only). Not run: the stand-alone C tests, chip-check.
+
+**Mind / open:**
+- **Nothing is installed.** The window with the installed emulators shows the section with
+  Mains and Filament greyed.
+- **A --view window of a U1 took 116 % of a core** on the job's Xvfb - that is software OpenGL
+  (llvmpipe), with the "At the printer" tab in front of the 3D view. Not profiled: whether the
+  3D view repaints while hidden (it polls the motion record every 40 ms and repaints on a
+  change), the screen's picture, or software GL alone is for the performance investigation,
+  on the real display's GPU.
+- The firmware's error list is not cleared by putting things right: the hint looks at the
+  machine, not at the list alone.
+- The hint for the plate is the calibration's only; a print started with the plate off (the
+  firmware's "The plate has been removed") gets none.
+- A commit of this job once took files another job had staged; from that came agent-rules'
+  line on private indexes.
+- The printer "U1 hands job" is deleted; the owner's "U1" and "U1 extended" were not touched.

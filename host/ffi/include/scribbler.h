@@ -351,6 +351,18 @@ char *nvm_usb_wait_json(const char *id, const char *slot, double seconds, nvm_li
  * nvm_usb_do_json "plug" with a = "pc:BUS.PORT" (options {"keep", "force"}), "unplug" with the
  * slot ("pc1"). */
 char *nvm_usb_pc_json(const char *id);
+/* "Allow access…" (Linux; host/core usbaccess.rs): a device this user has no permission on is
+ * given to this user through the desktop's password dialog (pkexec; argument vectors only).
+ * mode "once" (an ACL until it is unplugged) | "always" (a udev rule for its vendor:product),
+ * what = "pc:BUS.PORT": act 0 - {"ok", "device", "node", "can" (false: open to this user
+ * already), "commands" (as typed by hand, with sudo), "asks" (password questions), "elevate"
+ * (pkexec's path, null: none), "what"}; act 1 - done (blocks until the dialog is answered):
+ * {"ok", "outcome": "done"|"cancelled"|"refused"|"failed", "said", "access", "ran", "by_hand",
+ * "lines"}; "ok" false: refused before anything was asked ("error"). mode "forget", what =
+ * "VENDOR:PRODUCT", act 1: our rule for it taken out. mode "list": {"ok", "file", "devices"}.
+ * nvm_usb_pc_json's devices have "node" and "allow" (whether this can be offered), and the
+ * answer "allowed" (the devices allowed always). */
+char *nvm_usb_access_json(const char *what, const char *mode, int act);
 
 /* Adapters and units a user attached to a printer (host/core attach.rs): the USB page's second part.
  * nvm_attach_json: {"ok", "running", "socket", "kernel" {"kernel", "drivers", "unknown"}, "adapters"

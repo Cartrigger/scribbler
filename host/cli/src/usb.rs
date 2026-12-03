@@ -5,7 +5,7 @@ use scribbler_core::machine::Machine;
 use scribbler_core::usb;
 use std::path::Path;
 
-const HOW: &str = "usb ID | usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE] [wait] | usb ID new SIZE [fat32] [name=LABEL] | usb ID unplug SLOT|NAME|PATH | usb ID pc | usb ID plug pc:VENDOR:PRODUCT|pc:BUS.PORT [keep] [--force] | usb ID unplug pc:...";
+const HOW: &str = "usb ID | usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE] [wait] | usb ID new SIZE [fat32] [name=LABEL] | usb ID unplug SLOT|NAME|PATH | usb ID pc | usb ID plug pc:VENDOR:PRODUCT|pc:BUS.PORT [keep] [--force] | usb ID unplug pc:... | usb ID allow pc:VENDOR:PRODUCT|pc:BUS.PORT [always] | usb ID allowed | usb ID forget VENDOR:PRODUCT";
 
 pub fn run(args: &[String]) -> Result<()> {
     let Some(id) = args.get(1) else { bail!("{HOW}") };
@@ -89,6 +89,45 @@ pub fn run(args: &[String]) -> Result<()> {
                 }
             }
             println!("{}", l["note"].as_str().unwrap_or(""));
+        }
+        // "Allow access" (Linux): the password asked by the desktop's dialog, or on this terminal
+        Some("allow") => {
+            let Some(what) = rest.get(1) else { bail!("usb ID allow pc:VENDOR:PRODUCT|pc:BUS.PORT [always]") };
+            let mode = scribbler_core::usbaccess::Mode::parse(rest.get(2).copied().unwrap_or("once"))?;
+            let r = scribbler_core::usbaccess::allow(what, mode, true, &say)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+            }
+            for l in r["by_hand"].as_array().into_iter().flatten() {
+                println!("  {}", l.as_str().unwrap_or(""));
+            }
+            if r["outcome"] != "done" {
+                std::process::exit(1);
+            }
+        }
+        Some("allowed") => {
+            let a = scribbler_core::usbaccess::allowed();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&a)?);
+                return Ok(());
+            }
+            let list = a["devices"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                println!("no device is allowed always by scribbler ({})", a["file"].as_str().unwrap_or(""));
+            }
+            for d in list {
+                println!("{}  (usb {id} forget {} takes it away)", d.as_str().unwrap_or(""), d.as_str().unwrap_or(""));
+            }
+        }
+        Some("forget") => {
+            let Some(what) = rest.get(1) else { bail!("usb ID forget VENDOR:PRODUCT") };
+            let r = scribbler_core::usbaccess::forget(what, true, &say)?;
+            for l in r["by_hand"].as_array().into_iter().flatten() {
+                println!("  {}", l.as_str().unwrap_or(""));
+            }
+            if r["outcome"] != "done" {
+                std::process::exit(1);
+            }
         }
         Some("plug") if rest.get(1).is_some_and(|w| w.starts_with("pc:")) => {
             let p = scribbler_core::usbhost::plug(&mut m, rest[1], rest.iter().skip(2).any(|a| *a == "keep"), rest.iter().any(|a| *a == "--force"), &say)?;

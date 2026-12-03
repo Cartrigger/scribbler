@@ -341,8 +341,21 @@ keyboards and mice, hubs, a disk with something mounted (the mounts are named) o
 system runs from, a network adapter that is up. What each system allows:
 
 - **Linux:** you need permission on the device's node (`/dev/bus/usb/BBB/DDD`). For a device
-  you have none on, the list prints the udev rule that gives it, for you to install as root;
-  scribbler never runs sudo. The kernel's own driver gets the device back afterwards.
+  you have none on, **Allow access…** in the window (or `scribbler usb ID allow pc:154b:1006
+  [always]`) asks for the administrator's password with your desktop's own dialog (polkit's
+  `pkexec`, as KDE or GNOME ask) and gives it to you - "This time": an ACL for you on that node
+  until the device is unplugged (`setfacl -m u:UID:rw /dev/bus/usb/BBB/DDD`); "Always for this
+  device": a udev rule for its vendor:product (`TAG+="uaccess"`) appended to
+  `/etc/udev/rules.d/70-scribbler-usb.rules` under a line of ours, then `udevadm control
+  --reload` and `udevadm trigger` for that device, so no unplugging is needed. Each command is
+  its own `pkexec`, so "Always" may ask up to three times; the dialog says "Authentication is
+  required to run a program as another user" with the command in its details. `usb ID allowed`
+  lists what it allowed, `usb ID forget 154b:1006` (or "Always allowed…" in the window) takes
+  only its own lines out again. Only argument vectors built from numbers reach these commands,
+  never a device's own name; keyboards, mice, hubs and the system's disk are refused before
+  anything is asked. Without pkexec or a password dialog (a bare window manager, a container),
+  the commands to run as root are shown instead; a closed dialog changes nothing. The kernel's
+  own driver gets a device back after the printer.
 - **Windows:** libusb can take a device only where the **WinUSB** driver is on it. Put it
   there with [Zadig](https://zadig.akeo.ie) for that one device; Windows' own driver then no
   longer has it (a disk is no disk in Windows any more) until you remove the device with its

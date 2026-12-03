@@ -7,8 +7,8 @@
 //! opens, claims or resets a device - only the emulator does, when the user plugs one in:
 //! - Linux: /sys says everything (class of each interface, the driver bound, the disks and
 //!   network adapters behind it, what is mounted), and the device node's permission says
-//!   whether this user can take it; without it the udev rule for that device is printed.
-//!   Nothing here runs sudo.
+//!   whether this user can take it; without it the udev rule for that device is printed, and
+//!   `usbaccess` can give it through the desktop's password dialog when the user asks.
 //! - Windows: the emulator's own list of devices (`info usbhost`), and from the registry the
 //!   driver Windows has on each: libusb can take a device only where that is WinUSB (put there
 //!   with Zadig), which is said; a keyboard, a disk or a hub on Windows' own drivers cannot be
@@ -50,13 +50,33 @@ pub struct Device {
     pub remedy: Option<String>,
     /// why taking it would hurt this computer's session; plugged in only with --force
     pub refuse: Option<String>,
+    /// Linux: the kernel's name of its place in /sys ("1-4.2")
+    pub place: String,
 }
 
 impl Device {
     pub fn json(&self) -> Value {
         json!({"id": format!("{:04x}:{:04x}", self.vendor, self.product), "name": self.name, "bus": self.bus, "port": self.port,
                "at": format!("{}.{}", self.bus, self.port), "addr": self.addr, "speed": self.speed, "kinds": self.kinds,
-               "cannot": self.cannot, "remedy": self.remedy, "refuse": self.refuse})
+               "cannot": self.cannot, "remedy": self.remedy, "refuse": self.refuse,
+               // Linux: its node, and whether "Allow access" can give it (no permission, nothing refused)
+               "node": if self.place.is_empty() { Value::Null } else { json!(format!("/dev/bus/usb/{:03}/{:03}", self.bus, self.addr)) },
+               "allow": cfg!(target_os = "linux") && self.cannot.is_some() && self.refuse.is_none() && !self.place.is_empty()})
+    }
+}
+
+/// Whether this user may open a device node for reading and writing (asked of the file system:
+/// nothing is opened).
+pub fn can_open(node: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::CString::new(node.as_os_str().as_bytes()).map(|c| unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::W_OK) } == 0).unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = node;
+        false
     }
 }
 
@@ -67,7 +87,8 @@ pub fn udev_rule(vendor: u16, product: u16) -> String {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn remedy_linux(vendor: u16, product: u16) -> String {
-    format!("as root, put this line into /etc/udev/rules.d/70-scribbler-usb.rules, run `udevadm control --reload`, and plug the device in again:\n  {}", udev_rule(vendor, product))
+    format!("\"Allow access…\" in the printer window's USB page (or `scribbler usb ID allow pc:{vendor:04x}:{product:04x} [always]`) asks for the administrator's password and gives it to you; \
+             or by hand, as root: put this line into /etc/udev/rules.d/70-scribbler-usb.rules, run `udevadm control --reload`, and plug the device in again:\n  {}", udev_rule(vendor, product))
 }
 
 /// What a device is and whether taking it would hurt, from what /sys says of it: `interfaces`
@@ -172,12 +193,12 @@ pub fn devices() -> Result<Vec<Device>> {
         let (kinds, refuse) = judge(hex(&d.join("bDeviceClass")) as u8, &interfaces, &disks, &nets);
         let node = format!("/dev/bus/usb/{bus:03}/{addr:03}");
         // (asked of the file system: nothing is opened)
-        let ok = std::ffi::CString::new(node.clone()).map(|c| unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::W_OK) } == 0).unwrap_or(false);
+        let ok = can_open(Path::new(&node));
         let (cannot, remedy) = if ok { (None, None) } else {
             (Some(format!("no permission on {node} (it belongs to root)")), Some(remedy_linux(vendor, product)))
         };
         let label = [read(&d.join("manufacturer")), read(&d.join("product"))].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
-        out.push(Device { vendor, product, name: label, bus, port: read(&d.join("devpath")), addr, speed: read(&d.join("speed")), kinds, cannot, remedy, refuse });
+        out.push(Device { vendor, product, name: label, bus, port: read(&d.join("devpath")), addr, speed: read(&d.join("speed")), kinds, cannot, remedy, refuse, place: name });
     }
     out.sort_by(|a, b| (a.bus, &a.port).cmp(&(b.bus, &b.port)));
     Ok(out)
@@ -321,14 +342,14 @@ pub fn list(m: &Machine) -> Value {
         }
         v
     }).collect();
-    json!({"devices": devices, "plugged": now, "error": error,
+    json!({"devices": devices, "plugged": now, "error": error, "allowed": crate::usbaccess::allowed()["devices"],
            "note": "A real device answers in real time; a printer that runs slowed does not, so devices with tight timing may misbehave while the status bar says \"x slower\"."})
 }
 
-fn find(all: &[Device], what: &str) -> Result<Device> {
+pub(crate) fn find(all: &[Device], what: &str) -> Result<Device> {
     let what = what.strip_prefix("pc:").unwrap_or(what);
     let found: Vec<&Device> = if let Some((v, p)) = what.split_once(':') {
-        let (v, p) = (u16::from_str_radix(v, 16).map_err(|_| anyhow!("VENDOR:PRODUCT in hexadecimal, like 154b:1006"))?, u16::from_str_radix(p, 16).map_err(|_| anyhow!("VENDOR:PRODUCT in hexadecimal, like 154b:1006"))?);
+        let (v, p) = crate::usbaccess::vendor_product(&format!("{v}:{p}")).map_err(|_| anyhow!("VENDOR:PRODUCT in hexadecimal, like 154b:1006"))?;
         all.iter().filter(|d| d.vendor == v && d.product == p).collect()
     } else if let Some((b, p)) = what.split_once('.') {
         all.iter().filter(|d| d.bus.to_string() == b && d.port == p).collect()

@@ -199,12 +199,22 @@ const USAGE: &str = "usage: scribbler <command>
                                      unless --force: keyboards and mice, hubs, a disk with something mounted (which
                                      mount is said) or that the system runs from, a network adapter that is up.
                                      Linux: you need permission on the device's node; for a device you have none on,
-                                     the udev rule that gives it is printed (nothing here runs sudo). Windows: only a
+                                     the udev rule that gives it is printed, or `usb ID allow` gives it. Windows: only a
                                      device with the WinUSB driver on it (put there with Zadig, for that one device)
                                      can be taken; the list says which driver each has. macOS: storage, keyboards, mice
                                      and some cameras are not let go of without root. A real device answers in real
                                      time, a printer running slowed does not: devices with tight timing may misbehave
                                      while the status bar says \"x slower\"
+  usb ID allow pc:VENDOR:PRODUCT|pc:BUS.PORT [always]
+                                     Linux: a device you have no permission on given to you, the password asked by
+                                     the desktop's own dialog (polkit's pkexec) or on this terminal: once - an ACL
+                                     for you on its node until it is unplugged (setfacl); always - a udev rule for
+                                     its vendor:product in /etc/udev/rules.d/70-scribbler-usb.rules (tee -a, then
+                                     udevadm control --reload and udevadm trigger for it: up to three questions).
+                                     Refused before anything is asked: what `plug` refuses. Without pkexec the
+                                     commands to run as root are printed
+  usb ID allowed                     the devices `allow ... always` has allowed
+  usb ID forget VENDOR:PRODUCT       its rule taken out again (only the lines it added)
   attach ID                          what is plugged into the printer: its USB socket's sticks and adapters, each adapter's
                                      bus and the units on it, and what the printer's Linux made of each (/dev/ttyUSB0 ...)
   attach ID usb-rs485 [chip=ch340|cdc-acm|ft232r|cp2102] [name=NAME] [baud=230400] [force]

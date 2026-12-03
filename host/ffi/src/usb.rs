@@ -89,3 +89,26 @@ pub unsafe extern "C" fn nvm_usb_wait_json(id: *const c_char, slot: *const c_cha
     let user = user as usize;
     guarded(move || Ok(json!({"end": usb::wait_mounted(&Machine::open(&id)?, &slot, seconds, &|v| tell(cb, user, v))})))
 }
+
+/// "Allow access…" (Linux; host/core usbaccess.rs). mode "once" | "always" with what =
+/// "pc:BUS.PORT": act 0 - what would be done, without doing it (`usbaccess::preview`); act 1 -
+/// done, through the desktop's password dialog (`usbaccess::allow`: blocks until the dialog is
+/// answered). mode "forget" with what = "VENDOR:PRODUCT", act 1. mode "list": the devices allowed
+/// always (`usbaccess::allowed`).
+#[no_mangle]
+pub unsafe extern "C" fn nvm_usb_access_json(what: *const c_char, mode: *const c_char, act: i32) -> *mut c_char {
+    let (what, mode) = (text(what), text(mode));
+    guarded(move || {
+        use scribbler_core::usbaccess;
+        let lines: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        let say = |l: &str| lines.lock().unwrap().push(l.to_string());
+        let mut r = match (mode.as_str(), act) {
+            ("list", _) => usbaccess::allowed(),
+            ("forget", 1) => usbaccess::forget(&what, false, &say)?,
+            (m, 0) => usbaccess::preview(&what, usbaccess::Mode::parse(m)?)?,
+            (m, _) => usbaccess::allow(&what, usbaccess::Mode::parse(m)?, false, &say)?,
+        };
+        r["lines"] = json!(lines.into_inner().unwrap_or_default());
+        Ok(r)
+    })
+}

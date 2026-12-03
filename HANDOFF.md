@@ -6623,3 +6623,102 @@ K1C's self-checks, mains=off on a head alone.
   readers: not simulated.
 - A start through Moonraker alone uses whatever heads the last task named: say
   `SET_PRINT_USED_EXTRUDERS EXTRUDERS=0,1` first (or start from the screen).
+
+## Developer access for someone who downloads a release: the packages carry the adb daemon (2026-12-03)
+
+**What it is.** adb and the root shell without building anything: the release packages carry
+nocry-adbd for each of the printers' processors, `create ... adb=on` takes the one for the
+model, and the New printer dialog has a "Developer access (adb and a root shell)" box.
+Recipes and `golden make` use the same search, so they work for a user without `--adbd`.
+
+**What ships, and where.** Three daemons - `nocry-adbd-arm` (Allwinner T113), `nocry-adbd-mipsel`
+(Ingenic X2000E; one file - build-adbd.sh --mips makes the little-endian one only, and the
+"-mips" name in older work folders is the same file) and `nocry-adbd-aarch64` (SV08, U1) - with
+`nocry-adbd.txt` (the nocry commit, the zig, the three checksums), `nocry-adbd-LICENSE.txt`
+(nocry's tools/adbd is MIT, its own LICENSE file; the rest of nocry is under another licence,
+not touched here) and `musl-COPYRIGHT.txt` (musl is linked into each; MIT, from zig's lib):
+- Linux AppImage: `usr/bin/tools/`; Windows folder: `tools\`; macOS: `Contents/Resources/tools/`.
+- Pinned in `.github/workflows/release.yml` (env at the top): `NOCRY_COMMIT`
+  9ecca0f96419c5f6fdd3d11a4d5982323a5fc6b0 (nocry's main today; nocry-adbd 0.2.0 with --tty, the
+  16 KiB serial limit and "the parent may keep the line open"), `ZIG_VERSION` 0.17.1 with
+  `ZIG_SHA256` of ziglang.org's x86_64-linux download.
+- Built ONCE, in a job of its own (`adbd`, Linux) by `tools/package-adbd.sh COMMIT OUT [SRC]`
+  (fetches that one commit, runs tools/hi/build-adbd.sh three times, checks each daemon has
+  what `create` looks for, writes the note and licences), uploaded as the artifact `adbd`;
+  the three package jobs `needs: adbd` and download it. The publish job copies only
+  dl/linux, dl/windows, dl/macos, so the artifact is not a release file.
+- The build is reproducible so far: built here from the fetched commit with zig 0.17.1, the three
+  files are byte for byte those in the owner's `<work>/tools` (sha256 in the workflow; a
+  difference there is a warning, not a failure).
+
+**The lookup** (`host/core/src/developer.rs`, new; `recipe::find_adbd` now calls it):
+`adb=FILE`, else `$SCRIBBLER_ADBD`, else `nocry-adbd-<arch>` in `tools/` beside the program,
+`../Resources/tools`, then `<work>/tools` (a build from source: unchanged for the owner). Not
+through `paths::tool()`: that adds `.exe` on Windows and falls back to /usr/sbin and the PATH.
+`adb=on|true|yes|1` is the bundled one; `adb=off` none. None found: the message says where it
+looked and how to build one. `scribbler where --tools` lists the emulators, debugfs and the
+daemons with the package's note (plain `where` still prints the work folder alone - scripts
+use it). `machine::models_listed` gained "developer" per model: {can, adb, shell, copy, why, note}.
+
+**The dialog** (gui/main.cpp): the box sits below the presets; off by default; the last choice
+is kept as `preferences/new-printer-developer` and has a box in Preferences, "New printers".
+It sends adb=on and shell=on as the board has them (the K3 and U1 have no shell UART: adb
+only). Greyed with the reason: a model that cannot be made; no debugfs (every model but the
+NAND ones - so on Windows, whose package has no debugfs, only the K3 can have it); no daemon and
+no shell; a copy of an image (except NAND and the SV08). With no daemon but a shell UART it
+reads "Developer access (a root shell)". Notes: the U1 - "Turns on Snapmaker's debug mode: an
+IP address and a status line on the screen, and changes to the system persist."; a printer
+whose adb goes over its own Wi-Fi - "adb comes over the serial line at once, and over the
+network once Wi-Fi is joined." No model is marked no_development in models.json: every board in
+boards.json has an "adb" entry, so today nothing is greyed for the model's own sake except
+the "not yet" ones. `--selftest-new` knows `developer on|off`.
+
+**SEEN** (no speed-ups; a scratch folder laid out like the AppImage's usr/bin - scribbler,
+scribbler-gui, tools/ with the daemons and debugfs, qemu/ - with SCRIBBLER_WORK an empty
+scratch folder, no `<work>/tools`):
+- `create "adbship k1c" k1c adb=on shell=on` from the CLI; started; `scribbler adb ID 'uname -a'`
+  answered at 7 s of uptime over the serial line (Linux K1C-... 4.4.94 mips, uid 0).
+- A U1 made by the dialog on a private Xvfb with the box ticked (the log: "Snapmaker's debug
+  switch is on ... nocry-adbd on port 5555 ... and on its spare UART (ttyS1)"); started; adb
+  answered at 33 s (Linux lava 6.1.99 aarch64; /oem/.debug and /usr/bin/nocry-adbd there).
+- `golden make k1c-stock --model k1c` with no --adbd: the printer made with the bundled daemon,
+  all 27 steps of the recipe (first-start pages, self-check; its adb steps included) in
+  11m 30s on a busy computer, the snapshot taken, the printer deleted (the snapshot then
+  deleted too).
+- Without a daemon anywhere: `create ... adb=on` ends with the message and leaves no printer.
+- linuxdeploy on a toy AppDir with the daemons in usr/bin/tools: it leaves them byte for byte
+  alone, but **appimagetool refuses an AppDir with several architectures** until ARCH=x86_64
+  is set - the workflow sets it now.
+- The Linux smoke-test lines (where --tools greps, the checksum check) run against that folder.
+All test printers deleted.
+
+**Checks:** cargo test 158 passed (with the Extended Firmware job's uncommitted edits in the
+tree); cargo check for x86_64-pc-windows-gnu; the GUI builds (private directory); describe-all
+byte-identical (24 files) against the installed program; the workflow parses as YAML.
+**Not run:** the workflow itself. Nothing is installed.
+
+**The trial run (workflow_dispatch) must show:**
+1. Job `adbd`: zig's download passes its checksum; package-adbd.sh prints the note with the
+   commit; the three `sha256sum -c` lines OK (a "::warning::" there means ubuntu's build
+   differs from the owner's - look, do not panic).
+2. All three package jobs start after it and their "download-artifact adbd" step finds 6 files.
+3. Linux: linuxdeploy ends in "Success" with "Using architecture x86_64"; the smoke test's
+   `where --tools` shows three daemons under squashfs-root/usr/bin/tools, the commit line, and
+   three "OK" checksum lines (linuxdeploy did not strip or patch them).
+4. Windows: `where --tools` shows them under `tools\` (no `.exe` asked for); the Get-FileHash
+   loop passes. Mind: debugfs reads "debugfs.exe" (not found) there - expected.
+5. macOS: the codesign loop (now `tools/debugfs` alone, not `tools/*`) and `codesign --force
+   --deep` / `--verify --deep` accept ELF files among the bundle's resources - the one step
+   that could not be tried here; then `where --tools` under `/Resources/tools/` and three
+   `shasum -c` OK lines (signing left them alone).
+6. The QEMU caches are keyed on release.yml: this change rebuilds the emulators once in each job.
+
+**Open questions / mind:**
+- Windows has no debugfs, so there developer access is the K3's only. A debugfs for Windows
+  (or writing the services with our own ext4 code) would open the rest.
+- The dialog's "Firmware" row reads "Creality's" for the U1 and the SV08 (older than this job).
+- The README's adb passage still says the CFS-C K1C has no place for the daemon (it has, since
+  the kernel repack): left for whoever owns that text.
+- $SCRIBBLER_ADBD is one file for every processor (as before); `create` refuses a wrong one.
+- Bumping the daemon: change NOCRY_COMMIT (and the three expected sums in the adbd job, or
+  live with the warning).

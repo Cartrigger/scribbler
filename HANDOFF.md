@@ -5997,3 +5997,116 @@ a second place for device and volume into three emulator builds). About 2 to 4 d
 - The pitch of the buzzers that sound by themselves is assumed (2400 Hz; the K2's 4000 Hz).
 - The launcher's window and a `--view` of the same printer both play it.
 - The CFS-C line's sound path (no sound-card module loaded; a `cmd_pwm_audio`) is not determined.
+
+## The Snapmaker U1: its five controller chips on their own firmware; Klipper ready (2026-12-03)
+
+Follows "The Snapmaker U1: the screen and touch; adb". Commits cc2e719 (the chip models), 7bf06ac
+(the QEMU patch's meson line), 6ec0307 (the board, the cable, the launcher: ready), ab8a310 (homing
+and heating), and this section's. Scratch: ~/scribbler-work/src/snapmaker-u1-work/chips/ (t1, t2:
+a chip alone with chip-check; `tapdec.py RUN-DIR CHIP`: Klipper's messages from a tap log, the
+heads' USB cables included; shots/; regress/). Chip source read: github.com/Snapmaker/u1-klipper
+(src/stm32, lib/at32f403a, lib/at32f415; the clone is in ~/scribbler-work/firmware/snapmaker-u1/src/).
+Still nothing of Snapmaker's in the repository.
+
+**What the firmware is.** Both builds are Klipper's STM32F1 port ("stm32f103xe" at 240 MHz for the
+AT32F403A, "stm32f105xc" at 144 MHz for the AT32F415) with Artery's library for the clocks, two
+timers and the flash. No boot loader: the files are the flash from 0x08000000. The main chip talks
+Klipper on UART5 (PB8/PB9, 921600) and its USB port is a gs_usb CAN bridge (1d50:606f); a head's
+only line is its USB port (CDC-ACM, 1d50:614e). **Every chip's USB product string ends in the
+firmware's version** ("stm32f103xe-20261110105617-27a6d37c18"), which is what systemUpgrade.sh
+compares with /home/lava/firmware_MCU/VERSION: the emulated chips say it themselves, so the check
+passes and nothing is re-flashed. The main chip therefore needs its USB port plugged in too.
+
+**qemu/hw/arm/at32.c** (new; `at32f403a()`, `at32f415()` before `gd32_init()`, family GD32_F303;
+hooks in gd32f303.c are `if (s->at32)` lines, the memory and flash sizes fields): the clock unit
+(the PLL not reckoned: the nominal clock once switched to), UART5 = the F303 model's USART1 at
+0x40005000 / interrupt 53, SPI1-4 (`spi_bus_byte(board, bus, out)`), CAN2 = the model's bxCAN at
+0x40006800 / interrupts 68-71, the flash controller with its second register set (above 512 KiB)
+and 2 KiB / 1 KiB sectors (the power-loss records at 0x080ff000 / 0x0801f800), the F403A's USB =
+stm32_usbfs.c's, and two new things:
+- **USB OTG FS in device mode** (0x50000000, interrupt 67) as Klipper's usbotg.c drives it: the
+  receive FIFO as a queue of status words with their data (GRXSTSR/GRXSTSP, packet kinds 2, 3, 4,
+  6), IN packets written into an endpoint's FIFO after DIEPTSIZ and the enable, DAINT/GINTSTS.
+  Its other end is the existing chip cable (usb_chip_link.h), unchanged. Not modelled: host mode,
+  the reset/enumeration interrupts' effects, isochronous, DMA, DFU (the ROM loader).
+- **The coil's two timers** (F415: TMR2 counts the nozzle coil's oscillator on PA0, TMR5 times
+  200 pulses and captures; `count_hz(board, pin)`): one event a capture, the count worked out
+  from the frequency - about 7000 interrupts a second a head, as on the chip.
+chip-check basics PASS on both (clocks 0.9999 and 1.0000).
+
+**The board (rk3562.c):** UART6 was there; the xHCI needed "slots" (left alone it had one, the
+hub's); the main chip's USB cable goes into the full-speed host's port 1 (the real CH334P hub is
+left out: a second usb-hub of QEMU's aborts the machine, both are saved under one name).
+**The chip cable on an xHCI (usb_chip_link.c):** an xHCI sends SET_ADDRESS itself and wants it done
+at once (answered, then played to the chip; the next request waits its turn); it hands over whole
+transfers (two Klipper blocks written together are more than a packet: sent on packet by packet);
+and it takes no NAK for a transfer queued behind another (held until the chip has room). All
+three only when the host is an xHCI; the SV08's OHCI path is as it was (not re-run: no SV08 here).
+
+**The simulator (printer_boards.c):** NMCU 3 -> 5 (**the World's layout changed, and has a new
+field at its end: all emulators of a printer must be of one build**); families "at32f403a",
+"at32f415"; stepper drivers on SPI (`"cs"`, `"spi"`, `"diag_low"`: a TMC2240's 40-bit datagrams,
+the answer one datagram late, IOIN's version 0x40, stall on DIAG0); `"analog"`: inputs held at a
+level, with `"head"`/`"carried"` for the docks' and heads' sensors, which follow `tool_on` in the
+World (**control tool=N | none**, by hand - the docks' latches are not simulated);
+`"z_stall_at"`: the Z motor stalls with the bed at the bottom; `"coils"`: each nozzle's coil,
+`board_count_hz()` - at rest the middle of the configuration's range, raised by the bed by 600 Hz
+at the surface and 1/e of that every 0.07 mm above (**a guess**, chosen so that the firmware's
+"300 Hz above rest" lands just above the surface; not measured on a printer).
+
+**The launcher:** models.json `"chips": {"mcu": {"firmware", "family"}, "e?": {...}}`
+(cfg::Hints::chips: chips whose files and dictionaries do not say what they are); boards.json
+rk3562 "uarts": 7, `chips.usb.ports` (a chip's port by name: the heads at 1.1-1.4 as printer.cfg
+names them) and `chips.usb_also` (a UART chip's USB cable too: the chip's third -serial, endpoint
+"mcu-usb"); runner: `/dev/serial/by-path/...-usb-...` is a chip on USB; cfg.rs: [tmc2240 ...],
+the further extruders' drivers, [park_detector], [inductance_coil], Z's virtual end stop;
+`describe PRINTER.CFG FW model=ID` applies a model's hints.
+
+**SEEN** (printer "U1 chips job" made by `create` from update 2.1.2.159; private emulator and
+launcher builds - `<work>/src/snapmaker-u1-work/chips-build`, `chips-target` - started with
+`scribbler start` and SCRIBBLER_QEMU, one --view window of a private GUI copy, because the open
+launcher's own core was older than the model's change; no speed-ups):
+- kernel: usb 1-1.1 .. 1-1.4 = the heads (ttyACM0-3), usb 3-1 = the main chip (gs_usb);
+  S60klipper: "Main MCU online 20261110105617 27a6d37c18", no "Need to revert", no DFU attempt,
+  "Main MCU model: stm32f103xe, config: printer.cfg";
+- Klipper: all five loaded and configured, **"Printer is ready"** (`scribbler wait ID ready` exit
+  0, about 60 s after the start; was 2 min 20 s to the services without chips), four heads
+  PARKED, extruders, bed and cavity 24 C, Fluidd 200; the screen shows the first-start Language
+  page with no "System Failed to Start" (shots/01-after-ready.png);
+- with `control ID tool=0`: **G28 to its end** - X and Y by the TMC2240s' stall lines with
+  Snapmaker's precise corexy pass, the bed down to its stall, then the coil finds the bed (samples
+  within 0.002 mm); **nozzle 0 to 200 C** in about 1.5 min and held (power 0.43), its fan's speed
+  signal 4800 rpm. Without a head on the carriage G28 ends in "extruder pickup failed".
+- **Host load at rest:** board 96-113 % of a core, main chip 22-26 %, each head 16 % before its
+  coil ran and **45 % with it** (the 7000 captures a second): about 3.2 cores for the printer.
+Checks: the four emulators build (private directory); cargo test (146); cargo check for
+x86_64-pc-windows-gnu; describe-all byte-identical (24 files); chip-check basics on the KE's
+GD32F303 image PASS; a K1C from k1c-stock ready in 37 s on the private builds. Not run: the
+stand-alone C tests, the SV08.
+
+**Open problems / mind:**
+- **Nothing is installed.** Emulators and launcher must be installed together (World layout,
+  models.json, boards.json). A launcher built before this prepares a U1 without chips.
+- Tool changing: not simulated; `tool=N` is the stand-in. The firmware's pickup moves ran
+  (nothing checks the path yet). First-start "Device Calibration" was not tried again.
+- The heads' load: four coils at 7 kHz. Ideas: deliver every n-th capture with the time of n
+  (the firmware's moving sum of 5 would have to see the same sums), or leave a docked head's
+  coil silent - both change what the firmware sees; not done.
+- The heads' accelerometer (hardware SPI1, LIS2DW or SC7A20, "[e0_accelerometer] No sensor
+  identified" in klippy.log - Klipper is ready all the same): the accelerometer models are on
+  bit-banged pins only; `board_spi_bus_byte()` is where it goes.
+- Power loss: the main chip's TMR4 wants edges of the mains signal on PB7 (capture channel 2);
+  none come. It only matters once a print is "active" (print_act): then the watch would fire.
+  A head's PB8 reads low = fine.
+- Hardware PWM pins (the purifier's fans on TMR1) and the feeders' motors, tachometers, port
+  sensors, the current sensor, the purifier's power detect: read 0 / nothing; Klipper does not
+  mind at rest ("[purifier] purifier online").
+- The filament motion sensors (ADC PA1) read 0 = whatever that means to filament_motion_sensor.
+- The main chip's CAN bridge: its bus has nobody on it; can0 was not brought up.
+- DFU: a chip is always in its firmware; systemUpgrade.sh's power and BOOT lines (lava_io) are
+  not wired to the chips' emulators, so a firmware update on the printer could not flash them.
+- Fan numbering: only e0's nozzle fan is described; the part fans and the other heads' fans are not.
+
+**Next:** the docks (latch by the sideways X move, sensors from the head's place - the K3's
+changer is the nearest code), then the calibration wizard, coil calibration with the plate's
+hole, a print; the accelerometer on SPI1; mains edges; the heads' load; the 3D view's look.

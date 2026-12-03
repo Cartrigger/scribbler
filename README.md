@@ -275,7 +275,13 @@ the window is closed.
   window ask for a 1 ms clock tick, wait on high-resolution timers and decline Windows 11's
   throttling of programs without a visible window - written from the code: nobody has yet
   measured it on a person's Windows PC (the release workflow prints the same table on
-  GitHub's machines). If the antivirus scans the
+  GitHub's machines). **On macOS** a program's waits are put off by a share of the time asked
+  that goes by who started it (a launchd job's programs: 8 times it), and a printer's emulators
+  slowed the printer's time up to 20 times for it. They, the printer's process and the window
+  now ask macOS not to (`SCRIBBLER_MAC_TIMING`: letters for the parts, `0` for none; see
+  `qemu/hw/misc/scribbler_darwin.h`); the table measures every part, and Help > "Measure this
+  computer's timing" in the window measures it as the window starts a printer - which is
+  not as a terminal starts it. Send both tables with a report. If the antivirus scans the
   printers' folder (`scribbler where`) as the emulators write to it, excluding that folder
   from real-time scanning is worth a try: a printer's `disk.img` is written all the time.
 

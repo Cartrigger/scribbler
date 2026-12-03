@@ -383,13 +383,23 @@ jobs:
       # message between emulators costs, and two chips' emulators at rest with a program of ours (no firmware):
       # their clocks, how far behind they run, the slow-down that makes. It fails only if the program or an
       # emulator fails. The table is in the log and in the artifact timing-NAME.
+      # macOS: a program's waits are put off by a tier it has from whoever started it, so the table says what this
+      # runner gave it (taskinfo: the kernel's own account, needs root), measures every way of asking for exact
+      # waits, and runs the emulators once per way (SCRIBBLER_MAC_TIMING) - then the same started by the
+      # application itself, opened as a person opens it, which is how a printer's emulators are started.
       - name: Timing
         shell: bash
-        timeout-minutes: 5
-        run: SCRIBBLER_WORK=$PWD/smoke gui/build/scribbler.app/Contents/MacOS/scribbler-cli timing --emulators | tee timing-macos.txt
+        timeout-minutes: 20
+        run: |
+          sudo taskinfo $$ 2>&1 | tee taskinfo-macos.txt || true
+          SCRIBBLER_WORK=$PWD/smoke gui/build/scribbler.app/Contents/MacOS/scribbler-cli timing --emulators --seconds 6 | tee timing-macos.txt
+          open -W -n --env SCRIBBLER_WORK="$PWD/smoke" gui/build/scribbler.app --args --timing "$PWD/timing-macos-app.txt" &
+          o=$!; for i in $(seq 1 108); do kill -0 $o 2>/dev/null || break; sleep 5; done
+          kill $o 2>/dev/null || true; pkill -x scribbler || true
+          echo "---- started by the application ----"; cat timing-macos-app.txt || echo "the application wrote no table"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: timing-macos, path: timing-macos.txt, if-no-files-found: ignore }
+        with: { name: timing-macos, path: "t*-macos*.txt", if-no-files-found: ignore }
       - name: Disk image
         run: |
           V=${GITHUB_REF_NAME#v}; [[ "$GITHUB_REF" == refs/tags/* ]] || V=dev

@@ -7311,3 +7311,113 @@ qbuild/, private launcher target/, scripts/kdrivers.py, scripts/whoisthere.py):
   window's section (gui/attach.h, in the USB page under the sticks); twenty attach/detach;
   a snapshot with attachments; the K1 kit and the built-in boxes shown in the tree as fitted;
   native ports (the U1's CAN connector); the tap in `scribbler logs`.
+
+## Slow on macOS: waits put off by the tier a process was started with; `scribbler timing` on macOS (2026-12-03)
+
+The release workflow's timing table for macOS (GitHub's runner, Apple silicon, a virtual machine)
+showed two idle chip emulators at 0.07 of real time, factor 14, slowed all the time.
+**Nothing here was run on a Mac** (there is none): the cause is read from that table and the
+code, the macOS code is compiled and linked here against zig's macOS headers and library list
+(not run), and the numbers are to come from the workflow's macOS job and from the owner's Mac.
+Scratch: ~/scribbler-work/mactime/ (build/: the four emulators; chk/: timing_macos.rs built and
+linked alone for aarch64-apple-darwin with zig as the linker; hc.c: the emulators' header the
+same way; sections.py: replaces or inserts sections of the QEMU patch by file name; myhunks.py:
+this job's hunks out of the shared tree).
+
+**The cause, as far as the table proves it.**
+- The runner's sleeps end late by 8 times the time asked: longest 45.6 ms for 5 asked, 71.2 for
+  8, about 2.3 for 0.25, about 9 for 1. That is the kernel's timer coalescing (leeway = the
+  interval times a factor that goes by the thread's timer tier), not a virtual machine's noise.
+  The tier comes with the process from whoever started it: launchd gives its jobs tier 3
+  (mach/task_policy.h: LATENCY_QOS_LAUNCH_DEFAULT_TIER) and their children keep it; the
+  runner's agent is such a job. An application in front has tier 0 (an eighth of the interval,
+  at most 1 ms). An application behind others, or napped (App Nap), falls to slow tiers.
+- QEMU's main loop on macOS waits in whole milliseconds (no ppoll there: g_poll), as it did on
+  Windows; the wait is then put off by the tier's share on top.
+- **In the benchmark the factor is the lag control's, not the stall watch's** (the watch is off
+  until Klipper's dictionary is seen; the bench guest has none): a chip's main loop wakes 2-9 ms
+  late for a 0.5 ms timer, lag_tick() sees it over 1.5 ms behind and slows time; a late wake-up
+  shrinks in the chip's time as the factor rises, so the factor settles near lateness / 1 ms -
+  14 - and "behind" then reads 0.4 ms. With Klipper the stall watch adds to it: the 1 ms beat
+  came 5.75 ms apart, 110 gaps over 8 ms in 2 s, each one "a stall" asking for 20.
+- Not known: what a real Mac gives the emulators. They are children of the window (an
+  application): in front probably tier 0 or 1 - then only the whole-millisecond wait costs
+  (1-2 ms late, as Windows was: slow-down around 1.5-2) - and worse when the window is behind
+  another application or napped. That is what the owner's two tables are for (below).
+
+**The stall watch's signal.** stall_beat is a thread that sleeps 1 ms and writes the host's
+time; the others take 8 ms without a beat for "that emulator did not run". What it measures is
+whether the host woke a 1 ms sleeper in time - on a host that puts sleeps off (macOS tiers,
+Windows' 15.6 ms tick) every beat is late while the chip's processor thread runs unhindered.
+The threshold is not the weak point; the signal is. Right would be a beat that cannot be late
+unless the process really did not run: made by a thread whose wake-ups the host does not put
+off (what the fix does: a strict timer and the real-time policy on macOS, the high-resolution
+timer on Windows), or taken from the emulated processor's own progress (its thread stamping
+the host's time as it executes, read together with "halted": a halted chip is not stalled).
+The second is not built: it is the one to build if a host turns up where the first cannot be
+had.
+
+**Changed** (macOS only; Linux and Windows take the paths they took):
+- `qemu/hw/misc/scribbler_darwin.h` (new; all of the emulators' part) and four small hunks in
+  the patch (util/qemu-timer.c: qemu_poll_ns and qemu_sleep_ns_precise; util/qemu-thread-posix.c:
+  every thread's start; system/cpu-timers.c: once at the start; accel/tcg/cpu-exec.c: the align
+  sleep), plus stall_beat in printer_boards.c. Parts, each a letter in `SCRIBBLER_MAC_TIMING`
+  (not set: "itawr"; "0": none, as before): **q** / **i** every thread at the user-interactive /
+  user-initiated class of service; **t** the task's timer and throughput tiers at their best
+  (task_policy_set); **a** an NSProcessInfo activity (user initiated, latency critical; idle
+  sleep still allowed), reached through dlopen/dlsym - nothing new is linked; **w** waits that
+  end when asked: a kqueue EVFILT_TIMER with NOTE_CRITICAL and no leeway, as the main loop's
+  time to wait among its descriptors and as threads' sleeps (if such a timer ever fails to end
+  the wait, the emulator says so once and goes back to whole milliseconds); **r** the
+  real-time policy (THREAD_TIME_CONSTRAINT_POLICY) for the sign-of-life thread.
+- `host/core/src/timing_macos.rs` (new): `fine()` behind `timing::fine_timers()` for the run
+  process (t, i, a); what `scribbler timing` prints on macOS - what the process was given (who
+  started it, role, tiers, classes of service, the kernel's coalescing scale per tier), each way
+  of waiting in both tables (as found; user-initiated, user-interactive, fixed-priority and
+  real-time threads; mach_wait_until; a strict dispatch timer; the kqueue timer alone and under
+  poll(); poll() in whole ms; spin; the task's tiers; the activity), a loop that never waits
+  (is it the waits or the processor?), and the emulators once per part and for all, then with
+  the stall watch on (`SCRIBBLER_STALL_WATCH=2`: on without Klipper, new) - columns "by lag",
+  "watch", "stalls" say who asked for the factor.
+- The window: `gui/macos_activity.h` (the activity while a printer's screen exists, in
+  FineTimers), `gui/timing.h` (Help > "Measure this computer's timing…": runs the tool as the
+  window starts a printer, shows the table, Copy / Save; `scribbler-gui --timing FILE` does only
+  that and writes FILE - on macOS `open -W -n scribbler.app --args --timing FILE`).
+- release.yml, macOS Timing step: `sudo taskinfo $$` (the kernel's account of what the runner
+  gives), the table from the command line, the table from the application opened with `open`.
+  Artifact timing-macos: taskinfo-macos.txt, timing-macos.txt, timing-macos-app.txt.
+- Not done: Info.plist keys (NSAppSleepDisabled: the activity does it while a printer is shown);
+  starting children at a class of service (posix_spawnattr_set_qos_class_np can only lower);
+  the board watch thread is not real-time.
+
+**Verified here:** qemu-system-arm builds on Linux with the hunks (private directory; the other
+three not rebuilt - the owner's computer was loaded) and `scribbler timing --emulators` with it:
+chips 1.0000, factor 1.00, 13,600 messages a second; cargo test (170 + the others); `cargo check
+--target x86_64-pc-windows-gnu`; stand-alone printer_boards 66 checks; timing_macos.rs and
+scribbler_darwin.h compile and link for aarch64-apple-darwin (zig), macos_activity.h compiles
+(zig c++), widgets.h + timing.h compile against Qt on Linux; the patch applies to the untouched
+QEMU release; the workflow file parses. **Not verified:** anything on macOS - whether the code
+builds in the real tree there (first trial run), which part helps, real Macs. Not done: all four
+emulators rebuilt, a K1C to Klipper ready on them, the window built whole (other jobs' work in
+main.cpp), chip-check, describe-all.
+
+**Reading a trial run** (job "macOS dmg", step Timing, or the artifact):
+1. taskinfo and the first block: the role and tiers the runner gives, and the scale per tier
+   (which tier is "times 8").
+2. Sleeps table: a row is good when 1 ms asked takes under about 1.3 mean and the 0.25 column
+   under 0.5. Expected good: real-time thread, kqueue timer, dispatch strict; telling: whether
+   "user-interactive thread", "task's tiers" or "activity" alone do it.
+3. Beat table: "over 8" must be 0 for "... in a real-time thread" (what the beat thread is now).
+4. Emulators: "as before (0)" should repeat factor ~14; "all (itawr)" should read chips ~1.000
+   and factor 1.00, and with the stall watch on, stalls 0. The single-letter rows say which part
+   is needed; if "w" alone does it, the default can drop q/i/t/a/r.
+5. "started by the application": the same tables for a process started by the window.
+If "(the new wait did not work: whole ms)" shows, the kqueue timer does not wake poll() there:
+the main loop needs another wait (the dispatch or real-time rows say which).
+
+**For the owner's Mac** (the runner is a launchd job's child: it shows the worst tier, not
+necessarily his): `scribbler-cli timing --emulators` from Terminal; Help > "Measure this
+computer's timing…" in the window, once with the window in front throughout and once after
+clicking another application; and for a running printer `sudo taskinfo PID` of one
+qemu-system-arm. Send the three tables. `SCRIBBLER_MAC_TIMING=0` in the environment of the
+window gives the old behaviour back for comparison.

@@ -201,7 +201,8 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
                                      (as Mainsail would), else Creality's service (as Creality Print would); which
                                      answers is in status's services, with its web page (Mainsail, Fluidd, Creality's)
   describe PRINTER.CFG [FW-DIR] [model=MODEL] [CHIP=DONOR ...]
-                                     the simulator's description of a Klipper configuration; bed_mcu=nozzle_mcu:
+                                     the simulator's description of a Klipper configuration; model=: a model of
+                                     models.json or a file with one (FILE.json); bed_mcu=nozzle_mcu:
                                      a chip without firmware of its own runs another's (as the Hi's does)
   delete ID
   run ID                             be the printer: start its emulators and stay until it is switched off
@@ -344,7 +345,13 @@ fn go(args: &[String]) -> Result<()> {
                 match a.split_once('=') {
                     // what a model knows besides (its chips' firmware files and families, fan signals ...)
                     Some(("model", id)) if !Path::new(a).exists() => {
-                        let Some(model) = scribbler_core::machine::model(id) else { bail!("no model \"{id}\"") };
+                        // a model of models.json, or one in a file of its own (a model being written: model=FILE.json)
+                        let model = if id.ends_with(".json") && Path::new(id).is_file() {
+                            serde_json::from_str(&std::fs::read_to_string(id)?)?
+                        } else {
+                            let Some(model) = scribbler_core::machine::model(id) else { bail!("no model \"{id}\"") };
+                            model
+                        };
                         let stand_in = std::mem::take(&mut hints.stand_in);
                         hints = scribbler_core::cfg::Hints::of_model(&model);
                         hints.stand_in.extend(stand_in);

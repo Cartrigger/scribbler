@@ -3203,6 +3203,8 @@ static double board_count_hz(void *opaque, int chip_pin)
     return 0;
 }
 
+static uint8_t accel_byte(Accel *a, uint8_t in);
+
 /* a byte on SPI bus `bus` of a chip: what the device selected there sends back with it (none: the line idles high) */
 static uint8_t board_spi_bus_byte(void *opaque, int bus, uint8_t out)
 {
@@ -3215,6 +3217,14 @@ static uint8_t board_spi_bus_byte(void *opaque, int bus, uint8_t out)
 
         if (d->cs_pin != NOPIN && d->cs_pin >> 8 == l->index && d->spi_bus == bus && !pin_get(s, d->cs_pin)) {
             return driver_spi_byte(d, out);
+        }
+    }
+    for (i = 0; i < NACCEL; i++) {
+        /* an accelerometer on the chip's own SPI controller (the Creator 5's eBoard: its LIS2DW on SPI1) */
+        Accel *a = &s->accel[i];
+
+        if (a->timer && a->d->cs != NOPIN && a->d->cs >> 8 == l->index && !pin_get(s, a->d->cs)) {
+            return accel_byte(a, out);
         }
     }
     return 0xff;
@@ -4360,11 +4370,34 @@ static void accel_reg_write(Accel *a, int addr, uint8_t value)
  * address and counts it up in a longer transfer if the bit between says so, an LIS2DW has
  * seven and counts up unless its CTRL2 says not to.
  */
+/* a whole byte has come in (on pins, or from a chip's SPI controller): what goes out with the next */
+static uint8_t accel_byte(Accel *a, uint8_t in)
+{
+    const AccelDesc *d = a->d;
+    int top = d->lis2dw || d->lsm6dso ? 0x7f : 0x3f;
+    uint8_t back = a->out;
+
+    a->in = in;
+    if (a->nbyte++ == 0) {
+        a->addr = a->in & top;
+        a->read = a->in & 0x80;
+        a->multi = d->lsm6dso ? a->reg[LSM_CTRL3_C] & 4 : d->lis2dw ? a->reg[LIS_CTRL2] & 4 : a->in & 0x40;
+    } else {
+        if (!a->read) {
+            accel_reg_write(a, a->addr, a->in);
+        }
+        if (a->multi) {
+            a->addr = (a->addr + 1) & top;
+        }
+    }
+    a->out = a->read ? accel_reg_read(a, a->addr) : 0;
+    return back;
+}
+
 static bool accel_pin(Accel *a, int pin, int level)
 {
     BoardState *s = a->board;
     const AccelDesc *d = a->d;
-    int top = d && (d->lis2dw || d->lsm6dso) ? 0x7f : 0x3f;
 
     if (!a->timer) {
         return false;
@@ -4393,19 +4426,7 @@ static bool accel_pin(Accel *a, int pin, int level)
             return true;
         }
         a->nbit = 0;
-        if (a->nbyte++ == 0) {
-            a->addr = a->in & top;
-            a->read = a->in & 0x80;
-            a->multi = d->lsm6dso ? a->reg[LSM_CTRL3_C] & 4 : d->lis2dw ? a->reg[LIS_CTRL2] & 4 : a->in & 0x40;
-        } else {
-            if (!a->read) {
-                accel_reg_write(a, a->addr, a->in);
-            }
-            if (a->multi) {
-                a->addr = (a->addr + 1) & top;
-            }
-        }
-        a->out = a->read ? accel_reg_read(a, a->addr) : 0;
+        accel_byte(a, a->in);
     } else {
         return false;
     }

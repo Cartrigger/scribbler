@@ -10,8 +10,10 @@ use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
 /// The dictionary a Klipper firmware carries (zlib-compressed JSON): its commands and its configuration.
+/// The file is the chip's flash, or an Intel HEX file of it (FlashForge's packages: eBoard.hex ...).
 pub fn dictionary(path: &Path) -> Option<Value> {
-    let b = std::fs::read(path).ok()?;
+    let raw = std::fs::read(path).ok()?;
+    let b = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("hex")) { hex_data(&raw) } else { raw };
     for i in 0..b.len().saturating_sub(2) {
         if b[i] == 0x78 && matches!(b[i + 1], 0x01 | 0x9c | 0xda) {
             let mut out = Vec::new();
@@ -26,6 +28,21 @@ pub fn dictionary(path: &Path) -> Option<Value> {
         }
     }
     None
+}
+
+/// The data records of an Intel HEX file, one after the other (where they go does not matter for finding the dictionary)
+fn hex_data(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for line in String::from_utf8_lossy(text).lines() {
+        let line = line.trim();
+        let Some(rec) = line.strip_prefix(':').and_then(|h| (0..h.len() / 2).map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).ok()).collect::<Option<Vec<u8>>>()) else {
+            continue;
+        };
+        if rec.len() >= 5 && rec[3] == 0 && rec.len() == rec[0] as usize + 5 {
+            out.extend_from_slice(&rec[4..4 + rec[0] as usize]);
+        }
+    }
+    out
 }
 
 /// The newest file matching one of the patterns, in the first directory that has one. A

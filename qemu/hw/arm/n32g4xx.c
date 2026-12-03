@@ -250,8 +250,9 @@ void n32_set_app(GD32State *s, uint32_t app, bool stage)
  * (the eddy-current probes' oscillators): the eBoard counts them with TIM1 (ETR on PA12), the
  * levelBoard with TIM8 (ETR on PA0, alternate function 8), up to ARR + 1 and an update, whose
  * DMA request copies the count of the other, free-running timer into memory [Kalico's
- * c5_eboard.c, c5_levelboard.c].  The board says what frequency is on the pin
- * (GD32State.capture_hz; 0: no edges, nothing counted); the edges themselves are not made.
+ * c5_eboard.c, c5_levelboard.c].  The board says what frequency the probe's coil has on the pin
+ * (GD32State.count_hz, as for at32.c's coils; 0: no edges, nothing counted); the edges themselves
+ * are not made.
  */
 static int n32_etr_pin(N32Timer *t)
 {
@@ -268,7 +269,7 @@ static double n32_tim_hz(N32Timer *t)
     if (t->reg[TIM_SMCR] & TIM_ECE) {
         int pin = n32_etr_pin(t);
 
-        return pin >= 0 && s->capture_hz ? s->capture_hz(s->board, pin) : 0;
+        return pin >= 0 && s->count_hz ? s->count_hz(s->board, pin) : 0;
     }
     /* TIM1 and TIM8 at the processor's clock (both firmware sets select it), the others at half */
     return (double)(t->index == 0 || t->index == 7 || t->n->g430 ? s->hz : s->hz / 2) / ((t->reg[TIM_PSC] & 0xffff) + 1);

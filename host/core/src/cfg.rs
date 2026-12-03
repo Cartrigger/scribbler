@@ -139,6 +139,8 @@ struct Printer<'a> {
     mcus: Vec<String>,
     /// those that are GD32H737s: ports to K, three converters
     h737: HashSet<String>,
+    /// those that are Nations N32G455s (the Creator 5's eBoard and heaterBoard): four converters
+    n32g455: HashSet<String>,
     /// [board_pins]: (chip, name) -> the pin it stands for
     aliases: HashMap<(String, String), String>,
 }
@@ -152,8 +154,20 @@ const H737_ADC: [(&str, i64, i64); 24] = [
     ("PA0", 0, 16), ("PA1", 0, 17), ("PA4", 0, 18), ("PA5", 0, 19),
 ];
 
+/// The analogue inputs of a Nations N32G455 (the converters' channels by pin, as Kalico's
+/// src/stm32/n32g45x_adc.c has them; FlashForge's firmware converts its extruder1 thermistor,
+/// PA4, as ADC2's input 1 too): pin -> (converter, input), converter 0 being ADC1.
+const N32G455_ADC: [(&str, i64, i64); 40] = [
+    ("PA0", 0, 1), ("PA1", 0, 2), ("PA6", 0, 3), ("PA3", 0, 4), ("PF4", 0, 5),
+    ("PA4", 1, 1), ("PA5", 1, 2), ("PB1", 1, 3), ("PA7", 1, 4), ("PC4", 1, 5), ("PC0", 1, 6), ("PC1", 1, 7), ("PC2", 1, 8),
+    ("PC3", 1, 9), ("PF2", 1, 10), ("PA2", 1, 11), ("PC5", 1, 12), ("PB2", 1, 13),
+    ("PB11", 2, 1), ("PE9", 2, 2), ("PE13", 2, 3), ("PE12", 2, 4), ("PB13", 2, 5), ("PE8", 2, 6), ("PD10", 2, 7), ("PD11", 2, 8),
+    ("PD12", 2, 9), ("PD13", 2, 10), ("PD14", 2, 11), ("PB0", 2, 12), ("PE7", 2, 13), ("PE10", 2, 14), ("PE11", 2, 15),
+    ("PE14", 3, 1), ("PE15", 3, 2), ("PB12", 3, 3), ("PB14", 3, 4), ("PB15", 3, 5), ("PD8", 3, 12), ("PD9", 3, 13),
+];
+
 impl<'a> Printer<'a> {
-    fn new(cfg: &'a Config, mcus: Vec<String>, h737: HashSet<String>) -> Printer<'a> {
+    fn new(cfg: &'a Config, mcus: Vec<String>, h737: HashSet<String>, n32g455: HashSet<String>) -> Printer<'a> {
         // [board_pins NAME]: "aliases: X_STEP=PJ0, X_DIR=PJ1, ..." for the chips of "mcu:" (the first, unless given)
         let mut aliases = HashMap::new();
         for (name, sec) in cfg.iter() {
@@ -169,7 +183,7 @@ impl<'a> Printer<'a> {
                 }
             }
         }
-        Printer { cfg, mcus, h737, aliases }
+        Printer { cfg, mcus, h737, n32g455, aliases }
     }
 
     /// "!nozzle_mcu: PB7" -> "1:PB7"; None for no pin or one that is not a chip's
@@ -195,12 +209,15 @@ impl<'a> Printer<'a> {
     }
 
     /// a thermistor's pin -> (chip, channel): PA0-7 are 0-7, PB0-1 8-9, PC0-5 10-15; on a
-    /// GD32H737, which has three converters, 32 times the converter's number plus its input
+    /// GD32H737, which has three converters, and an N32G455, which has four, 32 times the
+    /// converter's number plus its input
     fn adc(&self, text: Option<&String>) -> Option<(i64, i64)> {
         let p = self.pin(text)?;
         let (mcu, name) = p.split_once(':')?;
-        if self.mcus.get(mcu.parse::<usize>().ok()?).is_some_and(|m| self.h737.contains(m)) {
-            let (_, unit, input) = H737_ADC.iter().find(|(pin, _, _)| *pin == name)?;
+        let chip = self.mcus.get(mcu.parse::<usize>().ok()?)?;
+        if self.h737.contains(chip) || self.n32g455.contains(chip) {
+            let table: &[(&str, i64, i64)] = if self.h737.contains(chip) { &H737_ADC } else { &N32G455_ADC };
+            let (_, unit, input) = table.iter().find(|(pin, _, _)| *pin == name)?;
             return Some((mcu.parse().ok()?, unit * 32 + input));
         }
         let base = match name.as_bytes()[1] {
@@ -306,9 +323,11 @@ pub struct Hints {
     pub cut_switch: bool,
     /// Chips whose firmware file does not name them and whose dictionary does not say what they
     /// are (models.json "chips": {"mcu": {"firmware": "at32f403a.bin", "family": "at32f403a"},
-    /// "e*": {...}} - the Snapmaker U1's Artery chips, whose builds call themselves STM32s): the
-    /// chip's name in the configuration, or a pattern of it -> (firmware file, family).
-    pub chips: IndexMap<String, (String, String)>,
+    /// "e*": {...}} - the Snapmaker U1's Artery chips, whose builds call themselves STM32s; the
+    /// FlashForge Creator 5's, whose FlashForge builds call their Nations chips STM32F103s and
+    /// their GD32H737 a GD32H757, with "board": "creator5" for that mainboard's wiring): the
+    /// chip's name in the configuration, or a pattern of it -> (firmware file, family, board).
+    pub chips: IndexMap<String, (String, String, Option<String>)>,
 }
 
 impl Hints {
@@ -317,7 +336,8 @@ impl Hints {
         let stand_in = model["stand_in"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
         let fans = model["fan_signals"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
         let chips = model["chips"].as_object().into_iter().flatten()
-            .filter_map(|(k, v)| Some((k.clone(), (v["firmware"].as_str()?.to_string(), v["family"].as_str()?.to_string())))).collect();
+            .filter_map(|(k, v)| Some((k.clone(), (v["firmware"].as_str()?.to_string(), v["family"].as_str()?.to_string(),
+                                                   v["board"].as_str().map(str::to_string))))).collect();
         Hints { stand_in, fans, x_stop_direct: model["x_stop"] == "direct", chip_firmware: model["chip_firmware"].as_str().map(str::to_string),
                 cut_switch: model["cut_switch"] == true, chips }
     }
@@ -339,7 +359,7 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             n => n.to_string(),
         })
         .collect();
-    let p = Printer::new(&cfg, mcus, HashSet::new());
+    let p = Printer::new(&cfg, mcus, HashSet::new(), HashSet::new());
     let mut guesses: Vec<String> = Vec::new();
     let kin = cfg.get("printer").and_then(|s| s.get("kinematics")).map(String::as_str).unwrap_or("cartesian").to_string();
     if kin != "cartesian" && kin != "corexy" {
@@ -356,6 +376,7 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     // a chip that is the SoC's own RISC-V core (`own_core`): its emulator is of its own kind
     let mut core: Option<Value> = None;
     let mut h737: HashSet<String> = HashSet::new();
+    let mut n32g455: HashSet<String> = HashSet::new();
     for name in &p.mcus {
         let (short, prefix) = chip_names(name);
         let section = if name == "mcu" { "mcu".to_string() } else { format!("mcu {name}") };
@@ -365,10 +386,18 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         m.insert("serial".into(), json!(cfg.get(&section).and_then(|s| s.get("serial"))));
         if let Some(fw) = fw {
             // a chip the model names with its firmware file and what it is
-            let named = hints.chips.iter().find(|(pattern, _)| wildcard(pattern, name)).map(|(_, v)| v).filter(|(file, _)| fw.join(file).is_file());
-            if let Some((file, family)) = named {
+            let named = hints.chips.iter().find(|(pattern, _)| wildcard(pattern, name)).map(|(_, v)| v).filter(|(file, _, _)| fw.join(file).is_file());
+            if let Some((file, family, board)) = named {
                 m.insert("family".into(), json!(family));
                 m.insert("firmware".into(), json!(file));
+                if let Some(board) = board {
+                    m.insert("board".into(), json!(board));
+                }
+                if family == "gd32h737" {
+                    h737.insert(name.clone());
+                } else if family == "n32g455" {
+                    n32g455.insert(name.clone());
+                }
                 chips.push(Value::Object(m));
                 continue;
             }
@@ -436,7 +465,7 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         d.insert("core".into(), core);
     }
     // pins are numbered by the chips that are there
-    let p = Printer::new(&cfg, p.mcus.iter().filter(|m| !absent.contains(m)).cloned().collect(), h737);
+    let p = Printer::new(&cfg, p.mcus.iter().filter(|m| !absent.contains(m)).cloned().collect(), h737, n32g455);
 
     // the axes: X, Y, Z, extruder
     let mut axes = Vec::new();
@@ -464,15 +493,18 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         // firmware takes a rising step bit as a step of the motor's commanded angle - and
         // its "end switch" is the motor's stall flag, read where a pin would be.
         let in_chip = p.pin(get("step_pin")).is_some_and(|pin| pin.contains(":PJ")) && p.cfg.keys().any(|k| k.starts_with("mclib "));
+        // ... unless its end is a switch on a real pin (the FlashForge Creator 5: X on the mainboard's
+        // PA15, Y on the tool head's PA15), as for any motor
+        let switch = !is_virtual && p.pin(Some(&end)).is_some_and(|pin| !pin.contains(":PJ"));
         // (the K3's [extruder] has an "endstop_pin" too: the switch of the nozzle changer's
         // clamp, which the extruder's motor works - not an end of the filament's travel)
-        if !is_virtual && !in_chip && i < 3 {
+        if !is_virtual && (!in_chip || switch) && i < 3 {
             if let Some(pin) = p.pin(Some(&end)) {
                 stop = json!(pin);
                 stop_at = json!(num(s, "position_endstop", 0.0));
             }
         }
-        if i < 2 && ((is_virtual && end.starts_with("tmc")) || (in_chip && !is_virtual)) {
+        if i < 2 && ((is_virtual && end.starts_with("tmc")) || (in_chip && !is_virtual && !switch)) {
             // the carriage runs against the frame: a little beyond the position it homes to, and beyond the other end
             sensorless = true;
             let (lo, hi, home) = (num(s, "position_min", 0.0), num(s, "position_max", 220.0), num(s, "position_endstop", 0.0));
@@ -522,7 +554,7 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             a["in_chip"] = json!(true);
             a["enable"] = pin_json(p.pin(get("enable_pin")));
             a["enable_low"] = json!(p.inverted(get("enable_pin")));
-            a["stall"] = if is_virtual { Value::Null } else { pin_json(p.pin(Some(&end))) };
+            a["stall"] = if is_virtual || switch { Value::Null } else { pin_json(p.pin(Some(&end))) };
             // The motor itself, from the [mclib] section the firmware takes this motor's figures
             // from: its motors are numbered stepper_x, stepper_y, stepper_z, stepper_z1, and
             // number n is the one stepped by PJ(4n) - the K3's [stepper_x] steps PJ4, so its
@@ -1276,7 +1308,7 @@ pub fn box_coupling(path: &Path) -> Value {
     let cfg = read(path);
     let mcus: Vec<String> = cfg.keys().filter(|s| (*s == "mcu" || s.starts_with("mcu ")) && *s != "mcu rpi")
         .map(|s| match s[3..].trim() { "" => "mcu".to_string(), n => n.to_string() }).collect();
-    let p = Printer::new(&cfg, mcus, HashSet::new());
+    let p = Printer::new(&cfg, mcus, HashSet::new(), HashSet::new());
     let wanted = p.sec("box").and_then(|b| b.get("filament_sensor")).map(|n| format!("filament_switch_sensor {}", n.trim()));
     let (mut index, mut n) = (0, 0);
     for (name, s) in cfg.iter() {
@@ -1462,7 +1494,7 @@ cut_pos_max:-10
     fn board_pins_and_the_h737s_ports() {
         let cfg = parse(K3_LIKE, Path::new("."));
         let mcus = vec!["mcu".to_string(), "nozzle_mcu".to_string()];
-        let p = Printer::new(&cfg, mcus.clone(), HashSet::from(["mcu".to_string()]));
+        let p = Printer::new(&cfg, mcus.clone(), HashSet::from(["mcu".to_string()]), HashSet::new());
         let s = |t: &str| Some(t.to_string());
         assert_eq!(p.pin(s("Y_STEP").as_ref()), s("0:PJ4"));
         assert_eq!(p.pin(s("!X_DIR").as_ref()), s("0:PJ1"));
@@ -1479,7 +1511,7 @@ cut_pos_max:-10
         assert_eq!(p.adc(s("PD0").as_ref()), None);
         assert_eq!(p.adc(s("nozzle_mcu:PA1").as_ref()), Some((1, 1)));
         // without the H737, as before
-        let p = Printer::new(&cfg, mcus, HashSet::new());
+        let p = Printer::new(&cfg, mcus, HashSet::new(), HashSet::new());
         assert_eq!(p.pin(s("PH3").as_ref()), None);
         assert_eq!(p.adc(s("PC2").as_ref()), Some((0, 12)));
     }

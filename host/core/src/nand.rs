@@ -854,9 +854,7 @@ fn development_stick(stick: &Path, o: &allwinner::Options, say: &dyn Fn(&str)) -
     f.sync_all()?;
     drop(f);
     let fs = crate::disk::Fs { image: stick, offset: 0 };
-    if !fs.usable() {
-        bail!("the development services need debugfs (from e2fsprogs) to be put on their USB stick, and it was not found");
-    }
+    fs.check()?;
     let script = stick.with_extension("script.tmp");
     let auto_exec = allwinner::with_tty(AUTO_EXEC, o.adb_uart, o.adb_keep);
     std::fs::write(&script, &auto_exec)?;

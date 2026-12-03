@@ -491,9 +491,7 @@ fn shell_uart(o: &Options) -> u32 {
 /// of an image that has never been started.
 fn development(image: &Path, o: &Options, say: &dyn Fn(&str)) -> Result<()> {
     let fs = crate::disk::Fs::open(image, "rootfs_data").ok_or_else(|| anyhow!("the image has no settings partition"))?;
-    if !fs.usable() {
-        bail!("the development services need debugfs (from e2fsprogs) to be put on the printer, and it was not found");
-    }
+    fs.check()?;
     let tmp = std::env::temp_dir().join(format!("scribbler-service-{}", std::process::id()));
     let service = |name: &str, order: u32, text: &str| -> Result<()> {
         std::fs::write(&tmp, text)?;

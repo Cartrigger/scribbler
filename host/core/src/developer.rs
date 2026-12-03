@@ -90,22 +90,6 @@ pub fn adb_option(v: &Value, model: &Value, board: &Board) -> Result<Option<Path
     Ok(v.as_str().filter(|a| !a.is_empty() && !matches!(*a, "off" | "false" | "no" | "0")).map(PathBuf::from))
 }
 
-/// Whether e2fsprogs' debugfs is at hand (it puts the services into a printer's ext4 storage).
-fn debugfs() -> bool {
-    static THERE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *THERE.get_or_init(|| {
-        let t = paths::tool("debugfs");
-        let mut c = std::process::Command::new(&t);
-        c.arg("-V").stdin(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            c.creation_flags(0x08000000); // (no console window flashing up)
-        }
-        t.is_file() || c.output().is_ok()
-    })
-}
-
 /// What the window's "Developer access" choice is for a model (`machine::models_listed`'s
 /// "developer"): "adb", "shell" - what it would switch on (create's adb=on, shell=on); "can";
 /// "why" it cannot; "copy" - also into a copy of an existing image; "note" - what it changes
@@ -120,13 +104,6 @@ pub fn access(model: &Value) -> Value {
         return no(format!("The {name}'s board has no development services here."));
     }
     let nand = board.nand();
-    if !nand && !debugfs() {
-        return no(if cfg!(windows) {
-            "Needs debugfs (e2fsprogs) to put the services into the printer's storage; the Windows package has none.".into()
-        } else {
-            "Needs debugfs (e2fsprogs) to put the services into the printer's storage; it was not found.".into()
-        });
-    }
     let arch = arch_of(&board);
     let adb = board.has_adb() && daemon(arch).is_some();
     let shell = board.shell().is_some();

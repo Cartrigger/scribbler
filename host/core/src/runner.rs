@@ -695,6 +695,13 @@ pub fn board_args(board: &Board, s: &BoardStart, ends: &mut Endpoints) -> (Strin
         add("-bios");
         add(&s.dir.join(bios).display().to_string());
     }
+    if let Some((kernel, dtb, append)) = board.kernel() {
+        // the board's boot chain is not run: the emulator starts the kernel itself (the Snapmaker U1)
+        for (flag, value) in [("-kernel", s.dir.join(kernel).display().to_string()), ("-dtb", s.dir.join(dtb).display().to_string()), ("-append", append.to_string())] {
+            add(flag);
+            add(&value);
+        }
+    }
     if let Some(mib) = board.memory() {
         add("-m");
         add(&mib.to_string());
@@ -1318,6 +1325,30 @@ mod tests {
         let l = line(&args);
         assert!(l.contains("-chardev socket,id=console,path=console.sock,server=on,wait=off,logfile=console.log -serial chardev:console -chardev socket,id=shell,path=shell.sock,server=on,wait=off,logfile=shell.log -serial chardev:shell -chardev socket,id=uart2"), "{l}");
         assert!(l.ends_with("-nic none -netdev user,id=adb,hostfwd=tcp:127.0.0.1:5556-:5555 -device usb-net,netdev=adb,id=adbnet"), "{l}");
+    }
+
+    #[test]
+    fn snapmaker_u1_command_line() {
+        // a board started with its kernel (no boot chain yet), no chips yet, Wi-Fi on the machine's one network
+        let mut ends = Endpoints::new(Path::new("/run/x"));
+        let u1 = Board::of_model(&crate::machine::model("snapmaker-u1").unwrap()).unwrap();
+        assert_eq!((u1.emulator(), u1.image_kind(), u1.data_partition(), u1.console()), ("qemu-system-aarch64", crate::snapmaker::KIND, "oem", 0));
+        assert_eq!(u1.kernel().map(|(k, d, _)| (k, d)), Some((crate::snapmaker::KERNEL, crate::snapmaker::DTB)));
+        assert!(chips(&json!({"mcus": [], "controllers": "absent"})).unwrap().is_empty());
+        let settings = json!({"network": "wifi"});
+        let (machine, args) = board_args(&u1, &BoardStart { name: "U1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &settings,
+                                                            net_port: Some(8401), net_more: &[], adb_port: None, chips: &[], unwired: &[] }, &mut ends);
+        assert_eq!(machine, "snapmaker-u1,hwver=1");
+        let l = line(&args);
+        assert!(l.starts_with("-M snapmaker-u1,hwver=1 -kernel /m/kernel.img -dtb /m/board.dtb -append earlycon=uart8250,mmio32,0xff210000 root=PARTUUID=614e0000-0000 rootfstype=squashfs ro rootwait "), "{l}");
+        assert!(l.contains(" vertype=rel androidboot.fwver=ddr-v1.07-6e9ae14bbb,bl31-v1.21,bl32-v1.07,uboot-scribbler -accel tcg,tb-size=1024 -name scribbler: U1 -drive file=/m/disk.img,format=raw,if=sd,cache=writeback "), "{l}");
+        // the console (UART0, the firmware's own root shell), UART1 with nothing on it
+        assert!(l.contains("-serial chardev:console -serial null -monitor"), "{l}");
+        assert!(l.ends_with("-nic user,hostfwd=tcp:127.0.0.1:8401-:80,hostfwd=tcp:127.0.0.1:8402-:9999,hostfwd=tcp:127.0.0.1:8403-:4408,hostfwd=tcp:127.0.0.1:8404-:7125"), "{l}");
+        let none = json!({"network": "none"});
+        let (_, args) = board_args(&u1, &BoardStart { name: "U1", dir: Path::new("/m"), image: Path::new("/m/disk.img"), settings: &none,
+                                                      net_port: None, net_more: &[], adb_port: None, chips: &[], unwired: &[] }, &mut ends);
+        assert!(line(&args).ends_with("-nic none"), "{}", line(&args));
     }
 
     #[test]

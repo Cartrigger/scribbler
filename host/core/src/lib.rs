@@ -33,6 +33,7 @@ pub mod qmp;
 pub mod recipe;
 pub mod rfb;
 pub mod runner;
+pub mod snapmaker;
 pub mod snapshot;
 pub mod services;
 pub mod sovol;

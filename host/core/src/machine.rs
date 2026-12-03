@@ -820,6 +820,10 @@ impl Machine {
         if let Some(w) = model["web_ui"].as_str() {
             s["web_ui"] = json!(w);
         }
+        // a screen that is not emulated yet (the U1's): what the window says in the picture's place
+        if let Some(n) = model["screen_note"].as_str() {
+            s["screen_note"] = json!(n);
+        }
         // what really answers on its network while it runs (`services`), and its ports added since GUEST_PORTS
         s["net_more"] = self.meta["net_more"].clone();
         if running {
@@ -1579,6 +1583,8 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     let nand = board.nand();
     // a maker's whole disk image, used as it is (`sovol`): nothing unpacked, nothing built
     let whole = board.image_kind() == crate::sovol::KIND;
+    // Snapmaker's update file, unpacked into an eMMC image, the kernel and the chips' firmware (`snapmaker`)
+    let snapmaker = board.image_kind() == crate::snapmaker::KIND;
     let without: Vec<String> = match &options["without"] {
         Value::String(s) => s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect(),
         Value::Array(a) => a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect(),
@@ -1652,6 +1658,9 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         let os = firmware::for_model(&m, say)?;
         say(&format!("firmware: {}", os.file_name().unwrap_or_default().to_string_lossy()));
         let image = dir.join("disk.img");
+        // the U1: the kernel, its device tree, the chips' firmware and the configuration come out of
+        // the update whatever the eMMC is made from
+        let snapmaker_made = if snapmaker { Some(crate::snapmaker::new_printer(&os, &dir, say)?) } else { None };
         match source {
             Some(src) => {
                 say(&format!("copying {}", src.file_name().unwrap_or_default().to_string_lossy()));
@@ -1666,6 +1675,13 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             None if whole => {
                 say("copying the image");
                 copy_sparse(&os, &image, say)?;
+            }
+            None if snapmaker => {
+                if m["network"] == "wifi" {
+                    // where the printer's screen keeps the networks it has joined: joined by itself from the first start
+                    crate::snapmaker::join_wifi(&image, &dir)?;
+                    say(&format!("Wi-Fi: the network \"{}\" stored as the printer's screen stores one it has joined", crate::snapmaker::WIFI_SSID));
+                }
             }
             None => {
                 let opt = |flag: &str| -> Option<String> {
@@ -1713,6 +1729,8 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
             if let Some(stick) = board.network_stick("wifi") {
                 crate::sovol::wifi_stick(&dir.join(stick))?;
             }
+        } else if snapmaker {
+            // (cfg and fw are there: `snapmaker::new_printer`)
         } else {
         let root = firmware::unpacked(&os, say)?;
         // where the firmware keeps them, where it is not usr/share/klipper (the K1 family's CFS-C line: under apps/)
@@ -1738,6 +1756,10 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
                               "mods": {}, "settings": {"network": m["network"].as_str().unwrap_or("none")}});
         if whole {
             meta["settings"]["screen"] = json!(crate::sovol::SCREENS[0]);
+        }
+        if let Some(made) = &snapmaker_made {
+            meta["firmware_version"] = json!(made.version);
+            meta["chip_firmware_version"] = json!(made.chip_version);
         }
         if let (Some(b), None) = (&boot_loader, source) {
             // (what the image was made with: nothing reads it back from the image)

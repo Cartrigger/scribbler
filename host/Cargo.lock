@@ -1319,10 +1319,13 @@ dependencies = [
  "indexmap",
  "libc",
  "lzma-rust2",
+ "md-5",
  "nocry-core",
  "regex",
  "rust-lzo",
+ "ruzstd",
  "serde_json",
+ "sha2",
  "ureq",
  "vt100",
 ]

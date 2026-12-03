@@ -15,6 +15,8 @@ up, and scribbles the next)
   its nozzle changer, the SPARKX i7 and the SPARKX i8 (on the i7's board, and on its own board,
   whose main controller is the T113's own RISC-V core).
 - **Allwinner H616** (64-bit ARM): the Sovol SV08, a Klipper printer that is not Creality's.
+- **Rockchip RK3562** (64-bit ARM): the Snapmaker U1 - so far its Linux board alone (boot, Wi-Fi,
+  Moonraker and Fluidd); its screen and controller chips are not emulated yet.
 
 A printer is more than its Linux board. Its microcontrollers are emulated too, each running
 **Creality's own firmware binary**, and around them the machine is simulated at the level of
@@ -52,6 +54,7 @@ and "Not tested" below it.
 | mBox (F038) | Allwinner T113 | not started | its storage (SPI-NAND, UBIFS - the launcher reads and writes it now) and its Wi-Fi chip are there, from the K3; the board itself is not set up |
 | Ender-3 V3 Mega (F027) | Allwinner T113 (the Hi's mainboard) | blocked | its update carries no firmware for its controller chips |
 | **Sovol SV08** | **Allwinner H616 (64-bit)** | **works** | Sovol's own image and chip firmware: Klipper on both STM32F103 chips over USB, gantry levelling, Z offset, bed mesh, Sovol's Benchy printed to the end twice, the knob LCD with its knob in the window, the optional HDMI touch screen (a framebuffer stands in for the display engine) |
+| Snapmaker U1 | Rockchip RK3562 (64-bit) | the Linux board only (2026-12-03) | made from Snapmaker's own update file (fetched and checked, or supplied): its kernel boots to the firmware's root shell on the console, Wi-Fi (AP6212) joins "scribbler" by itself, Fluidd and Moonraker answer on the printer's ports. Not yet: the screen (the window says so), the five controller chips - Klipper reports "mcu 'mcu': Unable to connect" - camera, spool tags |
 | Ender-3 V3 Neo, K1 Max 2025, K1C 2025 | Ingenic X2600 | not modelled | their kernel and Creality's own programs are encrypted with a key the printer holds (HANDOFF, "K1C 2025") |
 
 Which printers are Allwinner was read from Creality's public firmware catalogue and from the
@@ -893,6 +896,7 @@ The serial console can be shared: `tools/serial-hub.py` (a read-only watch socke
 | `qemu/hw/arm/stm32_usbfs.c` | the STM32F103 as the SV08's two controller chips: the GD32F303 model as a whole chip, with ST's USB full-speed device controller (double-buffered bulk endpoints as Klipper uses them), SPI2, the firmware from the start of flash |
 | `qemu/hw/arm/usb_chip_link.c`, `usb_chip_link.h` | a chip's USB port as a device on the board's USB host, the two emulators joined by a socket: what crosses it, and the board's end |
 | `qemu/hw/arm/h616.c` | the Sovol SV08's Linux board (Allwinner H616, 64-bit): what boot ROM and SPL do, the power chip, identity and temperature, USB hosts, the SD hosts and the Wi-Fi chip from the T113; plain read-back registers for the rest |
+| `qemu/hw/arm/rk3562.c` | the Snapmaker U1's Linux board (Rockchip RK3562, 64-bit), started with the update's kernel and device tree: clocks and power domains as read-back registers, GPIO, I2C with the RK809, SARADC (the hardware version), the eMMC host, the DesignWare SDIO host with the Wi-Fi module, timer 0, USB hosts with the tool heads' hub |
 | `qemu/hw/arm/creality_cfs.c` | Creality's CFS filament box as the printer's bus sees it, with the filament's way to the tool head; also the SPARKX i7's CFS lite |
 | `qemu/hw/arm/creality_nano.c` | the filament feed unit (CFS nano) as the printer's bus sees it: four filaments, each to its own hot end (K3) or joining before one tool head (SPARKX i7) |
 | `qemu/hw/arm/unit_frame.c`, `unit_frame.h` | a filament unit as its own chip (a GD32F303 with the unit's real program): flash, loader and program, the program's console, the link to the printer (RS-485 or CAN), status and controls; `firmware/unit-boot/` is the boot loader in front of the program, one source built for each kind of unit |
@@ -1124,4 +1128,5 @@ GPL-2.0-or-later, as QEMU (`LICENSE`).
 
 Firmware is not part of this project and not in this repository. Creality's is fetched from
 Creality's servers when a printer is made; Sovol's SV08 image is published by Sovol on Google
-Drive only and has to be downloaded by the user.
+Drive only and has to be downloaded by the user. Snapmaker's U1 update is fetched from Snapmaker's
+public server and checked against the SHA-256 this program knows it by.

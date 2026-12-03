@@ -4,7 +4,7 @@
 //!
 //! boards.json, by the name of the board:
 //! - "name", "soc": for people.
-//! - "family": "ingenic-x2000", "allwinner-t113" or "allwinner-h616".
+//! - "family": "ingenic-x2000", "allwinner-t113", "allwinner-h616" or "rockchip-rk3562".
 //! - "emulator": the program; "machine": its -M; "machine_options": what follows it, as the
 //!   emulator takes it ("screen=480x800,panel=dsi").
 //! - "variants": what differs between the printers one board entry serves, by a name that a
@@ -33,6 +33,10 @@
 //!   "creality-allwinner-nand" (`nand`: the image is then given to the emulator as the flash
 //!   chip's, not as an eMMC's); "bios": the file in the printer's directory given as
 //!   -bios (the update's boot package), where the machine wants one.
+//!   "snapmaker-update" (`snapmaker`): Snapmaker's update file unpacked into a GPT eMMC image.
+//! - "kernel": {"image", "dtb", "append"} - the emulator is given the kernel, its device tree
+//!   (files in the printer's directory, taken out of the update when the printer is made) and
+//!   the command line, where the board's own boot chain is not run (the U1's RK3562).
 //! - "card": the file in the printer's directory that is its SD card, on a board that has one
 //!   beside its flash chip.
 //! - "nand": on a NAND board, what is its own (`nand::Layout`): "rest", the volume that takes
@@ -223,6 +227,14 @@ impl Board {
 
     pub fn bios(&self) -> Option<&str> {
         self.v["bios"].as_str()
+    }
+
+    /// Where the emulator is started with the kernel itself, in the place of the board's boot
+    /// chain (the Snapmaker U1): the kernel and its device tree, files in the printer's
+    /// directory, and the kernel's command line - (image, dtb, append).
+    pub fn kernel(&self) -> Option<(&str, &str, &str)> {
+        let k = &self.v["kernel"];
+        Some((k["image"].as_str()?, k["dtb"].as_str()?, k["append"].as_str().unwrap_or("")))
     }
 
     /// The directory on the SD card that holds printer_data, on a board that keeps it there.

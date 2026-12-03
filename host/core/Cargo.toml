@@ -19,6 +19,11 @@ rust-lzo = "0.6"
 ureq = "2"
 # the firmware's Klipper files, read straight out of its squashfs
 backhand = { version = "0.25", default-features = false, features = ["gzip", "lzo"] }
+# Snapmaker's update file (`snapmaker`): its parts' MD5s, the download's and the FIT's SHA-256, and zstd for its
+# squashfs (a decoder in Rust; backhand's own zstd is a C library). All three are here already through nocry-core
+md-5 = "0.10"
+sha2 = "0.10"
+ruzstd = "0.8"
 # firmware packages and the factory's way of writing an eMMC
 # the terminal on a board's serial port: what escape sequences do to a grid of cells (MIT)
 vt100 = "0.18"

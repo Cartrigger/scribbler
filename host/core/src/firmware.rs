@@ -137,6 +137,10 @@ pub fn for_model(model: &Value, say: &dyn Fn(&str)) -> Result<PathBuf> {
             let c = catalog::load(Some(&dir));
             let (_, f) = catalog::find(&c, key, "latest")?;
             path = Some(catalog::download(&f.url, &f.file, f.size, &dir.join("firmware"))?);
+        } else if let (Some(url), Some(file), Some(sha256)) = (fw["fetch"]["url"].as_str(), fw["fetch"]["file"].as_str(), fw["fetch"]["sha256"].as_str()) {
+            // one file by its address and its SHA-256 (Snapmaker's, which publishes a description with the hash beside each update)
+            say(&format!("fetching the {name}'s firmware from {}", model["maker"].as_str().unwrap_or("its maker")));
+            path = Some(fetch_checked(url, file, fw["fetch"]["size"].as_u64().unwrap_or(0), sha256, fw["fetch"]["description"].as_str(), &catalog::default_data_dir().join("firmware"), say)?);
         } else if let (Some(url), Some(file)) = (fw["fetch"]["url"].as_str(), fw["fetch"]["file"].as_str()) {
             say(&format!("fetching the {name}'s firmware from Creality"));
             if catalog::url_md5(url).is_none() {
@@ -327,6 +331,101 @@ fn extract(image: &[u8], dirs: &[&str], to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The SHA-256 of a file, as hexadecimal text.
+pub fn file_sha256(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut f = std::fs::File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// What a maker's description of an update (JSON beside it: "size", "sha256") must say for the
+/// file to be the one meant: the SHA-256 this program was made with.
+pub fn description_agrees(description: &Value, sha256: &str) -> Result<()> {
+    match description["sha256"].as_str() {
+        Some(theirs) if theirs.eq_ignore_ascii_case(sha256) => Ok(()),
+        Some(theirs) => bail!("the maker's server now states another check sum for this file ({theirs}) than this program knows it by ({sha256}); nothing was downloaded"),
+        None => bail!("the maker's description of the file states no check sum; nothing was downloaded"),
+    }
+}
+
+/// Fetches one file by its https address into `dir`, kept only if it has the SHA-256 given
+/// (`sha256`: what this program knows the file by). `description`: the address of the maker's
+/// own description of the file, asked first - it must state the same hash. A copy already in
+/// `dir` with that hash is used as it is. Nothing of this computer or its user is sent.
+pub fn fetch_checked(url: &str, file: &str, size: u64, sha256: &str, description: Option<&str>, dir: &Path, say: &dyn Fn(&str)) -> Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    if !url.starts_with("https://") || description.is_some_and(|d| !d.starts_with("https://")) {
+        bail!("refusing to download from a non-https address");
+    }
+    if file.is_empty() || file.contains(['/', '\\']) || file.starts_with('.') {
+        bail!("not a file name to download to: {file}");
+    }
+    let dest = dir.join(file);
+    if dest.is_file() && file_sha256(&dest)?.eq_ignore_ascii_case(sha256) {
+        say(&format!("already downloaded: {}", dest.display()));
+        return Ok(dest);
+    }
+    let agent = "scribbler (printer emulator)";
+    if let Some(d) = description {
+        let resp = ureq::get(d).set("User-Agent", agent).timeout(std::time::Duration::from_secs(30)).call()
+            .with_context(|| format!("could not reach the maker's server for {file} (no internet connection?)"))?;
+        let v: Value = serde_json::from_reader(resp.into_reader().take(1 << 20)).context("unexpected answer from the maker's server")?;
+        description_agrees(&v, sha256)?;
+    }
+    std::fs::create_dir_all(dir)?;
+    let resp = ureq::get(url).set("User-Agent", agent).timeout(std::time::Duration::from_secs(3600)).call()
+        .with_context(|| format!("could not download {file} (no internet connection?)"))?;
+    let total = resp.header("Content-Length").and_then(|l| l.parse().ok()).unwrap_or(size);
+    let part = dest.with_extension("part");
+    let got = (|| -> Result<String> {
+        let mut out = std::fs::File::create(&part)?;
+        let mut rd = resp.into_reader();
+        let mut h = Sha256::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        let (mut done, mut last) = (0u64, std::time::Instant::now());
+        loop {
+            nocry_core::events::check_cancelled()?;
+            let n = rd.read(&mut buf).context("the download was interrupted")?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])?;
+            h.update(&buf[..n]);
+            done += n as u64;
+            if last.elapsed() >= std::time::Duration::from_secs(5) {
+                last = std::time::Instant::now();
+                say(&format!("downloading {file}: {} of {} MiB", done >> 20, total >> 20));
+            }
+        }
+        out.flush()?;
+        Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    })();
+    match got {
+        Ok(sum) if sum.eq_ignore_ascii_case(sha256) => {
+            std::fs::rename(&part, &dest)?;
+            Ok(dest)
+        }
+        Ok(sum) => {
+            let _ = std::fs::remove_file(&part);
+            bail!("the downloaded {file} is not the file this program knows (SHA-256 {sum}, not {sha256}); it was thrown away")
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            Err(e)
+        }
+    }
+}
+
 pub const IMAGE_BYTES: u64 = 7_819_231_232; // the 8 GB eMMC of these boards
 
 /// A new eMMC image with the firmware on it, as it leaves the factory: boot area, both system
@@ -404,6 +503,42 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_fetch_by_its_hash() {
+        // the U1's update: an address, the maker's description beside it, the SHA-256 it is known by
+        let f = &crate::machine::model("snapmaker-u1").unwrap()["firmware"]["fetch"];
+        let sha = f["sha256"].as_str().unwrap();
+        assert!(sha.len() == 64 && f["url"].as_str().unwrap().starts_with("https://") && f["description"].as_str().unwrap().ends_with("_firmware_desc.json"));
+        assert!(description_agrees(&json!({"size": 217567786, "sha256": sha.to_uppercase()}), sha).is_ok());
+        assert!(description_agrees(&json!({"sha256": "00"}), sha).is_err() && description_agrees(&json!({"md5": "1a"}), sha).is_err());
+        // a copy at hand with that hash is used without asking anybody; nothing is fetched over plain http
+        let dir = std::env::temp_dir().join(format!("scribbler-fetch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("u.bin"), b"abc").unwrap();
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(file_sha256(&dir.join("u.bin")).unwrap(), abc);
+        assert_eq!(fetch_checked("https://invalid.invalid/u.bin", "u.bin", 3, abc, None, &dir, &|_| {}).unwrap(), dir.join("u.bin"));
+        assert!(fetch_checked("http://invalid.invalid/u.bin", "u.bin", 3, abc, None, &dir, &|_| {}).is_err());
+        assert!(fetch_checked("https://invalid.invalid/u.bin", "../u.bin", 3, abc, None, &dir, &|_| {}).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The real download (217 MB from Snapmaker's server): SCRIBBLER_FETCH_DIR=<an empty folder> cargo test --release -- --ignored the_u1s_update_fetched
+    #[test]
+    #[ignore]
+    fn the_u1s_update_fetched() {
+        let Some(dir) = std::env::var_os("SCRIBBLER_FETCH_DIR").map(PathBuf::from) else { return };
+        let m = crate::machine::model("snapmaker-u1").unwrap();
+        let f = &m["firmware"]["fetch"];
+        let (url, file, sha) = (f["url"].as_str().unwrap(), f["file"].as_str().unwrap(), f["sha256"].as_str().unwrap());
+        let got = fetch_checked(url, file, f["size"].as_u64().unwrap(), sha, f["description"].as_str(), &dir, &|l| println!("{l}")).unwrap();
+        assert_eq!(got.metadata().unwrap().len(), f["size"].as_u64().unwrap());
+        assert!(crate::snapmaker::is_update(&got));
+        // a wrong hash: the maker's description disagrees, nothing is downloaded
+        let wrong = "0".repeat(64);
+        assert!(fetch_checked(url, "other.bin", 0, &wrong, f["description"].as_str(), &dir, &|_| {}).is_err() && !dir.join("other.bin").exists() && !dir.join("other.part").exists());
+    }
+
+    #[test]
     fn boot_loaders_by_board() {
         let m = |id: &str| crate::machine::model(id).unwrap();
         // the Ingenic boards have a choice, Creality's own first
@@ -434,6 +569,11 @@ mod tests {
             // one file by its address: over https, with the md5 the download is checked against, and found again once fetched
             if let Some(url) = m["firmware"]["fetch"]["url"].as_str() {
                 let file = m["firmware"]["fetch"]["file"].as_str().unwrap();
+                if m["firmware"]["fetch"]["sha256"].is_string() {
+                    // (or with a SHA-256 of its own: `fetch_checked`, kept under its own name)
+                    assert!(url.starts_with("https://") && url.ends_with(file) && strings(&m["firmware"]["files"]).iter().any(|p| crate::cfg::wildcard(p, file)), "{}", m["id"]);
+                    continue;
+                }
                 assert!(url.starts_with("https://") && url.ends_with(file) && catalog::url_md5(url).is_some(), "{}", m["id"]);
                 let kept = format!("{}_{file}", catalog::url_md5(url).unwrap());
                 assert!(strings(&m["firmware"]["files"]).iter().any(|p| crate::cfg::wildcard(p, &kept)), "{}", m["id"]);

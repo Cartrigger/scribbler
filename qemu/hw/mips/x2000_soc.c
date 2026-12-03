@@ -1,12 +1,12 @@
 /*
- * Ingenic X2000E: the parts of the chip every program touches.
+ * Ingenic X2000E (and X2600): the parts of the chip every program touches.
  *
  *   CPM   clocks, power and reset
  *   TCU   the watchdog
  *   INTC  interrupt controller, one set of masks per core
  *   CCU   core control: reset of the cores, their mailboxes, which core takes which interrupt
  *   OST   the 64-bit system timer and one event timer per core
- *   GPIO  ports A to E and the shadow port
+ *   GPIO  ports A to E and the shadow port (X2600: a shadow in every port)
  *   DDR   memory controller and PHY: enough for the memory set-up of a boot loader to end
  *
  * Register layouts are those the Linux drivers of Ingenic's kernel and the U-Boot SPL use.
@@ -45,16 +45,16 @@ static void other_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     v = deposit64(v, (addr & 3) * 8, size * 8, val);
     qemu_log_mask(LOG_UNIMP, "x2000: write %08" HWADDR_PRIx " = %08x\n", reg, v);
     g_hash_table_insert(s->other, GUINT_TO_POINTER(reg), GUINT_TO_POINTER(v));
-    if (reg == 0x13540000 && (v & 3)) {
+    if (reg == s->soc->efuse && (v & 3)) {
         /*
-         * The efuse's control register: a read (RDEN, bit 0) or a write (WREN, bit 1) is done
-         * at once - RD_DONE / WR_DONE in its state register (0x13540008); the data registers
+         * The efuse's control register (X2000E 0x13540000, X2600 0x13480000): a read (RDEN, bit 0)
+         * or a write (WREN, bit 1) is done at once - RD_DONE / WR_DONE in its state register (+8); the data registers
          * read what was last written to them (0: a blank efuse). The CFS-C line's Linux 5.10
          * reads the SOCINFO segment in setup_arch and waits for RD_DONE; from the blank
          * efuse it concludes "invalid soc id 0", "SOC: UNKNOWN", and goes on.
          */
-        uint32_t st = GPOINTER_TO_UINT(g_hash_table_lookup(s->other, GUINT_TO_POINTER(0x13540008)));
-        g_hash_table_insert(s->other, GUINT_TO_POINTER(0x13540008), GUINT_TO_POINTER(st | (v & 3)));
+        uint32_t st = GPOINTER_TO_UINT(g_hash_table_lookup(s->other, GUINT_TO_POINTER(s->soc->efuse + 8)));
+        g_hash_table_insert(s->other, GUINT_TO_POINTER(s->soc->efuse + 8), GUINT_TO_POINTER(st | (v & 3)));
     }
 }
 
@@ -545,8 +545,10 @@ static const MemoryRegionOps core_ost_ops = {
 #define GPIO_PAT1   0x30
 #define GPIO_PAT0   0x40
 #define GPIO_FLG    0x50
-#define GPIO_Z      0x700   /* shadow port: its four registers are copied to a port in one step */
+#define GPIO_Z      0x700   /* X2000E shadow port: its four registers are copied to a port in one step */
 #define GPIO_ZLOAD  0x7f0
+#define GPIO_PSHADOW 0x800  /* X2600: each port's own shadow of the four (set +4, clear +8), */
+#define GPIO_PLOAD  0x8f0   /* ... copied to the port by writing 1 here (pinctrl-ingenic.h, PxINTSS..PxGLD) */
 
 static void gpio_update(X2000State *s, int p)
 {
@@ -592,18 +594,35 @@ static void x2000_gpio_set(void *opaque, int n, int level)
     gpio_update(s, n / 32);
 }
 
+/* the shadow registers' load: only the bits written since the last load are applied, the port's other pins keep theirs */
+static void gpio_load(X2000State *s, unsigned p, const uint32_t *shadow, uint32_t *set)
+{
+    uint32_t *dst[4] = { &s->gpio[p].intr, &s->gpio[p].mask, &s->gpio[p].pat1, &s->gpio[p].pat0 };
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        *dst[i] = (*dst[i] & ~set[i]) | (shadow[i] & set[i]);
+        set[i] = 0;
+    }
+    gpio_update(s, p);
+}
+
 static uint32_t *gpio_reg(X2000State *s, hwaddr addr)
 {
-    unsigned p = addr >> 8, r = addr & 0xf0;
+    unsigned p = addr / s->soc->gpio_port, r = (addr % s->soc->gpio_port) & ~0xf;
     X2000Gpio *g;
 
-    if (addr >= GPIO_Z) {
+    if (!s->soc->gpio_port_shadow && addr >= GPIO_Z) {
+        r = addr & 0xf0;
         return r >= GPIO_INT && r <= GPIO_PAT0 ? &s->gpio_shadow[(r - GPIO_INT) >> 4] : NULL;
     }
     if (p >= X2000_NGPIO) {
         return NULL;
     }
     g = &s->gpio[p];
+    if (s->soc->gpio_port_shadow && r >= GPIO_PSHADOW + GPIO_INT && r <= GPIO_PSHADOW + GPIO_PAT0) {
+        return &g->shadow[(r - GPIO_PSHADOW - GPIO_INT) >> 4];
+    }
     switch (r) {
     case GPIO_PIN: return NULL;
     case GPIO_INT: return &g->intr;
@@ -612,16 +631,17 @@ static uint32_t *gpio_reg(X2000State *s, hwaddr addr)
     case GPIO_PAT0: return &g->pat0;
     case GPIO_FLG: return &g->flag;
     }
-    return &g->other[r >> 2];
+    return r < sizeof(g->other) ? &g->other[r >> 2] : NULL;
 }
 
 static uint64_t gpio_read(void *opaque, hwaddr addr, unsigned size)
 {
     X2000State *s = opaque;
     uint32_t *reg = gpio_reg(s, addr);
+    unsigned p = addr / s->soc->gpio_port;
 
-    if (addr < GPIO_Z && (addr & 0xf0) == GPIO_PIN && (addr >> 8) < X2000_NGPIO) {
-        return s->gpio[addr >> 8].level;
+    if (p < X2000_NGPIO && ((addr % s->soc->gpio_port) & ~0xf) == GPIO_PIN) {
+        return s->gpio[p].level;
     }
     return reg ? *reg : 0;
 }
@@ -630,24 +650,21 @@ static void gpio_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
     X2000State *s = opaque;
     uint32_t *reg = gpio_reg(s, addr);
-    unsigned p = addr >> 8;
+    unsigned p = addr / s->soc->gpio_port;
+    X2000Gpio *g = p < X2000_NGPIO ? &s->gpio[p] : NULL;
 
-    if (addr == GPIO_ZLOAD) {
-        /*
-         * The shadow port changes function and direction of pins in one step.  Only the bits
-         * written to it since the last load are applied; the port's other pins keep theirs.
-         */
-        p = val & 7;
-        if (p < X2000_NGPIO) {
-            uint32_t *dst[4] = { &s->gpio[p].intr, &s->gpio[p].mask, &s->gpio[p].pat1, &s->gpio[p].pat0 };
-            int i;
-
-            for (i = 0; i < 4; i++) {
-                *dst[i] = (*dst[i] & ~s->gpio_shadow_set[i]) | (s->gpio_shadow[i] & s->gpio_shadow_set[i]);
-            }
-            gpio_update(s, p);
+    if (!s->soc->gpio_port_shadow && addr == GPIO_ZLOAD) {
+        /* the shadow port changes function and direction of pins in one step */
+        if ((val & 7) < X2000_NGPIO) {
+            gpio_load(s, val & 7, s->gpio_shadow, s->gpio_shadow_set);
         }
         memset(s->gpio_shadow_set, 0, sizeof(s->gpio_shadow_set));
+        return;
+    }
+    if (s->soc->gpio_port_shadow && g && addr % s->soc->gpio_port == GPIO_PLOAD) {
+        if (val & 1) {
+            gpio_load(s, p, g->shadow, g->shadow_set);
+        }
         return;
     }
     if (!reg) {
@@ -658,9 +675,11 @@ static void gpio_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
     case 0x4: *reg |= val; break;
     case 0x8: *reg &= ~val; break;
     }
-    if (addr >= GPIO_Z) {
+    if (reg >= s->gpio_shadow && reg < s->gpio_shadow + 4) {
         s->gpio_shadow_set[reg - s->gpio_shadow] |= addr & 0xc ? val : 0xffffffff;
-    } else if (p < X2000_NGPIO) {
+    } else if (g && reg >= g->shadow && reg < g->shadow + 4) {
+        g->shadow_set[reg - g->shadow] |= addr & 0xc ? val : 0xffffffff;
+    } else if (g) {
         gpio_update(s, p);
     }
 }
@@ -790,7 +809,7 @@ void x2000_soc_init(X2000State *s, MemoryRegion *sysmem)
     memory_region_add_subregion_overlap(sysmem, 0x10000000, &s->io_other, -1);
 
     io_region(s, sysmem, &s->io_cpm, &cpm_ops, s, "x2000.cpm", X2000_CPM, 0x1000);
-    io_region(s, sysmem, &s->io_tcu, &tcu_ops, s, "x2000.tcu", X2000_TCU, 0x1000);
+    io_region(s, sysmem, &s->io_tcu, &tcu_ops, s, "x2000.tcu", s->soc->tcu, 0x1000);
     io_region(s, sysmem, &s->io_rtc, &rtc_ops, s, "x2000.rtc", 0x10003000, 0x100);
     io_region(s, sysmem, &s->io_intc, &intc_ops, s, "x2000.intc", X2000_INTC, 0x100);
     io_region(s, sysmem, &s->io_core_intc, &intc_ops, s, "x2000.core-intc", X2000_CORE_INTC, 0x1000);
@@ -803,7 +822,8 @@ void x2000_soc_init(X2000State *s, MemoryRegion *sysmem)
      */
     memory_region_enable_lockless_io(&s->io_ost);
     io_region(s, sysmem, &s->io_core_ost, &core_ost_ops, s, "x2000.core-ost", X2000_CORE_OST, 0x1000);
-    io_region(s, sysmem, &s->io_gpio, &gpio_ops, s, "x2000.gpio", X2000_GPIO, 0x1000);
+    io_region(s, sysmem, &s->io_gpio, &gpio_ops, s, "x2000.gpio", s->soc->gpio,
+              s->soc->gpio_port_shadow ? X2000_NGPIO * s->soc->gpio_port : 0x1000);
     io_region(s, sysmem, &s->io_ddr_phy, &ddr_ops, s->ddr[1], "x2000.ddr-phy", X2000_DDR_PHY + 0x1000, 0x1000);
     io_region(s, sysmem, &ddr_pll, &ddr_pll_ops, s->ddr[0], "x2000.ddr-pll", X2000_DDR_PHY + 0x2000, 0x1000);
     io_region(s, sysmem, &s->io_ddrc, &ddr_ops, s->ddr[2], "x2000.ddrc", X2000_DDRC, 0x1000);

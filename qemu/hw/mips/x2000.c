@@ -34,6 +34,14 @@
 #include "x2000.h"
 #include "../misc/scribbler_bcm43430.h"
 
+const X2000Layout x2000_layout = {
+    .gpio = X2000_GPIO, .gpio_port = 0x100,
+    .tcu = X2000_TCU, .efuse = 0x13540000,
+    .nuart = 10, .ni2c = 6, .nmsc = 3, .irq_i2c0 = X2000_IRQ_I2C0,
+    .uart_hz = 150000000,
+    .ram_max = 256 * MiB,
+};
+
 #define SPL_EMMC_OFFSET 0x4400      /* where the boot ROM looks for the loader on the eMMC */
 #define SPL_MAX         0x6000      /* 24 KiB: what the boot memory holds besides the ROM's own data */
 #define SPL_LOAD        (X2000_BOOTRAM + 0x1000)
@@ -73,6 +81,7 @@ static bool x2000_load_spl(X2000State *s)
 static void x2000_reset(void *opaque)
 {
     X2000State *s = opaque;
+    X2000MachineClass *xc = X2000_MACHINE_GET_CLASS(s);
     int n;
 
     x2000_soc_reset(s);
@@ -81,6 +90,14 @@ static void x2000_reset(void *opaque)
 
         cpu_reset(cs);
         cs->halted = n > 0;                     /* the second core waits for the core control unit */
+    }
+    if (xc->boot) {
+        s->usb_boot = !xc->boot(s);
+        if (s->usb_boot) {
+            CPU(s->cpu[0])->halted = 1;
+            s->in_reset[0] = true;
+        }
+        return;
     }
     s->usb_boot = !x2000_load_spl(s);
     if (s->usb_boot) {
@@ -209,16 +226,18 @@ static void x2000_uart_ordered(MemoryRegion *sysmem, SerialMM *uart, hwaddr base
     memory_region_add_subregion(sysmem, base, &u->io);
 }
 
-static void x2000_init(MachineState *ms)
+void x2000_init(MachineState *ms)
 {
     X2000State *s = X2000_MACHINE(ms);
     X2000MachineClass *xc = X2000_MACHINE_GET_CLASS(ms);
     MemoryRegion *sysmem = get_system_memory();
     DriveInfo *dinfo = drive_get(IF_SD, 0, 0);
+    uint64_t low = MIN(ms->ram_size, 256 * MiB);
     int n, hd = 1;
 
-    if (ms->ram_size > 256 * MiB) {
-        error_report("the X2000E has 256 MiB of memory");
+    s->soc = xc->soc;
+    if (ms->ram_size > s->soc->ram_max) {
+        error_report("the chip takes at most %" PRIu64 " MiB of memory", s->soc->ram_max / MiB);
         exit(1);
     }
     s->cpuclk = clock_new(OBJECT(ms), "cpu-refclk");
@@ -229,7 +248,15 @@ static void x2000_init(MachineState *ms)
         cpu_mips_clock_init(s->cpu[n]);
     }
 
-    memory_region_add_subregion(sysmem, 0, ms->ram);
+    /* the first 256 MiB at 0; on the X2600 the rest at 0x30000000 (its Linux: mem=256M@0x30000000) */
+    if (ms->ram_size > low) {
+        memory_region_init_alias(&s->ram_low, OBJECT(ms), "x2000.ram-low", ms->ram, 0, low);
+        memory_region_add_subregion(sysmem, 0, &s->ram_low);
+        memory_region_init_alias(&s->ram_high, OBJECT(ms), "x2000.ram-high", ms->ram, low, ms->ram_size - low);
+        memory_region_add_subregion(sysmem, s->soc->ram_high, &s->ram_high);
+    } else {
+        memory_region_add_subregion(sysmem, 0, ms->ram);
+    }
     memory_region_init_ram(&s->bootram, NULL, "x2000.bootram", 64 * KiB, &error_fatal);
     memory_region_add_subregion(sysmem, X2000_BOOTRAM, &s->bootram);
     memory_region_init_rom(&s->bootrom, NULL, "x2000.bootrom", 64 * KiB, &error_fatal);
@@ -239,13 +266,14 @@ static void x2000_init(MachineState *ms)
 
     /*
      * The board's console is the first serial port of the emulator, the other UARTs follow.
-     * Their clock is 150 MHz: the divisor the kernel sets for 230400 baud must come out as
-     * that, or QEMU paces the port as if it were hundreds of times slower.
+     * The X2000E's clock is 150 MHz: the divisor the kernel sets for 230400 baud must come out
+     * as that, or QEMU paces the port as if it were hundreds of times slower (the X2600's
+     * driver works from the 24 MHz crystal: x2600.c).
      */
-    for (n = 0; n < X2000_NUART; n++) {
+    for (n = 0; n < s->soc->nuart; n++) {
         Chardev *chr = serial_hd(n == xc->console_uart ? 0 : hd++);
-        SerialMM *uart = serial_mm_init(sysmem, X2000_UART + n * 0x1000, 2, s->irq[X2000_IRQ_UART0 - n], 150000000 / 16,
-                                        chr, DEVICE_LITTLE_ENDIAN);
+        SerialMM *uart = serial_mm_init(sysmem, X2000_UART + n * 0x1000, 2, s->irq[X2000_IRQ_UART0 - n],
+                                        s->soc->uart_hz / 16, chr, DEVICE_LITTLE_ENDIAN);
 
         /* every UART but the console and the shell is a chip's line (or nothing): nothing sent is lost */
         serial_mm_set_lossless(uart, n != xc->console_uart && chr && strcmp(chr->label, "shell") != 0);
@@ -261,8 +289,8 @@ static void x2000_init(MachineState *ms)
         x2000_uart_ordered(sysmem, uart, X2000_UART + n * 0x1000);
     }
 
-    /* MSC0: the eMMC.  MSC1: Wi-Fi.  MSC2 has nothing connected. */
-    for (n = 0; n < 3; n++) {
+    /* MSC0: the eMMC.  MSC1: Wi-Fi (Creality's boards).  MSC2 has nothing connected. */
+    for (n = 0; n < s->soc->nmsc; n++) {
         static const hwaddr base[3] = { X2000_MSC0, X2000_MSC1, X2000_MSC2 };
         static const int irq[3] = { X2000_IRQ_MSC0, X2000_IRQ_MSC1, X2000_IRQ_MSC2 };
         DeviceState *dev = qdev_new(TYPE_X2000_MSC);
@@ -281,13 +309,13 @@ static void x2000_init(MachineState *ms)
         qdev_realize_and_unref(card, qdev_get_child_bus(DEVICE(s->msc[0]), "sd-bus"), &error_fatal);
     }
 
-    /* six I2C controllers (Synopsys DesignWare) */
-    for (n = 0; n < 6; n++) {
+    /* six I2C controllers (Synopsys DesignWare); the X2600 has four */
+    for (n = 0; n < s->soc->ni2c; n++) {
         DeviceState *dev = qdev_new(TYPE_DESIGNWARE_I2C);
 
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, X2000_I2C + n * 0x1000);
-        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->irq[X2000_IRQ_I2C0 - n]);
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->irq[s->soc->irq_i2c0 - n]);
         s->i2c[n] = I2C_BUS(qdev_get_child_bus(dev, "i2c-bus"));
     }
     if (xc->ns2009) {
@@ -295,7 +323,7 @@ static void x2000_init(MachineState *ms)
         x2000_bl24c16_init(s, s->i2c[2]);       /* the printer's configuration memory, through the cable */
     }
     if (xc->gt9xx) {
-        x2000_gt9xx_init(s, s->i2c[4]);
+        x2000_gt9xx_init(s, s->i2c[4], 0 * 32 + 3, 480, 800);  /* PA03, a 480 x 800 panel */
         x2000_bl24c16_init(s, s->i2c[2]);       /* the K1 has the configuration memory on its own board */
     }
 
@@ -322,11 +350,13 @@ static void x2000_init(MachineState *ms)
      * device tree gives way to what the core says it can).  Only where asked for (QEMU's own usb=on,
      * or the CFS-C kit: cfs=FILE) - the older firmware lines were never run with a controller
      * there.  The kit's USB-to-CAN adapter is plugged into its one port (x2000_cfsc.c).
+     * The X2600 has a second DWC2, host only (0x13540000, interrupt 2; the Creator 5's Wi-Fi
+     * dongle is on it, not modelled); its boards' kernels always had both, so both are there.
      */
     /* (or the K1 CFS kit's CH340 cable, cfs-usb=ch341, with the boxes on the RS-485 line behind it: x2000_ch341.c) */
     bool ch341 = s->cfs_usb && !strcmp(s->cfs_usb, "ch341");
 
-    if (machine_usb(ms) || s->cfs || ch341) {
+    if (machine_usb(ms) || s->cfs || ch341 || s->soc->usb_host) {
         DeviceState *dev = qdev_new(TYPE_DWC2_USB);
 
         object_property_add_const_link(OBJECT(dev), "dma-mr", OBJECT(sysmem));
@@ -345,10 +375,20 @@ static void x2000_init(MachineState *ms)
             usb_realize_and_unref(ad, &DWC2_USB(dev)->bus, &error_fatal);
         }
     }
+    if (s->soc->usb_host) {
+        DeviceState *dev = qdev_new(TYPE_DWC2_USB);
 
-    /* MSC1: the Wi-Fi chip */
-    scribbler_bcm43430_init(qdev_get_child_bus(DEVICE(s->msc[1]), "sd-bus"),
-                            &s->gpio_in[X2000_MACHINE_GET_CLASS(s)->wifi_wake_gpio], TYPE_X2000_WIFI, false);
+        object_property_add_const_link(OBJECT(dev), "dma-mr", OBJECT(sysmem));
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, s->soc->usb_host);
+        sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->irq[s->soc->irq_usb_host]);
+    }
+
+    /* MSC1: the Wi-Fi chip (Creality's boards) */
+    if (xc->sdio_wifi) {
+        scribbler_bcm43430_init(qdev_get_child_bus(DEVICE(s->msc[1]), "sd-bus"),
+                                &s->gpio_in[X2000_MACHINE_GET_CLASS(s)->wifi_wake_gpio], TYPE_X2000_WIFI, false);
+    }
 
     qemu_register_reset(x2000_reset, s);
 }
@@ -470,6 +510,7 @@ static void x2000_machine_class_init(ObjectClass *oc, const void *data)
         "Show the picture turned clockwise by 0, 90, 180 or 270 degrees (for a panel mounted on its side)");
 
     mc->init = x2000_init;
+    X2000_MACHINE_CLASS(oc)->soc = &x2000_layout;
     mc->block_default_type = IF_SD;
     mc->default_ram_size = 256 * MiB;
     mc->default_ram_id = "x2000.ram";
@@ -485,6 +526,7 @@ static void nebula_class_init(ObjectClass *oc, const void *data)
     X2000_MACHINE_CLASS(oc)->ns2009 = true;
     X2000_MACHINE_CLASS(oc)->wifi_wake_gpio = 4 * 32 + 2;      /* PE2 (130 in the device tree) */
     X2000_MACHINE_CLASS(oc)->buzzer_gpio = 2 * 32 + 3;         /* PC03: what /usr/bin/beep switches */
+    X2000_MACHINE_CLASS(oc)->sdio_wifi = true;
 }
 
 static void k1_class_init(ObjectClass *oc, const void *data)
@@ -494,6 +536,7 @@ static void k1_class_init(ObjectClass *oc, const void *data)
     X2000_MACHINE_CLASS(oc)->gt9xx = true;
     X2000_MACHINE_CLASS(oc)->rotate = 270;      /* a 480 x 800 panel on its side */
     X2000_MACHINE_CLASS(oc)->wifi_wake_gpio = 3 * 32 + 5;      /* PD5 (101 in the K1's device tree) */
+    X2000_MACHINE_CLASS(oc)->sdio_wifi = true;
 }
 
 static void x2000_instance_init(Object *obj)

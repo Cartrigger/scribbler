@@ -15,8 +15,13 @@ const USAGE: &str = "usage: scribbler <command>
   list                               the printers
   models [--all]                     the printers that can be made and have been seen to work; --all: also the
                                      untested ones, and those the emulator cannot run yet, with the reason
-  create NAME MODEL [IMAGE] [shell=on] [adb=ADBD] [without=LINK,LINK...] [print=P] [hardware=H]
+  create NAME MODEL [IMAGE] [boot=factory|nocryboot] [shell=on] [adb=ADBD] [without=LINK,LINK...] [print=P] [hardware=H]
                                      make a printer (from MODEL's firmware, or a copy of the eMMC image IMAGE).
+                                     A printer with several firmware lines has a MODEL for each (see models).
+                                     boot: the boot loader of a new Ingenic printer (the Nebula Pad's and the K1's
+                                     families) - factory: Creality's, with the partition table from a factory package
+                                     of the family (one at hand, or the Ender-3 V3 KE's or K1's, fetched from
+                                     Creality); nocryboot: the nocry project's open loader, fetched from its releases.
                                      For development, on boards that have it (the Hi, K2, i7, K3; the Ingenic printers):
                                      a shell on the spare UART (the socket \"shell\" of the running printer), the adb
                                      daemon ADBD put on it (adb connect 127.0.0.1:PORT, see status; ADBD: nocry-adbd,
@@ -231,7 +236,12 @@ fn go(args: &[String]) -> Result<()> {
                     println!("{:<16} {:<16} {:<9} {}", m["id"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""), m["state"].as_str().unwrap_or(""), m["why"].as_str().unwrap_or(""));
                     continue;
                 }
-                println!("{:<16} {:<16} {:<9} firmware {}", m["id"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""), m["state"].as_str().unwrap_or(""),
+                // a printer with several firmware lines: which this one is
+                let line = match (m["lines"].is_array(), m["line"].as_str()) {
+                    (true, Some(l)) => format!("; firmware line {l}"),
+                    _ => String::new(),
+                };
+                println!("{:<16} {:<16} {:<9} firmware {}{line}", m["id"].as_str().unwrap_or(""), m["name"].as_str().unwrap_or(""), m["state"].as_str().unwrap_or(""),
                     if m["firmware_at_hand"] == true { "at hand" } else if m["can_fetch"] == true { "can be fetched" } else { "missing" });
             }
         }
@@ -240,7 +250,7 @@ fn go(args: &[String]) -> Result<()> {
         }
         "create" if args.iter().skip(2).any(|a| a.starts_with("from=")) => jobs::create_from(args, pairs)?,
         "create" => {
-            let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE] [shell=on] [adb=ADBD] [without=LINK,LINK...]") };
+            let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE] [boot=factory|nocryboot] [shell=on] [adb=ADBD] [without=LINK,LINK...]") };
             let (options, image): (Vec<String>, Vec<String>) = args[3..].iter().cloned().partition(|a| a.contains('=') && !Path::new(a).exists());
             let mut chosen = serde_json::json!({});
             // the two dials (print=accurate|balanced|fast, hardware=emulated|mixed|simulated): set once it is made

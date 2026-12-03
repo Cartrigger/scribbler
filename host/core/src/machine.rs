@@ -50,6 +50,24 @@ pub fn models_listed() -> Value {
         if let Some(b) = Board::of_model(m) {
             m["board"] = b.summary();
         }
+        // the boot loaders a new one can be given, the usual one first (none where the firmware brings its own)
+        m["boot_loaders"] = json!(firmware::boot_loaders(m));
+    }
+    // A printer with several firmware lines (each a model of its own here, as its files and
+    // settings differ): every model of it lists them all, the printer's first line first.
+    let listed = all.clone();
+    for m in all.as_array_mut().unwrap() {
+        let of = m["line_of"].as_str().or(m["id"].as_str()).unwrap_or("").to_string();
+        let lines: Vec<Value> = listed
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| o["id"] == of.as_str() || o["line_of"] == of.as_str())
+            .map(|o| json!({"id": o["id"], "line": o["line"], "state": o["state"]}))
+            .collect();
+        if lines.len() > 1 {
+            m["lines"] = json!(lines);
+        }
     }
     all
 }
@@ -254,11 +272,11 @@ impl Machine {
     /// characters), so a printer deep in the file system runs in the temporary directory.
     pub fn run_dir(&self) -> PathBuf {
         let own = self.dir.join("run");
-        if cfg!(windows) || own.as_os_str().len() + 26 < 100 {
+        if cfg!(windows) {
             return own;
         }
         let user = std::env::var("USER").unwrap_or_default();
-        std::env::temp_dir().join(format!("scribbler-{user}")).join(&self.id)
+        run_dir_among(own, &std::env::temp_dir(), &user, &self.id)
     }
 
     pub fn endpoints(&self) -> Endpoints {
@@ -763,6 +781,7 @@ impl Machine {
                            "about": model["about"], "state": model["state"], "proven": model["proven"],
                            "running": running, "mods": self.meta["mods"], "settings": self.meta["settings"],
                            "created": self.meta["created"], "started": self.meta["started"], "firmware": self.meta["firmware"],
+                           "boot_loader": self.meta["boot_loader"],
                            "screen": model["screen"], "kinematics": model["kinematics"], "bed": model["bed"],
                            "networks": model.get("networks").cloned().unwrap_or_else(|| json!(["none", "wifi"])),
                            "net_port": self.meta["net_port"], "adb_port": self.meta["adb_port"], "dir": self.dir.display().to_string(),
@@ -1458,6 +1477,46 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The first of a printer's possible run directories whose socket paths are short enough
+/// (the longest socket name has 26 characters with its separator; a socket's path may have
+/// 103 on macOS, 107 on Linux): the printer's own "run"; the temporary directory; /tmp, as
+/// macOS's own temporary directory is some 50 characters deep; and there under a short
+/// name made from the id, for a printer with a long one.
+fn run_dir_among(own: PathBuf, temp: &Path, user: &str, id: &str) -> PathBuf {
+    let fits = |p: &Path| p.as_os_str().len() + 26 < 100;
+    if fits(&own) {
+        return own;
+    }
+    let named = format!("scribbler-{user}");
+    // (FNV-1a: the same for every build of this program, which the launcher and a printer's run both ask)
+    let short = format!("{:016x}", id.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)));
+    let tmp = Path::new("/tmp");
+    [temp.join(&named).join(id), tmp.join(&named).join(id), tmp.join(&named).join(&short)].into_iter().find(|p| fits(p)).unwrap_or_else(|| tmp.join(&named).join(&short))
+}
+
+#[cfg(test)]
+mod run_dir_tests {
+    use super::*;
+
+    #[test]
+    fn socket_paths_stay_short() {
+        let deep = PathBuf::from("/Users/someone/Library/Application Support/scribbler/machines/my-k1c-cfs-c-firmware/run");
+        let mac = Path::new("/var/folders/nw/3bw24bx56lb7ql_6s1j4z2vr0000gn/T");
+        // a short place of its own: used
+        assert_eq!(run_dir_among(PathBuf::from("/w/machines/k1/run"), mac, "someone", "k1"), PathBuf::from("/w/machines/k1/run"));
+        // Linux's temporary directory is short
+        assert_eq!(run_dir_among(deep.clone(), Path::new("/tmp"), "someone", "my-k1c-cfs-c-firmware"), PathBuf::from("/tmp/scribbler-someone/my-k1c-cfs-c-firmware"));
+        // macOS's is not: a short id still fits there, a longer one goes to /tmp
+        assert_eq!(run_dir_among(deep.clone(), mac, "someone", "k1"), mac.join("scribbler-someone/k1"));
+        assert_eq!(run_dir_among(deep.clone(), mac, "someone", "my-k1c-cfs-c-firmware"), PathBuf::from("/tmp/scribbler-someone/my-k1c-cfs-c-firmware"));
+        // a name of 60 characters: under a short name of its own, the same each time
+        let long = "a".repeat(60);
+        let d = run_dir_among(deep.clone(), mac, "someone", &long);
+        assert!(d.starts_with("/tmp/scribbler-someone") && d.as_os_str().len() + 26 < 100, "{}", d.display());
+        assert_eq!(d, run_dir_among(deep, mac, "someone", &long));
+    }
+}
+
 /// Makes a printer: an image (new from the firmware, or a copy of an existing image), its
 /// configuration and chip firmware. Returns its id. `say` gets lines about the progress.
 pub fn create(name: &str, model_id: &str, source: Option<&Path>, say: &dyn Fn(&str)) -> Result<String> {
@@ -1471,7 +1530,8 @@ fn chosen(v: &Value) -> bool {
 /// The same, with what can only be chosen now (`options`), for development on boards that
 /// have it: "shell" (on: a shell on the board's spare UART), "adb" (the adb daemon to put on
 /// the printer, a file of this computer), "without" (start-up links of the firmware to switch
-/// off: "S99app,S55klipper").
+/// off: "S99app,S55klipper"). And for all: "boot" (the boot loader of a new image, one of
+/// `firmware::boot_loaders`: "factory", "nocryboot").
 pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &Value, say: &dyn Fn(&str)) -> Result<String> {
     let name = name.trim();
     let m = model(model_id).ok_or_else(|| anyhow!("unknown model"))?;
@@ -1501,10 +1561,19 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         without,
     };
     for k in options.as_object().into_iter().flatten().map(|(k, _)| k) {
-        if !matches!(k.as_str(), "shell" | "adb" | "without" | "adb_via") {
-            bail!("unknown option \"{k}\" (shell=on, adb=FILE, without=LINK,LINK..., adb_via=overlay|stick)");
+        if !matches!(k.as_str(), "shell" | "adb" | "without" | "adb_via" | "boot") {
+            bail!("unknown option \"{k}\" (shell=on, adb=FILE, without=LINK,LINK..., adb_via=overlay|stick, boot=factory|nocryboot)");
         }
     }
+    // the boot loader: chosen for a new image of a board that has a choice
+    let loaders = firmware::boot_loaders(&m);
+    let boot_loader = match options["boot"].as_str().filter(|b| !b.is_empty()) {
+        Some(_) if source.is_some() => bail!("a copy of an existing image keeps the boot loader that is in it"),
+        Some(_) if loaders.is_empty() => bail!("the {}'s boot loader comes with its firmware; there is none to choose", m["name"].as_str().unwrap_or("model")),
+        Some(b) if !loaders.contains(&b) => bail!("unknown boot loader \"{b}\" ({})", loaders.join(" or ")),
+        Some(b) => Some(b.to_string()),
+        None => loaders.first().map(|b| b.to_string()),
+    };
     // NAND printers: how the development services reach them (`nand::ADB_VIA`)
     let adb_via = options["adb_via"].as_str().unwrap_or(crate::nand::ADB_VIA[0]).to_string();
     if !crate::nand::ADB_VIA.contains(&adb_via.as_str()) || (options["adb_via"].is_string() && !nand) {
@@ -1532,7 +1601,7 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     let dir = paths::machines().join(&id);
     std::fs::create_dir_all(&dir)?;
     let made = (|| -> Result<()> {
-        let (os, boot) = firmware::for_model(&m, say)?;
+        let os = firmware::for_model(&m, say)?;
         say(&format!("firmware: {}", os.file_name().unwrap_or_default().to_string_lossy()));
         let image = dir.join("disk.img");
         match source {
@@ -1556,7 +1625,8 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
                     let at = args.iter().position(|a| a == flag)?;
                     args.get(at + 1)?.as_str().map(str::to_string)
                 };
-                firmware::new_image(&image, &os, boot.as_deref(), opt("--model").as_deref(), opt("--board").as_deref(), say)?;
+                let boot = firmware::boot_area(&m, boot_loader.as_deref().unwrap_or("factory"), &os, say)?;
+                firmware::new_image(&image, &os, boot, opt("--model").as_deref(), opt("--board").as_deref(), say)?;
                 if ingenic && (dev.shell || dev.adb.is_some() || !dev.without.is_empty()) {
                     crate::ingenic::development(&image, &dev, &board, say)?;
                 }
@@ -1608,6 +1678,10 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
                               "mods": {}, "settings": {"network": m["network"].as_str().unwrap_or("none")}});
         if whole {
             meta["settings"]["screen"] = json!(crate::sovol::SCREENS[0]);
+        }
+        if let (Some(b), None) = (&boot_loader, source) {
+            // (what the image was made with: nothing reads it back from the image)
+            meta["boot_loader"] = json!(b);
         }
         if dev.shell {
             meta["settings"]["shell"] = json!(true);

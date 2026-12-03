@@ -37,6 +37,9 @@ char *nvm_status_json(const char *id);
  * {"ok":true,"id":"..."} */
 typedef void (*nvm_line_cb)(const char *line, void *user);
 char *nvm_create_json(const char *name, const char *model, const char *source_image, nvm_line_cb cb, void *user);
+/* The same, with what is chosen when a printer is made: options_json is an object,
+ * {"boot":"nocryboot"} (the boot loader of a new image, one of the model's "boot_loaders"). */
+char *nvm_create_with_json(const char *name, const char *model, const char *source_image, const char *options_json, nvm_line_cb cb, void *user);
 
 /* Switches it on (it runs in processes of its own) and waits until its board's emulator
  * answers. "note": something the user should know, or absent. The printer is tied to this

@@ -1369,6 +1369,14 @@ public:
         source = new QComboBox;
         source->addItem(tr("New, from the firmware (as it leaves the factory)"), QString());
         form->addRow(tr("Storage"), source);
+        // a printer with several firmware lines: which; and the boot loader of a new image,
+        // on boards that have a choice (the Ingenic ones)
+        lines = new QComboBox;
+        lines->setToolTip(tr("Creality keeps more than one firmware line for some printers; each is made and runs differently here"));
+        form->addRow(tr("Firmware"), lines);
+        loader = new QComboBox;
+        loader->setToolTip(tr("What starts the firmware. Creality's own comes from a factory package of the board's family, with the partition table; nocryboot is the nocry project's open replacement, fetched from its releases"));
+        form->addRow(tr("Boot loader"), loader);
         l->addLayout(form);
         // the two dials (print experience, hardware) and, with Advanced, each setting they set
         dials = new PresetDials;
@@ -1390,6 +1398,14 @@ public:
         connect(make, &QPushButton::clicked, this, [this] { go(); });
         connect(models, &QListWidget::currentRowChanged, this, [this](int row) { pick(row); });
         connect(name, &QLineEdit::textEdited, this, [this] { named = true; });
+        connect(lines, &QComboBox::activated, this, [this](int i) {
+            const int row = models->currentRow();
+            if (row < 0 || row >= groups.size() || i < 0 || i >= groups.at(row).size())
+                return;
+            list.replace(row, groups.at(row).at(i));
+            pick(row);
+        });
+        connect(source, &QComboBox::activated, this, [this] { pick(models->currentRow()); });
 
         const QJsonObject r = take(nvm_models_json());
         all = r["models"].toArray();
@@ -1408,9 +1424,16 @@ public:
     void play(const QString &what, const QString &arg)
     {
         if (what == "model") {
-            for (int i = 0; i < list.size(); i++)
-                if (list.at(i).toObject()["id"].toString() == arg)
-                    models->setCurrentRow(i);
+            for (int i = 0; i < groups.size(); i++)
+                for (const auto &v : groups.at(i))
+                    if (v.toObject()["id"].toString() == arg) {
+                        list.replace(i, v);
+                        models->setCurrentRow(i);
+                        pick(i);
+                    }
+        } else if (what == "boot") {
+            if (loader->findData(arg) >= 0)
+                loader->setCurrentIndex(loader->findData(arg));
         } else if (what == "name") {
             name->setText(arg);
             named = true;
@@ -1429,23 +1452,47 @@ private:
         QSignalBlocker b(models);
         models->clear();
         list = QJsonArray();
+        groups.clear();
         int at = 0;
+        const auto shown = [this](const QJsonObject &m) { return m["state"].toString() == "works" || untested->isChecked(); };
         for (const auto &v : all) {
-            const QJsonObject m = v.toObject();
-            const QString state = m["state"].toString();
-            if (state != "works" && !untested->isChecked())
+            const QJsonObject head = v.toObject();
+            if (head.contains("line_of"))
+                continue;       // (a firmware line of another printer: in that one's row)
+            // the printer's firmware lines that are shown, its own first; the one seen to work is offered
+            QJsonArray members;
+            for (const auto &o : all) {
+                const QJsonObject m = o.toObject();
+                if ((m["id"] == head["id"] || m["line_of"] == head["id"]) && shown(m))
+                    members.append(m);
+            }
+            if (members.isEmpty())
                 continue;
-            auto *it = new QListWidgetItem(m["name"].toString());
-            if (!m["can_make"].toBool(true)) {
-                it->setText(tr("%1 (not yet)").arg(m["name"].toString()));
+            QJsonObject m = members.at(0).toObject();
+            for (const auto &o : members)
+                if (o.toObject()["id"].toString() == was)
+                    m = o.toObject();
+            bool works = false;
+            for (const auto &o : members)
+                works = works || o.toObject()["state"].toString() == "works";
+            if (m["state"].toString() != "works" && works && m["id"].toString() != was)
+                for (const auto &o : members)
+                    if (o.toObject()["state"].toString() == "works") {
+                        m = o.toObject();
+                        break;
+                    }
+            auto *it = new QListWidgetItem(head["name"].toString());
+            if (!head["can_make"].toBool(true)) {
+                it->setText(tr("%1 (not yet)").arg(head["name"].toString()));
                 it->setForeground(palette().brush(QPalette::Disabled, QPalette::Text));
-            } else if (state != "works") {
-                it->setText(tr("%1 (untested)").arg(m["name"].toString()));
+            } else if (!works) {
+                it->setText(tr("%1 (untested)").arg(head["name"].toString()));
             }
             if (m["id"].toString() == was)
                 at = list.size();
             models->addItem(it);
             list.append(m);
+            groups.append(members);
         }
         b.unblock();
         models->setCurrentRow(at);
@@ -1457,9 +1504,33 @@ private:
         if (row < 0 || row >= list.size()) {
             about->clear();
             make->setEnabled(false);
+            lines->clear();
+            loader->clear();
             return;
         }
         const QJsonObject m = list.at(row).toObject();
+        const bool fresh = source->currentData().toString().isEmpty();     // (not a copy of an image)
+        // its firmware lines (one: nothing to choose)
+        lines->clear();
+        for (const auto &v : groups.at(row)) {
+            const QJsonObject o = v.toObject();
+            const QString what = o["line"].toString().isEmpty() ? tr("Creality's") : o["line"].toString();
+            lines->addItem(o["state"].toString() == "works" ? what : tr("%1 - untested").arg(what), o["id"].toString());
+        }
+        lines->setCurrentIndex(qMax(0, lines->findData(m["id"].toString())));
+        lines->setEnabled(lines->count() > 1 && fresh);
+        // its boot loaders, the usual one first (none: the firmware brings its own)
+        const QString hadLoader = loader->currentData().toString();
+        loader->clear();
+        for (const auto &v : m["boot_loaders"].toArray())
+            loader->addItem(v.toString() == "factory" ? tr("Creality's (from a factory package of the board's family)")
+                            : v.toString() == "nocryboot" ? tr("nocryboot (open, from the nocry project)") : v.toString(), v.toString());
+        if (loader->count() == 0)
+            loader->addItem(tr("Comes with the firmware"), QString());
+        else if (!fresh)
+            loader->setItemText(0, tr("As in the image"));
+        loader->setCurrentIndex(fresh ? qMax(0, loader->findData(hadLoader)) : 0);
+        loader->setEnabled(loader->count() > 1 && fresh);
         const QJsonArray b = m["bed"].toArray();
         const bool can = m["can_make"].toBool(true);
         QString text = tr("<h3>%1 %2</h3><p>%3</p>").arg(m["maker"].toString(), m["name"].toString(), m["about"].toString().toHtmlEscaped());
@@ -1480,6 +1551,8 @@ private:
         make->setEnabled(can && (m["firmware_at_hand"].toBool() || m["can_fetch"].toBool()));
         name->setEnabled(can);
         source->setEnabled(can);
+        lines->setEnabled(lines->isEnabled() && can);
+        loader->setEnabled(loader->isEnabled() && can);
         if (m["id"].toString() != dialsModel) {
             dialsModel = m["id"].toString();
             dials->setModel(dialsModel, newPrinterPreset("print"), newPrinterPreset("hardware"));
@@ -1502,10 +1575,17 @@ private:
             return name->setFocus();
         untested->setEnabled(false);
         QByteArray n = name->text().toUtf8(), m = list.at(models->currentRow()).toObject()["id"].toString().toUtf8(), s = source->currentData().toString().toUtf8();
+        // what is chosen now: the boot loader, where there is a choice
+        QJsonObject chosen;
+        if (loader->isEnabled() && !loader->currentData().toString().isEmpty())
+            chosen["boot"] = loader->currentData().toString();
+        const QByteArray o = QJsonDocument(chosen).toJson(QJsonDocument::Compact);
         make->setEnabled(false);
         models->setEnabled(false);
         name->setEnabled(false);
         source->setEnabled(false);
+        lines->setEnabled(false);
+        loader->setEnabled(false);
         dials->setEnabled(false);
         const QByteArray choice = QJsonDocument(dials->choice()).toJson(QJsonDocument::Compact);
         // the dials used: the next new printer's (Preferences)
@@ -1517,8 +1597,8 @@ private:
         log->show();
         bar->show();
         working = true;
-        async(this, [this, n, m, s, choice] {
-                  QJsonObject r = take(nvm_create_json(n.constData(), m.constData(), s.constData(), &NewPrinterDialog::line, this));
+        async(this, [this, n, m, s, o, choice] {
+                  QJsonObject r = take(nvm_create_with_json(n.constData(), m.constData(), s.constData(), o.constData(), &NewPrinterDialog::line, this));
                   if (r["ok"].toBool()) {
                       // the dials' settings onto it (a unit whose program is not at hand: a note)
                       const QJsonObject c = take(nvm_tweaks_choose_json(r["id"].toString().toUtf8().constData(), choice.constData()));
@@ -1541,10 +1621,8 @@ private:
                   } else {
                       log->appendPlainText(tr("Failed: %1").arg(r["error"].toString()));
                       untested->setEnabled(true);
-                      make->setEnabled(true);
                       models->setEnabled(true);
-                      name->setEnabled(true);
-                      source->setEnabled(true);
+                      pick(models->currentRow());      // (the choices, as the model has them)
                       dials->setEnabled(true);
                   }
               });
@@ -1559,7 +1637,7 @@ private:
     QListWidget *models;
     QLabel *about;
     QLineEdit *name;
-    QComboBox *source;
+    QComboBox *source, *lines, *loader;
     QPlainTextEdit *log;
     QProgressBar *bar;
     QDialogButtonBox *buttons;
@@ -1567,7 +1645,8 @@ private:
     QCheckBox *untested;
     PresetDials *dials;
     QString dialsModel;
-    QJsonArray all, list;       // every model; those shown
+    QJsonArray all, list;       // every model; those shown: for each row, the firmware line that is chosen
+    QList<QJsonArray> groups;   // for each row, the printer's firmware lines that are shown
     QString firmwareDir;
     bool named = false, working = false;
 };
@@ -2062,7 +2141,7 @@ private:
         if (s["state"].toString() != "works")
             model += tr(" (untested in emulation)");
         ovValues[0]->setText(model);
-        ovValues[1]->setText(s["firmware"].toString());
+        ovValues[1]->setText(s["boot_loader"].toString() == "nocryboot" ? tr("%1, started by nocryboot").arg(s["firmware"].toString()) : s["firmware"].toString());
         ovValues[2]->setText(when(s["created"].toDouble()));
         ovValues[3]->setText(tr("8 GB eMMC, %1 in use on this computer").arg(human(s["disk_bytes"].toDouble())));
         QString net = set["network"].toString("none");
@@ -2842,7 +2921,7 @@ int main(int argc, char **argv)
     } else if (args.value(1) == "--selftest-new" && args.size() >= 3) {      // the dialog for a new printer
         auto *d = new NewPrinterDialog(&m);
         d->show();
-        // SCRIBBLER_NEW_PLAY="SECONDS WHAT ARG|...": model ID, name TEXT, dial print|hardware NAME, advanced on|off,
+        // SCRIBBLER_NEW_PLAY="SECONDS WHAT ARG|...": model ID (a firmware line's too), boot LOADER, name TEXT, dial print|hardware NAME, advanced on|off,
         // set KEY VALUE, make; grab FILE.png (the dialog), prefs FILE.png (the Preferences dialog's picture);
         // with it, the program ends after SECONDS (the 4th argument, else 1.5)
         for (const QString &step : envValue("NEW_PLAY").split('|', Qt::SkipEmptyParts))

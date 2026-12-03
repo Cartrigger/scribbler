@@ -67,11 +67,13 @@ unless "Show untested printers" is ticked, and for those it cannot run yet it sa
 
 ### Not tested
 
-- **macOS and Windows.** Everything here was built and run on Linux only. The launcher, its
-  library and the command line are written to be portable (the library cross-compiles for
-  Windows), and the release workflow packs all four emulators, but nobody has run a printer on
-  either system: the terminal tabs, the Files tab, the USB and CAN links between emulators, the
-  shared slow clock.
+- **macOS and Windows.** Built and run on Linux; on macOS (Apple silicon, macOS 26) built
+  from source and tried on 2026-12-02: the launcher, and an Ender-3 V3 KE, a CR-10 SE, a K1
+  and a K1C on the CFS-C line made from fetched firmware and started to their login prompt,
+  each with Creality's boot loader and with nocryboot. Nothing was done on their screens
+  there, nothing printed, and the packaged disk image was not tried again after its fix.
+  Nobody has run a printer on Windows. Not looked at on either system: the terminal tabs,
+  the Files tab, the USB and CAN links between emulators, the shared slow clock.
 - **Against real hardware.** The emulated filament units (CFS, CFS nano, CFS lite, the K3's tag
   board) answer the printers' own unmodified software, but none has been compared with a real
   unit; their mechanics (lengths, speeds, the cam) are partly assumed. The adb daemon nocry-adbd
@@ -106,9 +108,23 @@ unless "Show untested printers" is ticked, and for those it cannot run yet it sa
     (cd host && cargo build --release)           # the library and the command line
     cmake -S gui -B gui/build -DCMAKE_BUILD_TYPE=Release && cmake --build gui/build -j
     gui/build/scribbler-gui                       # --show PRINTER: with that printer's window; --start PRINTER: switched on, too
+                                                 # (macOS: gui/build/scribbler.app/Contents/MacOS/scribbler)
 
 There is no release to download yet. `.github/workflows/release.yml` builds an AppImage, a
 Windows folder and a macOS disk image when it is run; until one is published, build as above.
+
+**Firmware and boot loader of a new printer.** Creality's firmware is fetched when a printer
+is made (the version each model was tried with, where there is more than one line). A printer
+Creality keeps several firmware lines for - the K1C and the K1 Max: the K1 family's first line
+(1.3) and the CFS-C line (1.1.0.27, Linux 5.10) - offers them under "Firmware" in the New
+printer dialog; on the command line each line is a model of its own (`scribbler models`).
+The Ingenic printers (the Nebula Pad's and the K1's families) are updated by files that
+carry neither partition table nor boot loader: both come from a factory package (`.ingenic`)
+of the family - one in the firmware folder, or else the family's exemplar (the Ender-3 V3 KE's,
+the K1's), fetched once from Creality's releases on GitHub and checked. "Boot loader" chooses
+what starts the firmware: Creality's from that package (the default), or
+[nocryboot](https://github.com/destinal/nocry), the nocry project's open loader, fetched from
+that project's newest release and put where the chip's boot ROM looks (`create ... boot=nocryboot`).
 
 A program for the printers, as VirtualBox has for its machines: make one from its firmware
 (Ender-3 V3 KE, CR-10 SE, K1, K1 Max, the Hi, K2 and K2 Pro; others are listed as untested
@@ -853,7 +869,8 @@ Not there yet, in the order planned:
    (Ender-3 V3) in simulator and view; the bed's size in the view.
 3. Network for the K1 (its Wi-Fi chip), and Creality Print itself against an emulated printer.
    The secured network is built for the Ingenic boards' Wi-Fi chip too, but not tried there.
-4. nocryboot, nocry-rtos and the rescue kernel (not run yet).
+4. nocry-rtos and the rescue kernel (not run yet). nocryboot starts the firmware (a choice
+   when a printer is made); its ways around a damaged slot have not been run.
 5. Backlight, sound; the video unit's H.264 encoder and the H.264 decoder next to it (camera, time-lapse).
 6. USB (the controller is not modelled: no adb, no flash drives), and USB boot mode for `nocry` itself.
 7. A front end with buttons (BOOT, power, "hold the screen"), snapshots, image management.

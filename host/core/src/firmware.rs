@@ -3,6 +3,7 @@
 //! itself.
 
 use anyhow::{anyhow, bail, Context, Result};
+use nocry_core::boards::FamilyId;
 use nocry_core::{catalog, restore};
 use serde_json::Value;
 use std::io::{Cursor, Read};
@@ -121,9 +122,11 @@ fn strings(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect()
 }
 
-/// (system firmware, boot loader package or None) for a model of models.json; fetched from
-/// Creality's servers through nocry's catalogue when not at hand.
-pub fn for_model(model: &Value, say: &dyn Fn(&str)) -> Result<(PathBuf, Option<PathBuf>)> {
+/// The system firmware for a model of models.json; fetched from Creality's servers when not at
+/// hand: through nocry's catalogue ("fetch": a key of it), as the newest Creality lists for the
+/// printer ({"series", "internal", "prefix"}), or one file by its address ({"file", "url",
+/// "size"}: the version a model was tried with; its address carries its md5).
+pub fn for_model(model: &Value, say: &dyn Fn(&str)) -> Result<PathBuf> {
     let fw = &model["firmware"];
     let name = model["name"].as_str().unwrap_or("printer");
     let mut path = find(&strings(&fw["files"]));
@@ -134,6 +137,12 @@ pub fn for_model(model: &Value, say: &dyn Fn(&str)) -> Result<(PathBuf, Option<P
             let c = catalog::load(Some(&dir));
             let (_, f) = catalog::find(&c, key, "latest")?;
             path = Some(catalog::download(&f.url, &f.file, f.size, &dir.join("firmware"))?);
+        } else if let (Some(url), Some(file)) = (fw["fetch"]["url"].as_str(), fw["fetch"]["file"].as_str()) {
+            say(&format!("fetching the {name}'s firmware from Creality"));
+            if catalog::url_md5(url).is_none() {
+                bail!("the address of {file} carries no checksum to verify the download with; nothing was downloaded");
+            }
+            path = Some(catalog::download(url, file, fw["fetch"]["size"].as_u64().unwrap_or(0), &catalog::default_data_dir().join("firmware"))?);
         } else if fw["fetch"].is_object() {
             say(&format!("fetching the {name}'s firmware from Creality"));
             path = Some(fetch_listed(&fw["fetch"])?);
@@ -144,19 +153,117 @@ pub fn for_model(model: &Value, say: &dyn Fn(&str)) -> Result<(PathBuf, Option<P
         let whence = fw["where"].as_str().map(|w| format!(" {w}")).unwrap_or_default();
         bail!("no firmware for the {name}: put one of {} into {}.{whence}", strings(&fw["files"]).join(", "), crate::paths::firmware_dirs()[0].display());
     };
-    if image_kind(model).starts_with("creality-allwinner") || image_kind(model) == crate::sovol::KIND {
-        // an update of this kind brings its boot package along
-        return Ok((path, None));
+    Ok(path)
+}
+
+/// The boot loaders a printer of this model can be made with, the usual one first.
+/// "factory": Creality's, as it is in a factory package (.ingenic) of the board's family;
+/// "nocryboot": the open loader of the nocry project, from its releases on GitHub.
+/// None for boards whose update brings its boot package along.
+pub fn boot_loaders(model: &Value) -> Vec<&'static str> {
+    if image_kind(model) == "creality-ingenic" && family(model).is_some() {
+        vec!["factory", "nocryboot"]
+    } else {
+        Vec::new()
     }
-    let mut boot = None;
-    if path.extension().map(|e| e != "ingenic").unwrap_or(true) {
-        // an update file has no boot loader in it
-        boot = find(&strings(&fw["boot"]));
-        if boot.is_none() {
-            bail!("the {name}'s firmware is an update file without a boot loader; a .ingenic package of the same board family is needed for that ({})", strings(&fw["boot"]).join(", "));
+}
+
+/// The family of Ingenic boards a model's board belongs to, as nocry knows them: each has one
+/// printer whose factory package stands for all (the Ender-3 V3 KE; the K1).
+fn family(model: &Value) -> Option<FamilyId> {
+    match model["pad"].as_str()? {
+        "nebula" => Some(FamilyId::Nebula),
+        "k1" => Some(FamilyId::K1),
+        _ => None,
+    }
+}
+
+/// The start of a new eMMC for a model: partition table and boot loader. None: the firmware
+/// `os` is a factory package and its own are used as they are.
+///
+/// The partition table is always a factory package's: the firmware's own where it is one, a
+/// package of the family that is at hand ("boot" of models.json), or else the family's
+/// exemplar, fetched once from Creality's releases on GitHub and checked (nocry's
+/// `catalog::boot_area`). The loader is that package's too ("factory"), or nocryboot, put where
+/// the chip's boot ROM looks for a loader.
+pub fn boot_area(model: &Value, loader: &str, os: &Path, say: &dyn Fn(&str)) -> Result<Option<Vec<u8>>> {
+    let name = model["name"].as_str().unwrap_or("printer");
+    if !boot_loaders(model).contains(&loader) {
+        match boot_loaders(model).is_empty() {
+            true => bail!("the {name}'s boot loader comes with its firmware; there is none to choose"),
+            false => bail!("unknown boot loader \"{loader}\" ({})", boot_loaders(model).join(" or ")),
         }
     }
-    Ok((path, boot))
+    let fam = family(model).ok_or_else(|| anyhow!("the {name}'s board family is not known"))?;
+    let own = os.extension().is_some_and(|e| e == "ingenic");
+    if own && loader == "factory" {
+        return Ok(None);
+    }
+    let mut area = if own {
+        restore::load_boot(os)?
+    } else if let Some(p) = find(&strings(&model["firmware"]["boot"])) {
+        say(&format!("partition table and boot loader: from {}", p.file_name().unwrap_or_default().to_string_lossy()));
+        restore::load_boot(&p)?
+    } else {
+        let src = &nocry_core::boards::family(fam).boot;
+        say(&format!("an update file has no partition table or boot loader: taking them from Creality's factory package {}", src.file));
+        // (kept apart from the firmware folders: there the exemplar's package would be taken
+        // for the firmware of its own printer, an older one than Creality's newest update)
+        catalog::boot_area(&crate::paths::cache().join("factory"), fam)?
+    };
+    if loader == "nocryboot" {
+        use nocry_core::loader::{check_layout, SPL_OFFSET, SPL_SIZE};
+        // (nocryboot has the partitions' places built in: refuse a table it would not fit)
+        check_layout(&nocry_core::gpt::Gpt::parse(&area)?, fam)?;
+        let spl = nocryboot(fam, say)?;
+        let at = SPL_OFFSET as usize;
+        if area.len() < at + SPL_SIZE {
+            area.resize(at + SPL_SIZE, 0);
+        }
+        // as `nocry loader --install` leaves a board: the loader replaced, what follows it
+        // (the factory's second stage, which nocryboot does not use) as it was
+        area[at..at + SPL_SIZE].copy_from_slice(&spl);
+    }
+    Ok(Some(area))
+}
+
+/// nocryboot for a family: the newest in the nocry project's newest release, kept in the cache;
+/// without a connection, the newest that was fetched before.
+fn nocryboot(fam: FamilyId, say: &dyn Fn(&str)) -> Result<Vec<u8>> {
+    use nocry_core::selfupdate::{self, version_key};
+    let which = match fam {
+        FamilyId::Nebula => "nebula",
+        FamilyId::K1 => "k1",
+    };
+    let dir = crate::paths::cache().join("nocryboot");
+    let version_of = |p: &Path| p.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit('-').next()).map(str::to_string).unwrap_or_default();
+    let file = match selfupdate::latest() {
+        Ok(offer) => {
+            let (_, version, asset) = offer
+                .loaders
+                .iter()
+                .filter(|(f, _, _)| f == which)
+                .max_by_key(|(_, v, _)| version_key(v))
+                .ok_or_else(|| anyhow!("the nocry project's release {} has no nocryboot for this board family", offer.version))?;
+            let to = dir.join(&asset.name);
+            if !std::fs::read(&to).is_ok_and(|b| nocry_core::loader::sha256(&b) == asset.sha256) {
+                say(&format!("fetching nocryboot {version} from the nocry project's release {}", offer.version));
+                selfupdate::fetch(&asset.url, &asset.sha256, asset.size, &to)?;
+            }
+            to
+        }
+        Err(e) => {
+            let mut kept = crate::cfg::matching(&dir, &format!("nocryboot-{which}-*.bin"));
+            kept.sort_by_key(|p| version_key(&version_of(p)));
+            kept.pop().ok_or(e).context("nocryboot is not at hand and could not be fetched")?
+        }
+    };
+    let spl = std::fs::read(&file)?;
+    if spl.len() != nocry_core::loader::SPL_SIZE {
+        bail!("{} is not a loader ({} bytes)", file.display(), spl.len());
+    }
+    say(&format!("boot loader: nocryboot {} ({which})", version_of(&file)));
+    Ok(spl)
 }
 
 /// The firmware's Klipper files (the printers' configurations and the chips' firmware), taken
@@ -224,14 +331,14 @@ pub const IMAGE_BYTES: u64 = 7_819_231_232; // the 8 GB eMMC of these boards
 
 /// A new eMMC image with the firmware on it, as it leaves the factory: boot area, both system
 /// slots, an identity record with a generated serial number, empty data partitions.
-pub fn new_image(image: &Path, os: &Path, boot: Option<&Path>, model: Option<&str>, board: Option<&str>, say: &dyn Fn(&str)) -> Result<()> {
+pub fn new_image(image: &Path, os: &Path, boot: Option<Vec<u8>>, model: Option<&str>, board: Option<&str>, say: &dyn Fn(&str)) -> Result<()> {
     let f = std::fs::File::create(image)?;
     crate::disk::make_sparse(&f);
     f.set_len(IMAGE_BYTES)?;
     drop(f);
     let pkg = restore::Package::load(os)?;
     say(&format!("firmware {} {}", pkg.ota_board.as_deref().unwrap_or("?"), pkg.ota_version.as_deref().unwrap_or("?")));
-    let boot_bytes = boot.map(restore::load_boot).transpose()?;
+    let boot_bytes = boot.map(|b| restore::check_boot(&b).map(|_| b)).transpose()?;
     let t = restore::Target::open(image, true, false)?;
     let opts = restore::Options {
         model: model.map(str::to_string),
@@ -295,6 +402,44 @@ pub fn on_progress(say: impl Fn(&str) + Send + Sync + 'static) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn boot_loaders_by_board() {
+        let m = |id: &str| crate::machine::model(id).unwrap();
+        // the Ingenic boards have a choice, Creality's own first
+        assert_eq!(boot_loaders(&m("k1")), ["factory", "nocryboot"]);
+        assert_eq!(boot_loaders(&m("k1c-cfsc")), ["factory", "nocryboot"]);
+        assert_eq!(boot_loaders(&m("ender3-v3-ke")), ["factory", "nocryboot"]);
+        // the others' updates bring their boot package along
+        assert!(boot_loaders(&m("hi")).is_empty());
+        assert!(boot_loaders(&m("sovol-sv08")).is_empty());
+        assert!(boot_area(&m("hi"), "nocryboot", Path::new("x.img"), &|_| {}).is_err());
+        assert!(boot_area(&m("k1"), "grub", Path::new("x.img"), &|_| {}).is_err());
+    }
+
+    #[test]
+    fn firmware_lines_and_addresses() {
+        let all = crate::machine::models_listed();
+        let of = |id: &str| all.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap().clone();
+        let ids = |m: &Value| m["lines"].as_array().into_iter().flatten().map(|l| l["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        // a printer's lines are listed by each of them, its own first
+        assert_eq!(ids(&of("k1c")), ["k1c", "k1c-cfsc"]);
+        assert_eq!(ids(&of("k1c-cfsc")), ["k1c", "k1c-cfsc"]);
+        assert_eq!(ids(&of("k1-max")), ["k1-max", "k1max-cfsc"]);
+        assert!(of("k1")["lines"].is_null());
+        for m in all.as_array().unwrap() {
+            if let Some(base) = m["line_of"].as_str() {
+                assert!(of(base)["line_of"].is_null() && of(base)["line"].is_string() && m["line"].is_string(), "{}", m["id"]);
+            }
+            // one file by its address: over https, with the md5 the download is checked against, and found again once fetched
+            if let Some(url) = m["firmware"]["fetch"]["url"].as_str() {
+                let file = m["firmware"]["fetch"]["file"].as_str().unwrap();
+                assert!(url.starts_with("https://") && url.ends_with(file) && catalog::url_md5(url).is_some(), "{}", m["id"]);
+                let kept = format!("{}_{file}", catalog::url_md5(url).unwrap());
+                assert!(strings(&m["firmware"]["files"]).iter().any(|p| crate::cfg::wildcard(p, &kept)), "{}", m["id"]);
+            }
+        }
+    }
 
     #[test]
     fn newest_of_a_series() {

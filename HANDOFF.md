@@ -3,6 +3,56 @@
 Written 2026-11-28 for a fresh session picking up this work. Read the README first for the
 project's shape; this is the working context the README leaves out.
 
+## macOS, first runs; firmware lines and boot loaders (2026-12-02)
+
+Built from source and run on an Apple-silicon Mac (macOS 26.5, Homebrew: cmake ninja meson
+pkgconf glib pixman libslirp e2fsprogs dylibbundler qtbase - Qt 6.12, where CI pins 6.8.3).
+What that found, all fixed:
+
+- **A first start never came up** (the v0.1.1 disk image's "A launcher is already open
+  (process 0)", for ever): the folder for the printers did not exist yet, the lock file in it
+  could not be made, and every failure of the lock read as another launcher. `gui/main.cpp`
+  makes the folder first and tells a lock that cannot be made from one that is held. Not seen
+  from source, where build.sh makes ~/scribbler-work/vm. release.yml's smoke tests now also
+  start the launcher as a person does (a new folder, no --selftest).
+- **Printers with longer names did not start** ("chip nozzle: its emulator did not come up"):
+  macOS's temporary directory is some 50 characters deep and a socket's path may have 103, so
+  with the default data folder an id over about 16 characters was too long (the default name
+  "My K1C (CFS-C firmware)" is). `Machine::run_dir` now goes on to /tmp/scribbler-USER/ID, and
+  for a long id to a short name made from it (`run_dir_among`, with a test).
+- **The CR-10 SE's mainboard chip ended at once** (exit 0, nothing said): `printer_boards.c`
+  called board_init() before setting peer_fd[] to -1; a pin of the other chip's set there made
+  board_notify() write to descriptor 0, fail and close it - the standard input. The FIFO
+  opened next became descriptor 0 and the lifeline thread's read of it came back with an
+  error: shutdown. On Linux a read already waiting keeps its pipe and nobody saw it. Found
+  with `-trace "qemu_system_shutdown_request"` (reason 4, host signal) through a wrapper
+  script named by SCRIBBLER_QEMU - a way to look at one emulator of a printer's.
+
+New with it:
+
+- **K1 family firmware is fetched** (models.json "fetch": {"file", "url", "size"}: one file
+  by its address on Creality's server, the md5 in the address checked; the version each model
+  was tried with - 1.3.3.5, the K1 SE's 1.3.3.46, the CFS-C line's 1.1.0.27.20260703).
+  Creality's list has newer ones (1.3.5.22; the K2 SE's 2.3.6.x under the same board name).
+- **Firmware lines**: "line_of" / "line" in models.json group the models of one printer
+  (k1c + k1c-cfsc, k1-max + k1max-cfsc); `models_listed` gives each its "lines"; the New
+  printer dialog shows one row for the printer and a Firmware choice. Creality lists the
+  1.1.0.27 line for the plain K1 and K1 SE too: no models for those yet.
+- **Partition table and boot loader** (`firmware::boot_area`): from the firmware when it is
+  a factory package, else a package of the family at hand, else the exemplar's (nocry's
+  `catalog::boot_area`: the KE's and the K1's packages from CrealityOfficial's GitHub
+  releases, sha256 known), kept under the work directory's cache/factory - not in a firmware
+  folder, where the KE's 1.1.0.12 package would be taken for the KE's firmware instead of
+  Creality's newest update.
+- **Boot loader choice** (`firmware::boot_loaders`, create's "boot", the dialog's Boot
+  loader): "factory" or "nocryboot" - nocry's `selfupdate::latest()` for the newest release's
+  nocryboot-FAMILY-VERSION.bin (sha256 from GitHub's list), written over the 24 KiB at 0x4400
+  as `nocry loader --install` does, after `loader::check_layout`. Kept in cache/nocryboot;
+  without a connection the newest kept one is used. machine.json records "boot_loader".
+  **nocryboot 0.6 has now been run**: K1 1.3.3.5, K1C CFS-C 1.1.0.27, KE 1.1.0.12 and
+  CR-10 SE 1.1.0.28 each to "nocryboot-loader 0.6 k1|nebula" and on to the login prompt. Not
+  tried: its other ways (a damaged slot, a slot on trial, the rescue system, USB boot mode).
+
 ## The rename: nocry-vm is scribbler (2026-12-02)
 
 The project was called nocry-vm until 2026-12-02. Its name is scribbler now, after Tom
@@ -195,7 +245,8 @@ Nebula Pad image has no console login.
    the first packet delivered to it crashed QEMU (also in runs where nobody joined - any stray
    broadcast; three sessions died of it). `coredumpctl debug PID` gives the backtrace; gdb on a
    live emulator is not permitted here.
-3. nocryboot / nocry-rtos / the rescue kernel (same boot path, not run yet). Then the `k1`
+3. nocry-rtos / the rescue kernel (same boot path, not run yet; nocryboot itself starts the
+   firmware since 2026-12-02, see the top). Then the `k1`
    machine (never started — different console UART (2), touch is GT9xx not NS2009, different panel).
 4. Done (2026-11-28): `x2000_vpu.c` decodes JPEG for the helix driver (register list in
    memory, packed Huffman tables, NV12 out, IRQ 62 from the kernel's device tree); the boot

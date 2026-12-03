@@ -100,6 +100,26 @@ pub unsafe extern "C" fn nvm_create_json(name: *const c_char, model: *const c_ch
     })
 }
 
+/// The same with what is chosen when a printer is made (`machine::create_with`): a JSON object,
+/// {"boot": "nocryboot"}; empty or "{}" for none.
+#[no_mangle]
+pub unsafe extern "C" fn nvm_create_with_json(name: *const c_char, model: *const c_char, source: *const c_char, options: *const c_char, cb: LineCb, user: *mut c_void) -> *mut c_char {
+    let (name, model, source, options) = (text(name), text(model), text(source), text(options));
+    let user = user as usize;
+    guarded(move || {
+        let say = move |line: &str| {
+            if let (Some(cb), Ok(c)) = (cb, CString::new(line.replace('\0', ""))) {
+                unsafe { cb(c.as_ptr(), user as *mut c_void) };
+            }
+        };
+        let say2 = say.clone();
+        nocry_core_events(move |l| say2(l));
+        let options: serde_json::Value = if options.trim().is_empty() { serde_json::Value::Null } else { serde_json::from_str(&options)? };
+        let id = machine::create_with(&name, &model, (!source.is_empty()).then(|| Path::new(&source)), &options, &say)?;
+        Ok(json!({ "id": id }))
+    })
+}
+
 fn nocry_core_events(say: impl Fn(&str) + Send + Sync + 'static) {
     scribbler_core::firmware::on_progress(say);
 }

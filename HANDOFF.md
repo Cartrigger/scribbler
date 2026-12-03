@@ -5113,3 +5113,58 @@ see the hand-back for the list.
   the preference on: the tab attaches when shown, closing the window lets go.
 - Not run: macOS, Windows (the library passes `cargo check --target x86_64-pc-windows-gnu`; the Qt
   code is portable Qt). gui/build/scribbler-gui is not rebuilt by this job.
+
+## Wi-Fi on the CFS-C line (K1 family, Linux 5.10) (2026-12-02)
+
+**Cause.** This line drives the BCM43430 (AP6212A) with Cypress's dhd 101.10 (`cywdhd.ko`,
+`/usr/apps/module_driver/cywdhd.sh`: wlan_mmc_num=1, WL_REG_ON PE02, power PA01 active low,
+host-wake PD05 = GPIO 101 as on 1.3.x). SDIO, power, chip id, firmware and NVRAM paths
+(`/lib/firmware/wifi_bcm/fw_bcm43438a1.bin`, `nvram_ap6212a.txt`; no clm blob, ignored) and the
+out-of-band interrupt all worked already: "Firmware up" was printed. What failed was the model
+answering less than this driver wants (read from the module's disassembly, strings resolved through
+its relocations):
+- `event_msgs_ext` (get, then set with command 3 = whole mask): any error ends the bring-up
+  ("read event mask ext failed -23" -> "failed to power up wifi chip, max retry reached" ->
+  "dhd_open : Exit ret=-1"). It is also this driver's only way to set its event mask.
+- `is_wlc_event_frame` wants an event's packet exactly `sizeof(bcm_event_t) + datalen + 2` long
+  (the two bytes of padding a chip sends; the BCMILCP length already counted them): ours were 2
+  short, every event was dropped ("Invalid event frame, err = -24"), a scan ended in the driver's
+  10 s time-out and after that it refused every scan ("dhd_query_bus_erros: scan_timeout_occurred,
+  cannot proceed").
+- `sta_info` (version 4..6) and `phy_rssi_ant`, every second while joined: without them no signal or
+  rate ("GET STA INFO failed, -23").
+Fixed in qemu/hw/mips/x2000_wifi.c (77f9fee); the 1.3.x driver takes the same answers.
+`SCRIBBLER_WIFI_DEBUG=1` prints every command and its status to the printer's pad.err.
+
+**The Wi-Fi MAC is not the identity's, on a real printer either.** S53wifi_bcm_init_config takes
+/usr/data/macaddr.txt, else `get_burn_partition_macaddr.sh`, which looks for a partition named
+`mac` (`fdisk -l | grep -w mac`) - the K1 layout's partition 2 is `sn_mac`, so it fails (SEEN, rc 1)
+- else the efuse chip id (no efuse driver: `CONFIG_INGENIC_EFUSE_X2000` is not set and no module
+loads one) - else a random `d0:31:10:xx:xx:xx` from /proc/sys/kernel/random/uuid, which it then
+saves in macaddr.txt. The identity's MAC (`get_sn_mac.sh mac`, from sn_mac) is only the About
+page's and the host name's. So a fresh emulated printer gets a random d0:31:10 MAC once and keeps
+it, as a real one would; a printer upgraded from 1.3.x keeps the MAC 1.3.x saved in macaddr.txt.
+(k1max-eth/findings.md's "else partition 2" is this misreading.)
+
+**models.json:** k1max-cfsc networks ethernet|wifi|none (default still ethernet); k1c-cfsc
+default network wifi (wifi|none|ethernet), as the 1.3.x K1C.
+
+**SEEN** (built in a private QEMU, `SCRIBBLER_QEMU`; no speed-ups - nothing heated or printed):
+- k1max-cfsc (20260703), network=wifi, fresh: the first start's network page lists
+  scribbler-open and scribbler; scribbler joined from the screen with "scribbler" ("IP 10.0.2.15"
+  under it); wpa_state COMPLETED, WPA2-PSK CCMP; default route and DNS on wlan0
+  (`nameserver 10.0.2.3 # wlan0` in /usr/data/resolv.conf); `cmd_wifi scan_ap_info` lists both;
+  `wget -qO /tmp/r.md https://raw.githubusercontent.com/destinal/k1-cfsc-fix/main/README.md` rc 0,
+  7236 bytes, no eth0 at all. After a power cycle it rejoins by itself, RSSI -48, 72 Mbit/s, no
+  dhd errors about events, scans or station info.
+- K1C 1.3.3.5 (from k1c-stock, network=wifi): Settings > Network lists both, scribbler joined from
+  the screen with its password (10.0.2.15), the internet and adb over Wi-Fi.
+- k1c-cfsc (20260703), network=wifi, fresh: its first start's network page lists both (it had only
+  "Other" before); scribbler-open joined from the screen (Connect, "IP 10.0.2.15"), the status bar's
+  Wi-Fi icon shows the signal.
+
+**Not done:** a k1max-cfsc golden printer. Recipes read the screen app's log and run commands
+through adb (`Run::sh`), and the CFS-C line has no adb yet; left for the job that adds adb there.
+Typing into the serial console while the kernel is still starting (about 26 s, before its getty)
+panicked the kernel once in `serial_ingenic_irq` (BadVA 0x244): wait for the boot before using
+the console.

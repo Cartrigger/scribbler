@@ -5418,3 +5418,99 @@ yet**: no model, board or image kind (phase 1's last item, below).
   "snapmaker-update" (SNMK -> RKFW -> RKAF, GPT writer, kernel and tree out of boot.img's FIT
   with an LZ4 unpacker), console and shell on UART0; (3) phase 2, the screen: VOP2 vblank and
   the IOMMU, the CHSC6540; (4) the chips. The machine has no migration state.
+
+## adb and shell on the CFS-C line from the first start; recipe k1max-cfsc-stock (2026-12-02)
+
+**Why it needed a new way.** On the K1 family's CFS-C line (V1.1.0.27, Linux 5.10) the root file
+system is an initramfs inside the kernel image; /usr/apps and /usr/deplibs are read-only squashfs;
+rootfs_data (p9) is never mounted; only userdata (p10, /usr/data) persists, and seed.sh empties it
+at the first start (`x2000e_version`: everything but printer_data/gcodes, unless /usr/data/cfs-c
+exists). So the overlay services of `ingenic::development` have nowhere to go.
+
+**Design (`ingenic::initramfs_development`, models.json `"development": "initramfs"` on k1c-cfsc
+and k1max-cfsc, in place of "no_development").**
+- **Start-up scripts in the initramfs**: the kernel image on the printer's own disk is rebuilt at
+  `create ... adb=ADBD shell=on` with two files added: /etc/init.d/S11nocry_adbd and
+  S11scribbler_shell (rcS runs /etc/init.d/S??* before it sources seed.sh; S11 is after S10mdev,
+  which makes the devices). The shell script is `SHELL_SERVICE` on ttyS3 (enabled in this line's
+  DTB). The active slot per p1 `ota` ("ota:kernel2" = slot B, anything else A) must take them; the
+  other slot is rebuilt too when it holds such a kernel (a new image has only slot A). Nothing in
+  the firmware cache is touched.
+- **The daemon on rootfs_data**: nocry-adbd (173 KB) does not fit the initramfs's room, so p9 is
+  formatted as ext4 (`ext4::make`, refused if it holds one already) and /nocry-adbd written with
+  debugfs (`disk::Fs`, journal settled first). Nothing of this firmware touches p9: not the first
+  start's clean-up, not a factory reset (clean_list is under /usr/data), not an update (upgbox
+  writes p3..p8). The script waits for mmcblk0p9 with PARTNAME=rootfs_data, mounts it read-only on
+  /run/scribbler (so a pulled plug never leaves it dirty) and runs `nocry-adbd --tcp 0.0.0.0:5555`
+  in a `while :` loop under start-stop-daemon, log /tmp/nocry-adbd.log, as `ADB_SERVICE`.
+- `without=` is refused on these models: their start-up scripts are in the read-only squashfs.
+
+**The repack (`kimage.rs`)**: k1-cfsc-fix's docs/kernel-repack.md and kimage.py in Rust. uImage
+(header and data CRC) -> xImage loader (its `lui/addiu a0` + `lui/ori a1` give the gzip data's
+address and exact length) -> gzip (FNAME padded with spaces to the old length; the loader is not
+changed) -> vmlinux -> the XZ initramfs found by its size word (`__initramfs_size` at the next
+8-byte boundary, zeros between after a rebuild) -> the original cpio byte for byte + a second newc
+cpio. `rebuild` reads its result back before returning it: uImage CRCs, header fields, the loader
+and everything around the gzip data, gunzip with CRC32/ISIZE, the initramfs found again at the same
+place with its size word, unpacked equal to what was built, vmlinux equal outside the room.
+**XZ**: the LZMA2 encoder of lzma-rust2 (pure Rust, a port of XZ for Java; already in Cargo.lock
+through nocry-core's sevenz-rust2, now a direct dependency without its `xz` feature, so no new
+crates), preset 9 with nice_len 273, lc=0 lp=2 pb=2, dictionary 8 MiB (as Creality's xz -6); the XZ
+container is written by kimage itself (CRC32 check, one block, LZMA2 alone, no BCJ - what the
+kernel's xz decoder takes), and `unxz` parses it the same strict way (refuses CRC64, a filter before
+LZMA2, any bad header/block/index/footer CRC) before decoding blocks with lzma-rust2's LZMA2
+reader. Chosen over xz2/liblzma-sys (a C library built for every target: a C compiler for Windows
+and macOS cross builds) and over a minimal encoder (the room is ~1 % of the stream: only a real
+optimal-parsing encoder fits). Result on 20260703: Creality's stream 2387600 bytes, ours with the
+two scripts 2361104 (26.5 KB of room left; liblzma at kimage.py's settings leaves 18.9 KB with the cpio alone), 3.6 s
+in a release build. kimage.py `info`/`extract` (Python's zlib/lzma) read our output back.
+Tests: `kimage::tests` - a synthetic image laid out as Creality's (stored LZMA2 chunks as the "old"
+initramfs, a stored gzip, a loader with the instructions), rebuilt and read back with CRCs, the
+original archive byte for byte, the later file winning, refusal of what does not fit, of CRC64 and of
+a BCJ filter; `SCRIBBLER_CFSC_KERNEL=<p5 contents> cargo test --release -- --ignored a_real_kernel`.
+
+**SEEN** (printers of this job, started with the CLI and one view window each; no speed-ups -
+the self-check tests the heaters):
+- k1max-cfsc, made with `adb=<work>/tools/nocry-adbd-mipsel shell=on` (Ethernet): "kernel: the
+  kernel's initramfs rebuilt with 2 start-up scripts (2361104 of 2387600 bytes used)";
+  first start: `scribbler adb ID 'uname -a'` 20 s after the start (Linux 5.10.186), S11nocry_adbd
+  and S11scribbler_shell in /etc/init.d, `/dev/mmcblk0p9 /run/scribbler ext4 ro`, push/pull of 3 MiB
+  with SHA-256 equal, `ls`; the shell socket answers on /dev/ttyS3 as root; Klipper ready; stop +
+  start: adb again, Klipper ready.
+- k1c-cfsc, the same options: adb once "scribbler" was joined on the first start's network page
+  (this K1C firmware brings up no eth0 - network=ethernet gives the printer no address, so no adb
+  there); uname, push 3 MiB SHA-256 equal, ls; Klipper ready.
+- A k1max-cfsc made by the binary from before this change (no options): starts with the new one,
+  Klipper ready, `adb` says it has no adb service.
+- describe-all byte-identical (before/after binaries), and the two CFS-C configurations described
+  identically; `cargo test` passes (120); `cargo check -p scribbler-core --target
+  x86_64-pc-windows-gnu` passes.
+- **Golden printer k1max-cfsc-stock** (`scribbler golden make k1max-cfsc-stock`, 30m 10s, no
+  speed-ups, network=both): pages, scribbler joined with its password from the screen's keyboard,
+  self-check items all complete (input shaping 4 min, auto leveling 7 x 7 21 min), "Self-Check
+  Completed", FIRMWARE_RESTART, Klipper ready, self_test_sw 0, K1MAX_V1.1.0.27.20260703. Proven:
+  `create adbk-gold from=k1max-cfsc-stock`, `wait ready` 79 s, home screen, wlan0 rejoined
+  scribbler (10.0.3.15), adb over Ethernet. Deleted after.
+
+**The K1 Max on this line passes the stock self-check** (unlike the 1.3.x K1 Max, whose AI camera
+item never ends): its items are nozzle and bed heating, the two fans, input shaping, auto leveling.
+vectorp (the screen app, /usr/data/printer_data/logs/vectorp.log) logs no page loads; it logs
+`page_odin_constructor` (started), `dev_bind_qrcode_info` (binding page), `wifi_shell: connect to
+network: SSID,...` (a join), `selftest_process_content_create` (self-check begun),
+`heater_bed_heat_test_complete_hander`, `board_cool_fan_test_complete_hander`, `INPUT_SHAPING
+complete`, `AUTO_LEVELING complete`. Its two processes write the same file, one from offset 0
+without truncating: after a restart the first lines of the old log are overwritten in place, so a
+line cursor kept across starts (recipe-cursors.json) can be wrong for this log - fine for a new
+printer's first start. Self-check's end: vectorp restarts Klipper and the mainboard chip is left shut
+down ("Can not update MCU 'mcu' config as it is shutdown", as on the K1C of this line):
+FIRMWARE_RESTART brings it to ready (the recipe does).
+Taps (800 x 480): language English (300,143), Deutsch (494,143), Next (400,442); every later Next
+and Start (512,442); network list with network=both: Ethernet, scribbler-open (y 193), scribbler
+(y 263) - with network=wifi alone scribbler is at y 197; keyboard s(208,307) c(271,373) r(305,243)
+i(556,243) b(399,373) l(652,307) e(242,243) Enter(737,307); "Self-Check Completed" Start (400,442).
+
+**Not done:** a k1c-cfsc-stock recipe: the K1C of this line has no Ethernet, so nothing can be
+read before the Wi-Fi join on its network page - the first pages would be taps with no check but the
+screen changing and a timed wait for the first start (cheap to write, not robust: left). A print on
+the K1 Max of this line; services added to an existing printer (only at create, as for the other
+Ingenic printers); `without=` on this line.

@@ -38,6 +38,8 @@ const USAGE: &str = "usage: scribbler <command>
   control ID WORDS                   do something to the machine by hand: filament0=out, fan0=blocked,
                                      hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=-0.2,
                                      bed_weight=6000 (grams put on the middle of a bed with load cells; 0 takes it off) ...
+                                     tool=0 (a Snapmaker U1: that tool head, 0 to 3, is on the carriage and not in its dock;
+                                     tool=none: all in their docks, as at the start - the docks' latches are not simulated yet)
                                      and to its filament boxes: cfs1a=out (box 1, slot A: the spool taken out), =in,
                                      =empty (it runs out), =jam, =ok; cfs1=off (the box's cable pulled), =on
                                      and to a feed unit (CFS nano): nano_a=out (inlet A: the filament pulled out), =in, =empty,

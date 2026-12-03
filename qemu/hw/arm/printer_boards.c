@@ -2076,6 +2076,9 @@ typedef struct BoardDesc {
      * For the K3, whose mainboard chip finds the frame by its motors' back-EMF: see axis_step().
      */
     double frame_give[2];
+    /* Z without a switch too (the Snapmaker U1: the bed is let down until its motor stalls): the nozzle's
+       height over the bed at which the bed stands on the frame's bottom; 0: Z has a switch or a probe */
+    double z_stall_at;
     /*
      * Something that stops the carriage short of the frame: X ends at xstop while Y is between
      * xstop_y[0] and [1] (the K3's filament cutter, which the head presses in until it can go
@@ -2144,8 +2147,19 @@ typedef struct BoardDesc {
     struct {                        /* thermistors that only feel the room, or mcu -1 */
         int mcu, channel;
     } extra_adc[4];
+    /*
+     * A coil around each tool head's nozzle (the Snapmaker U1's probe; "coils"): an oscillator on a
+     * pin that the head's chip counts (at32.c, "the coil").  See board_count_hz().  pin NOPIN: none.
+     */
+    struct {
+        int pin, head;
+        double hz;                  /* its frequency with nothing near */
+    } coil[NPLACE];
     struct {                        /* analogue inputs something on the board holds at a level ("analog"): 0 to 4095 */
         int mcu, channel, value;
+        /* one that says where a tool head is (the Snapmaker U1's docks and heads): the head's number,
+           and the level while that head is on the carriage instead of in its dock; head -1: always `value` */
+        int head, carried;
     } analog[NANALOG];
     int nanalog;
     struct {                        /* a probe that is a switch: closed with the nozzle at z and lower; or pin NOPIN */
@@ -2482,6 +2496,9 @@ typedef struct World {
     int32_t pad_hit;                /* the nozzle's pressure switch is closed */
     double sel_angle;               /* a filament selector's disc, degrees: 0 is its first place */
     int32_t sel_dir;                /* ... and its motor: 1 forward, -1 back, 0 standing */
+    /* tool heads that each have a dock (the Snapmaker U1): the one on the carriage, counted from 1; 0: every head
+       is in its dock.  Set by hand for now (control tool=N | none): the docks' latches are not simulated yet */
+    int32_t tool_on;
 } World;
 
 /* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
@@ -2821,7 +2838,7 @@ static unsigned board_adc_read(void *opaque, int channel)
     }
     for (i = 0; i < s->d->nanalog; i++) {
         if (s->d->analog[i].mcu == l->index && s->d->analog[i].channel == channel) {
-            return s->d->analog[i].value;
+            return s->d->analog[i].head >= 0 && s->w->tool_on == s->d->analog[i].head + 1 ? s->d->analog[i].carried : s->d->analog[i].value;
         }
     }
     if (s->d->chamber_mcu == l->index && s->d->chamber_channel == channel) {
@@ -3094,6 +3111,37 @@ static uint8_t driver_spi_byte(Driver *d, uint8_t out)
         stl_be_p(d->spi_out + 1, v);
     }
     return back;
+}
+
+/*
+ * The frequency of a nozzle's coil (the Snapmaker U1; at32.c asks at every measurement).  The
+ * bed's steel raises it as the nozzle comes near.  How much and from how far is NOT measured on a
+ * printer: Snapmaker's probing takes the frequency where it starts as its rest and calls a rise of
+ * 300 Hz ([inductance_coil] relative_trigger_freq) the bed, with a z_offset of -0.05 mm - so the
+ * rise is taken to be sharp and close: COIL_RISE at the bed's surface, falling to 1/e of it every
+ * COIL_REACH above.  A head in its dock is far from the bed whatever Z is.  Not modelled: the
+ * plate's hole and edges (the firmware looks for them sideways), temperature, noise.
+ */
+#define COIL_RISE   600.0           /* Hz */
+#define COIL_REACH  0.07            /* mm */
+
+static double board_count_hz(void *opaque, int chip_pin)
+{
+    McuLink *l = opaque;
+    BoardState *s = l->board;
+    int i;
+
+    for (i = 0; i < NPLACE; i++) {
+        if (s->d->coil[i].pin == P(l->index, 'A', 0) + chip_pin - GD32_PIN('A', 0)) {
+            double hz = s->d->coil[i].hz;
+
+            if (s->w->tool_on == s->d->coil[i].head + 1) {
+                hz += COIL_RISE * exp(-MAX(nozzle_height(s), 0) / COIL_REACH);
+            }
+            return hz;
+        }
+    }
+    return 0;
 }
 
 /* a byte on SPI bus `bus` of a chip: what the device selected there sends back with it (none: the line idles high) */
@@ -5096,6 +5144,14 @@ static void axis_step(BoardState *s, int axis, int level)
             return;
         }
     }
+    if (axis == AXIS_Z && d->z_stall_at > 0 && coordinate(s, AXIS_Z) > d->z_stall_at) {
+        s->w->pos[axis] -= up ? 1 : -1;         /* the bed is at the bottom: the motor does not turn */
+        s->axis_blocked[axis] = true;
+        if (a->driver >= 0) {
+            driver_stall(&s->driver[a->driver]);
+        }
+        return;
+    }
     s->axis_blocked[axis] = false;
     axis_stop_update(s, axis);
     if (axis == AXIS_X || (kit_lever(d) && axis <= AXIS_Y)) {
@@ -6341,6 +6397,7 @@ static const BoardDesc *desc_load(const char *path)
     desc_reading = d;
     d->corexy = qdict_get_try_bool(o, "corexy", false);
     d->sensorless = qdict_get_try_bool(o, "sensorless", false);
+    d->z_stall_at = MAX(0, desc_num(o, "z_stall_at", 0));
     l = qdict_get_qlist(o, "travel");
     i = 0;
     if (l) {
@@ -6662,6 +6719,21 @@ static const BoardDesc *desc_load(const char *path)
             }
         }
     }
+    for (i = 0; i < NPLACE; i++) {
+        d->coil[i].pin = NOPIN;
+    }
+    l = qdict_get_qlist(o, "coils");
+    i = 0;
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && i < NPLACE) {
+                d->coil[i].pin = desc_pin(sub, "pin");
+                d->coil[i].head = desc_num(sub, "head", i);
+                d->coil[i++].hz = desc_num(sub, "hz", 0);
+            }
+        }
+    }
     l = qdict_get_qlist(o, "analog");
     if (l) {
         QLIST_FOREACH_ENTRY(l, e) {
@@ -6669,6 +6741,8 @@ static const BoardDesc *desc_load(const char *path)
             if (sub && d->nanalog < NANALOG) {
                 d->analog[d->nanalog].mcu = desc_num(sub, "mcu", -1);
                 d->analog[d->nanalog].channel = desc_num(sub, "channel", 0);
+                d->analog[d->nanalog].head = desc_num(sub, "head", -1);
+                d->analog[d->nanalog].carried = MAX(0, MIN(4095, desc_num(sub, "carried", 0)));
                 d->analog[d->nanalog++].value = MAX(0, MIN(4095, desc_num(sub, "value", 0)));
             }
         }
@@ -6793,6 +6867,7 @@ static void boards_init(MachineState *machine)
     mcu->motor_sense = board_motor_sense;
     mcu->capture_hz = board_capture_hz;
     mcu->spi_bus_byte = board_spi_bus_byte;
+    mcu->count_hz = board_count_hz;
     mcu->line_bytes = board_line_bytes;
     if (d->stm32[s->chip]) {
         /* its line to the printer is its USB port: the first "serial" is that cable (usb_chip_link.h), no UART */
@@ -6993,6 +7068,9 @@ static void boards_set_control(Object *obj, const char *value, Error **errp)
         } else if (!strcmp(words[i], "hotend_heater") || !strcmp(words[i], "bed_heater")) {
             bits = &w->heater_dead;
             n = words[i][0] == 'b';
+        } else if (!strcmp(words[i], "tool")) {
+            /* which tool head is on the carriage (0 to 3), or "none": all in their docks */
+            w->tool_on = g_ascii_isdigit(v[0]) ? MIN(atoi(v), 3) + 1 : 0;
         } else if (!strcmp(words[i], "bed_tilt_x")) {
             w->bed_tilt[0] = g_ascii_strtod(v, NULL);
         } else if (!strcmp(words[i], "bed_tilt_y")) {

@@ -567,6 +567,16 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         guesses.push(format!("how far the belts give when the carriage stands against the frame: {} mm in X, {} mm in Y", give[0], give[1]));
     }
     d.insert("sensorless".into(), json!(sensorless));
+    // Z without a switch as well ([stepper_z] endstop_pin: tmc2209_stepper_z:virtual_endstop at position_max, the
+    // Snapmaker U1): the bed goes down until its motor stalls on the frame's bottom, a little past where it homes to
+    let z = p.sec("stepper_z");
+    if z.and_then(|z| z.get("endstop_pin")).is_some_and(|e| e.contains("virtual_endstop") && e.trim_start_matches(['^', '!']).starts_with("tmc")) {
+        let (hi, home) = (num(z, "position_max", 250.0), num(z, "position_endstop", 0.0));
+        if (home - hi).abs() < 1.0 {
+            d.insert("z_stall_at".into(), json!(round3(home + 0.2)));
+            guesses.push(format!("where the frame's bottom stops the bed: the nozzle {} mm over it", round3(home + 0.2)));
+        }
+    }
 
     let pair = |text: Option<&String>| -> Option<[f64; 2]> {
         let v: Vec<f64> = text?.split(',').filter_map(|v| v.trim().parse().ok()).collect();
@@ -623,12 +633,27 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     // resistance against a pull-up, "pressed" inside its analog_range): every head in its dock -
     // the dock's sensor closed (0), the head's own "on the carriage" and "latched" ones open.
     let mut analog = Vec::new();
-    for (name, s) in cfg.iter().filter(|(n, _)| n.starts_with("park_detector ")) {
+    for (head, (name, s)) in cfg.iter().filter(|(n, _)| n.starts_with("park_detector ")).enumerate() {
         for (key, value, what) in [("pin", 0, "dock"), ("active_pin", 4095, "on the carriage"), ("grab_valid_pin", 4095, "latched")] {
             if let (Some(adc), true) = (p.adc(s.get(key)), s.contains_key(&format!("{}analog_range", key.strip_suffix("pin").unwrap_or("")))) {
-                analog.push(json!({"mcu": adc.0, "channel": adc.1, "value": value, "name": format!("{} {what}", name.split_whitespace().last().unwrap_or(name))}));
+                // "carried": the level while this head is the one on the carriage (the simulator's control tool=N)
+                analog.push(json!({"mcu": adc.0, "channel": adc.1, "value": value, "head": head, "carried": 4095 - value,
+                                   "name": format!("{} {what}", name.split_whitespace().last().unwrap_or(name))}));
             }
         }
+    }
+    // ... and the coil around each head's nozzle ([inductance_coil extruder] pin: e0:PA0), an oscillator the head's
+    // chip counts; with nothing near it swings in the middle of what the configuration allows (min_freq, max_freq)
+    let mut coils = Vec::new();
+    for (name, s) in cfg.iter().filter(|(n, _)| n.starts_with("inductance_coil ")) {
+        let head = cfg.keys().filter(|n| n.starts_with("park_detector ")).position(|n| n.split_whitespace().last() == name.split_whitespace().last());
+        if let (Some(pin), Some(head)) = (p.pin(s.get("pin")), head) {
+            coils.push(json!({"pin": pin, "head": head, "hz": ((num(Some(s), "min_freq", 1200000.0) + num(Some(s), "max_freq", 1650000.0)) / 2.0).round()}));
+        }
+    }
+    if !coils.is_empty() {
+        guesses.push(format!("{} nozzle coils: their frequency at rest, the middle of the allowed range; the bed raises it by 600 Hz at the surface, 1/e of that every 0.07 mm above", coils.len()));
+        d.insert("coils".into(), Value::Array(coils));
     }
     if !analog.is_empty() {
         guesses.push(format!("{} tool heads, each in its dock (the dock's sensor closed, the head's two open)", cfg.keys().filter(|n| n.starts_with("park_detector ")).count()));

@@ -24,9 +24,10 @@
  *   controllers find a device by the address its model holds.
  *   A chip that does not go through with a request within a second (of the machine's time)
  *   has stalled it.
- * - A host controller that hands over a whole transfer of more than one packet to send (an
- *   xHCI does; an OHCI sends packet by packet): held, and sent on packet by packet as the chip
- *   has room, then completed.
+ * - An xHCI hands over whole transfers, not packets, and takes no NAK for one that it had
+ *   queued behind another: there an OUT transfer that cannot go at once (the chip has no room
+ *   yet, or it is longer than a packet) is held, sent on packet by packet as the chip has
+ *   room, and then completed.
  * - On an xHCI host the address is the controller's business ("address device"): it sends
  *   SET_ADDRESS itself and wants it done on the spot.  So there that one request is answered at
  *   once and played to the chip afterwards with no packet of the core's behind it; a request
@@ -79,9 +80,10 @@ struct UsbChipLink {
     uint8_t *ctl_next_data;
     unsigned ctl_next_len;
     bool xhci;                      /* the host controller is an xHCI */
-    /* an OUT transfer of more than one packet, being sent on packet by packet (out_step()) */
+    /* an OUT transfer held, being sent on packet by packet (out_step()) */
     USBPacket *out_p;
     unsigned out_ep, out_len, out_at;
+    bool out_sent;                  /* at least one packet of it has gone (one of no bytes is a packet too) */
     uint8_t out_buf[4096];
     QEMUTimer *ctl_timer;
     unsigned stalled, timed_out;    /* counted, for "info qtree"-less debugging through the log */
@@ -296,7 +298,7 @@ static void out_step(UsbChipLink *s)
         usb_packet_complete(&s->dev, p);
         return;
     }
-    if (s->out_at < s->out_len) {
+    if (s->out_at < s->out_len || !s->out_sent) {
         unsigned n = MIN(UCL_MAX_PACKET, s->out_len - s->out_at);
 
         if (e->rx != UCL_VALID) {
@@ -304,6 +306,7 @@ static void out_step(UsbChipLink *s)
         }
         link_send(s, 'O', s->out_ep, s->out_buf + s->out_at, n);
         s->out_at += n;
+        s->out_sent = true;
     }
     if (s->out_at >= s->out_len) {
         s->out_p = NULL;
@@ -318,6 +321,24 @@ static void link_handle_data(USBDevice *dev, USBPacket *p)
     UsbChipLink *s = USB_CHIP_LINK(dev);
     UsbChipEp *e = &s->ep[p->ep->nr & 15];
 
+    if (s->alive && s->xhci && p->pid == USB_TOKEN_OUT && !s->out_p && p->iov.size <= sizeof(s->out_buf) &&
+        (!e->known || e->rx == UCL_NAK || p->iov.size > UCL_MAX_PACKET)) {
+        /* an xHCI's transfer that cannot go whole now: held, sent as the chip takes it (out_step()) */
+        s->out_len = p->iov.size;
+        s->out_at = 0;
+        s->out_sent = false;
+        s->out_ep = p->ep->nr & 15;
+        usb_packet_copy(p, s->out_buf, s->out_len);
+        p->actual_length = 0;
+        s->out_p = p;
+        p->status = USB_RET_ASYNC;
+        if (e->known && e->rx == UCL_VALID) {
+            link_send(s, 'O', s->out_ep, s->out_buf, UCL_MAX_PACKET);   /* (longer than a packet: its first) */
+            s->out_at = UCL_MAX_PACKET;
+            s->out_sent = true;
+        }
+        return;
+    }
     if (!s->alive || !e->known) {
         p->status = USB_RET_NAK;
         return;
@@ -341,20 +362,7 @@ static void link_handle_data(USBDevice *dev, USBPacket *p)
         } else if (e->rx != UCL_VALID) {
             p->status = USB_RET_NAK;
         } else if (p->iov.size > UCL_MAX_PACKET) {
-            /* a whole transfer (an xHCI's): its first packet now, the others as the chip takes them */
-            if (s->out_p || p->iov.size > sizeof(s->out_buf)) {
-                p->status = s->out_p ? USB_RET_NAK : USB_RET_BABBLE;
-                break;
-            }
-            s->out_len = p->iov.size;
-            s->out_at = 0;
-            s->out_ep = p->ep->nr & 15;
-            usb_packet_copy(p, s->out_buf, s->out_len);
-            p->actual_length = 0;
-            link_send(s, 'O', s->out_ep, s->out_buf, UCL_MAX_PACKET);
-            s->out_at = UCL_MAX_PACKET;
-            s->out_p = p;
-            p->status = USB_RET_ASYNC;
+            p->status = USB_RET_BABBLE;         /* this host controller sends packets, not transfers: not seen */
         } else {
             uint8_t buf[UCL_MAX_PACKET];
             unsigned n = p->iov.size;

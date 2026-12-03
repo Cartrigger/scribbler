@@ -1361,6 +1361,13 @@ static QString newPrinterPreset(const QString &dial)
     return QSettings().value("preferences/new-printer-" + dial, dial == "print" ? "accurate" : "mixed").toString();
 }
 
+// Developer access (our adb service and a root shell) for a new printer: off unless chosen, the
+// last choice kept in the launcher's Preferences
+static bool newPrinterDeveloper()
+{
+    return QSettings().value("preferences/new-printer-developer", false).toBool();
+}
+
 class NewPrinterDialog : public QDialog
 {
 public:
@@ -1408,6 +1415,20 @@ public:
         // the two dials (print experience, hardware) and, with Advanced, each setting they set
         dials = new PresetDials;
         l->addWidget(dials);
+        // developer access: our adb service and a root shell, put into the new printer's storage
+        // (`create`'s adb=on shell=on; the daemon comes with this program). Only now, when it is made.
+        developer = new QCheckBox(tr("Developer access (adb and a root shell)"));
+        developer->setToolTip(tr("Puts an adb service without password (nocry-adbd) and a root shell on a spare serial port into the new printer: "
+                                 "the adb and Shell pages of its window, \"scribbler adb\", and \"adb connect 127.0.0.1:PORT\" from this computer. "
+                                 "Recipes and golden printers need it. It can only be chosen now, when the printer is made."));
+        wantDeveloper = newPrinterDeveloper();
+        l->addWidget(developer);
+        developerNote = new QLabel;
+        developerNote->setWordWrap(true);
+        developerNote->setIndent(22);
+        developerNote->hide();
+        l->addWidget(developerNote);
+        connect(developer, &QCheckBox::clicked, this, [this](bool on) { wantDeveloper = on; });
         log = new QPlainTextEdit;
         log->setReadOnly(true);
         log->setMaximumBlockCount(500);
@@ -1464,6 +1485,9 @@ public:
         } else if (what == "name") {
             name->setText(arg);
             named = true;
+        } else if (what == "developer") {
+            wantDeveloper = arg == "on";
+            pick(models->currentRow());
         } else if (what == "make") {
             go();
         } else {
@@ -1585,6 +1609,21 @@ private:
             dials->setModel(dialsModel, newPrinterPreset("print"), newPrinterPreset("hardware"));
         }
         dials->setEnabled(can);
+        // developer access: what this model can have of it (greyed with the reason where it
+        // cannot), and what it changes about this printer besides
+        const QJsonObject dev = m["developer"].toObject();
+        const bool devCan = can && dev["can"].toBool() && (fresh || dev["copy"].toBool());
+        developer->setEnabled(devCan);
+        developer->setChecked(devCan && wantDeveloper);
+        // (adb's shell is a root shell on every board; one without the daemon gets the serial shell alone)
+        developer->setText(devCan && !dev["adb"].toBool() ? tr("Developer access (a root shell)") : tr("Developer access (adb and a root shell)"));
+        const QString devNote = !can ? QString()
+                                : !dev["can"].toBool() ? dev["why"].toString()
+                                : !devCan ? tr("Goes into a new printer's storage only, not into a copy of an existing image.")
+                                : dev["note"].toString();
+        developerNote->setText(devNote);
+        developerNote->setEnabled(devCan);
+        developerNote->setVisible(!devNote.isEmpty());
     }
 
     static void line(const char *text, void *user)
@@ -1606,6 +1645,16 @@ private:
         QJsonObject chosen;
         if (loader->isEnabled() && !loader->currentData().toString().isEmpty())
             chosen["boot"] = loader->currentData().toString();
+        // developer access: the adb daemon that comes with this program, and the shell, as the board has them
+        if (developer->isEnabled()) {
+            const QJsonObject dev = list.at(models->currentRow()).toObject()["developer"].toObject();
+            if (developer->isChecked() && dev["adb"].toBool())
+                chosen["adb"] = "on";
+            if (developer->isChecked() && dev["shell"].toBool())
+                chosen["shell"] = "on";
+            QSettings().setValue("preferences/new-printer-developer", developer->isChecked());     // (the next new printer's)
+        }
+        developer->setEnabled(false);
         const QByteArray o = QJsonDocument(chosen).toJson(QJsonDocument::Compact);
         make->setEnabled(false);
         models->setEnabled(false);
@@ -1669,7 +1718,9 @@ private:
     QProgressBar *bar;
     QDialogButtonBox *buttons;
     QPushButton *make;
-    QCheckBox *untested;
+    QCheckBox *untested, *developer;
+    QLabel *developerNote;
+    bool wantDeveloper = false;     // as chosen (a model that cannot have it shows it off)
     PresetDials *dials;
     QString dialsModel;
     QJsonArray all, list;       // every model; those shown: for each row, the firmware line that is chosen
@@ -1793,6 +1844,12 @@ public:
             fresh->addRow(dial == "print" ? tr("Print experience:") : tr("Hardware:"), c);
             connect(c, &QComboBox::currentIndexChanged, this, [c, dial] { QSettings().setValue("preferences/new-printer-" + dial, c->currentData().toString()); });
         }
+        auto *fdev = new QCheckBox(tr("Developer access (adb and a root shell)"));
+        fdev->setObjectName("new-printer-developer");
+        fdev->setToolTip(tr("New printers get an adb service without password and a root shell on a spare serial port, where the model can have them"));
+        fdev->setChecked(newPrinterDeveloper());
+        fresh->addRow(fdev);
+        connect(fdev, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("preferences/new-printer-developer", on); });
         auto *fnote = new QLabel(tr("The dials the create dialog starts with; it keeps the last ones used. Each printer's own settings stay editable in its window's Tweaks tab. %1")
                                      .arg(k1c["chips_note"].toString()));
         fnote->setWordWrap(true);
@@ -2970,7 +3027,7 @@ int main(int argc, char **argv)
     } else if (args.value(1) == "--selftest-new" && args.size() >= 3) {      // the dialog for a new printer
         auto *d = new NewPrinterDialog(&m);
         d->show();
-        // SCRIBBLER_NEW_PLAY="SECONDS WHAT ARG|...": model ID (a firmware line's too), boot LOADER, name TEXT, dial print|hardware NAME, advanced on|off,
+        // SCRIBBLER_NEW_PLAY="SECONDS WHAT ARG|...": model ID (a firmware line's too), boot LOADER, name TEXT, developer on|off, dial print|hardware NAME, advanced on|off,
         // set KEY VALUE, make; grab FILE.png (the dialog), prefs FILE.png (the Preferences dialog's picture);
         // with it, the program ends after SECONDS (the 4th argument, else 1.5)
         for (const QString &step : envValue("NEW_PLAY").split('|', Qt::SkipEmptyParts))

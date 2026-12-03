@@ -1,0 +1,10 @@
+[package]
+name = "ext4fs"
+description = "Reads and writes ext2/ext3/ext4 file systems in a file or a partition of an image, without the kernel and without e2fsprogs; makes empty ones; replays their journals"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+publish = false
+
+# no dependencies: the standard library only (CRC32C and CRC16 are in crc.rs)
+[dependencies]

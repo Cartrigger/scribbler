@@ -1357,12 +1357,12 @@ protected:
         }
         falling = anyFalling;
         // seen from far (the whole machine), the coarse coils
-        const bool far = dist > 450;
-        if (lying != restSig || far != purgesFar) {
+        const bool farAway = dist > 450;
+        if (lying != restSig || farAway != purgesFar) {
             // those lying: the newest PILED of each pile and of the bed
             restSig = lying;
-            purgesFar = far;
-            Boxes &pile = far ? purgePileFar : purgePile, &bed = far ? purgeBedFar : purgeBed;
+            purgesFar = farAway;
+            Boxes &pile = farAway ? purgePileFar : purgePile, &bed = farAway ? purgeBedFar : purgeBed;
             for (Boxes *b : {&purgePile, &purgeBed, &purgePileFar, &purgeBedFar})
                 b->clear();
             QHash<int, size_t> shown;

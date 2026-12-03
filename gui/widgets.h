@@ -39,6 +39,10 @@ inline QIcon themed(const char *name, QStyle::StandardPixmap fallback)
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #include <mmsystem.h>
+// windows.h's old macros would rename ordinary variables here and in what includes this
+#undef near
+#undef far
+#undef small
 #endif
 class FineTimers
 {

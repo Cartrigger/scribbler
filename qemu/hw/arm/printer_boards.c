@@ -7846,7 +7846,7 @@ static char *boards_get_status(Object *obj, Error **errp)
     }
     if (d->dock.n) {
         /* tool heads with docks: where each is ("dock", "carriage", "out"), the dock the carriage stands in (-1: none),
-           jammed docks, the build plate, each nozzle against the carriage's place */
+           jammed docks, filament in each head, the build plate, each nozzle against the carriage's place */
         g_string_append(o, ", \"docks\": {\"at\": [");
         for (i = 0; i < d->dock.n; i++) {
             g_string_append_printf(o, "%s\"%s\"", i ? ", " : "", w->head_out >> i & 1 ? "out" : w->tool_on == i + 1 ? "carriage" : "dock");
@@ -7854,6 +7854,10 @@ static char *boards_get_status(Object *obj, Error **errp)
         g_string_append_printf(o, "], \"tool\": %d, \"in\": %d, \"jammed\": [", w->tool_on - 1, w->dock_in - 1);
         for (i = 0; i < d->dock.n; i++) {
             g_string_append_printf(o, "%s%s", i ? ", " : "", w->dock_jam >> i & 1 ? "true" : "false");
+        }
+        g_string_append(o, "], \"filament\": [");     /* each head's own filament sensor: filament in it */
+        for (i = 0; i < d->dock.n; i++) {
+            g_string_append_printf(o, "%s%s", i ? ", " : "", w->filament_out >> i & 1 ? "false" : "true");
         }
         g_string_append_printf(o, "], \"plate\": %s, \"x\": [", w->plate_off ? "false" : "true");
         for (i = 0; i < d->dock.n; i++) {
@@ -7864,6 +7868,10 @@ static char *boards_get_status(Object *obj, Error **errp)
             g_string_append_printf(o, "%s[%g, %g, %g]", i ? ", " : "", w->head_off[i][0], w->head_off[i][1], w->head_off[i][2]);
         }
         g_string_append(o, "]}");
+    }
+    if (d->mains.pin != NOPIN) {
+        /* a printer that watches the mains: whether they are there (control mains=off cuts them) */
+        g_string_append_printf(o, ", \"mains\": %s", w->mains_off ? "false" : "true");
     }
     if (d->changer.nplace) {
         /* the nozzle changer: its places, and where each hot end is (the place's number; the number of places: in the head) */

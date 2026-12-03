@@ -20,6 +20,10 @@
  * a network without any other network hardware.
  *
  * Layouts and numbers: the kernel's brcmfmac driver (chip.c, sdio.c, bcdc.c, fweh.h, fwil_types.h).
+ * Two drivers talk to it: the K1 family's 1.3.x line (Linux 4.4, Broadcom's dhd 1.363) and the
+ * CFS-C line (Linux 5.10, Cypress's dhd 101.10, the module cywdhd.ko), which wants more of a chip:
+ * the extended event mask, events of exactly their stated length, and station records.
+ * SCRIBBLER_WIFI_DEBUG=1 prints every command and the status of its answer.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -91,6 +95,8 @@ typedef struct X2000Wifi {
     uint8_t rx_seq, tx_seq;
     uint8_t event_mask[64];
     bool joined;
+    int64_t join_ms;                /* when (virtual clock) */
+    int debug;                      /* SCRIBBLER_WIFI_DEBUG: every command and its answer's status on stderr */
 } X2000Wifi;
 
 static X2000Wifi *the_wifi;         /* one chip per board; the card object carries no state of its own */
@@ -128,7 +134,12 @@ static void wifi_queue(X2000Wifi *w, int channel, const void *data, size_t len)
 static void wifi_event(X2000Wifi *w, uint32_t type, uint32_t status, uint16_t flags,
                        const void *data, size_t len)
 {
-    g_autofree uint8_t *p = g_malloc0(4 + 14 + 10 + 48 + len);
+    /*
+     * (+ 2: the two bytes of padding a chip sends behind an event's data, which the length in
+     * its header counts; the CFS-C line's driver drops an event whose packet is not exactly
+     * that long: "Invalid event frame, err = -24")
+     */
+    g_autofree uint8_t *p = g_malloc0(4 + 14 + 10 + 48 + len + 2);
     uint8_t *e = p + 4;
 
     if (type < 512 && !(w->event_mask[type / 8] & (1 << (type % 8)))) {
@@ -154,7 +165,7 @@ static void wifi_event(X2000Wifi *w, uint32_t type, uint32_t status, uint16_t fl
     memcpy(e + 24, ap_mac, 6);
     strcpy((char *)e + 30, "wl0");
     memcpy(e + 48, data, len);
-    wifi_queue(w, CH_EVENT, p, 4 + 14 + 10 + 48 + len);
+    wifi_queue(w, CH_EVENT, p, 4 + 14 + 10 + 48 + len + 2);
 }
 
 /* ---- the one network a scan finds ---- */
@@ -281,6 +292,7 @@ static void wifi_join(X2000Wifi *w, bool up)
         timer_del(w->scan_timer);
         w->ap = w->want;
         w->joined = true;
+        w->join_ms = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
         w->link.state = 0;
         if (w->ap->password) {
             /* the access point opens the key agreement, a moment after it has said yes */
@@ -303,7 +315,7 @@ static void wifi_join(X2000Wifi *w, bool up)
 
 /* ---- commands ---- */
 
-/* Answers to "get variable NAME".  -1: no such variable. */
+/* Answers to "get variable NAME".  -1: no such variable; other negative values: that error. */
 static int wifi_getvar(X2000Wifi *w, const char *name, uint8_t *out, size_t max)
 {
     static const char *const ones[] = { "mpc", "nmode", "rxchain", "txchain", "ampdu_ba_wsize" };
@@ -339,6 +351,38 @@ static int wifi_getvar(X2000Wifi *w, const char *name, uint8_t *out, size_t max)
         stl_le_p(out, 3);                       /* a channel the chip and the country allow */
     } else if (!strcmp(name, "assoc_info")) {
         memset(out, 0, MIN(max, 16));
+    } else if (!strcmp(name, "phy_rssi_ant")) {
+        /* struct wl_rssi_ant: version 0, one antenna, its signal, their sum (the CFS-C line's driver asks) */
+        if (max < 16) {
+            return -14;
+        }
+        memset(out, 0, 16);
+        stl_le_p(out + 4, 1);
+        out[8] = out[12] = (int8_t)w->ap->rssi;
+    } else if (!strcmp(name, "sta_info")) {
+        /*
+         * The access point as a station record (struct sta_info version 4): asked for by the
+         * CFS-C line's driver before it reports the signal and rate of the link, every second
+         * while joined ("GET STA INFO failed, -23" and no signal without it).
+         */
+        if (!w->joined) {
+            return BCME_NOTASSOCIATED;
+        }
+        if (max < 176) {
+            return -14;                             /* BCME_BUFTOOSHORT */
+        }
+        memset(out, 0, 176);
+        stw_le_p(out, 4);
+        stw_le_p(out + 2, 176);
+        stw_le_p(out + 4, scribbler_ap_capability(w->ap));
+        stl_le_p(out + 8, 0x08 | 0x10 | 0x20 | 0x02);  /* authenticated, associated, authorized, WME */
+        memcpy(out + 16, ap_mac, 6);
+        stl_le_p(out + 44, (qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) - w->join_ms) / 1000);
+        stl_le_p(out + 68, 72000);                  /* last rates, kbit/s (WLC_GET_RATE says 72 Mbit/s) */
+        stl_le_p(out + 72, 72000);
+        out[144] = (int8_t)w->ap->rssi;             /* average signal, first antenna */
+        out[148] = (uint8_t)-95;                    /* noise */
+        stw_le_p(out + 152, 1);                     /* association id */
     } else {
         for (i = 0; i < ARRAY_SIZE(ones); i++) {
             if (!strcmp(name, ones[i])) {
@@ -422,13 +466,42 @@ static void wifi_command(X2000Wifi *w, const uint8_t *req, size_t reqlen)
         } else {
             val = name + strlen(name) + 1;
         }
-        if (cmd == 262 && !set) {
-            if (wifi_getvar(w, name, out, len) < 0) {
+        if (cmd == 262 && !set && !strcmp(name, "event_msgs_ext")) {
+            /*
+             * The event mask as struct eventmsgs_ext: version, command, length, largest length
+             * to get, the mask.  The CFS-C line's driver (Cypress dhd 101.10) sets its events
+             * through this one only, and gives up bringing the chip up when it cannot read it
+             * ("read event mask ext failed -23").
+             */
+            unsigned n = MIN(MIN((unsigned)(uint8_t)val[2], sizeof(w->event_mask)), len >= 4 ? len - 4 : 0);
+
+            out[0] = 1;
+            out[2] = n;
+            out[3] = sizeof(w->event_mask);
+            memcpy(out + 4, w->event_mask, n);
+        } else if (cmd == 262 && !set) {
+            int r = wifi_getvar(w, name, out, len);
+
+            if (r == -1) {
                 qemu_log_mask(LOG_UNIMP, "x2000-wifi: get of unknown variable '%s'\n", name);
                 status = BCME_UNSUPPORTED;
+            } else if (r < 0) {
+                status = r;
             }
         } else if (!strcmp(name, "event_msgs")) {
             memcpy(w->event_mask, val, MIN(sizeof(w->event_mask), (size_t)(in + inlen - val)));
+        } else if (!strcmp(name, "event_msgs_ext") && in + inlen - val >= 4) {
+            /* command 1: set the bits given, 2: clear them, 3: the mask as given */
+            const uint8_t *m = (const uint8_t *)val + 4;
+            unsigned i, n = MIN(MIN((unsigned)(uint8_t)val[2], sizeof(w->event_mask)), (unsigned)(in + inlen - val - 4));
+
+            for (i = 0; i < n; i++) {
+                switch (val[1]) {
+                case 1: w->event_mask[i] |= m[i]; break;
+                case 2: w->event_mask[i] &= ~m[i]; break;
+                case 3: w->event_mask[i] = m[i]; break;
+                }
+            }
         } else if (!strcmp(name, "cur_etheraddr")) {
             memcpy(w->mac, val, 6);
         } else if (!strcmp(name, "escan")) {
@@ -452,6 +525,10 @@ static void wifi_command(X2000Wifi *w, const uint8_t *req, size_t reqlen)
         if (!set) {
             qemu_log_mask(LOG_UNIMP, "x2000-wifi: command %u answered with zeros\n", cmd);
         }
+    }
+    if (w->debug) {
+        fprintf(stderr, "x2000-wifi: %s %u%s%s -> %d\n", set ? "set" : "get", cmd,
+                cmd == 262 || cmd == 263 ? " " : "", cmd == 262 || cmd == 263 ? name : "", status);
     }
     stl_le_p(rsp, cmd);
     stl_le_p(rsp + 4, len);
@@ -936,10 +1013,12 @@ void x2000_wifi_init(X2000State *m, BusState *sdbus)
 {
     X2000Wifi *w = g_new0(X2000Wifi, 1);
     NICInfo *nd = qemu_find_nic_info(TYPE_X2000_WIFI, true, NULL);
+    const char *debug = scribbler_getenv("WIFI_DEBUG");
     DeviceState *card;
 
     the_wifi = w;
     w->m = m;
+    w->debug = debug ? MAX(1, atoi(debug)) : 0;
     w->wake = X2000_MACHINE_GET_CLASS(m)->wifi_wake_gpio;
     w->regs = g_hash_table_new(NULL, NULL);
     g_queue_init(&w->rxq);

@@ -1590,13 +1590,18 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         shell: chosen(&options["shell"]),
         adb: options["adb"].as_str().filter(|a| !a.is_empty()).map(PathBuf::from),
         adb_uart: None,
+        adb_uart_node: None,
         without,
     };
     // adb on the board's spare UART besides (`adblink`), with a daemon that serves a serial line
     // (nocry-adbd since 0.2.0); an older one is started for the network alone, as it was
     if let (Some(adbd), Some((uart, _))) = (&dev.adb, board.adb_uart()) {
-        if crate::ingenic::adbd_serves_tty(adbd) {
+        if let (Some(node), true) = (board.adb_uart_node(), source.is_some()) {
+            let _ = node;
+            say("adb: a copy of an existing image keeps its kernel and device tree: adb over the network only");
+        } else if crate::ingenic::adbd_serves_tty(adbd) {
             dev.adb_uart = Some(uart);
+            dev.adb_uart_node = board.adb_uart_node().map(str::to_string);
         } else if board.adb().is_none() {
             bail!("{}: this adb daemon serves no serial line (--tty), and that is this printer's only way to it; build nocry-adbd 0.2.0 or newer (tools/hi/build-adbd.sh)", adbd.display());
         } else {

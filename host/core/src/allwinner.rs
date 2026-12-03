@@ -342,6 +342,8 @@ pub struct Options {
     pub adb: Option<PathBuf>,
     /// ... and on this UART of the board's too (`adblink`; a daemon that serves a serial line)
     pub adb_uart: Option<u32>,
+    /// the node of that UART in the device tree inside the kernel's boot image, where it is to be switched on there (`fdt`)
+    pub adb_uart_node: Option<String>,
     /// start-up services of the firmware switched off: the names of their links in /etc/rc.d
     pub without: Vec<String>,
 }

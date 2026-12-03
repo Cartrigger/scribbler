@@ -724,6 +724,21 @@ pub fn volumes<'a>(chip: &Chip, kernel: usize, rootfs: usize, recovery: usize, r
     Ok(v)
 }
 
+/// The kernel's boot image with the UART at `node` of its device tree switched on (`fdt`), its
+/// pins left to whatever else the tree gives them to.
+fn uart_on(kernel: &[u8], node: &str, say: &dyn Fn(&str)) -> Result<Vec<u8>> {
+    let mut k = kernel.to_vec();
+    let trees: Vec<(usize, usize)> = crate::fdt::find(&k).into_iter().filter(|&(at, len)| crate::fdt::has_node(&k[at..at + len], node)).collect();
+    if trees.is_empty() {
+        bail!("the kernel's boot image has no device tree with {node}: no adb on a spare UART for this firmware");
+    }
+    for &(at, len) in &trees {
+        crate::fdt::switch_on(&mut k[at..at + len], node, &["pinctrl-names", "pinctrl-0", "pinctrl-1"])?;
+    }
+    say(&format!("the kernel's device tree: {node} switched on (the spare UART adb is given), in this printer's copy only"));
+    Ok(k)
+}
+
 /// A new NAND image from the update: the boot package, the identity, and a UBI device with
 /// the environment, the kernel, the system and the recovery system; the two UBIFS volumes
 /// empty, for the firmware to format.
@@ -734,6 +749,16 @@ pub fn new_image(image: &Path, update: &Path, o: &allwinner::Options, layout: &L
         if !files.contains_key(need) {
             bail!("{}: no \"{need}\" in it - not a firmware update of this kind", update.display());
         }
+    }
+    // adb on a UART the printer's device tree has off: switched on in this printer's copy of the
+    // kernel's boot image, whose tree is the one the kernel gets (not the boot package's)
+    let mut files = files;
+    let kernel = match &o.adb_uart_node {
+        Some(node) => Some(uart_on(files["kernel"], node, say)?),
+        None => None,
+    };
+    if let Some(k) = &kernel {
+        files.insert("kernel".to_string(), k);
     }
     let chip = &GD5F2GM7;
     let recovery: &[u8] = files.get("recovery").copied().unwrap_or(&[]);

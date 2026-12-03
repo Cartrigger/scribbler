@@ -146,7 +146,17 @@ impl Shared {
                "sessions": st.sessions, "since": st.since})
     }
 
+    /// A line into the link's log beside its state file (adb-link.log): why sessions ended.
+    fn log(&self, line: &str) {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(self.state_file.with_extension("log")) {
+            let _ = writeln!(f, "{} {line}", now());
+        }
+    }
+
     fn note(&self, st: &mut State, phase: &'static str) {
+        if st.phase != phase {
+            self.log(phase);
+        }
         st.phase = phase;
         st.since = now();
         let tmp = self.state_file.with_extension("tmp");
@@ -373,6 +383,8 @@ fn hold_line(mut s: Box<dyn Stream>, sh: &Arc<Shared>, seen: &mut bool) {
                 Next::More => break,
                 Next::Skip if up => {
                     // the session's bytes are out of step: it is over, and ours starts the next
+                    let hex: String = buf.iter().take(48).map(|b| format!("{b:02x}")).collect();
+                    sh.log(&format!("in a session, what came is no message ({} bytes at hand, the first: {hex}): starting over", buf.len()));
                     buf.clear();
                     phase = greet(sh);
                     break;
@@ -409,7 +421,10 @@ fn hold_line(mut s: Box<dyn Stream>, sh: &Arc<Shared>, seen: &mut bool) {
                         Phase::Up(Instant::now(), true)
                     }
                     Phase::Up(since, true) if since.elapsed() < CROSSED_WITHIN && sh.st.lock().unwrap().session.as_ref().is_some_and(|se| se.banner == m.data) => Phase::Up(since, false),
-                    Phase::Up(..) => greet(sh),
+                    Phase::Up(..) => {
+                        sh.log("the daemon's CNXN in a session: it started over (restarted, or it could not follow)");
+                        greet(sh)
+                    }
                 };
                 continue;
             }

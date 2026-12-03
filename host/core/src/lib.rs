@@ -15,6 +15,7 @@ pub mod nano;
 pub mod units;
 pub mod disk;
 pub mod ext4;
+pub mod fdt;
 pub mod firmware;
 pub mod hardware_mods;
 pub mod ingenic;

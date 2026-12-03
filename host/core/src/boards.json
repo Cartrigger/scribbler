@@ -47,7 +47,7 @@
    "k3": {"name": "K3 mainboard", "rotate": 270,
           "machine_options": "screen=480x800,panel=dsi,panel-id=540501,rs485-uart=5,storage=nand,wifi=rtl8189fs,touch-twi=2,touch-pin=PD15",
           "image": "creality-allwinner-nand", "card": "sdcard.img", "shell": null,
-          "adb": {"device": "usb-net", "guest_port": 5555, "stick": "dev-stick.img", "arch": "arm"}, "behind": {"nozzle_mcu": "rs485-k2-extruder.txt"},
+          "adb": {"device": "usb-net", "guest_port": 5555, "stick": "dev-stick.img", "arch": "arm", "uart": 4, "uart_node": "/soc@3000000/uart@2501000"}, "behind": {"nozzle_mcu": "rs485-k2-extruder.txt"},
           "data": {"partition": "", "overlay": "", "card_dir": "/cxsw",
                    "config_volume": "UDISK", "config_dir": "/printer_data/config", "overlay_volume": "rootfs_data"}},
    "i7": {"name": "SPARKX i7 mainboard", "soc": "Allwinner T113-S4", "rotate": 90, "memory": 256,
@@ -57,7 +57,7 @@
    "i8": {"name": "SPARKX i8 mainboard (CR3SUF030C10)", "rotate": 90, "uarts": 6, "console": 3,
           "machine_options": "screen=480x640,panel=dsi,panel-id=540284,touch-twi=2,touch-pin=PD19,eeprom-twi=3,chip-id=6000,ledc=on,can=0,g2d=on,storage=nand,wifi=none,sd=1,console-uart=3",
           "image": "creality-allwinner-nand", "card": "sdcard.img", "shell": null, "networks": {}, "wifi": null, "options": {},
-          "adb": {"device": "usb-net", "guest_port": 5555, "arch": "arm"},
+          "adb": {"device": "usb-net", "guest_port": 5555, "arch": "arm", "uart": 2, "uart_node": "/soc@3000000/uart@2500800"},
           "nand": {"rest": "user_data", "card": "blank", "env": {"console": "ttyS3,115200", "earlycon": "uart8250,mmio32,0x02500c00"}},
           "data": {"partition": "", "overlay": "", "config_volume": "user_data", "config_dir": "/printer_data/config", "overlay_volume": "rootfs_data"}}
   }

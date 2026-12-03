@@ -78,6 +78,9 @@
 //!   option that switches it on where the tree has it off. Where it is the shell's UART too
 //!   (a board with one spare: the Hi, the SPARKX i7, the SV08), adb has it and its shell is
 //!   the shell. "adb" with a "uart" alone (the SV08): the line is its only way.
+//!   "uart_node": the UART is off in the tree inside the kernel's boot image (the K3, the SPARKX
+//!   i8's own board): that node is switched on in the printer's own copy of the kernel when
+//!   the printer is made.
 //!   (The K3 has no "shell": its U-Boot hands the kernel the device tree that is inside the
 //!   kernel's boot image, in the flash chip, not the boot package's that the emulator's
 //!   debug-uart switches the second UART on in. Its way in is adb.)
@@ -363,6 +366,13 @@ impl Board {
     pub fn adb_uart(&self) -> Option<(u32, &str)> {
         let a = self.v.get("adb")?;
         Some((a["uart"].as_u64()? as u32, a["uart_option"].as_str().unwrap_or("")))
+    }
+
+    /// The device tree node of `adb_uart`, where the printer's tree has that UART off and the
+    /// tree is the one inside the kernel's boot image: it is switched on there when the
+    /// printer is made (`nand::new_image`, `fdt`).
+    pub fn adb_uart_node(&self) -> Option<&str> {
+        self.v.get("adb")?["uart_node"].as_str()
     }
 
     /// The board can have the adb daemon, by a network adapter or port forward (`adb`) or by a UART (`adb_uart`).

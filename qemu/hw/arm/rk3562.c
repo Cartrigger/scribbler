@@ -1078,6 +1078,21 @@ static void rk_modify_dtb(const struct arm_boot_info *info, void *fdt)
     if (node < 0 || fdt_setprop_cell(fdt, node, "rockchip,serial-id", 0)) {
         warn_report("snapmaker-u1: the device tree's /fiq-debugger could not be given its UART: no console");
     }
+    /*
+     * UART1 (ttyS1): off in the printer's tree, which has only the main chip's UART6 on. Given a
+     * -serial it is switched on - the launcher's adb line (nocry-adbd --tty /dev/ttyS1). Its two
+     * clocks are the CRU's, as UART6's; its DMA channels go (no PL330 here: the driver would wait
+     * for one), so it works by interrupts.
+     */
+    if (serial_hd(1)) {
+        node = fdt_path_offset(fdt, "/serial@ff670000");
+        if (node < 0 || fdt_setprop_string(fdt, node, "status", "okay")) {
+            warn_report("snapmaker-u1: the device tree's /serial@ff670000 could not be switched on: no ttyS1");
+        } else {
+            fdt_delprop(fdt, node, "dmas");
+            fdt_delprop(fdt, node, "dma-names");
+        }
+    }
 }
 
 static void rk_reset(void *opaque)

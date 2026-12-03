@@ -6191,3 +6191,135 @@ old client until the next install.
   2 min).
 - 9998: why TLS is refused. The K2 family: not run (no golden printer).
 - `get reqHistory` got no answer on a K1C and a Hi with no past jobs.
+
+## The Snapmaker U1: the docks - tool changing, the nozzle coils, the calibrations (2026-12-03)
+
+Follows "The Snapmaker U1: its five controller chips on their own firmware; Klipper ready". Commit
+35eb4c2 and this section's. Scratch: /tmp only (nothing kept). Read for it: the firmware's own
+Klipper host (the update's root file system, home/lava/klipper/klippy: kinematics/extruder.py,
+extras/park_detector.py, probe_inductance_coil.py, inductance_coil.py, lis2dw.py,
+homing_precise_corexy.py), printer.cfg and xyz_offset_calibration.cfg, and u1-klipper's
+src/stm32/inductance_coil.c and power_loss_check.c.
+
+**The docks (printer_boards.c, docks_update()).** Each head is in its dock, on the carriage, or
+taken away by hand. From the configuration: where the carriage stands in a dock
+(xy_park_position), the sideways travel that latches (horizontal_move_x; to the right for
+extruder_grab_dir True - head 0 - and to the left for the other three), retract_x_dist. The
+carriage "stands in" a dock once it has come in to within 0.5 mm of the dock's depth and was then
+within 1 mm of the X it should have (the dock's X when empty, the latched X when it brings that
+dock's head); standing in it, travel past (horizontal_move_x - retract/2) latches the head on
+and travel back to within retract/2 of the dock's X lets it go. A carriage that came in
+misaligned moves nothing (one line on the main chip's emulator's stderr). **Guesses:** the three
+tolerances (0.5, 1, and 3 mm for the dock's sensor), that travel alone latches, the sensors'
+levels (a Hall switch low 0.12 V, high 3.2 V; the contact pins close onto 10 kilohm).
+- Sensors, as [park_detector] reads them: the dock's (main chip's ADC) sees the head within 3 mm
+  of its dock; the head's "active" = its contact pins on the carriage's (on the carriage, or with
+  the carriage standing in its dock); "grab valid" = latched. Description: "analog" entries have
+  "sense" 1/2/3 (and 4: the head's filament sensor), "value" the level at the start, "carried"
+  the other.
+- Control words: tool=N|none (by hand, as before), headN=out|in, dockN=jam|ok, plate=off|on,
+  headN_offset=x/y/z, filamentN=out|in.
+- **The World has new fields at its end** (head_out, dock_jam, dock_in, plate_off, head_off,
+  epos) and the description new keys ("docks", "sense", an accelerometer's "bus" and "head", up
+  to 10 "fans"): **a printer's emulators and the launcher that describes it must be of one build.**
+- For a viewer: `status` -> printer.docks = {"at": ["dock"|"carriage"|"out" for each head],
+  "tool": the carried head or -1, "in": the dock the carriage stands in or -1, "jammed": [],
+  "plate": bool, "x": [the docks' X], "y": their Y, "offsets": [[x, y, z] for each nozzle]} - the
+  docks' places are the CARRIAGE's coordinates when it stands there. There is no "in transit": a
+  head is in its dock until the latch takes it and on the carriage (at the carriage's x/y) from
+  then. motion.log's lines are unchanged and do not say which head is carried; their E is the
+  filament of whichever head is on the carriage (a docked head's extruder counts into the World's
+  epos[], which nothing reports yet).
+- **Klipper's zero against the frame:** Snapmaker's precise homing left Klipper's coordinates
+  0.39 mm from the simulated machine's (the simulator said 129.61 where Klipper said 130), which
+  used up much of the docks' alignment. cfg.rs now puts the frame 0.2 mm inside the homing
+  position instead of 0.2 mm outside for a printer with [homing_precise_corexy]; after that
+  G1 X100 Y200 stood at 100.003 / 200.000. **A fitted figure**, not derived from the homing code.
+
+**The coils sense touching, not nearness** (the chips job's guess is replaced). Every probing
+move takes the frequency at its start as rest and stops at a change of 300 Hz either way, with
+z_offset -0.05 on head 0; the offsets between nozzles are measured with the build plate OFF, in a
+round hole of the bed at X 13 Y 234.5 - Z down in it, up 0.7 mm, then sideways along Y from
+points around its middle until the frequency changes, and a circle through the ten places;
+nozzles are cleaned and cooled first; plate detection compares the height over the hole with the
+height beside it. So: rest (the middle of min_freq..max_freq) + 6000 Hz per mm the nozzle is
+pressed against the plate, the bare bed, the hole's bottom or its wall (the configuration's
+300 Hz at 0.05 mm). **Modelled from the driver's expectations, not measured:** proportional and
+upwards, the same sideways as down; the hole's radius 7.5 mm (for the nozzle's middle) and depth
+2.1 mm, the plate 0.6 mm; no noise, no drift. Each nozzle sits at its own offset from the
+carriage's place (cfg.rs: head 1 0.12/-0.08/0.04, head 2 -0.15/0.10/-0.06, head 3 0.07/0.18/0.09
+mm; head 0 is the reference).
+
+**Also there:** head 0's LIS2DW on its chip's SPI1 (only [e0] has one in the configuration; it
+feels the carriage only while carried); every head's extruder motor (a docked head's steps do not
+reach the E axis), nozzle fan and model fan speed signals, the chamber fan's, the filament
+sensors (present; filamentN=out).
+
+**Host load (at32.c count_steady):** a coil whose frequency has been the same for 64
+measurements and cannot change for a while (a docked head: 20 ms; a carried one: the time its
+nozzle needs to the nearest surface at 40 mm/s, at most 5 ms; touching or in the hole: none) has
+the measurements in between left out - each delivered one is what it would have been. Heads:
+45 % of a core each before, 19-20 % after (20 s, head 0 on the carriage 2 mm over the bed); main
+chip 27 %. The board read 128 % in that same sample, taken seconds after a mesh - not a clean
+idle figure (the chips job had 96-113 %).
+
+**SEEN** (printer made by `create` from update 2.1.2.159; private emulator and launcher builds
+started with `scribbler start` and SCRIBBLER_QEMU, its window asked of the open launcher with
+--show; two printers of another session ran on the host; no speed-ups except where said):
+- a plain G28 from a cold start: the firmware fetches head 0 itself; 80, 107, 70 and 83 s;
+- T1, T2, T3, T0, T2, T1: 6.4-8.2 s each, the heads' places right after each; QUERY_PARK_STA
+  after the series: a parked head PARKED (True/False/False; 0.121 V, 3.300 V, 3.223 V), the
+  carried one ACTIVATE (False/True/True). Not queried between every single step;
+- dock2=jam, T2: the firmware's "extruder2 pickup failed" after its retries; dock2=ok: T2 works.
+  head3=out, T3: "Picking is not allowed for the extruder3, status: UNKNOWN [FFF]"; head3=in:
+  works. A pickup from a wrong X was not tried (the misaligned path has only been read);
+- plate detection (EXTRUDER_OFFSET_ACTION_DETECT_PLATE): plate on PRESENCE=1 ok; plate=off
+  PRESENCE=1 "The plate has been removed"; PRESENCE=0 ok (-0.651 beside, -2.751 over the hole);
+- XYZ_OFFSET_CALIBRATE_ALL by G-code, plate off: 898 s, all four heads; base_position
+  12.9969/234.4998/-2.7758, 12.8772/234.5800/-2.8153, 13.1474/234.3999/-2.7158,
+  12.9268/234.3200/-2.8653 = the simulated offsets to about 3 um; after a restart the extruders'
+  extruder_offset still differ by those amounts;
+- BED_MESH_CALIBRATE 13 x 13: 679 s, flat within 0.003 mm; with control bed_tilt_x=0.3: 649 s,
+  -0.293 at the left to +0.294 at the right;
+- SHAPER_CALIBRATE: see the open problem; with busy_slow=3 by hand 672 s, X mzv 53.6 Hz, Y mzv
+  44.2 Hz (the simulated head rings at 52 and 43 Hz).
+- The screen's first-start pages by taps (Language, Region Global, Terms, Network, Account "Set
+  Up Later") to "Device Calibration", which listed the offset calibration and the vibration
+  compensation with green dots and the bed leveling with a grey one (the first and third had
+  been run by G-code before). Start: "(1/3) Attaching Toolhead 1..4" - the step that ended in
+  "Toolhead Attaching and Returning Error" before the docks - passed (T0..T3 A0); plate
+  detection; "(2/3) Heated Bed Leveling": bed to 55 C and nozzle 0 to 130 C at real speed, then
+  169 points, "Mesh Bed Leveling Complete" about 21 min after Start; then "(1/3) Attaching
+  Toolhead" once more. **Not seen:** the offset calibration started from the screen (with its
+  cleaning and "remove the plate" pages), the wizard's vibration step, and the wizard's end -
+  the next picture showed the Control / Toolheads pages, which this job had not opened (the
+  owner was watching the window; whether the wizard ended by itself is not known). klippy.log
+  has no error and no SHAPER_CALIBRATE after the leveling.
+Checks: the four emulators build (private directory); the stand-alone printer_boards test (63
+checks); describe-all byte-identical (24 files); cargo check for x86_64-pc-windows-gnu; cargo
+test 145 passed, adblink's many_clients_on_one_line failed in the full run and passed alone (both
+with another session's then-uncommitted host changes in the tree). **Not run:** a K3 from
+k3-stock and its nozzle changer, a K1C from k1c-stock, chip-check, the SV08, any print.
+
+**Open problems / mind:**
+- **SHAPER_CALIBRATE without a slow-down shuts the main chip down: "Move queue overflow"** at the
+  end of the X sweep (about 60 s in, 100 Hz). Read in klippy.log: Klipper was sending queue_step
+  for both belt motors as soon as its slot accounting allowed (each message sent about 7 ms after
+  its min time and 0.56 s before its request time - the chip's 1024 moves in use); the main
+  chip's emulator was 1.5 to 6 ms behind in short episodes at that time (its stderr). With
+  busy_slow=3 set by hand the same run passes. **Not proven** that the lag is the cause; if it
+  is, the dynamic control worked as written (all five chips report; it starts slowing above
+  1.5 ms and lets several ms through) and that tolerance is more than one move's time at a full
+  queue. No fixed factor was made a default; busy_slow is off again in the printer's settings.
+- No print was tried. The main chip's power-loss watch (TMR4 times out without mains edges on
+  PB7 once a print is active: power_loss_check.c) is still unanswered and may stop the first one.
+- The feeders, the purifier, the current sensor: as before (read nothing).
+- A printer restarted with a head on the carriage starts with all heads in their docks (the
+  World is made anew); Klipper finds out at its next check.
+- The dock sensors' transient states while the carriage is in a dock (active with parked) were
+  only seen through the firmware's checks after the moves.
+
+**Next:** the offset calibration and the vibration step from the screen's wizard; a
+single-colour and a two-colour print (mains edges first if the watch fires); the move queue at
+saturation in the dynamic control; the regression with a K3 and a K1C; the 3D view (heads in
+docks, colours; `status`'s "docks" is what there is to read).

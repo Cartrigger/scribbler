@@ -258,6 +258,24 @@ impl Machine {
         self.board().map(|b| b.data_partition().to_string()).unwrap_or_else(|_| "userdata".into())
     }
 
+    /// A directory of printer_data, where it really is: the data file system and the path
+    /// there, or - where it is a link into another partition of the image, named by the place
+    /// that partition is mounted at (the Snapmaker U1: printer_data is on "oem", its gcodes and
+    /// logs are links to /userdata/gcodes and /userdata/logs) - that partition's file system
+    /// and the path in it.
+    fn data_place<'a>(&self, image: &'a Path, dir: &str) -> Option<(disk::Fs<'a>, String)> {
+        let fs = self.data_fs(image)?;
+        let path = format!("{}/printer_data/{dir}", self.data_dir());
+        if let Some(target) = fs.link_target(&path) {
+            if let Some((part, rest)) = target.strip_prefix('/').and_then(|t| t.split_once('/')) {
+                if let Some(other) = disk::Fs::open(image, part) {
+                    return Some((other, format!("/{rest}")));
+                }
+            }
+        }
+        Some((fs, path))
+    }
+
     /// Before anything is written into, or read for writing back from, one of the image's file
     /// systems: only while the printer is off, and with what the file system's journal holds put
     /// in its place first (`disk::Fs::settle`: a printer here is switched off, never shut down,
@@ -1475,8 +1493,8 @@ impl Machine {
     /// The G-code files on the printer.
     pub fn files(&self) -> Value {
         let image = self.data_image();
-        let Some(fs) = self.data_fs(&image) else { return json!([]) };
-        fs.list(&format!("{}/printer_data/gcodes", self.data_dir()))
+        let Some((fs, dir)) = self.data_place(&image, "gcodes") else { return json!([]) };
+        fs.list(&dir)
             .into_iter()
             .filter(|e| !e.dir && (e.name.to_lowercase().ends_with(".gcode") || e.name.to_lowercase().ends_with(".g")))
             .map(|e| json!({"name": e.name, "bytes": e.bytes}))
@@ -1491,12 +1509,14 @@ impl Machine {
         let name: String = file.file_name().unwrap_or_default().to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
         let image = self.data_image();
         let fs = self.data_fs(&image).ok_or_else(|| anyhow!("the printer's storage has no data partition"))?;
-        self.may_write(&fs)?;
         if fs.list(&format!("{}/printer_data", self.data_dir())).is_empty() {
             bail!("This printer has not been started yet: its storage is still empty. Start it once first.");
         }
-        fs.mkdirs(&format!("{}/printer_data/gcodes", self.data_dir()))?;
-        fs.write(&format!("{}/printer_data/gcodes/{name}", self.data_dir()), file)?;
+        // (the Snapmaker U1's gcodes is a link to another partition: written there)
+        let (fs, dir) = self.data_place(&image, "gcodes").ok_or_else(|| anyhow!("the printer's storage has no data partition"))?;
+        self.may_write(&fs)?;
+        fs.mkdirs(&dir)?;
+        fs.write(&format!("{dir}/{name}"), file)?;
         Ok(name)
     }
 }

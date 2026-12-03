@@ -453,10 +453,14 @@ static void test_steppers(void)
         CHECK(m->v[1] == 0 && m->v[2] == 1 && m->v[3] == 20000 + 45);
         CHECK(T.last_edge[20] <= 20045 && T.last_edge[20] > 19900);
     }
+    /* a move that was on its way when the switch closed is not made */
+    CMD(30000, "queue_step", L(0), L(100), L(50), L(0));
+    t_run(30000);
     CMD(30001, "trsync_trigger", L(1), L(3));
     CHECK(t_last(KR_TRSYNC_STATE)->v[2] == 1 && t_last(KR_TRSYNC_STATE)->v[3] == 0);
     CMD(30002, "stepper_get_position", L(0));
     CHECK(t_last(KR_STEPPER_POSITION)->v[1] == 12 - 90);
+    CHECK(T.last_edge[20] <= 20045);
     CMD(30003, "endstop_query_state", L(2));
     CHECK(t_last(KR_ENDSTOP_STATE)->v[1] == 0 && t_last(KR_ENDSTOP_STATE)->v[3] == 1);
 

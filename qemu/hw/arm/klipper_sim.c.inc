@@ -175,6 +175,7 @@ struct KsObj {
             uint32_t interval, left;            /* the move being made: to its next step; steps still to make */
             int32_t add;
             int trsync;                         /* stops when this one triggers; -1 */
+            bool need_reset;                    /* stopped by a trigger: moves that still come are dropped until its clock is set anew */
         } st;
         struct {
             int pin;
@@ -1067,6 +1068,9 @@ static void ks_queue_step(KSim *k, const int64_t *a, const uint8_t *data, int dl
         ks_shutdown(k, "Invalid count parameter");
         return;
     }
+    if (o->u.st.need_reset) {
+        return;
+    }
     m.dir = o->u.st.next_dir;
     if (++k->moves > k->move_count) {
         ks_shutdown(k, "Move queue overflow");
@@ -1119,6 +1123,7 @@ static void ks_reset_step_clock(KSim *k, const int64_t *a, const uint8_t *data, 
         return;
     }
     o->u.st.last = ks_clock64(k, a[1]);
+    o->u.st.need_reset = false;
 }
 
 static void ks_stepper_get_position(KSim *k, const int64_t *a, const uint8_t *data, int dlen)
@@ -1174,8 +1179,10 @@ static bool ks_trsync_do(KSim *k, KsObj *ts, int reason)
         KsObj *o = k->oid[i];
 
         if (o && o->kind == KO_STEPPER && o->u.st.trsync == ts->oid) {
+            /* the moves Klipper sent before it knew are not made: it reads the position and sets the clock anew first */
             ks_stepper_halt(k, o);
             o->u.st.trsync = -1;
+            o->u.st.need_reset = true;
         } else if (o && o->kind == KO_ENDSTOP && o->u.es.homing && o->u.es.trsync == ts->oid) {
             o->u.es.homing = false;
             ks_timer_del(k, &o->tm);

@@ -213,8 +213,8 @@ static void r_build_map(void)
             }
         } else if (m->which == KR_CLOCK && have) {
             c = last + (uint32_t)((uint32_t)r_val(m, "clock") - (uint32_t)last);
-        } else if (m->which == KR_TRSYNC_STATE && have && r_val(m, "can_trigger")) {
-            /* a report while it waits: sent at the clock it says */
+        } else if (m->which == KR_TRSYNC_STATE && have && (r_val(m, "can_trigger") || r_val(m, "clock"))) {
+            /* a report while it waits, or of its trigger: sent at the clock it says (so what the printer's computer says to a trigger comes after it here too) */
             c = last + (uint32_t)((uint32_t)r_val(m, "clock") - (uint32_t)last);
         } else if (m->which == KR_ANALOG_IN_STATE && have && r_val(m, "oid") >= 0 && r_val(m, "oid") < KS_OIDS) {
             /* a reading's report: sent when its last sample was taken, which is the report before's next_clock and the samples' time on */
@@ -416,7 +416,7 @@ static void r_run(uint64_t until)
 /*
  * A command to the chip, before the chip gets it.  endstop_home: when did the recorded chip's
  * switch close?  When its trsync triggered with this homing's reason: the pin goes to the
- * wanted level the samples' time before that clock, and is the other way until then.
+ * wanted level a look's and the samples' time before that clock, and is the other way until then.
  */
 static void r_command(const uint8_t *b, int blen, double t)
 {
@@ -462,7 +462,11 @@ static void r_command(const uint8_t *b, int blen, double t)
                         uint64_t at = ks_clock64(R.k, (uint32_t)r_val(m, "clock"));
 
                         /* (the nearest such clock to now is the right one: a homing lasts less than half the clock's round) */
-                        R.pins[R.npins++] = (RPin){ at - (uint64_t)a[2] * (a[3] - 1) - 1, pin, !!a[5] };
+                        /* closed a look's time and the samples' time before: seen no later than the recorded chip saw it */
+                        R.pins[R.npins++] = (RPin){ at - (uint64_t)a[2] * (a[3] - 1) - (uint64_t)a[4] - 1, pin, !!a[5] };
+                        if (R.verbose) {
+                            printf("    at %.3f s (clock %.3f s): end switch on pin %d closes %.3f s on\n", t, R.k->now / R.k->freq, pin, (double)(int64_t)(at - R.k->now) / R.k->freq);
+                        }
                     }
                     break;
                 }
@@ -645,6 +649,13 @@ static void r_compare(void)
             if (r_arg(&(RMsg){ .id = id - KS_IDS / 2 }, "oid") < 0) {
                 break;
             }
+        }
+    }
+    for (i = 0; R.verbose && i < R.nrec + R.nsim; i++) {
+        const RMsg *m = i < R.nrec ? &R.rec[i] : &R.sim[i - R.nrec];
+
+        if (m->which == KR_TRSYNC_STATE && !r_val(m, "can_trigger")) {
+            printf("    %s at %.3f s: trsync %d reason %d clock %u\n", i < R.nrec ? "recorded" : "replayed", m->t, (int)r_val(m, "oid"), (int)r_val(m, "trigger_reason"), (uint32_t)r_val(m, "clock"));
         }
     }
     /* the triggers, in their order for each trsync: the reason, and the clock within 2 ms */

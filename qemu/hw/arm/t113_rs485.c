@@ -1620,9 +1620,17 @@ type_init(rs485_register_types);
  * The far end of the RS-485 line, for the UART to be given.  The boards on it: those a file
  * describes (rs485_describe), or the Creality Hi's, or none.  `store`: see the head comment, or NULL.
  */
+Chardev *t113_rs485_new_named(const char *id, const char *boards_file, bool hi_boards, const char *store);
+
 Chardev *t113_rs485_new(const char *boards_file, bool hi_boards, const char *store)
 {
-    Chardev *chr = qemu_chardev_new("rs485", TYPE_CHARDEV_T113_RS485, NULL, NULL, &error_fatal);
+    return t113_rs485_new_named("rs485", boards_file, hi_boards, store);
+}
+
+/* ... by another name: a second line of a machine (a USB adapter's, usb_adapter.c: "<id>-bus") */
+Chardev *t113_rs485_new_named(const char *id, const char *boards_file, bool hi_boards, const char *store)
+{
+    Chardev *chr = qemu_chardev_new(id, TYPE_CHARDEV_T113_RS485, NULL, NULL, &error_fatal);
     T113Rs485 *s = CHARDEV_T113_RS485(chr);
 
     if (boards_file && *boards_file) {

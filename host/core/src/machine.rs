@@ -276,6 +276,14 @@ impl Machine {
         Some((fs, path))
     }
 
+    /// A log the printer keeps in printer_data/logs ("moonraker.log"), as its storage has it;
+    /// empty: not there. While the printer runs, what it has not yet written out is missing.
+    pub fn stored_log(&self, name: &str) -> Vec<u8> {
+        let image = self.data_image();
+        let Some((fs, dir)) = self.data_place(&image, "logs") else { return Vec::new() };
+        fs.read(&format!("{dir}/{name}"))
+    }
+
     /// Before anything is written into, or read for writing back from, one of the image's file
     /// systems: only while the printer is off, and with what the file system's journal holds put
     /// in its place first (`disk::Fs::settle`: a printer here is switched off, never shut down,

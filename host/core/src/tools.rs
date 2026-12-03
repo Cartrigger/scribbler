@@ -716,6 +716,11 @@ fn printer_log(m: &Machine, name: &str, running: bool) -> Result<(Vec<u8>, &'sta
             return Ok((text.into_bytes(), "image (its Stats lines left out; while running, what was not yet written out is missing)"));
         }
     }
+    // as the printer's storage has it (a switched-off printer's moonraker.log)
+    let data = m.stored_log(name);
+    if !data.is_empty() {
+        return Ok((data, "image (while running, what was not yet written out is missing)"));
+    }
     bail!("not found (no Moonraker, adb or readable storage)")
 }
 

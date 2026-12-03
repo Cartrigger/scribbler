@@ -174,7 +174,15 @@ the window is closed.
   (Ctrl-] leaves). The emulator serves one terminal at a time on a port: the window takes a
   port when its tab is first opened and keeps it until it is closed, and whoever comes second
   is told who has it. Printers started before this was there get it at their next start.
-  A printer made with the adb service (`create ... adb=ADBD`: the Hi, K2, SPARKX i7's board,
+  A printer made with **developer access** - the "Developer access (adb and a root shell)"
+  box of the New printer dialog (off unless ticked; the launcher's Preferences keep the last
+  choice), or `create NAME MODEL adb=on shell=on` - has our adb service and that Shell. It
+  can only be chosen when the printer is made. The box is greyed, with the reason, for a
+  model that cannot have it, and says what it changes besides: on the Snapmaker U1 it turns
+  on Snapmaker's debug mode (an IP address and a status line on the screen, and changes to
+  the system persist); on the Wi-Fi printers adb comes over the serial line at once, and
+  over the network once Wi-Fi is joined.
+  A printer made with the adb service (`create ... adb=on`: the Hi, K2, SPARKX i7's board,
   the K3, which has no Shell, and the Ingenic printers - Ender-3 V3 KE, CR-10 SE, K1, K1 Max,
   K1C) also has an **adb** tab: a shell through that service in
   the same terminal, connected only when its "Connect" is pressed. The launcher speaks adb's
@@ -182,11 +190,22 @@ the window is closed.
   works beside it. `scribbler adb ID` is that shell in one's own terminal, `scribbler adb ID
   COMMAND` a command's output, its errors on standard error and its exit status as
   `scribbler`'s. The shell is told the window's size, and again whenever it changes.
-  ADBD is the daemon put on the printer: nocry-adbd, from the nocry repository's
-  `tools/adbd`, built for the printers' ARM by `tools/hi/build-adbd.sh [NOCRY/tools/adbd]
-  OUT`, and for the Ingenic printers' MIPS by `tools/hi/build-adbd.sh --mips [...] OUT` (it
-  needs [zig](https://ziglang.org/download/), on Linux, macOS and Windows alike; the script
-  says what to type on Windows). `create` refuses a daemon built for the other kind. It has
+  The daemon put on the printer is nocry-adbd, from the [nocry](https://github.com/destinal/nocry)
+  repository's `tools/adbd` (MIT). The release packages carry it for each of the printers'
+  processors - `tools/nocry-adbd-arm`, `-mipsel` and `-aarch64` beside the programs (in the
+  macOS bundle `Contents/Resources/tools`), with `nocry-adbd.txt` naming the nocry commit
+  and the zig they were built with, and the licences - and `adb=on` takes the one for the
+  model: nothing to build, no file to name. `scribbler where --tools` lists the ones it
+  would use and where it looks. On Windows the package has no `debugfs` yet, which puts the
+  services into a printer's storage: there only the K3 (its storage is written without it)
+  can have developer access.
+  The alternative is a build of one's own, named as `adb=FILE` (or `$SCRIBBLER_ADBD`), or put
+  into `<work>/tools/` under those names, where a build from source looks:
+  `tools/hi/build-adbd.sh [NOCRY/tools/adbd] OUT` for the printers' ARM, `--mips` for the
+  Ingenic printers, `--aarch64` for the SV08 and the U1 (it needs
+  [zig](https://ziglang.org/download/), on Linux, macOS and Windows alike; the script says
+  what to type on Windows); `tools/package-adbd.sh COMMIT OUT` builds all three from a commit
+  of nocry, as the release workflow does. `create` refuses a daemon built for another kind. It has
   no password or key: whoever reaches the port is root on the printer, which is why it
   listens only on the emulator's private network.
   On the Ingenic printers the emulator has no USB, so adb goes over the printer's own
@@ -320,9 +339,9 @@ your own firmware, and make them again after an update of the emulators:
 launcher when one is open), takes the snapshot and deletes the printer; the steps and how long
 each took are written to `<work>/recipe-logs/`. A recipe that starts from another recipe's golden
 printer says so (`--with-base` makes that one first). If a step fails, the message names it and
-the printer is kept, switched off, to be looked at. Printers with our adb service need the adb
-daemon: `--adbd FILE` (nocry-adbd, built by tools/hi/build-adbd.sh, `--mips` for the K1 family),
-or the file in `<work>/tools/nocry-adbd-mipsel` / `nocry-adbd-arm`. `recipe run PRINTER ID` runs a
+the printer is kept, switched off, to be looked at. Printers with our adb service get the adb
+daemon that comes with the program (as `create ... adb=on`: the packages' `tools/nocry-adbd-*`, or
+a build from source's `<work>/tools/`); `--adbd FILE` names one's own build instead. `recipe run PRINTER ID` runs a
 recipe's steps on a printer you have; `name=value` sets a recipe's parameters (for SimpleAF:
 `saf_repo=`, `saf_ref=` - a git URL or a bundle file of this computer). The SimpleAF and AFC
 recipes need the internet on the printer's side (they clone from GitHub); the times are from one

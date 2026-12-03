@@ -7421,3 +7421,73 @@ computer's timing…" in the window, once with the window in front throughout an
 clicking another application; and for a running printer `sudo taskinfo PID` of one
 qemu-system-arm. Send the three tables. `SCRIBBLER_MAC_TIMING=0` in the environment of the
 window gives the old behaviour back for comparison.
+
+## Attachments, second part: the other printers, the other chips, the window; what is left (2026-12-03)
+
+Continues "Attachments: a USB-RS485 adapter and a CFS on any printer". All runs with this job's
+own emulators (the shared QEMU tree built in ~/scribbler-work/src/attach-work/qbuild) and
+launcher; no speed tweaks; nothing printed; the printers were deleted afterwards.
+
+- **SEEN, K1C without the CFS kit** ("attach K1C" from golden k1c-stock, 1.3.3.5): CH340 adapter
+  and a model box attached before the start: "ch341 1-1.1:1.0 ... attached to ttyUSB0" (behind
+  QEMU's hub on the DWC2), the README's snippet reads f7fe1100a101004346534100...0a11. A second
+  adapter chip=cdc-acm plugged into the running printer -> ttyACM0 a few seconds later, its
+  own box answers. chip=ft232r is refused ("has no driver for ft232r (ftdi_sio); it has
+  ch340, cdc-acm"). Once, the box's boot loader answered 0.5 ms after the question (it had
+  just been powered) and the snippet read nothing though the tap shows the answer going to the
+  printer; the two runs after it read the answer. Not looked into.
+- **Twenty attach / detach** of an adapter on that running K1C, as fast as the commands go: 20
+  of 20 done, no hang; the K1's kernel needs seconds to enumerate, so most rounds were over
+  before it saw the device (dmesg: 4 attached, 3 disconnected over 26 rounds); an adapter
+  plugged in afterwards enumerated (ttyACM1). A loop that waits for the kernel each round was
+  not run to twenty.
+- **SEEN, Hi** (T113; "attach Hi" from golden hi-cfs-stock, which has its own box): chip=cdc-acm
+  refused ("it has ch340"); CH340 -> ttyUSB0 (sunxi-ohci, usb 2-2); the attached box is box 2,
+  answers the snippet; `control ID cfs2c=out cfs1b=out` took a spool from each of the right
+  boxes; Klipper came to ready as before. An adapter added while it ran -> ttyUSB1 behind
+  QEMU's hub ("hub 2-3:1.0: 8 ports detected").
+- **SEEN, SV08** (a fresh "attach SV08", image 2.3.3, adb=on): ch341 is a module there and
+  udev loads it: ttyUSB0, /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0, the box answers.
+- **SEEN, the other chips on the U1**: ft232r, cp2102 and cdc-acm each plugged into the running
+  U1 with a model box: "FTDI USB Serial Device converter now attached to ttyUSB1", "cp210x
+  converter now attached to ttyUSB2", "cdc_acm 1-3.6:1.0: ttyACM4", by-id names for each;
+  each box answers the snippet - four adapters and four boxes (one of them firmware) at once.
+- **Snapshot**: `snapshot` of that U1 and `create NAME from=` it: the new printer's tree has
+  the four adapters and boxes. It was not started.
+- **Window** (`gui/attach.h`, a group box in the USB page under the sticks, `UsbPage::
+  addSection`): tree of adapters with their units, "Add adapter…" (kind, chip - the kernel's
+  first; a chip without a driver is marked and wants the tick "although the kernel has no
+  driver"), "Plug in a unit…" (kind, slots), "Remove"; the device node per adapter, asked
+  through adb at the start, after each action and every fifth refresh. Self-test words
+  `attach usb-rs485 name=x`, `attach cfs to=x`, `detach x`. Seen on a virtual display with
+  the Hi: an adapter added through the section while the printer ran
+  (~/scribbler-work/src/attach-work/shots/usb-page-hi-end.png, taken before the "What it is"
+  column got its tips and the shorter "no device" text). The two dialogs were not driven or
+  looked at.
+- **Known**:
+  - A printer with a remembered adapter does not start on emulators built before d44a650
+    (the board's emulator ends on the unknown `-device`); `attach` on such a running printer
+    says so. The launcher does not check for the device before a start.
+  - Every bus numbers its boxes from one, so the first box of each bus has the same chip
+    number and serial (43465341...0a, NOCRYVMCFS000000001) - also the same as a printer's own
+    first box. Software that tells boxes apart by serial across buses would be confused.
+  - A firmware unit's emulator stays up when its adapter is detached from a running printer.
+  - `scribbler logs` does not collect run/NAME.tap or the units' consoles yet.
+- **Not done**:
+  - **USB-CAN** (step 4): no gs_usb device model, no CAN bus between attachments, no
+    `usb-can` in the catalogue. The kernels: gs_usb and slcan are in the U1's, the SV08's and
+    the K1 CFS-C line's; none in the stock K1's or the T113s'. A plan: a `scribbler-gs-usb`
+    USB device speaking candleLight's protocol (1d50:606f: host format, bit timing, mode,
+    bulk frames of 20 bytes with the echo id), on a bus object that the units' CAN far ends
+    (bxcan records, as t113_rs485.c's `can` far units use) and a test peer join.
+  - Native ports (the U1's CAN connector on its main chip's bridge, a spare UART with a
+    transceiver) as places for a unit; the K1 kit and the built-in boxes shown in the tree
+    as fitted attachments and composed from attachments.json; other units (lite, mini, nano,
+    the CFS-C box); `chardev=` (a developer's own far end on a socket) in the launcher;
+    which head each slot feeds; a CH340 cable-pull control (the device has `control
+    cable=off`, no command uses it).
+  - A full build.sh from a clean clone and the macOS / Windows builds of usb_adapter.c were
+    not run by this job.
+- Regression for the later commits: cargo test (core 164 + attach's 3) and the Windows check
+  before the window's commit; the window built from exactly the committed files in a clean
+  copy. describe-all not run again (cfg.rs untouched since it was identical).

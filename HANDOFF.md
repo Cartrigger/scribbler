@@ -5777,3 +5777,139 @@ address; CHSC6540 touch) - then the screen_note goes; the chips (AT32F415 x 4 on
 the AT32F403A on UART6: "uarts" must then reach 7 and the chips get "serial"/"usb" entries from
 printer.cfg's [mcu] sections - cfg.rs does not know the U1's configuration yet, hence
 controllers absent); adb as above; a golden printer once the screen can be driven.
+
+## The Snapmaker U1: the screen and touch; adb; adb's services hold their line (2026-12-03)
+
+Follows "The Snapmaker U1: Wi-Fi, and the printer in the launcher". Commits ff9a691 (screen and
+touch), e847159 (the services' loop), 4aefc7a (adb on the U1), and this section's. Scratch, logs
+and pictures: ~/scribbler-work/src/snapmaker-u1-work/ (`p2/`: start.sh for a console-only run with
+-snapshot, qmp.py and vnc.py for pictures and taps, sh.py for the console; `shots/`: the pictures;
+`rk-kernel/`: now also Rockchip's VOP2, IOMMU, RGB and panel drivers the registers were read from;
+`tlsc6x-ref/`: a public copy of the touch chip's vendor driver; `adbd/`: nocry-adbd at nocry
+9ecca0f for aarch64, mips, arm). Still nothing of Snapmaker's in the repository.
+
+**The display (qemu/hw/arm/rk3562.c, "The display").** What the firmware has: rockchip-drm on the
+VOP2 (one video port, four "Esmart" windows), an "MCU" (8080) panel behind it - the tree's
+`mcu-panel`, 480 x 320 at 45 frames a second, its init sequence sent through the VOP's bypass
+register - and the screen program `gui` (LVGL) drawing into /dev/fb0, the DRM driver's fbdev
+stand-in: one window (Esmart0), XRGB8888, a line 480 words long.
+- **How the picture is found.** The window's address register (0x1814) holds an address of the
+  VOP's IOMMU, not of memory: the driver's buffer is pages from anywhere, mapped through
+  `iommu@ff407e00` ("rockchip,iommu-v2"). The model walks the IOMMU's two-level table (DTE_ADDR ->
+  1024 entries of 4 MiB -> 1024 pages; bits 31-12 the address, 11-4 its bits above 32, bit 0 valid)
+  for every stretch of a line it reads. With paging off an address is the memory's. It is not a
+  CMA/contiguous buffer here.
+- **Frames.** "Configuration done" (0x000) latches the windows' registers at the next frame start
+  and its bit reads set until then; each frame start sets the port's raw interrupts (frame start
+  0/1/5, line flags 2/3; "display stopped" 6 with the port in standby); enable and clear are
+  masked writes, 0x060 gives the line being sent. The frame timer runs on the machine's time and
+  **only while an interrupt of the port is enabled or a configuration waits**: the kernel switches
+  its vblank interrupt off when nobody waits, and then nothing ticks (seen: the VOP's interrupt
+  count stands still with the screen idle).
+- **The IOMMU's handshake**: status follows the paging and stall commands, the forced reset
+  clears DTE_ADDR - what the driver polls for. Only the VOP's unit; the chip's other IOMMUs (rga,
+  jpegd, rkvdec, rkvenc at 0xff440f00, 0xff450480, 0xff340800, 0xff36f000) still say "FORCE_RESET
+  command timed out" at the start, as before - their devices are not modelled.
+- **The panel**: of the bytes on the MCU interface the model keeps sleep in/out, picture off/on
+  and the scan direction (0x36 = 0xe8: the 320 x 480 glass mounted turned; the VOP sends 480 x 320
+  and that is shown as it is). **Backlight**: PWM5 (0xff700010) as plain registers; "lit" = enabled
+  with a lit part. The console is black while the panel is off or asleep, the port in standby or
+  the backlight dark - so the screen's own time-out shows as on the printer.
+- **Refresh** as on the T113 boards: on the window's request the picture is read and compared
+  with the console's, and only changed rows are told of.
+- Not modelled: scaling, colour keys, blending between windows, YUV, a window's regions 2-4,
+  gamma, write-back.
+
+**Touch.** A CHSC6540 (driver chsc6540.ko = the vendor's "tlsc6x") on I2C2 at 0x2e; interrupt
+GPIO0 C3 (falling edge), reset GPIO0 B7. Reports as register 0's 18 bytes ([2] count, then per
+finger event/x, x, id/y, y, pressure, size). The driver's detection talks to the chip's memory by
+16-bit addresses ("direct" mode: entered by a write to 0x42bd, told by what 0x0001.. reads, left
+by 5 to 0x0003); the model answers the mode and reads 0 elsewhere, so Snapmaker's driver logs
+"update error: ram-code error" and "get cfg-ver fail", skips its firmware update and registers
+the input device. **The chip counts in the glass's axes**: the screen program computes picture
+x = 480 - chip y, picture y = chip x (read off its log, then confirmed: taps land on the pixel).
+The pointer comes through QEMU's input handlers like every board's.
+
+**SEEN** (private emulator build `<work>/src/snapmaker-u1-work/build`, printer "U1 screen job"
+made by `create`, started with `scribbler start` and SCRIBBLER_QEMU, one --view window of a
+private GUI build; no speed-ups - nothing heats or moves). On a plain U1: no "flip_done timed
+out" in the kernel log; Snapmaker's logo with its spinner, then "System Failed to Start, Error
+Code 0003-0522-0001-0006, Mainboard MCU connection failed" over the first-start pages; by taps
+(vnc.py on the printer's vnc.sock, the path the window's mouse takes): Cancel, "Klipper failed to
+start" / Got it, Language, Region (Global), Terms (the Agree box ticked - on this throw-away
+printer only), Network (shows "scribbler" joined, 10.0.2.15), Account (Set Up Later), Device
+Calibration, Start -> **"Device Calibration (1/3): Toolhead Attaching and Returning Error"**;
+leaving it returns to the calibration page. **That is as far as the first start goes without the
+controller chips.** Fluidd 200 on net_port, Moonraker on net_port + 3 (klippy "error"). Pictures:
+`<work>/src/snapmaker-u1-work/shots/01-logo.png` .. `10-calibration-error.png`; of the printer
+made with adb in `shots/adb-printer/` (there Wi-Fi was joined on the screen: "scribbler-open").
+- **Wi-Fi's lateness**: services appear in `status` 2 min 21 s after the start (was 2 min 50 s);
+  the screen program starts its wpa_supplicant at about 1 min 37 s of the printer's time. What is
+  left is not the screen: S60klipper waits 20 s for the main chip and then tries to re-flash all
+  five chips before lmd starts the screen program - it goes with the chips.
+- The emulator takes about 80 % of one processor with the screen idle: the firmware's own
+  processes (gui 25 %, Klipper's host 21 % in its error state, Moonraker 10 % of a guest
+  processor), not frame timers.
+
+**adb on the U1** (the owner's decision: only for a printer made with adb).
+`create NAME snapmaker-u1 adb=<nocry-adbd for aarch64>` (snapmaker.rs `add_adb`, boards.json
+"rk3562" "adb": network, port 5555, aarch64, uart 1):
+- `/oem/.debug` (Snapmaker's debug switch: S01aoverlayfs then keeps /oem/overlay), and in the
+  overlay's upper directory `/usr/bin/nocry-adbd` and **`/etc/init.d/S48sm-adbd`** - our script in
+  the place of the firmware's own (which starts Snapmaker's adbd on "dbg" builds only). It has to
+  take an existing script's name: rcS lists /etc/init.d/S??* before S01aoverlayfs mounts the
+  overlay, so a new name is never run (a script under the name is run as the overlay has it).
+- The daemon serves `--tty /dev/ttyS1 --tcp 0.0.0.0:5555`; the machine switches UART1 on in the
+  tree only when its -serial leads somewhere (a plain U1's "null" leaves the tree as Snapmaker's:
+  seen, no /dev/ttyS1, no /oem/.debug, nothing in the overlay).
+- **What the debug switch changes besides** (seen): the screen program keeps its Wi-Fi networks
+  in /etc/wpa_supplicant.conf instead of /oem/printer_data/gui/ (its code: with /oem/.debug it
+  hands that file to RK_wifi_enable) - `join_wifi` writes the network there too for such a
+  printer, and ifupdown's first wpa_supplicant then joins at 24 s; the screen shows the printer's
+  address in yellow in its corner and Klipper's error in a line at the bottom; every write to /
+  lasts. A firmware update on the printer and a factory reset remove /oem/.debug (systemUpgrade.sh,
+  restore-factory.sh) - and with it, at the next start, the daemon.
+- **SEEN**: `scribbler adb ID 'uname -a'` at 25 s of the printer's time, Wi-Fi not joined; 2 MiB
+  pushed over the line in 23 s and pulled in 9.5 s, SHA-256 equal each way; over the network once
+  joined (0.75 s; the same instance); joined by itself at the first start and after a power cycle.
+
+**The services hold the line** (allwinner.rs `with_tty(service, uart, keep)`, `hold_line`). Each
+planted service's shell now runs `while ! [ -c /dev/ttySn ]; do sleep 1; done; exec 3<>/dev/ttySn;`
+before its loop around the daemon: the Ingenic scripts (ADB_SERVICE, the CFS-C initramfs one),
+the K3's stick script and the U1's as they were loops already; **procd's service (Hi, K2, K3
+overlay) and the SV08's systemd unit get `/bin/sh -c '...; while :; do nocry-adbd ...; sleep 1;
+done'` in the daemon's place** (procd's respawn and systemd's Restart now watch that shell).
+Only for a daemon that takes a line its parent holds (`ingenic::adbd_keeps_line`: its usage text
+says "parent may hold the line open", nocry 9ecca0f); an older one is planted as before and
+`create` says so. **The builds in `<work>/vm/tools/nocry-adbd-*` are older than 9ecca0f** (they
+lack that text): golden printers made from them get the old loop. Newer ones are in
+`<work>/src/snapmaker-u1-work/adbd/`; not copied over, the folder is shared.
+- **SEEN**, daemon killed with -9 in the middle of a push over the line: U1, a new K1C (1.3.3.5)
+  and a new Hi (T113, procd): the push ends with "the connection to the printer ended", adb-link.log
+  "the daemon's CNXN in a session: it started over", the new daemon under the same shell (which
+  still has the line as its descriptor 3), the next command answers, a push after it arrives
+  whole (SHA-256), no oops in the kernel log. The SV08's unit and the CFS-C and stick scripts:
+  by tests of their text only, not run.
+
+**Checks**: the four emulators build (private directory); `cargo test` (139); `cargo check
+--target x86_64-pc-windows-gnu`; describe-all byte-identical (24 files); a K1C from k1c-stock
+reaches Klipper ready (48 s) on the private build. Not run: the stand-alone C tests, chip-check
+(nothing of theirs touched).
+
+**Open problems / mind:**
+- **Nothing is installed**: `<work>/vm/build`'s qemu-system-aarch64 has no screen for the U1, and
+  a launcher built before this has the old note and no adb line for it. With an old emulator the
+  U1 starts as before (blank screen).
+- The touch driver's two error lines at the start (above) are the price of not modelling the
+  chip's memory; a model of it would let the driver try its firmware update.
+- A daemon's service stopped by procd or systemd leaves the daemon itself running under no
+  shell (the shell is what they kill): not met in use, nothing restarts these services.
+- The screen program's log (/oem/printer_data/logs/gui.log) names every touch with its
+  coordinates - good for recipes ("event_handler_indev down: x: y:").
+- From before, unchanged: Snapmaker's LAN ports are not forwarded; `set ID rotate=N` hands the
+  machine an option it does not have; the time stamps after a guest reboot.
+
+**Next:** the chips (AT32F415 x 4 on the hub's ports, the AT32F403A on UART6 - "uarts" must then
+reach 7; cfg.rs does not know the U1's configuration), which also ends the start-up error, the
+1.5 minutes before the screen program starts, and lets the first-start calibration run; then a
+recipe and a golden printer (the pages and their taps are in the pictures above).

@@ -29,7 +29,10 @@ const USAGE: &str = "usage: scribbler <command>
                                      nocry repository's tools/adbd, with zig; no password or key), start-up links switched
                                      off. A printer that starts from NAND (the K3) gets them in its UBIFS overlay;
                                      adb_via=stick: on the firmware's USB-stick door. On the Ingenic printers adb goes
-                                     over the printer's own network: Ethernet at once, Wi-Fi once joined on its screen
+                                     over the printer's own network: Ethernet at once, Wi-Fi once joined on its screen.
+                                     On the Snapmaker U1 (ADBD built with --aarch64) adb= also sets Snapmaker's debug
+                                     switch /oem/.debug, which makes the firmware keep what is written to its root file
+                                     system: the daemon lives there; a U1 made without adb= is as the update makes it
   start ID | stop ID                 switch a printer on (it goes on running by itself) or off
   status ID                          what it is and what the simulated machine is doing
   control ID WORDS                   do something to the machine by hand: filament0=out, fan0=blocked,

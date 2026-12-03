@@ -12,6 +12,7 @@
 #include "files.h"
 #include "klipperlog.h"
 #include "tweaks.h"
+#include "sound.h"
 
 static QString human(double bytes)
 {
@@ -291,6 +292,12 @@ public:
         statusBar()->addWidget(jobLabel);
         statusBar()->addPermanentWidget(tempLabel);
         statusBar()->addPermanentWidget(timeLabel);
+        // the printer's speaker: its buzzer on this computer's sound card (sound.h)
+        soundButton = new SoundButton(id, [this](const QJsonObject &settings) {
+            QByteArray i = this->id.toUtf8(), v = QJsonDocument(settings).toJson(QJsonDocument::Compact);
+            async(this, [i, v] { return take(nvm_set_settings_json(i.constData(), v.constData())); }, [](const QJsonObject &) {});
+        });
+        statusBar()->addPermanentWidget(soundButton);
 
         auto *t = new QTimer(this);
         connect(t, &QTimer::timeout, this, [this] { poll(); });
@@ -520,7 +527,7 @@ public:
             tweaksPage->fetchSoon();
         }
     }
-    // For the selftest, on the terminal in front: "type" TEXT (with \r for Enter, \e Escape, \cX Ctrl+X),
+    // For the selftest: "sound" click|volume N|say (the speaker button); on the terminal in front: "type" TEXT (with \r for Enter, \e Escape, \cX Ctrl+X),
     // "size" (tell the far end the window's size), "scroll" LINES, "page" NAME, "grab" FILE.png; "attach" /
     // "detach" (the Console's or Shell's buttons), "closewindow" / "showwindow" (the window closed and opened again).
     void play(const QString &what, QString arg)
@@ -530,6 +537,9 @@ public:
             t = shell->terminal;
         if (what == "page") {
             showPage(arg);
+        } else if (what == "sound") {
+            // the speaker button: "sound click", "sound volume N", "sound say" (what it is at, on the standard output)
+            soundButton->play(arg);
         } else if (tweaksPage && tweaksPage->play(what, arg)) {
             // (the Tweaks page's own words: tweak ID VALUE, prepare ID, restart, advanced on|off)
         } else if (filesPage && filesPage->play(what, arg)) {
@@ -1012,6 +1022,8 @@ private:
         running = s["running"].toBool();
         for (auto *t : terminals)
             t->setRunning(running);
+        // heard while it runs and its window is there (shown or minimized; not after "close, keep it running")
+        soundButton->follow(s["settings"].toObject(), running && !isHidden());
         const QJsonObject p = s["printer"].toObject();
         const bool paused = s["paused"].toBool();
         setWindowTitle(tr("%1 (%2)%3").arg(title, s["model_name"].toString(), !running ? tr(" - off") : paused ? tr(" - paused") : QString()));
@@ -1289,6 +1301,7 @@ private:
     LedStrip *boardStrip = nullptr;
     QSlider *tiltX = nullptr, *tiltY = nullptr, *bow = nullptr;
     QLabel *nozzle, *bed, *head, *fed, *probe, *timeLabel, *tempLabel;
+    SoundButton *soundButton = nullptr;
 
     // The reasons the chips' simulator gives for slowing time (printer_boards.c, status
     // "slow_for", joined by ", "), each explained for a tooltip on the status bar's time.
@@ -1788,6 +1801,25 @@ public:
         pnote->setEnabled(false);
         ports->addRow(pnote);
         connect(autoAttach, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("preferences/terminal-attach-on-open", on); });
+
+        // the printers' buzzers on this computer's sound card (sound.h): the default of every printer's speaker button
+        auto *sounds = section(l, tr("Printer sounds"));
+        auto *soundOn = new QCheckBox(tr("Play the printers' beeps on this computer"));
+        soundOn->setObjectName("printer-sounds");
+        soundOn->setChecked(soundDefaultOn());
+        sounds->addRow(soundOn);
+        auto *soundVolume = new QSlider(Qt::Horizontal);
+        soundVolume->setObjectName("printer-sounds-volume");
+        soundVolume->setRange(0, 100);
+        soundVolume->setValue(soundDefaultVolume());
+        sounds->addRow(tr("Volume"), soundVolume);
+        auto *snote = new QLabel(tr("A printer's buzzer is heard while its window is open. The speaker button at the bottom of a printer's window "
+                                    "switches that printer alone, and keeps its own volume; printers without a choice of their own follow this."));
+        snote->setWordWrap(true);
+        snote->setEnabled(false);
+        sounds->addRow(snote);
+        connect(soundOn, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("preferences/printer-sounds", on); });
+        connect(soundVolume, &QSlider::valueChanged, this, [](int v) { QSettings().setValue("preferences/printer-sounds-volume", v); });
 
         l->addStretch(1);
         auto *bb = new QDialogButtonBox(QDialogButtonBox::Close);

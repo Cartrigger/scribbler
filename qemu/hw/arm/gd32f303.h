@@ -191,6 +191,8 @@ struct GD32State {
     uint8_t (*spi_bus_byte)(void *board, int bus, uint8_t out);
     /* the coil of a nozzle's probe on the pin a timer counts (at32.c, "the coil"): its frequency now, Hz; 0: none */
     double (*count_hz)(void *board, int pin);
+    /* ... and for how long from now it cannot change, ns (0: it may at any moment; no such function: likewise) */
+    int64_t (*count_steady)(void *board, int pin);
 };
 
 /*

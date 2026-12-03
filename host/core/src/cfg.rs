@@ -479,7 +479,11 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
             // (a motor the chip drives itself, the K3: the frame is where the axis homes to - the firmware
             // notices the stall some tenths of a millimetre late, and Creality's accelerometer homing
             // takes exactly that off again)
-            let past = if in_chip { 0.0 } else { 0.2 };
+            // (Snapmaker's [homing_precise_corexy], the U1: after the plain homing it finds the frame again along
+            // the diagonals and puts its zero about 0.4 mm inside what the plain homing called 0. The frame is put
+            // where that zero then is the simulated machine's own - the docks' positions in the configuration are
+            // in Klipper's coordinates, and a real printer's are calibrated against its own homing)
+            let past = if in_chip { 0.0 } else if p.sec("homing_precise_corexy").is_some() { -0.2 } else { 0.2 };
             let t = if (home - lo).abs() < (home - hi).abs() { [round3(home - past), round3(hi + 0.5)] } else { [round3(lo - 0.5), round3(home + past)] };
             travel[i] = json!(t);
             guesses.push(format!("where the frame stops {name}: [{}, {}]", t[0], t[1]));
@@ -630,33 +634,92 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
     }
     d.insert("thermistors".into(), Value::Array(thermistors));
     // Analogue inputs that say where a tool head is ([park_detector NAME], the Snapmaker U1: a
-    // resistance against a pull-up, "pressed" inside its analog_range): every head in its dock -
-    // the dock's sensor closed (0), the head's own "on the carriage" and "latched" ones open.
+    // resistance against a pull-up, "pressed" inside its analog_range): the dock's own sensor
+    // (closed while the head is in its dock), the head's contact pins on the carriage's
+    // ("active") and its latch ("grab valid"). "value" is the level at the start - every head in
+    // its dock - and "carried" the other one; "sense" says which of the three it is (the
+    // simulator's docks_update()). The levels are NOT measured on a printer: a Hall switch's
+    // output low is taken as 0.12 V and high as 3.2 V; the contact pins close onto 10 kilohm.
     let mut analog = Vec::new();
-    for (head, (name, s)) in cfg.iter().filter(|(n, _)| n.starts_with("park_detector ")).enumerate() {
-        for (key, value, what) in [("pin", 0, "dock"), ("active_pin", 4095, "on the carriage"), ("grab_valid_pin", 4095, "latched")] {
+    let heads: Vec<&String> = cfg.keys().filter(|n| n.starts_with("park_detector ")).collect();
+    let head_of = |name: &str| heads.iter().position(|n| n.split_whitespace().last() == name.split_whitespace().last());
+    for (head, name) in heads.iter().enumerate() {
+        let s = &cfg[*name];
+        for (key, sense, value, carried, what) in [("pin", 1, 150, 4000, "dock"), ("active_pin", 2, 4095, 2785, "on the carriage"), ("grab_valid_pin", 3, 4000, 150, "latched")] {
             if let (Some(adc), true) = (p.adc(s.get(key)), s.contains_key(&format!("{}analog_range", key.strip_suffix("pin").unwrap_or("")))) {
-                // "carried": the level while this head is the one on the carriage (the simulator's control tool=N)
-                analog.push(json!({"mcu": adc.0, "channel": adc.1, "value": value, "head": head, "carried": 4095 - value,
+                analog.push(json!({"mcu": adc.0, "channel": adc.1, "value": value, "head": head, "carried": carried, "sense": sense,
                                    "name": format!("{} {what}", name.split_whitespace().last().unwrap_or(name))}));
             }
         }
     }
+    // ... each head's filament sensor ([filament_motion_sensor e0_filament] switch_pin on an analogue input with an
+    // analog_range: filament is there inside the range; the simulator's control filamentN=out takes it away)
+    if !heads.is_empty() {
+        for (name, s) in cfg.iter().filter(|(n, _)| n.starts_with("filament_motion_sensor ")) {
+            let head = s.get("extruder").and_then(|e| head_of(e));
+            if let (Some(adc), Some(head), true) = (p.adc(s.get("switch_pin")), head, s.contains_key("analog_range")) {
+                analog.push(json!({"mcu": adc.0, "channel": adc.1, "value": 500, "head": head, "carried": 4095, "sense": 4,
+                                   "name": format!("{} filament", name.split_whitespace().last().unwrap_or(name))}));
+            }
+        }
+    }
     // ... and the coil around each head's nozzle ([inductance_coil extruder] pin: e0:PA0), an oscillator the head's
-    // chip counts; with nothing near it swings in the middle of what the configuration allows (min_freq, max_freq)
+    // chip counts; with nothing touching the nozzle it swings in the middle of what the configuration allows (min_freq, max_freq)
     let mut coils = Vec::new();
     for (name, s) in cfg.iter().filter(|(n, _)| n.starts_with("inductance_coil ")) {
-        let head = cfg.keys().filter(|n| n.starts_with("park_detector ")).position(|n| n.split_whitespace().last() == name.split_whitespace().last());
-        if let (Some(pin), Some(head)) = (p.pin(s.get("pin")), head) {
+        if let (Some(pin), Some(head)) = (p.pin(s.get("pin")), head_of(name)) {
             coils.push(json!({"pin": pin, "head": head, "hz": ((num(Some(s), "min_freq", 1200000.0) + num(Some(s), "max_freq", 1650000.0)) / 2.0).round()}));
         }
     }
+    // The docks ([extruder] xy_park_position ...: the Snapmaker U1's tool changer, the simulator's docks_update()).
+    let mut dock_heads = Vec::new();
+    // how each nozzle sits against the carriage's place: nothing says; small and different, so that the firmware's
+    // offset calibration has something to find (the first head is the reference). control headN_offset=x/y/z changes them
+    let offsets = [[0.0, 0.0, 0.0], [0.12, -0.08, 0.04], [-0.15, 0.10, -0.06], [0.07, 0.18, 0.09]];
+    for (n, name) in ["extruder", "extruder1", "extruder2", "extruder3"].iter().enumerate() {
+        let s = p.sec(name);
+        let Some(at) = pair(s.and_then(|s| s.get("xy_park_position"))) else { continue };
+        if heads.is_empty() {
+            break;
+        }
+        let get = |k: &str| s.and_then(|s| s.get(k));
+        let right = get("extruder_grab_dir").is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+        let uart = ["tmc2209", "tmc2208"].iter().find_map(|kind| p.pin(p.sec(&format!("{kind} {name}"))?.get("uart_pin")));
+        let driver = uart.and_then(|rx| d.get("drivers")?.as_array()?.iter().position(|dr| dr["rx"] == json!(rx))).map(|n| n as i64).unwrap_or(-1);
+        dock_heads.push(json!({"x": at[0], "y": at[1], "latch": num(s, "horizontal_move_x", 10.0) * if right { 1.0 } else { -1.0 },
+                               "retract": num(s, "retract_x_dist", 1.5), "offset": offsets[n],
+                               "step": pin_json(p.pin(get("step_pin"))), "dir": pin_json(p.pin(get("dir_pin"))),
+                               "dir_low_is_up": p.inverted(get("dir_pin")), "driver": driver}));
+    }
+    if !dock_heads.is_empty() {
+        // the coil's answer to the nozzle touching: the first head's probe stops at relative_trigger_freq with the
+        // nozzle -z_offset into the bed
+        let c = p.sec("inductance_coil extruder");
+        let (trig, zoff) = (num(c, "relative_trigger_freq", 300.0), num(c, "z_offset", -0.05));
+        let hz_per_mm = if zoff < -0.001 { (trig / -zoff).round() } else { 6000.0 };
+        // the bed's calibration hole: where the firmware's offset calibration looks for it (the macro XYZ_OFFSET_CALIBRATE)
+        let text = p.sec("gcode_macro XYZ_OFFSET_CALIBRATE").and_then(|m| m.get("gcode")).cloned().unwrap_or_default();
+        let arg = |key: &str| text.split_whitespace().find_map(|w| w.strip_prefix(key)?.parse::<f64>().ok());
+        let plate = p.sec("gcode_macro _DETECT_PLATE");
+        let hole = [arg("HORIZONTAL_MOVE_X=").unwrap_or(num(plate, "variable_hole_x", 13.0)),
+                    arg("HORIZONTAL_MOVE_Y=").unwrap_or(num(plate, "variable_hole_y", 233.0) + 1.5)];
+        // its depth: more than the firmware's "the plate is off" difference (variable_delta_z) and than the height
+        // the nozzle is lifted to for the sideways probing (RETRACT_Z_HIGHT)
+        let depth = round3((num(plate, "variable_delta_z", 1.1)).max(arg("RETRACT_Z_HIGHT=").unwrap_or(0.7) + 0.5) + 0.9);
+        d.insert("docks".into(), json!({"heads": dock_heads, "hz_per_mm": hz_per_mm, "plate": 0.6,
+                                        "hole": {"x": hole[0], "y": hole[1], "radius": 7.5, "depth": depth}}));
+        guesses.push(format!("{} tool heads in docks along the back: a head is latched onto the carriage by the configuration's sideways travel \
+                              in its dock and let go by the travel back; the tolerances (in the dock within 0.5 mm of its depth, aligned \
+                              within 1 mm) and the sensors' levels are guesses", d["docks"]["heads"].as_array().map_or(0, Vec::len)));
+        guesses.push(format!("the nozzles' coils sense the nozzle touching: {hz_per_mm} Hz for a millimetre pressed in (the configuration's {trig} Hz \
+                              at {} mm), the same sideways; not measured on a printer", -zoff));
+        guesses.push(format!("the bed's calibration hole at X {} Y {} (the firmware's own figures): radius 7.5 mm for the nozzle's middle, {depth} mm \
+                              deep, the build plate 0.6 mm thick - guesses; the nozzles of heads 1 to 3 sit {:?} mm off the first's", hole[0], hole[1], &offsets[1..]));
+    }
     if !coils.is_empty() {
-        guesses.push(format!("{} nozzle coils: their frequency at rest, the middle of the allowed range; the bed raises it by 600 Hz at the surface, 1/e of that every 0.07 mm above", coils.len()));
         d.insert("coils".into(), Value::Array(coils));
     }
     if !analog.is_empty() {
-        guesses.push(format!("{} tool heads, each in its dock (the dock's sensor closed, the head's two open)", cfg.keys().filter(|n| n.starts_with("park_detector ")).count()));
         d.insert("analog".into(), Value::Array(analog));
     }
 
@@ -1051,6 +1114,18 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         if accels.len() >= 2 {
             continue;
         }
+        // one on a hardware SPI bus named by another section ([lis2dw e0_lis2dw] spi_reuse: sensor_accelerometer_identify
+        // e0_accelerometer - the Snapmaker U1's first tool head, whose firmware tries an LIS2DW and then an SC7A20 on the
+        // same pins: the LIS2DW is the one simulated). It sits in that head and feels the carriage only while carried
+        if let (Some(owner), "lis2dw") = (s.get("spi_reuse").and_then(|r| p.sec(&r.split_whitespace().collect::<Vec<_>>().join(" "))), kind) {
+            let n = owner.get("spi_bus").and_then(|b| b.trim().trim_start_matches("spi").chars().take_while(char::is_ascii_digit).collect::<String>().parse::<i64>().ok());
+            if let (Some(cs), Some(n)) = (p.pin(owner.get("cs_pin")), n) {
+                let chip = cs.split(':').next().unwrap_or("").to_string();
+                let head = cfg.iter().filter(|(k, _)| k.starts_with("park_detector ")).position(|(_, pd)| p.pin(pd.get("active_pin")).is_some_and(|a| a.split(':').next() == Some(chip.as_str())));
+                accels.push(json!({"type": kind, "cs": cs, "bus": n, "map": axes(s), "feels": "xy", "head": head.map_or(-1, |h| h as i64)}));
+            }
+            continue;
+        }
         let (Some(cs), Some((clk, mosi, miso))) = (p.pin(s.get("cs_pin")), bus(s)) else { continue };
         let (for_x, for_y) = (chip_x.as_deref() == Some(name.as_str()), chip_y.as_deref() == Some(name.as_str()));
         let feels = match (for_x, for_y) {
@@ -1236,6 +1311,20 @@ fn sovol_gantry(p: &Printer, d: &mut Map<String, Value>, guesses: &mut Vec<Strin
             let (drive, tach) = (p.pin(s.get("pin"))?, p.pin(s.get("tachometer_pin"))?);
             Some(json!({"drive0": drive, "drive1": Value::Null, "tach": tach, "drive_low": p.inverted(s.get("pin")), "ppr": num(Some(s), "tachometer_ppr", 2.0)}))
         }).take(1).collect();
+        // ... a printer with a fan pair in each tool head (the Snapmaker U1): the first as before, then the other
+        // heads' nozzle fans and every model fan ([fan], [fan_generic e1_fan] ...) that has a speed signal
+        let mut fans = fans;
+        if !fans.is_empty() && d.contains_key("docks") {
+            let more = p.cfg.iter().filter(|(n, _)| n.starts_with("heater_fan")).skip(1)
+                .chain(p.cfg.iter().filter(|(n, _)| *n == "fan" || n.starts_with("fan_generic")));
+            for (_, s) in more {
+                if let (Some(drive), Some(tach), true) = (p.pin(s.get("pin")), p.pin(s.get("tachometer_pin")), fans.len() < 10) {
+                    if fans.iter().all(|f| f["tach"] != json!(tach)) {
+                        fans.push(json!({"drive0": drive, "drive1": Value::Null, "tach": tach, "drive_low": p.inverted(s.get("pin")), "ppr": num(Some(s), "tachometer_ppr", 2.0)}));
+                    }
+                }
+            }
+        }
         if !fans.is_empty() {
             d.insert("fans".into(), Value::Array(fans));
         }

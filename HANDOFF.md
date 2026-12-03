@@ -6423,3 +6423,178 @@ the U1 as a plain box until its next build.
   against the axes: motion.rs's rule, as on other printers), at the bed's height.
 - A parked head whose colour the record never said (never carried since the start) shows the
   look's usual colour even if the printer has one set.
+
+## The Snapmaker U1 prints: messages wait for a chip's time, mains, the feeders' wheels, the first start, recipe u1-stock (2026-12-03)
+
+Follows "The Snapmaker U1: the docks - tool changing, the nozzle coils, the calibrations". Commits
+74c2e3a (bytes wait for the chip's time; the move-queue trace), 0330b52 (mains), 701f13a (the
+read-timing follow-up - **74c2e3a must not be used without it** - and the state line), a360a1c
+(feeders' wheels), and this section's (recipe, texts). Scratch, traces and logs:
+~/scribbler-work/src/u1-print-job/ (run1-run3: the overflow and the fix; k1c1-k1c5, k3a: the
+regression printers; print1b, print2: the prints; shots/w01-w26: the wizard's pages; gcode/: the
+two test files; bin/: kwsum.py sums a queue trace, mkprint.py makes the test files from
+Snapmaker's sample file, cycle.sh / steps.sh / v drive a printer of the job's). Read for it:
+u1-klipper's klippy/chelper (stepcompress.c, serialqueue.c), clocksync.py, src/stepper.c,
+src/basecmd.c, src/stm32/power_loss_check.c, extras/power_loss_check.py, filament_feed.py,
+print_task_config.py, virtual_sdcard.py; the update's fluidd.cfg and its built-in sample
+Dragon_Textured_PLA.gcode (Snapmaker Orca's start, tool-change and end G-code). Nothing of
+Snapmaker's is in the repository.
+
+**The main chip's "Move queue overflow": proven cause.** Klipper keeps the chip's move queue
+full during a vibration measurement (it reckons steps two seconds ahead; the U1's 1024 places
+hold less). Its account (steppersync.c) has no spare place: a queue_step is sent no sooner than
+Klipper's reckoning of the chip's clock says the oldest waiting move has begun, and the only
+margin is the time on the line (about 1 ms plus the clock estimate's spread). A chip's emulator
+that is behind the host's time got the message at once - before its own clock had reached that
+moment - and had no place for it. The trace (`SCRIBBLER_KW_TRACE=PREFIX`, the chip's Klipper
+watcher counting waiting moves from the queue_step messages and the chip's "config" answer,
+with the emulator's lag at each arrival; `bin/kwsum.py`) on two failing runs:
+
+| | waiting moves (of 1024) at arrival, by how far the emulator was behind |
+| --- | --- |
+| run2, before (shutdown 97 s into the sweep; run1: 74 s in, at 65 Hz) | 0-4 ms: mean 993-997, max 1009; 8-12 ms: max 1014; 16-20 ms: max 1025; 20-24 ms: max 1039; shutdown with it 22.4 ms behind (run1: 26.2 ms) |
+| run3, after (passed: 310 s, X mzv 53.8 Hz, Y mzv 44.2 Hz) | 0-4 ms: mean 996, max 1003; 4-8 ms: max 1003; 8-12 ms: max 999; episodes up to 21 ms behind, none overfilled |
+
+(Run2's first second is left out: the trace then still counted a move reckoned from before a
+rest.) 99 % of the arrivals had the emulator under 5.4 ms behind and none of those overfilled: the
+AT32 model consumes steps as its clock says (chip-check 1.0000); it is the 10-30 ms stalls of the
+emulator (host load 6-16 in these runs) that did it. Such a stall cannot be slowed away - the lag
+control reacts once it sees it - so the fix is in the line, not in a factor:
+- **gd32f303.c, the USART all UART chips share (K1 family, K3's H737, the U1's main chip):**
+  every byte from the board is kept with the host's (slowed) time of its coming and reaches the
+  USART when the machine's time is there (`usart_hold_run()`); at once when the emulator is not
+  behind. Signal used: the chip's own lag (QEMU_CLOCK_VIRTUAL_RT - QEMU_CLOCK_VIRTUAL) at the
+  byte's arrival; no constant, no model setting. `SCRIBBLER_LINE_HOLD=0` hands bytes over as
+  they come. A get_clock asked of a chip that is behind is now also answered with the clock of
+  the right moment. The chips' USB lines (the U1's heads, the SV08) are not held: nothing asked
+  for it.
+- After a read of the data register the next waiting byte comes five bit times later, by a
+  timer (`usart_hold_soon()`), not within the read: the K1's bed chip's handler clears the flag
+  after reading and lost every other byte ("Lost communication with MCU 'leveling_mcu'" at the
+  first G28 on 74c2e3a alone).
+- The state line (`qom-get /machine state`) adds `moves=now/most/room` and `held=bytes/longest`.
+- The labels are as they were ("your computer is busy", "printer's computer busy", "keeping
+  chips in sync", "measuring vibrations"): nothing new slows time. A 5 x 5 mesh took 166 s with
+  the hold and 165 s without.
+
+**The K1C's overflow is another cause, and is still there.** Same sweep on a K1C from k1c-stock
+(k1c3, k1c4): "Move queue overflow" at 133 Hz, as in the table of 2026-12-01 - with the
+emulator NOT behind (0.2 ms; 3794 places, the count at 3560-3800 in ramps of 80 ms at the
+line's full rate, the fatal moves 0.2-2 ms before their place was free by the chip's own
+clock). Tried: the chips' clocks swing up to 3 ms against the board's (QEMU's icount align
+lets a guest run 3 ms ahead and then stops it; `icount_align_advance_ns` is 250 us for the K3
+only) - with 250 us for all chips the swing was gone and the overflow came at the same place,
+so that change was taken out again. Open; next to look at: how late a get_clock request reaches
+the chip when its emulator's main loop is kept waiting by the stepping (a late sample puts
+Klipper's reckoning ahead), i.e. reading the line in a thread of its own with the arrival's
+time. The K3's input shaping ("Timer too close", the board's factor letting go too early) was
+not run.
+
+**Mains (the power-loss watch).** power_loss_check.c: the main chip's TMR4 counts 0.1 ms, PB7 is
+its channel 2 capturing both edges, every edge sets the count to 0; no edge for
+power_loss_trigger_time (0.025 s) = overflow, and with a print on (enable_power_loss) the chip
+saves the steppers' places to its flash and Klipper shuts down ("mcu: Power loss triggered").
+From the two times between edges it tells 110 V from 230 V (high for more than
+duty_threshold 0.6 of the period) and switches the bed's PID profile. Each head looks at PB8
+every 2 ms: high twice = power lost. Modelled (printer_boards.c mains_tick(), gd32f303.c
+gd32_capture(): a whole chip's timer at 0x40000800 captures on PB6..PB9; description key
+"mains" from [power_loss_check]): 100 pulses a second, high 0.7 of the period - **assumed**
+(two pulses a cycle of 50 Hz mains; the circuit is not published) - and the heads' lines low.
+The firmware says: high_level_tick=69, low_level_tick=29, 220v, duty 70.41 %, "auto switching bed
+PID control based on voltage type: 220v". `control ID mains=off` stops the edges and raises the
+heads' lines; `=on`. SEEN: cut in the first layer
+of a print - "#output Power loss info saved" from the chips, report_power_loss_status
+power_loss_flag=1, Klipper "mcu: Power loss triggered" and shutdown; with the mains on, the two
+prints below ran to their end. The firmware's recovery at the next start was not tried.
+
+**The feeders' wheels.** The firmware's automatic feed at a print's start (FEED_AUTO LOAD=1
+PRINTING=1, filament_feed.py) runs when the feeder's port says "filament in" - our ports read
+0 V, which is that - and ends by extruding 20 mm and wanting 2 pulses from the channel's two
+wheels (or 1500 Hz of change on the nozzle's coil): with silent wheels the first print paused
+with "extruder[0]: state: load_extruding, error: move_extrude". Now each channel's two wheel
+pins pulse as that head's extruder moves (31.4159 mm a turn, 6 pulses; description key
+"feeders" from [filament_feed left/right], World.fpos). What a print needs to read: the port's
+ADC under 0.18 (filament in the feeder; above it the automatic feed is skipped, above 0.9 the
+feeder is "not there"), the head's filament sensor "present" (it is, unless control
+filamentN=out), the wheels turning with the extrusion. **Out:** the feeders' motors and their
+speed signal (the firmware's "hanging neutral" reads 0 and goes on), the ports' sensors
+following a spool, loading and unloading from the screen (the first start's "Filament" page was
+answered "Set Up Later"), the filament motion sensors' pulses (the entangle detection did not
+object in these prints), the purifier, the current sensor.
+**The World has two new fields at its end (mains_off, fpos) and the description two new keys:
+a printer's emulators and the launcher that describes it must be of one build.**
+
+**Prints** (SEEN; printer "U1 print job" made by `create` from update 2.1.2.159, private
+emulator and launcher builds via `scribbler start` + SCRIBBLER_QEMU, shown by the open launcher;
+**fast heating on**, nothing else; started with `run-test` after `SET_PRINT_USED_EXTRUDERS` -
+a start through Moonraker does not tell the firmware which heads the file uses, the screen and
+Snapmaker's app do; the files are a 30 mm square of three layers between the sample file's own
+start and end G-code, `bin/mkprint.py`):
+- **Single colour** (print1b): complete in 447 s (Klipper: 249 s printing, 334 s in all):
+  PRINT_START, heads checked, G28, the automatic feed (wheels 0 -> 7), nozzle cleaning at the
+  firmware's place, plate detection, Z, "print_task_config configuration does not do
+  auto-leveling" (the firmware's own choice without BED_LEVEL), the purge line, three layers,
+  the head parked. No error, no "Timer too close".
+- **Two colours** (print2, `SET_PRINT_PREFERENCES BED_LEVEL=1`, `EXTRUDERS=0,1`): complete in
+  920 s (502 s / 582 s): both heads fed, 7 x 7 leveling, layer 1 and an outer loop with head 0,
+  then the sample's tool-change sequence - unload move on a small tower, park head 0, pick head
+  1, `SM_PRINT_PREEXTRUDE_FILAMENT` (the firmware's pre-extrusion at its purge place), wipe on
+  the tower - and the rest with head 1. motion.log has the head lines (0 at 109.3 s ... 1 at
+  616.9 s, parked at 650.5 s). That run was on a build with the 250 us advance for all chips
+  (see the K1C above), since taken out; not run again on the committed code.
+- Host load during a print (30 s of the start sequence, /proc): the board 179 % of a core, the
+  main chip 44 %, each head 24-26 %: about 3.2 cores. The factor read 1.0-2.7 in the start
+  sequences ("printer's computer busy, keeping chips in sync") and up to 4.5 while probing.
+- Pictures: the screen's print page (shots/p1-a.png); none of the 3D view (that is on the
+  owner's desktop).
+
+**The first start from the screen** (SEEN on a fresh printer, fast heating on; 88 min from
+Start to the home screen with one or two other printers running; shots/w01-w26): Language
+(Next), Region (Global, Next), Terms (Agree, Next), Network ("scribbler" joined, Next), Account
+(Set Up Later), Device Calibration (Start): (1/3) homing; for each of the four nozzles heating,
+wiping and "Cleaning Nozzle n (n/4)" - Next; cooling to 140 C; **"Remove PEI sheet before
+calibration"** - `control ID plate=off`, Next; plate detection; the offsets of the four heads
+(about 10 min each here); "Place the PEI sheet back" - `plate=on`, Next; (2/3) heated bed
+leveling, 169 points, 25 min; (3/3) vibration compensation by itself, 5.5 min, X mzv 53.4 Hz,
+Y mzv 44.0 Hz, no overflow; "Calibration completed" (three green dots) - Next; Filament (Set Up
+Later); Printing Model (Set Up Later: "Guide Pass:1"); the home screen under three hints about
+the top cover (Next, Next - which opens the Control page, the page the docks job saw - Got it,
+back) and "we recommend recalibrating vibration compensation" (Remind Me Later). gui_config.json
+then has guide_pass, offset_pass, bedmesh_pass, shaper_pass = 1. gui.log names every page
+("Push TAG: >>> Guide Wifi", "View Cali Bed") and every calibration step ("calibration_step:
+extruder2_nozzle_clean"): the recipe waits on those.
+
+**Recipe u1-stock** (host/core/recipes/u1-stock.json, 61 steps; from a new printer with adb;
+fast heating while it runs): the pages and waits above, checked against gui.log.
+**SEEN:** `scribbler golden make u1-stock` (private builds, host load 4-9, one other U1 running, a
+print on a second U1 of mine during its first ten minutes): all 61 steps, no tap repeated, 1 h 30 m
+(nozzle cleaning 19 min, offsets 36 min, leveling 29 min, vibration 6 min; the queue at most 1003
+of 1024 with the emulator up to 14 ms behind); snapshot **u1-stock** (firmware 2.1.2.159).
+`create "..." from=u1-stock`, start, `wait ready`: 61 s, the home screen, gui_config.json with
+the four passes. A hand-made copy of the same state was deleted again. Run log in
+`<work>/recipe-logs/`.
+
+**Checks:** four emulators build (private directory); cargo test 153 passed, 1 failed in the
+full run (adblink the_host_starts_anew; its 7 tests pass alone - the timing-dependent one the
+docks job met); cargo check for x86_64-pc-windows-gnu; stand-alone printer_boards 66 checks (3
+new: the move queue); describe-all byte-identical (24 files; the U1 is not among them - its
+description gained "mains" and "feeders"); chip-check basics PASS on the K1C's GD32F303
+(1.0003) and the U1's AT32F403A (1.0000). K1C from k1c-stock: G28 (load cells), a two-layer
+print complete in 698 s with Creality's own preparation, no new "Timer too close"; its input
+shaping as above. K3 from k3-stock: knock homing and the same file complete by
+SDCARD_PRINT_FILE (through `run-test` the stock K3 stayed at standby: Moonraker's start is not
+its way), no new "Timer too close". **Not run:** the SV08 (USB chips: not touched by the hold),
+the Hi / K2 / i7 / i8, the CFS units on their own firmware (their UART is the same code:
+whole-chip path, as the U1's main chip), a second pass of the two-colour print, the K3's and
+K1C's self-checks, mains=off on a head alone.
+
+**Open problems / mind:**
+- **Nothing is installed.** Emulators and launcher together (World layout, description keys).
+- The K1C's input shaping (above). The lag control's own thresholds are untouched.
+- Bed leveling from the screen took 25 min for 169 points (the board near 100 % of a core,
+  factor up to 4.5); by G-code a 5 x 5 took 166 s.
+- The model's "state" in models.json is still "untested" (the owner's to change).
+- Filament loading from the screen (feeder motors, ports), the purifier, DFU, camera, tag
+  readers: not simulated.
+- A start through Moonraker alone uses whatever heads the last task named: say
+  `SET_PRINT_USED_EXTRUDERS EXTRUDERS=0,1` first (or start from the screen).

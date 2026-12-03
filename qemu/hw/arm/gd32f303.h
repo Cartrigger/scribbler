@@ -176,6 +176,14 @@ struct GD32State {
     QEMUTimer *us_rt_timer;
     uint8_t rxq[4096];              /* USART1: what has come and waits its turn (usart_feed()) */
     unsigned rxq_head, rxq_len;
+    /* USART1: what has come from the other end before this emulator's time had reached the moment it came (usart_hold_run()) */
+    uint8_t hq[8192];
+    int64_t hq_at[8192];            /* ... each byte's moment, in the machine's time */
+    unsigned hq_head, hq_len;
+    bool hq_off, hq_busy;
+    QEMUTimer *hq_timer;
+    uint64_t hq_held;               /* bytes that had to wait, and the longest wait, ns (for the state line) */
+    int64_t hq_longest;
 
     /* an STM32F103 (stm32f103(); stm32_usbfs.c): such a whole chip with ST's USB device controller and SPI2 */
     bool stm32;

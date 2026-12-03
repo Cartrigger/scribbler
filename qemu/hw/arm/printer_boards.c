@@ -278,7 +278,7 @@ static const char *kit_wrong(const KitRegion *r, int was, int now, double z, boo
 #define KW_BLOCK_MAX    64
 
 enum { KW_NONE, KW_IDENTIFY_RESPONSE, KW_CLOCK, KW_TRSYNC_STATE, KW_RESET_STEP_CLOCK, KW_QUEUE_STEP,
-       KW_TRSYNC_START, KW_TRSYNC_SET_TIMEOUT, KW_TRSYNC_TRIGGER };
+       KW_TRSYNC_START, KW_TRSYNC_SET_TIMEOUT, KW_TRSYNC_TRIGGER, KW_CONFIG, KW_SHUTDOWN };
 enum { KW_OID, KW_A, KW_B, KW_C };      /* where in a message the arguments that matter are */
 
 typedef struct KwFormat {
@@ -308,6 +308,14 @@ typedef struct KWatch {
     uint32_t zlen, zcap;
     bool zdone;                         /* whole: for the emulator to unpack (kw_dictionary()) */
     unsigned blocks;                    /* whole blocks seen, both ways */
+    /* the chip's queue of moves, as its steppers' messages fill it: see kw_moves() */
+    uint32_t *mv[KW_OIDS];              /* each stepper's moves not yet begun: the clock each begins at (a ring of KW_MOVES) */
+    uint16_t mv_head[KW_OIDS], mv_len[KW_OIDS];
+    int mv_count, mv_room;              /* how many of them in all; how many moves the chip said it has room for */
+    int mv_peak;                        /* the most since it was last asked (the trace) */
+    int64_t mv_early;                   /* the last move to arrive while the queue was full: how long before a place was free, ns */
+    FILE *trace;                        /* SCRIBBLER_KW_TRACE: what arrives while the queue is nearly full */
+    int64_t lag_us;                     /* how far the emulator is behind the host's time (told by the emulator), for the trace */
 } KWatch;
 
 static int kw_vlq(const uint8_t *p, int n, int *i, int64_t *v)
@@ -360,6 +368,8 @@ static void kw_format(KWatch *k, bool to_chip, int id, const char *f)
         { "trsync_start", KW_TRSYNC_START, { "oid", "report_clock" } },
         { "trsync_set_timeout", KW_TRSYNC_SET_TIMEOUT, { "oid", "clock" } },
         { "trsync_trigger", KW_TRSYNC_TRIGGER, { "oid" } },
+        { "config", KW_CONFIG, { NULL, "move_count" } },
+        { "shutdown", KW_SHUTDOWN, { NULL, "clock" } },
     };
     KwFormat *m;
     const char *p = f, *sp;
@@ -422,11 +432,16 @@ static void kw_reset(KWatch *k)
 {
     uint8_t *z = k->zdict;
     uint32_t zc = k->zcap;
+    FILE *trace = k->trace;
     int d, i;
 
+    for (i = 0; i < KW_OIDS; i++) {
+        free(k->mv[i]);
+    }
     memset(k, 0, sizeof(*k));
     k->zdict = z;
     k->zcap = zc;
+    k->trace = trace;
     for (d = 0; d < 2; d++) {
         for (i = 0; i < KW_IDS; i++) {
             k->fmt[d][i].nargs = 0xff;
@@ -440,6 +455,42 @@ static void kw_reset(KWatch *k)
 static uint32_t kw_clock(const KWatch *k, int64_t ns)
 {
     return k->clk0 + (uint32_t)(int64_t)llround((double)(ns - k->ns0) * k->rate);
+}
+
+/*
+ * The chip's queue of moves.  Every queue_step takes one place of the chip's move queue
+ * (move_count in its "config" answer) and gives it back when the stepper begins that move -
+ * at the last step of the move before, which is the clock the message was reckoned from.
+ * Klipper keeps the same account (steppersync.c) and sends a message no sooner than its idea
+ * of the chip's clock says a place is free: there is no spare place, only the time the
+ * message takes.  So a move that arrives while the chip's clock is still before that moment
+ * finds no place - "Move queue overflow".  Kept here: each stepper's moves not yet begun, by
+ * the chip's clock at the machine's time.  (The few places digital and PWM outputs take are
+ * not counted.)  Returns how many moves wait; *free_in: when the queue holds mv_room or more,
+ * how long until the next place is free, ns.
+ */
+#define KW_MOVES        4096
+
+static int kw_moves(KWatch *k, int64_t ns, int64_t *free_in)
+{
+    uint32_t now = kw_clock(k, ns);
+    int32_t next = INT32_MAX;
+    int i;
+
+    for (i = 0; i < KW_OIDS; i++) {
+        while (k->mv_len[i] && (int32_t)(k->mv[i][k->mv_head[i]] - now) <= 0) {
+            k->mv_head[i] = (k->mv_head[i] + 1) % KW_MOVES;
+            k->mv_len[i]--;
+            k->mv_count--;
+        }
+        if (k->mv_len[i]) {
+            next = MIN(next, (int32_t)(k->mv[i][k->mv_head[i]] - now));
+        }
+    }
+    if (free_in) {
+        *free_in = k->mv_room && k->mv_count >= k->mv_room && k->rate > 0 ? (int64_t)(next / k->rate) : 0;
+    }
+    return k->mv_count;
 }
 
 static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int8_t *at, const uint8_t *data, int dlen, int64_t ns)
@@ -491,11 +542,47 @@ static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int
     case KW_RESET_STEP_CLOCK:
         k->step_last[oid] = a;
         break;
+    case KW_CONFIG:
+        k->mv_room = a;
+        break;
+    case KW_SHUTDOWN:
+        if (k->trace) {
+            fprintf(k->trace, "%.6f shutdown: %d moves waiting of %d, the emulator %.3f ms behind\n", ns / 1e9, kw_moves(k, ns, NULL), k->mv_room, k->lag_us / 1e3);
+            fflush(k->trace);
+        }
+        break;
     case KW_QUEUE_STEP:
+        if (k->have_clk && k->rate > 0) {
+            int64_t free_in = 0;
+            int n = kw_moves(k, ns, &free_in);
+
+            if (free_in > 0) {
+                k->mv_early = free_in;
+            }
+            if (k->trace && k->mv_room && n >= k->mv_room - k->mv_room / 16) {
+                fprintf(k->trace, "%.6f move oid=%d waiting=%d of %d free_in=%.3f ms behind=%.3f ms\n", ns / 1e9, oid, n, k->mv_room,
+                        free_in / 1e6, k->lag_us / 1e3);
+            }
+            if (!k->mv[oid]) {
+                k->mv[oid] = calloc(KW_MOVES, sizeof(uint32_t));
+            }
+        }
         if (at[KW_B] >= 0 && at[KW_C] >= 0) {
             int64_t count = v[at[KW_B]], add = v[at[KW_C]];
+            uint32_t begins = k->step_last[oid], now = kw_clock(k, ns);
 
             k->step_last[oid] += (uint32_t)(count * (int64_t)a + add * count * (count - 1) / 2);
+            /*
+             * It waits from now until the stepper begins it.  (The first move after a rest is
+             * reckoned from the last step before the rest: begun at once - and that clock, more
+             * than half the counter's range ago, would read as one far ahead.)
+             */
+            if (k->have_clk && k->rate > 0 && (int32_t)(begins - now) > 0 && (int32_t)(begins - now) <= (int32_t)(k->step_last[oid] - now) &&
+                k->mv_len[oid] < KW_MOVES) {
+                k->mv[oid][(k->mv_head[oid] + k->mv_len[oid]++) % KW_MOVES] = begins;
+                k->mv_count++;
+                k->mv_peak = MAX(k->mv_peak, k->mv_count);
+            }
             if (!k->step_any || (int32_t)(k->step_last[oid] - k->step_end) > 0) {
                 k->step_end = k->step_last[oid];
             }
@@ -4030,8 +4117,10 @@ static void kw_dictionary(BoardState *s)
 static void board_line_bytes(void *board, bool to_chip, const uint8_t *buf, int size)
 {
     BoardState *s = ((McuLink *)board)->board;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
-    kw_bytes(&s->kw, !to_chip, buf, size, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    s->kw.lag_us = (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL_RT) - now) / 1000;
+    kw_bytes(&s->kw, !to_chip, buf, size, now);
     if (s->kw.zdone) {
         kw_dictionary(s);
     }
@@ -4183,6 +4272,9 @@ static void kw_tick(void *opaque)
     int arm = s->d ? lsm_arm_pct(s, now, max_pct) : 100;
     bool open = left != INT64_MAX || arm > 100;
 
+    if (s->kw.have_clk && s->kw.mv_count) {
+        kw_moves(&s->kw, now, NULL);        /* (begun moves leave here too: the clock's count wraps in seconds) */
+    }
     want = MAX(want, arm);
     if (want >= s->kw_top) {
         /* only a deadline's factor is held: a stall's lasts as the stall does (stall_pct()) */

@@ -886,6 +886,8 @@ void gd32_boot_loader_writable(GD32State *s, const char *hw, const char *flash_p
     }
 }
 
+static void usart_hold_run(GD32State *s);
+
 /*
  * A whole chip's USART1 takes what comes from the other end at once and keeps it: the bytes
  * reach the firmware one after another, each a byte's time after the one before, in the
@@ -923,14 +925,13 @@ static void usart_feed(GD32State *s)
     }
     usart_update(s);
     if (sizeof(s->rxq) - s->rxq_len == 1) {
-        qemu_chr_fe_accept_input(&s->chr);
+        usart_hold_run(s);
     }
 }
 
-static int usart_can_receive(void *opaque)
+/* how many bytes the USART can take now */
+static int usart_can_take(GD32State *s)
 {
-    GD32State *s = opaque;
-
     if (s->whole) {
         return sizeof(s->rxq) - s->rxq_len;
     }
@@ -964,7 +965,7 @@ static void usart_rx_timer(void *opaque)
         usart_feed(s);
         return;
     }
-    qemu_chr_fe_accept_input(&s->chr);
+    usart_hold_run(s);
 }
 
 void gd32_line_rate(GD32State *s, bool on)
@@ -972,10 +973,9 @@ void gd32_line_rate(GD32State *s, bool on)
     s->us_paced = on && s->us_clk;
 }
 
-static void usart_receive(void *opaque, const uint8_t *buf, int size)
+/* bytes from the other end reach the USART */
+static void usart_take(GD32State *s, const uint8_t *buf, int size)
 {
-    GD32State *s = opaque;
-
     if (s->line_bytes) {
         s->line_bytes(s->board, true, buf, size);
     }
@@ -1032,6 +1032,90 @@ static void usart_receive(void *opaque, const uint8_t *buf, int size)
     usart_update(s);
 }
 
+/*
+ * A byte from the other end is not in the chip before the chip's time has reached the moment
+ * the byte came.  The printer's board runs by the host's time; a chip's emulator keeps to it
+ * too, but falls behind now and then - milliseconds on a busy host, tens of them when the host
+ * stops the emulator for a while - and runs to catch up.  Until 2026-12-03 a byte was handed
+ * to the chip the moment the host delivered it: to a chip that was behind, a message from its
+ * future.  Klipper sends a move for a stepper no sooner than its reckoning of the chip's clock
+ * says the chip has a free place in its queue of moves (steppersync.c: there is no spare
+ * place, only the time the message takes on the line), so at a full queue - a vibration
+ * measurement, any long dense stream of steps - a chip that was behind by more than that
+ * margin got the move before the place was free: "Move queue overflow" (seen on the Snapmaker
+ * U1's main chip, 1024 places: the chip 26 ms behind at the moment; the K1 family's sweeps
+ * before it).  The same early delivery bent Klipper's reckoning of the chip's clock (a
+ * get_clock answered with a clock that was behind).
+ *   So each byte is kept with the host's (slowed) time of its coming, and reaches the USART
+ * when the machine's time is there - at once when the emulator is not behind, which is nearly
+ * always.  It costs no time: a chip that is behind is running as fast as it can to that very
+ * moment.  SCRIBBLER_LINE_HOLD=0 hands bytes over as they come, as before.
+ */
+static void usart_hold_run(GD32State *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (s->hq_busy) {
+        return;
+    }
+    s->hq_busy = true;
+    while (s->hq_len) {
+        uint8_t run[256];
+        int n = 0, room;
+
+        if (s->hq_at[s->hq_head] > now) {
+            timer_mod(s->hq_timer, s->hq_at[s->hq_head]);
+            break;
+        }
+        room = MIN(usart_can_take(s), (int)sizeof(run));
+        if (room <= 0) {
+            break;                          /* the USART is not ready: whoever makes it so comes back here */
+        }
+        while (n < room && s->hq_len && s->hq_at[s->hq_head] <= now) {
+            run[n++] = s->hq[s->hq_head];
+            s->hq_head = (s->hq_head + 1) % sizeof(s->hq);
+            s->hq_len--;
+        }
+        usart_take(s, run, n);
+    }
+    s->hq_busy = false;
+    if (s->hq_len < sizeof(s->hq)) {
+        qemu_chr_fe_accept_input(&s->chr);
+    }
+}
+
+static void usart_hold_timer(void *opaque)
+{
+    usart_hold_run(opaque);
+}
+
+static int usart_can_receive(void *opaque)
+{
+    GD32State *s = opaque;
+
+    return sizeof(s->hq) - s->hq_len;
+}
+
+static void usart_receive(void *opaque, const uint8_t *buf, int size)
+{
+    GD32State *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t at = s->hq_off ? now : MAX(now, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL_RT));
+    int i;
+
+    if (at > now) {
+        s->hq_held += size;
+        s->hq_longest = MAX(s->hq_longest, at - now);
+    }
+    for (i = 0; i < size && s->hq_len < sizeof(s->hq); i++) {
+        unsigned to = (s->hq_head + s->hq_len++) % sizeof(s->hq);
+
+        s->hq[to] = buf[i];
+        s->hq_at[to] = at;
+    }
+    usart_hold_run(s);
+}
+
 static void usart_rt_expired(void *opaque)
 {
     GD32State *s = opaque;
@@ -1063,7 +1147,7 @@ static uint32_t usart_read(GD32State *s, unsigned reg)
                 s->us_rx_free_at = MAX(s->us_rx_free_at, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 5 * bit);
                 usart_feed(s);
             } else {
-                qemu_chr_fe_accept_input(&s->chr);
+                usart_hold_run(s);
             }
             return byte;
         }
@@ -1161,7 +1245,7 @@ uint32_t gd32_usart_e230_read(GD32State *s, unsigned reg)
     case 0x24:
         s->us_stat &= ~US_RBNE;
         usart_update(s);
-        qemu_chr_fe_accept_input(&s->chr);
+        usart_hold_run(s);
         return s->us_rx;
     }
     return 0;
@@ -2397,6 +2481,8 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     qemu_chr_fe_init(&s->chr, usart1, &error_abort);
     s->us_tx_bh = qemu_bh_new(usart_tx_bh, s);
     s->us_rx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_rx_timer, s);
+    s->hq_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_hold_timer, s);
+    s->hq_off = g_strcmp0(scribbler_getenv("LINE_HOLD"), "0") == 0;
     s->us_rt_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_rt_expired, s);
     qemu_chr_fe_set_handlers(&s->chr, usart_can_receive, usart_receive, NULL, NULL, s, NULL, true);
 }

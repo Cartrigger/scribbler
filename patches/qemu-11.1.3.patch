@@ -631,10 +631,10 @@ index 0e0be26..20fb111 100644
                           hwaddr base, int regshift,
                           qemu_irq irq, int baudbase,
 diff --git a/hw/char/serial.c b/hw/char/serial.c
-index 4339562..a011424 100644
+index 4339562..f8c689c 100644
 --- a/hw/char/serial.c
 +++ b/hw/char/serial.c
-@@ -230,10 +230,34 @@ static gboolean serial_watch_cb(void *do_not_use, GIOCondition cond,
+@@ -230,10 +230,83 @@ static gboolean serial_watch_cb(void *do_not_use, GIOCondition cond,
  {
      SerialState *s = opaque;
      s->watch_tag = 0;
@@ -666,10 +666,59 @@ index 4339562..a011424 100644
 +    }
 +}
 +
++/*
++ * scribbler: a lossless UART whose transmit FIFO is full (serial_ioport_write): what waits goes
++ * to the far end now.  Each byte is tried until it is taken, for SERIAL_FLUSH_NS of real time in
++ * all; nobody connected takes (and loses) bytes at once, as ever.  A far end that does not take
++ * them in that time - a reader that is stopped, or two emulators each waiting for the other to
++ * read - is given up on: said once, and the UART drops like a terminal's (s->stalled) until the
++ * far end takes a byte again.  Returns with the FIFO empty, or stalled.
++ */
++#define SERIAL_FLUSH_NS     (NANOSECONDS_PER_SECOND / 2)
++
++static void serial_flush_now(SerialState *s)
++{
++    int64_t until = qemu_clock_get_ns(QEMU_CLOCK_REALTIME) + SERIAL_FLUSH_NS;
++    static bool said;
++
++    if (s->watch_tag > 0) {
++        g_clear_handle_id(&s->watch_tag, g_source_remove);
++    }
++    for (;;) {
++        if (s->tsr_retry == 0) {
++            if (fifo8_is_empty(&s->xmit_fifo)) {
++                return;
++            }
++            s->tsr = fifo8_pop(&s->xmit_fifo);
++            s->tsr_retry = 1;
++        }
++        for (;;) {
++            int rc = qemu_chr_fe_write(&s->chr, &s->tsr, 1);
++
++            if (rc == 1 || (rc < 0 && errno != EAGAIN)) {
++                break;          /* taken; or nobody is connected, and it is gone as ever */
++            }
++            if (qemu_clock_get_ns(QEMU_CLOCK_REALTIME) >= until) {
++                if (!said) {
++                    said = true;
++                    warn_report("scribbler: a lossless serial line's far end took nothing for %d ms while the guest "
++                                "kept sending: bytes are dropped until it reads again", (int)(SERIAL_FLUSH_NS / 1000000));
++                }
++                /* the byte in the shift register is lost; serial_xmit goes on with the FIFO, dropping */
++                s->tsr_retry = 0;
++                s->stalled = true;
++                return;
++            }
++            g_usleep(100);
++        }
++        s->tsr_retry = 0;
++    }
++}
++
  static void serial_xmit(SerialState *s)
  {
      do {
-@@ -263,15 +287,32 @@ static void serial_xmit(SerialState *s)
+@@ -263,15 +336,32 @@ static void serial_xmit(SerialState *s)
          } else {
              int rc = qemu_chr_fe_write(&s->chr, &s->tsr, 1);
  
@@ -704,7 +753,26 @@ index 4339562..a011424 100644
                      return;
                  }
              }
-@@ -869,6 +910,8 @@ static void serial_reset(void *opaque)
+@@ -348,6 +438,18 @@ static void serial_ioport_write(void *opaque, hwaddr addr, uint64_t val,
+             s->thr = (uint8_t) val;
+             if(s->fcr & UART_FCR_FE) {
+                 /* xmit overruns overwrite data, so make space if needed */
++                if (fifo8_is_full(&s->xmit_fifo) && s->lossless && !s->stalled) {
++                    /*
++                     * scribbler: a lossless UART drops nothing here either.  A guest's driver
++                     * that fills the FIFO without asking whether there is room (the T113
++                     * printers' kernel: bytes of an adb transfer on a spare UART went missing
++                     * whenever the socket's reader was a moment behind) is made to wait for
++                     * the far end: the byte in the shift register and the FIFO go there now,
++                     * in order.  Not for ever (serial_flush_now): a far end that takes nothing
++                     * for half a second gets the old behaviour until it takes bytes again.
++                     */
++                    serial_flush_now(s);
++                }
+                 if (fifo8_is_full(&s->xmit_fifo)) {
+                     fifo8_pop(&s->xmit_fifo);
+                 }
+@@ -869,6 +971,8 @@ static void serial_reset(void *opaque)
      s->mcr = UART_MCR_OUT2;
      s->scr = 0;
      s->tsr_retry = 0;
@@ -713,7 +781,7 @@ index 4339562..a011424 100644
      s->char_transmit_time = (NANOSECONDS_PER_SECOND / 9600) * 10;
      s->poll_msl = 0;
  
-@@ -924,6 +967,7 @@ static void serial_realize(DeviceState *dev, Error **errp)
+@@ -924,6 +1028,7 @@ static void serial_realize(DeviceState *dev, Error **errp)
      s->modem_status_poll = timer_new_ns(QEMU_CLOCK_VIRTUAL, (QEMUTimerCB *) serial_update_msl, s);
  
      s->fifo_timeout_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, (QEMUTimerCB *) fifo_timeout_int, s);
@@ -721,7 +789,7 @@ index 4339562..a011424 100644
      qemu_register_reset(serial_reset, s);
  
      qemu_chr_fe_set_handlers(&s->chr, serial_can_receive1, serial_receive1,
-@@ -942,6 +986,7 @@ static void serial_unrealize(DeviceState *dev)
+@@ -942,6 +1047,7 @@ static void serial_unrealize(DeviceState *dev)
      timer_free(s->modem_status_poll);
  
      timer_free(s->fifo_timeout_timer);

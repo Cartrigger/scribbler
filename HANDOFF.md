@@ -5514,3 +5514,143 @@ read before the Wi-Fi join on its network page - the first pages would be taps w
 screen changing and a timed wait for the first start (cheap to write, not robust: left). A print on
 the K1 Max of this line; services added to an existing printer (only at create, as for the other
 Ingenic printers); `without=` on this line.
+
+## adb over a spare UART: the link that is always there; the SV08's first adb (2026-12-02)
+
+Why: adb went over the printer's network, so a K1 on Wi-Fi had none until somebody joined the
+network on its screen (the CFS-C line: nothing at all before that), and the SV08 had none. Now a
+printer made with **nocry-adbd 0.2.0 or newer** (nocry commit 7b3b5ee: `--tty`, the instance id,
+pushes moved into place; host contract in nocry's tools/adbd/docs/serial.md) has adb on a spare
+UART of its board as well. Per-board study: ~/scribbler-work/src/adb-over-uart-boards.md. Scratch,
+builds and logs of this job: ~/scribbler-work/adb-uart-work/.
+
+**How the one line is shared (host/core/src/adblink.rs).** The emulator serves a UART's socket to
+one client, so one program holds it: the printer's run (`scribbler run`, which lives exactly as
+long as the printer). It is the one host on the line and serves a port of this computer,
+`adb_uart_port` (5655 upwards, in machine.json and `status`), where every client speaks plain adb
+over TCP as to any device: `scribbler adb/ls/push/pull/...`, the window's adb and Files tabs, the
+Klipper link, recipes, `wait` - all through `adb::Connection::to`, unchanged above that - and the
+stock program (`adb connect 127.0.0.1:5655`). Each client's streams get numbers of the one
+session on the line; adb's own flow control (an OKAY per WRTE) passes through, so the run buffers
+one message a stream at most. A client of the first protocol version (sums, 4096 bytes) gets the
+daemon's larger messages in pieces. The same on Linux, macOS and Windows: the line's socket is
+the runner's usual endpoint ("adb": adb.sock, or a port in endpoints.json), the clients' side TCP.
+
+What the line asks, and where it is kept:
+- **Nothing is written before the daemon's CNXN**, nor after a reset of the board until it has
+  spoken again: the run has a monitor of its own for that (`-qmp pad-adb`, events RESET and
+  SHUTDOWN). Tests: `the_daemon_speaks_first`, `nothing_is_written_after_a_reset`.
+- Noise before a session is passed over byte by byte; one more CNXN saying the same within a
+  second of the answer and before anything else is the crossed announcement; any other CNXN, a
+  header that is none, or a wrong sum ends the session: the clients are hung up and our CNXN
+  starts the next. Back on a line whose daemon is in a session (the socket was let go and taken
+  again; `scribbler adb-line ID reconnect` does it on purpose): three silent seconds, then our
+  CNXN - only if the daemon was seen since the board's last reset.
+- **Messages on the line carry 16 KiB at most** (`LINE_PAYLOAD`; SCRIBBLER_ADB_LINE_PAYLOAD for
+  measuring). With adb's megabyte a push to a K1C ended after its first megabyte ("a message
+  stopped half way" in the daemon's log): the emulator hands the UART's input to the kernel
+  faster than the daemon gets to read it, and what the kernel's buffer for a serial line cannot
+  hold is gone (the cause is inferred; 16 KiB cured it on every board).
+- `adb-link.json` in the run directory is the link's state (what `status` shows), `adb-link.log`
+  why each session ended, with the first bytes of what was no message.
+- Two services are the run's own: `scribbler:status`, `scribbler:reconnect` (`scribbler adb-line ID`).
+
+**Which way (the owner's decision: nothing is measured).** `set ID adb_path=auto|serial|network`.
+auto (the default): everything goes over the line; a push or pull of 256 KiB or more first asks
+the printer's network adb port (two seconds at most) and, when the greeting there names the same
+`nocry.instance` as the line's, sends the files that way (`Connection::bulk`, adbfiles.rs
+`bulk_for`); lists and questions stay on the line. A file that fails on the network way (the
+stream stops for 20 s, or breaks) is copied again from its start over the line, with a note, and
+the rest of the copy stays there. When the line does not answer, auto falls back to the network.
+`scribbler status ID` shows `adb_paths`: for each way its port and whether it is up (the network
+one is tried then), and where small requests and large transfers would go now.
+
+**Per board** (boards.json `"adb": {"uart": N}`; `"uart_option"`: a machine option that switches
+the UART on; `"uart_node"`: a node switched on in the kernel's own tree at `create`). `create`
+writes `settings.adb_uart`, which is what the runner goes by: the UART gets
+`-chardev socket,id=adb,...` - not logged, and not labelled "shell", so the emulator loses
+nothing on it - and the service starts `nocry-adbd --tcp 0.0.0.0:5555 --tty /dev/ttySn`.
+
+| Board | adb UART | shell=on | Seen |
+|---|---|---|---|
+| KE, CR-10 SE (nebula) | ttyS6 | ttyS5, as before | built, not run |
+| K1 family 1.3.x (k1) | ttyS5 | ttyS3 | K1C: SEEN |
+| K1 family CFS-C line | ttyS5 (script in the initramfs) | ttyS3 | k1c-cfsc: SEEN |
+| Hi, Ender-3 V4 | ttyS1 (debug-uart=on) | adb's shell | Hi: SEEN; V4 built |
+| K2, K2 Pro | ttyS4 | ttyS1 | K2: SEEN |
+| K3 | ttyS4, switched on in the boot image's tree | none, as before | SEEN |
+| SPARKX i7, i8 on the i7's board | ttyS2 | adb's shell | built, not run |
+| SPARKX i8, own board | ttyS2, switched on in the boot image's tree | none | SEEN (adb answers; no transfer run) |
+| SV08 | ttyS3 | adb's shell | SEEN |
+| Snapmaker U1 | UART1 switched on by rk_modify_dtb when it has a -serial | - | ttyS1 probes (private build, console only); no board entry or daemon planting yet - the U1 job's |
+
+- One spare UART (Hi, V4, i7, SV08): adb has it. `create ... shell=on adb=ADBD` plants no shell
+  service and leaves `settings.shell` off; `scribbler console ID shell` then says so and opens a
+  shell through adb; the window has the adb tab. With `shell=on` alone the shell is as before.
+- K3 and the i8's own board (`fdt.rs`, `nand::uart_on`): the tree these kernels get is the one
+  inside the kernel's Android boot image; in the printer's own copy the node's status becomes
+  "okay" in place and its pinctrl properties are blanked. The boot loader takes the changed
+  image as it is (no check of it met). A copy of an existing image keeps its kernel: network adb.
+- A daemon without `--tty` (looked for in the file: nocry-adbd before 0.2.0, android-tools) is
+  planted as before, network only, and that is said. **Printers made before** have no
+  `adb_uart` setting: their UARTs, service and network adb are exactly as they were.
+- `tools/hi/build-adbd.sh --aarch64` (Cortex-A53, static, musl) beside `--mips` and the ARM
+  default; `check_adbd` knows "aarch64". The golden recipes look for
+  `<work>/tools/nocry-adbd-ARCH`: those files are still the old builds - **replace them with
+  0.2.0 builds (arm, mips, aarch64 are in ~/scribbler-work/adb-uart-work/) for new golden printers
+  to get the line**; not done here, they are shared.
+
+**The SV08** (sovol.rs `add_adb`): `/usr/local/sbin/nocry-adbd` and a unit of our own,
+`scribbler-adbd.service`, in the printer's copy of the image; boards.json h616 "adb" with the
+UART and the printer's own network (port forwarded on its -nic, as on the Ingenic boards).
+`create NAME sovol-sv08 adb=<aarch64 daemon>`. No recipe or golden printer was made for it.
+
+**A QEMU change (hw/char/serial.c, in patches/qemu-11.1.3.patch).** A lossless UART still dropped
+the oldest byte of its transmit FIFO when the guest wrote while the FIFO was full and the
+socket's reader was behind - the T113 printers' kernel fills it without asking for room. Seen as
+a 5 MiB pull from a K3 stopping within the first megabyte, twice; adb-link.log showed a message
+nine bytes short. Now such a UART sends what waits to the far end before taking the byte
+(`serial_flush_now`): for half a second of real time at most, then it drops as before until the
+far end reads again, and says so once in pad.err; with nobody connected nothing waits.
+
+**Throughput** (5 MiB of random bytes, hashes compared each time; nothing is paced by the baud
+rate - the time goes into the guest's UART driver, an interrupt for each FIFO's worth, and into
+the guest itself while it is busy: all runs were during or soon after a first start):
+
+| Printer | push over the line | pull over the line | over the network |
+|---|---|---|---|
+| K1C 1.3.3.5 | 42 s (120 KiB/s) | 12 s (430 KiB/s) | push 1 s, pull 0.5 s |
+| k1c-cfsc | 76 s (67 KiB/s) | 17 s (300 KiB/s) | - (Wi-Fi not joined) |
+| SV08 | 64 s (80 KiB/s) | 26 s (195 KiB/s) | push 2.4 s, pull 1.2 s |
+| K2 | 254 s (20 KiB/s) | 37 s (138 KiB/s) | not run |
+| K3 | 240 s (21 KiB/s) | 18-25 s (200-280 KiB/s) | not run |
+| Hi | not run | 21 s (244 KiB/s) | not run |
+
+Input to the T113 boards is the slow direction (about 20 KiB/s). Under a long push the K1C's own
+clock fell far behind the wall clock (the dynamic slow-down working: 20 MiB took 3 min 50 s).
+
+**Not done / open:**
+- **A daemon that ends inside a session leaves its line closed with nobody knowing**: the next
+  thing a client sends is written to a UART nobody has open (the kernels' crash case) until the
+  new daemon announces itself. A reset of the board is covered; a killed or crashed daemon is
+  not. It wants a change in nocry (below); the restart test here was done with the line idle.
+- The network way's leftover: a push cut off on the network leaves the daemon's temporary file
+  (`.NAME.XXXXXX`) until the daemon notices that connection is dead.
+- No window in the launcher for `adb_path`, and the status page does not show the ways yet (CLI only).
+- KE / CR-10 SE (ttyS6 was never seen registering), V4 and the i7 board: built, not run.
+- The i8's own board: adb answers on ttyS2; nothing else of that printer was looked at with it.
+- Windows and macOS: `cargo check --target x86_64-pc-windows-gnu` passes; nothing was run there.
+
+**Checks:** `cargo test` (136 in core: seven of the line against a daemon in the test, one of
+`fdt`), `cargo check --target x86_64-pc-windows-gnu`, the GUI builds; describe-all byte-identical
+(24 files; cfg.rs untouched). With the serial.c hunk in private builds (qemu-system-mipsel, -arm,
+-aarch64; nothing installed into vm/build): recipe k1c-stock on a new K1C in 7m 24s (snapshot
+`adbuart-k1c-stock`: a k1c-stock with the adb line), a short print on it complete (square2.gcode,
+with fast heating), chip-check basics PASS on the K1C's GD32F303 (0.9966); a stopped reader on a
+K3's adb line: the guest went on, one warning, the line back by itself afterwards. The SV08's
+chip-check and the stand-alone C tests were not run (nothing of theirs was touched).
+
+**For nocry** (not edited from here): (1) keep the line open across a daemon restart - e.g. let
+`--tty` accept a line its own parent holds open (today any other process having it open refuses
+it), so the service's shell loop can hold it; or announce the end on the line at SIGTERM; (2) on
+a serial line, offer a smaller largest payload by itself (the host does it now: 16 KiB).

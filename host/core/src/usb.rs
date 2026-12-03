@@ -216,7 +216,7 @@ pub fn list(m: &Machine) -> Value {
         s
     }).collect();
     let socket = board.as_ref().and_then(|b| b.usb_stick());
-    json!({"sticks": sticks, "running": m.running(), "socket": socket,
+    json!({"sticks": sticks, "running": m.running(), "socket": socket, "pc": crate::usbhost::current(m),
            "note": if socket.is_none() { json!("this printer's board has no USB socket in the emulator") } else { Value::Null }})
 }
 

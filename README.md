@@ -322,6 +322,35 @@ Sticks are remembered with the printer until they are unplugged, and are in `sta
   (`usb=on`) at every start for this.
 - exFAT sticks are not made here; an exFAT image of your own can be plugged in as a file.
 
+### This computer's own USB devices
+
+A real device of this computer - a stick, a camera, a serial adapter - can be given to a
+running printer: the emulator (QEMU's usb-host, through libusb, which the packages carry)
+takes it over, and this computer does not have it until it is unplugged from the printer or
+the printer stops. Never by itself, and at the next start only with `keep`.
+
+    scribbler usb ID pc                            this computer's devices, and whether each can be given
+    scribbler usb ID plug pc:154b:1006 [keep]      by vendor:product, or by place: pc:BUS.PORT (pc:2.8)
+    scribbler usb ID unplug pc1
+
+In the window: the USB page's second list. Refused unless `--force` (command line only):
+keyboards and mice, hubs, a disk with something mounted (the mounts are named) or that the
+system runs from, a network adapter that is up. What each system allows:
+
+- **Linux:** you need permission on the device's node (`/dev/bus/usb/BBB/DDD`). For a device
+  you have none on, the list prints the udev rule that gives it, for you to install as root;
+  scribbler never runs sudo. The kernel's own driver gets the device back afterwards.
+- **Windows:** libusb can take a device only where the **WinUSB** driver is on it. Put it
+  there with [Zadig](https://zadig.akeo.ie) for that one device; Windows' own driver then no
+  longer has it (a disk is no disk in Windows any more) until you remove the device with its
+  driver in the Device Manager and plug it in again. The list says which driver each device has.
+- **macOS:** storage, keyboards, mice and some cameras are not let go of without root; giving
+  one of those to a printer fails, with the emulator's words. Other devices work as on Linux.
+
+A real device answers in real time; a printer that runs slowed ("x slower" in the status
+bar) does not, so a device with tight timing may misbehave then. Written from the code and
+proven on Linux with a USB stick; Windows and macOS are unproven.
+
 ## Adapters and filament units on any printer
 
 A printer here can be given hardware its maker never sold it with: a **USB-to-RS-485 adapter**

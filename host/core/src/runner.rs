@@ -1047,6 +1047,8 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         args[1] = machine.clone().into();
     }
     args.extend(usb_sticks.into_iter().map(OsString::from));
+    // ... and this computer's own USB devices that the user said to keep plugged in (`usbhost`)
+    args.extend(crate::usbhost::start(m, &|l| eprintln!("{l}")).into_iter().map(OsString::from));
     if let Some(text) = crate::cfs::description(&m.model(), &m.meta["settings"]) {
         std::fs::write(m.dir.join(crate::cfs::FILE), text).context("writing the filament boxes' description")?;
         machine += &crate::cfs::machine_options(&m.model(), &m.meta["settings"], &m.dir, run);

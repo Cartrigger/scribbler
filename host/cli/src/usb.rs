@@ -5,7 +5,7 @@ use scribbler_core::machine::Machine;
 use scribbler_core::usb;
 use std::path::Path;
 
-const HOW: &str = "usb ID | usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE] | usb ID new SIZE [fat32] [name=LABEL] | usb ID unplug SLOT|NAME|PATH";
+const HOW: &str = "usb ID | usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE] | usb ID new SIZE [fat32] [name=LABEL] | usb ID unplug SLOT|NAME|PATH | usb ID pc | usb ID plug pc:VENDOR:PRODUCT|pc:BUS.PORT [keep] [--force] | usb ID unplug pc:...";
 
 pub fn run(args: &[String]) -> Result<()> {
     let Some(id) = args.get(1) else { bail!("{HOW}") };
@@ -25,8 +25,12 @@ pub fn run(args: &[String]) -> Result<()> {
                 println!("{n}");
             }
             let sticks = l["sticks"].as_array().cloned().unwrap_or_default();
-            if sticks.is_empty() && l["note"].is_null() {
+            if sticks.is_empty() && l["note"].is_null() && l["pc"].as_array().is_none_or(|p| p.is_empty()) {
                 println!("no USB stick is plugged in (usb ID plug FILE|FOLDER, usb ID new SIZE)");
+            }
+            for p in scribbler_core::usbhost::list(&m)["plugged"].as_array().into_iter().flatten() {
+                println!("{:<5} this computer's {} {} (bus {} port {}){}{}", p["slot"].as_str().unwrap_or(""), p["id"].as_str().unwrap_or(""), p["name"].as_str().unwrap_or(""), p["bus"], p["port"].as_str().unwrap_or(""),
+                         if p["plugged"] == true { "  - in the printer" } else { "  - at the next start" }, if p["keep"] == true { ", kept" } else { "" });
             }
             for s in sticks {
                 let state = match s["plugged"].as_bool() {
@@ -43,6 +47,40 @@ pub fn run(args: &[String]) -> Result<()> {
                     }
                 }
             }
+        }
+        Some("pc") => {
+            let l = scribbler_core::usbhost::list(&m);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&l)?);
+                return Ok(());
+            }
+            if let Some(e) = l["error"].as_str() {
+                bail!("{e}");
+            }
+            println!("This computer's USB devices (plug one into the printer: usb {id} plug pc:VENDOR:PRODUCT or pc:BUS.PORT [keep]):");
+            for d in l["devices"].as_array().into_iter().flatten() {
+                let text = |k: &str| d[k].as_str().unwrap_or("").to_string();
+                let state = if d["plugged"] == true { format!("IN THIS PRINTER as {}", text("slot")) } else if d["slot"].is_string() { format!("kept as {} for the next start", text("slot")) }
+                            else if d["refuse"].is_string() { format!("refused: {}", text("refuse")) } else if d["cannot"].is_string() { format!("cannot be taken: {}", text("cannot")) } else { "can be plugged in".to_string() };
+                let kinds: Vec<&str> = d["kinds"].as_array().into_iter().flatten().filter_map(|k| k.as_str()).collect();
+                println!("  {}  bus {} port {:<6} {:>5} Mb/s  {}{}\n      {state}", text("id"), d["bus"], text("port"), text("speed"), text("name"),
+                         if kinds.is_empty() { String::new() } else { format!("  ({})", kinds.join(", ")) });
+                if d["cannot"].is_string() && d["refuse"].is_null() {
+                    if let Some(r) = d["remedy"].as_str() {
+                        println!("      to allow it: {r}");
+                    }
+                }
+            }
+            println!("{}", l["note"].as_str().unwrap_or(""));
+        }
+        Some("plug") if rest.get(1).is_some_and(|w| w.starts_with("pc:")) => {
+            let p = scribbler_core::usbhost::plug(&mut m, rest[1], rest.iter().skip(2).any(|a| *a == "keep"), rest.iter().any(|a| *a == "--force"), &say)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&p)?);
+            }
+        }
+        Some("unplug") if rest.get(1).is_some_and(|w| w.starts_with("pc")) => {
+            scribbler_core::usbhost::unplug(&mut m, rest[1], &say)?;
         }
         Some("plug") => {
             let Some(what) = rest.get(1) else { bail!("usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE]") };

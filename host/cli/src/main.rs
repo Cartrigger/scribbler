@@ -177,6 +177,22 @@ const USAGE: &str = "usage: scribbler <command>
                                      the stick are copied into the folder, files the printer changed replace the
                                      folder's if those are as they were; where both changed, the printer's is put
                                      beside as \"NAME (from the printer).EXT\"; nothing in the folder is ever deleted
+  usb ID pc                          this computer's own USB devices: vendor:product, name, bus and port, speed, what each
+                                     is, and whether it can be given to the printer - if not, why (nothing is opened to
+                                     find out)
+  usb ID plug pc:VENDOR:PRODUCT|pc:BUS.PORT [keep] [--force]
+  usb ID unplug pc:...|pcN           give a device of this computer to the running printer (the emulator takes it over;
+                                     this computer does not have it meanwhile), and take it back. Given back by itself
+                                     when the printer stops; plugged in again at the next start only with keep. Refused
+                                     unless --force: keyboards and mice, hubs, a disk with something mounted (which
+                                     mount is said) or that the system runs from, a network adapter that is up.
+                                     Linux: you need permission on the device's node; for a device you have none on,
+                                     the udev rule that gives it is printed (nothing here runs sudo). Windows: only a
+                                     device with the WinUSB driver on it (put there with Zadig, for that one device)
+                                     can be taken; the list says which driver each has. macOS: storage, keyboards, mice
+                                     and some cameras are not let go of without root. A real device answers in real
+                                     time, a printer running slowed does not: devices with tight timing may misbehave
+                                     while the status bar says \"x slower\"
   attach ID                          what is plugged into the printer: its USB socket's sticks and adapters, each adapter's
                                      bus and the units on it, and what the printer's Linux made of each (/dev/ttyUSB0 ...)
   attach ID usb-rs485 [chip=ch340|cdc-acm|ft232r|cp2102] [name=NAME] [baud=230400] [force]

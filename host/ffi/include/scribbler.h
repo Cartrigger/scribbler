@@ -328,6 +328,14 @@ void nvm_copy_free(nvm_copy *c);
  * was done, for a person}. Unplugging a folder's stick copies back and can take long. */
 char *nvm_usb_json(const char *id);
 char *nvm_usb_do_json(const char *id, const char *what, const char *a, const char *options_json);
+/* This computer's own USB devices for a printer (host/core usbhost.rs). nvm_usb_pc_json:
+ * {"ok", "devices": [{"id": "154b:1006", "name", "bus", "port", "at": "2.8", "speed", "kinds",
+ * "cannot" (why this user cannot take it), "remedy", "refuse" (why it is not plugged in unless
+ * forced), "slot"/"plugged"/"keep" where this printer has it}], "plugged", "error", "note"}.
+ * Not for a timer: on Windows and macOS it starts an emulator to ask. Plugging in and out:
+ * nvm_usb_do_json "plug" with a = "pc:BUS.PORT" (options {"keep", "force"}), "unplug" with the
+ * slot ("pc1"). */
+char *nvm_usb_pc_json(const char *id);
 
 /* Adapters and units a user attached to a printer (host/core attach.rs): the USB page's second part.
  * nvm_attach_json: {"ok", "running", "socket", "kernel" {"kernel", "drivers", "unknown"}, "adapters"

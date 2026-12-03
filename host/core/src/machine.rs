@@ -834,8 +834,8 @@ impl Machine {
                            "disk_bytes": disk_usage(&self.image())});
         // the controller chips, each simulated or emulated (`simchips`)
         s["chips"] = crate::simchips::status(self);
-        // USB sticks plugged in by the user (`usb`)
-        if self.meta["usb"]["sticks"].as_array().is_some_and(|s| !s.is_empty()) {
+        // USB sticks plugged in by the user (`usb`), and this computer's devices given to the printer (`usbhost`)
+        if ["sticks", "pc"].iter().any(|k| self.meta["usb"][*k].as_array().is_some_and(|s| !s.is_empty())) {
             s["usb"] = crate::usb::list(self);
         }
         // adapters and units the user attached (`attach`)

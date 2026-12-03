@@ -7095,3 +7095,143 @@ macOS and Windows runs (the new code is file reading and ureq, as the U1's own f
 - The tagged release is the project's "Latest" of 2026-10-25; when it tags a newer one the
   recipe's four values (address, file, size, sha256) and the texts' "2.0.0.205" change.
 - My printers are deleted; the owner's "U1" and "U1 extended" were not touched.
+
+## Our own ext4 reader and writer: the `ext4fs` crate; no debugfs anywhere (2026-12-03)
+
+**What it is.** `host/ext4fs` - a crate of its own in the host workspace (std only, no
+dependencies, GPL-2.0-or-later, nothing of scribbler's in it; its README is written for the
+nocry project to take it) that reads and writes ext2/ext3/ext4 in a file or a partition of
+an image. `disk::Fs` goes through it for everything; e2fsprogs' `debugfs` is no longer
+needed by the program on any platform, so on Windows mods, uploads, the Files tab of a
+switched-off printer and developer access work as elsewhere. The formatter (`ext4.rs`) and
+the journal replay (`jbd2.rs`) moved into the crate (`ext4fs::mkfs`, `ext4fs::jbd2`;
+scribbler-core re-exports them under their old names).
+
+**The file systems that occur** (read from the snapshots' and work images; the crate's
+README has the table with all flags): the K1 family's rootfs_data, the Hi's rootfs_data and
+UDISK, a K3's SD card - plain ext4 (journal, extents, 4 KiB, 256-byte inodes, no checksums).
+The K1 family's **userdata is ext2** as the printer's own mke2fs makes it - no journal, no
+extents (block maps), dir_index; an older K1 image has rootfs_data the same way with 1 KiB
+blocks and 128-byte inodes. The CFS-C line's userdata and the U1's oem/userdata:
+metadata_csum + 64bit + flex_bg + huge_file + dir_index + dir_nlink (the U1's userdata also
+meta_bg, made by the kernel's online resize at its first start). The SV08's root (Armbian):
+journal, extents, flex_bg, huge_file, dir_index, dir_nlink, no checksums, no 64bit; 97,000
+files, 68 hashed directories (/usr/bin, klipper/config ...), 162 hard-linked files. Hashed
+directories also on a K1 with SimpleAF (klipper/klippy/extras, klipper/config, fluidd's and
+mainsail's assets). No inline_data, no encrypt, anywhere.
+
+**What the crate does** (details and the refusals by feature name: `host/ext4fs/README.md`):
+reads superblock/descriptors (32/64-bit, meta_bg), inodes, extent trees and block maps,
+directories, links, nodes, sparse files; writes files (holes for zero blocks, extent trees of
+any depth, block maps of all three levels), directories, links, nodes, removals of files and
+trees, modes and owners - with bitmaps, counts and every checksum the file system has
+(metadata_csum: superblock, descriptors, bitmaps, inodes, extent and directory block tails;
+uninit_bg: CRC16), never-written bitmaps made as Linux makes them, lazy inode tables zeroed
+where used. A name added to a hashed directory goes into its hash's block and the index
+stays (half MD4/TEA/legacy, signed and unsigned); only when that block is full is the index
+dropped (the directory is a plain one from then on; Linux and e2fsck accept it - both seen).
+Unknown incompat features refuse the open, unknown ro_compat ones the open to write; a
+journal with changes is replayed first or the open fails.
+
+**The order of writes** (ops.rs's head): data into free blocks, then bitmaps/descriptors/
+superblock, then the map's blocks, then the inode, last the name; a replacement switches the
+name's inode number in place and only then gives the old file back; a removal takes the name
+first. Cut short, that leaves blocks or an inode taken that nothing uses, not a wrong
+reference. Not closed: with metadata_csum a bitmap and the descriptor holding its checksum
+are two writes (so is dropping a hashed directory's index: blocks, then inode); and nothing
+is fsynced between the steps (one sync when a `disk::Fs` call is done), so the order holds
+against the program being killed, not against the host losing power. Writing our changes
+through the journal would close both - not done.
+
+**A third corruption of the debugfs way, found on the way: stale bitmaps on the K1's ext2
+userdata.** After a hard stop of a K1C (stock firmware, nothing synced) e2fsck said "Block
+bitmap differences: +33752 +394287": the kernel had given those blocks to two log files it
+was appending to (display-server.log, master-server.log) and the bitmaps on the disk still
+had them free. There is no journal there to replay. Anything taking free blocks from those
+bitmaps - every `upload` did, through debugfs - can give a second file the same blocks. The
+crate now completes the bitmaps from the inodes before the first write into a journal-less
+file system that is not marked clean (`ext4fs/src/unclean.rs`: every inode in use read, what
+it holds marked taken, counts made the bitmaps'; nothing freed; an inode that cannot be
+followed refuses the write). 0.07 s on the K1C's 6.6 GB userdata; e2fsck clean afterwards.
+(The printer's own Linux mounts that file system as it is at its next start, with or
+without us; whether its firmware runs e2fsck first was not looked at.)
+Also found: debugfs's `unlink` (the SV08's `set_screen knob`) leaves the link's inode behind
+("Unattached inode" in e2fsck); `script()`'s "unlink" now removes the file whole.
+
+**`disk::Fs`.** Same API; `script()` still takes debugfs's lines (sif mode/uid/gid, rm,
+unlink, rmdir, mkdir, symlink, cd, mknod) and interprets them itself, so no caller changed
+but for `fs.check()?` in place of the four "needs debugfs" messages (ingenic.rs twice,
+allwinner.rs, nand.rs). A missing file for rm/rmdir, an existing one for mkdir/symlink/mknod
+is passed over as debugfs did; anything else is an error now (debugfs's were never seen).
+`list` follows a link to a directory. **SCRIBBLER_EXT4=debugfs** switches every call back to
+the old way, for one release, to compare. `developer.rs`: the "Needs debugfs" greying is
+gone (it was the only debugfs greying; the GUI has none of its own).
+
+**Tests.**
+- `cargo test -p ext4fs`: 7 unit tests (mkfs and journal, moved with the code; their
+  debugfs writes replaced by the crate's own), `tests/selfcheck.rs` (2; no outside program -
+  also passes as a Windows build under wine), `tests/differential.rs` (15; skip themselves
+  without e2fsprogs): 14 kinds of file system from mke2fs 1.47.4 and our mkfs x seeded
+  random changes, after every batch `e2fsck -fn` exit 0 + read back by the crate + read back
+  by debugfs (rdump, ls -p), debugfs writing in between. 400 changes each in `cargo test`
+  (about 6,000); by hand at 2,500 each with five other seeds (EXT4FS_TEST_SEED, _OPS): about
+  175,000 changes, all clean. Hashed directories from `e2fsck -D` in 8 variants (a wrong hash
+  was seen to fail e2fsck, so it does check). Stale bitmaps (the K1 case, made with debugfs
+  freeb/freei): with the completion off e2fsck finds multiply-claimed blocks, with it none.
+- Real images (reflink copies; `disk::tests::on_a_copy_of_a_real_image`, ignored, run once
+  as it is and once with SCRIBBLER_EXT4=debugfs, results compared with the crate's
+  `examples/ext4.rs tree` and e2fsck): K1C (overlay + userdata), Hi (overlay + UDISK), SV08
+  (root: the real add_shell/add_adb/set_screen, an upload, files into two hashed
+  directories), U1 (oem + userdata: the real add_adb/join_wifi, journals replayed first) -
+  **trees identical file by file** (mode, owner, links, contents) and e2fsck saying of both
+  what it says of the original, except the debugfs way's "Unattached inode" on the SV08.
+- cargo test (workspace): 161 + 7 + 15 + 2 + 2 passed with other jobs' uncommitted work in
+  the tree; `cargo check --target x86_64-pc-windows-gnu`; the GUI builds (private directory);
+  describe-all byte-identical (24 files) against the installed program; strace of a
+  `create ... adb=on shell=on` and a `files`: no program started but scribbler itself.
+
+**SEEN on printers** (2026-12-03; all made, started and changed by a private build of the
+CLI, shown in the owner's launcher with `scribbler-gui --show`; no speed-ups - nothing was
+heated or printed; all deleted afterwards):
+- **K1C** from firmware 1.3.3.5 with adb=on shell=on: Klipper ready at 75 s, adb answers
+  (Linux 4.4.94 mips, uid 0), dmesg: both file systems mounted, no ext4 error. Hard stop;
+  offline `upload` (twice) and `mod runout pin=PA8`; e2fsck of both clean; started again:
+  no ext4 error, both G-codes there with the right md5, the mod's section in printer.cfg,
+  Klipper ready. After a further hard stop both file systems e2fsck-clean.
+- **Hi** from firmware 1.1.0.79 with adb=on shell=on: Klipper ready at 151 s, adb answers
+  (Linux 5.4.61 armv7l), no ext4 error. Hard stop, two offline uploads (UDISK's journal
+  replayed by us first), e2fsck clean, started again: files there (md5), no ext4 error.
+- **SV08** with adb=on: before its first start, files written offline into /usr/bin and
+  klipper/config (hashed: index kept) and 150 long names into /usr/include/linux (index
+  dropped), an upload. Klipper ready, adb answers (Linux 5.16.17 aarch64); the files are
+  found by name through the kernel's own hash lookup, the guest makes and removes files in
+  all three directories, no ext4 error; the first start's online resize went through. Hard
+  stop, offline writes (journal replayed first), e2fsck clean, second start clean.
+- **U1** (firmware 2.1.2.159) with adb=on: the services went into Snapmaker's own 8 MiB
+  metadata_csum image of oem; first start: the kernel (6.1.99) mounted and grew both file
+  systems (userdata converted to meta_bg), Klipper ready over Moonraker, adb answers, no
+  ext4 error or checksum complaint. Hard stop, offline writes into oem and userdata (both
+  journals replayed first), e2fsck clean, second start clean, the guest writes there.
+
+**Not done / mind:**
+- **debugfs is still in the Linux and macOS packages** (release.yml lines "cp ... debugfs",
+  the macOS codesign loop) and `where --tools` still prints it: to be removed together with
+  SCRIBBLER_EXT4=debugfs after one release. Nothing requires it.
+- **Windows itself was not run** - the Windows build compiles, and the crate's self-check
+  passes as a Windows program under wine; the launcher's own paths (create with adb=on, a
+  mod, an upload, the Files tab) on a real Windows are the trial release's to show.
+- **`upload` to a switched-off U1 fails** (as it did with debugfs): its printer_data/gcodes
+  is a link to /userdata/gcodes, another partition. The message now says so. A fix belongs
+  in `Machine::upload` (follow the link into the userdata partition).
+- The launcher's own `prepare`/`upload` run in ITS process: a launcher built before this
+  still uses debugfs (and has none of the fixes above) until it is rebuilt and restarted.
+- Replacing a file makes a new inode owned by root with the mode of the source file, as
+  debugfs's rm + write did (seen: the U1's wpa_supplicant.conf goes from 1000:1000 to 0:0 at
+  every `join_wifi`). Kept as it was; the crate could keep the old owner if wanted.
+- Not in the crate: rename, hard links, appending, extended attributes (left untouched on
+  inodes changed in place; a replaced file loses its own), quotas, a full check.
+- tools/hi-image.py and tools/checks/klog*.py still call debugfs (developer scripts).
+- Emulators, stand-alone C tests, chip-check: not run (no emulator code touched).
+- Work files (not in the repo): `~/scribbler-work/src/ext4-work/scripts` - survey.py (the
+  superblock flags of every partition of an image), real.sh (the two-way comparison on
+  copies of real images), hunks.py.

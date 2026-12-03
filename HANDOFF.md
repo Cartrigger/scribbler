@@ -7778,3 +7778,163 @@ printer_boards.c's status only). Not run: the stand-alone C tests, chip-check.
 - A commit of this job once took files another job had staged; from that came agent-rules'
   line on private indexes.
 - The printer "U1 hands job" is deleted; the owner's "U1" and "U1 extended" were not touched.
+
+## Simulated controller chips: our own model of a chip's Klipper firmware in place of the firmware (2026-12-03; K1C)
+
+The owner's wish (to-do "Simulation or emulation, a choice for every part"): a printer's Klipper
+chips as models of our own, chosen per printer and per chip, changeable later, for when the
+chips' firmware is not what is being tested. Built for the K1C's three chips; design, the whole
+command table, the per-printer estimate and the working notes: `~/scribbler-work/src/simulated-chips.md`.
+
+**Use.** `scribbler set ID chips=simulated` (all chips) or `chip.NAME=simulated|emulated` (one:
+mcu, nozzle, bed as `status` lists them; Klipper's names nozzle_mcu, leveling_mcu are taken too);
+also at create (`create NAME from=k1c-stock chips=simulated`). Read at each start; emulated
+unless set. `status` has "chips": each with kind, running_as, and for a simulated one its state
+(waiting / configured / shutdown), commands, steps, late commands and the error it stopped
+with. The Hardware dial's Simulated sets chips=simulated on the K1C (`simchips::PROVEN`),
+Emulated chips=emulated, Mixed leaves it unset; the create dialog lists "Controller chips" among
+the hardware settings (through `tweaks::model_view`, no GUI code), and the Tweaks tab's note
+names each chip's kind (`simchips::note`, in place of the old "do not exist yet" text). A list
+with a switch per chip in the window is NOT made (GUI work).
+
+**Where it lives and why.** In the chip's own emulator process: the same
+`qemu-system-arm -M printer-boards,desc=...,chip=N,world=...` with `sim=<firmware file>` and no
+`-kernel` (runner.rs `chip_args_with`). The processor is never started (`start_powered_off`);
+`klipper_sim_board.c.inc` gives the protocol engine the chip's line (gd32f303.c "a chip without
+a program": the boot loader's handshake, the hold queue and the deadline watch stay in front of
+it) and its pins. So everything the simulator has - axes, frame stalls, heaters, fans, drivers,
+gauges, accelerometer, the World between emulators, the shared slowed clock, lag reports, the
+stall beat, taps, QMP - is used as it is, and any mix of simulated and emulated chips is just
+"three emulators on one World". The chip's clock is QEMU_CLOCK_VIRTUAL (the printer's one
+shared time) at the dictionary's CLOCK_FREQ; -icount is kept on the command line so that
+cpu-timers.c's board watch does not take the process for the board's. Everything the firmware
+would do at a clock is a timer in one heap run in clock order; the model is woken at most every
+50 us.
+
+**Files.** qemu/hw/arm: `klipper_sim.c.inc` (the engine: no QEMU in it), `klipper_sim_prtouch.c.inc`
+(Creality's probe), `klipper_sim_board.c.inc` (the glue; printer_boards.c includes it and gains
+the machine properties `sim` and `sim-state`), `klipper_sim_test.c.inc` (stand-alone test, a
+made-up dictionary: `cc -DKLIPPER_SIM_TEST -x c -o t klipper_sim.c.inc -lm && ./t`),
+`klipper_sim_replay.c.inc` (the replay comparison). host/core/src/simchips.rs (settings,
+status, the dial's part, tests). tools/simchip-replay.py. No QEMU-core file changed: the patch
+file is as it was; the .c.inc files are linked into the tree by tools/link-qemu-tree.sh like
+the others.
+
+**The protocol** is written from Klipper's documentation and from the emulated chips' tap logs;
+no Klipper code is copied (the repo is GPL-2.0-or-later, Klipper GPL-3.0). Creality's probe was
+learnt from their compiled object (the trigger rule) and from taps.
+- The dictionary is the user's firmware file's own (the zlib stream in it, found at start).
+  For each command the engine has no model of, one static string is added ("<command>: no model
+  in the simulated chip - set chip.NAME=emulated") and the dictionary compressed again - that is
+  how the error reaches Klipper's log and the screen. The K1C's dictionaries have 11 such
+  commands (thermocouple x2, config_spi_shutdown, debug_read/write, Creality's older hx711s x3
+  and dirzctl x3), so a K1C never gets the dictionary byte for byte. No firmware file: the
+  emulator refuses to start the chip, saying so.
+- Modelled: identify, clock, config and its CRC, shutdown / is_shutdown / emergency_stop / reset
+  ("starting", clock 0, pins let go), stats; steppers (both-edge), trsync, endstops, analogue
+  inputs with the range check, digital outputs with slow PWM and max_duration, tmcuart (datagrams
+  given whole to the driver model), SPI + ADXL345 streaming, buttons, counters, neopixel;
+  Creality's fan check and both halves of prtouch_v2.
+- "Timer too close": a command that schedules for a clock already past when it arrived. What
+  then happens is what the dictionary says the firmware does: stock Klipper has it as a
+  shutdown string; Creality's has it as a printed line and runs the thing late - the model does
+  the same, and writes `late: "<command>" came N ms after what it schedules` to <chip>.err.
+  "Move queue overflow" is kept (move_count is the firmware's own: 3794 / 1790 / 1193 on the
+  K1C by a table in the glue, else 1024).
+- Found on the way, each a line of comment where it is: after a homing Klipper sends
+  `reset_step_clock clock=0` and counts the next interval from there in 32 bits; Creality's
+  `deal_avgs_prtouch` does not return until it has its readings, so its block is acknowledged
+  only then (`ks_hold`) or Klipper asks again every 10-160 ms and gives up; a step of the
+  probe's own Z stepping is a whole pulse (two edges, two microsteps with the drivers' double
+  edge); the probe steps the same motor as Klipper's stepper, so a stepper sets its direction
+  pin by the pin's real level.
+
+**What a simulated chip is not** (`simchips::LIMITS`, in the help and the create dialog): no
+firmware faults, no new program (the loader's version handshake is answered; a program written
+through it is kept in chip-flash and its dictionary served at the next start, nothing of it
+runs - NOT tried), no processor to overload. The probe's spike filter (tri_hftr_cut) is not
+modelled. A simulated E230 keeps its stated 72 MHz where the emulated one runs at half of it.
+
+**Seen** (K1C from the golden printer k1c-stock, firmware 1.3.3.5; host load 1-8; printers
+"simchip sim" and, emulated, "simchip ref"):
+
+| Test | chips | Result |
+|---|---|---|
+| Klipper ready | all simulated | yes, each start (12 starts; one "mcu: Timeout on connect" at a start under load 44, not seen again) |
+| G28 | all simulated | X, Y against the frame (sensorless), Z by prtouch across the bed's and the mainboard's chips; ends at z 5.82 (emulated: 5.83); no speed-ups |
+| BED_MESH_CALIBRATE, real probing | all simulated | 25 points, 0.180..0.204 mm on the flat bed (spread 0.025); no speed-ups |
+| heating + a short print (three layers of a 30 mm square) | all simulated | complete, no errors; fast_heat=on; 516 s wall, 59.3 s printing |
+| the same print | all emulated (same build) | complete; 529 s wall, 59.1 s printing |
+| the same print with a pause and a resume from Creality's LAN service | all simulated | paused (head parked at X 219, lifted 50 mm, steady), resumed, complete |
+| FIRMWARE_RESTART | all simulated | "reset" -> "starting" -> configured again, ready |
+| M112, then FIRMWARE_RESTART | all simulated | all three "shutdown: Command request"; ready again |
+| SHAPER_CALIBRATE AXIS=X | all simulated | the accelerometer path works (30105 adxl345_data blocks, the sweep ran 5..133 Hz) but it ENDED in "MCU 'mcu' shutdown: Move queue overflow" - the failure the emulated K1C is known for at this step (the golden printer's note); whether the model is any stricter than the firmware there was not looked into. FIRMWARE_RESTART right after did not bring Klipper back (a whole restart did): not looked into |
+| the same print | mainboard emulated, nozzle + bed simulated | complete, no errors |
+| G28 | bed simulated alone | complete (probes 0.140 / 0.135) |
+| a command without a model | nozzle simulated; a `[hx711s]` section put into printer.cfg | Klipper: "MCU 'nozzle_mcu' error during config: config_hx711s: no model in the simulated chip - set chip.nozzle=emulated" (klippy.log, `scribbler wait`'s error, status's chip error); after `set chip.nozzle=emulated` and a restart: ready. The printer's screen was not looked at |
+
+Print compared, simulated against emulated (motion.log of each run): extruded 49.67 mm both;
+three layers, 15.97 / 15.96 / 15.15 mm against 15.97 / 15.98 / 15.16; end of the last line the
+same but for where the log was cut. **One difference: the layers lie at 0.1 / 0.3 / 0.5 mm with a
+simulated bed chip and at 0.2 / 0.4 / 0.6 with the emulated one** (also in the mix with the
+mainboard emulated). Creality's probe module times the gauges' record by the bed chip's ticks:
+the emulated E230's clock runs at half its stated rate, so its three readings before the
+trigger look 19 ms long where they are 38; the simulated chip says 39. With the true time the
+module puts the bed 0.055 mm lower, and takes its `noz_ex_com: 0.06` off besides. So the
+emulated chain lands on the commanded height by its clock's fault (or the simulated bed's
+stiffness was set by it); the simulated one shows what the module computes from true times on
+a machine whose nozzle does not grow when hot. OPEN: either the E230's emulated clock is put
+right and `gauge_per_mm` looked at again, or the difference is accepted and said.
+
+**Replay comparison** (tools/simchip-replay.py, ignored cargo test
+`replay_of_recorded_chips_is_equivalent` with SCRIBBLER_SIMCHIP_RECORDINGS): an emulated K1C's
+tap logs through start + G28 and through start + heating + the print, replayed into the
+engine: "equivalent" on all three chips both times (mainboard: 10330 and 15481 commands).
+What it compares and what it plays from the recording is at the top of
+klipper_sim_replay.c.inc; the gauges, fans, buttons and accelerometer are counted only. It
+found a real fault (moves after a trigger). Recordings: ~/scribbler-work/src/simchip-work/rec.
+
+**Processor time** (per cent of one core, /proc over 15-30 s, host load 1-3, one printer):
+
+| | mcu | nozzle | bed | chips together | board |
+|---|---|---|---|---|---|
+| idle, emulated | 26 | 51 | 21 | 98 | 40 |
+| idle, simulated | 4.3 | 5.0 | 3.7 | 13 | 52 (still settling after its start) |
+| printing (first layer), emulated | 48 | 53 | 22 | 123 | 86 |
+| printing (first layer), simulated | 29 | 5.9 | 3.6 | 39 | 81 |
+
+Each chip's emulator holds 56 MiB either way. The simulated chips' 4 % at rest is the
+emulator's own millisecond timers (lag report, deadline watch, stall beat), not the model: it
+could go lower. The board's emulator is the larger cost in both cases, and Klipper's own
+lateness there is what the slow-down answers - so the slow-down is much the same either way
+("Klipper late ... a trsync deadline was down to 146 ms away; time passed at down to 1/1.66"
+at every homing, both kinds). Lag: a simulated chip reports 0.0 ms behind nearly always; a few
+"mcu was up to 3 ms behind; time passed at down to 1/1.09 for 0.01 s" lines came during the
+resonance sweep - the host stalling the process, reported as for an emulated chip. No fixed
+slow-down was set anywhere.
+
+**Regression.** Engine test 122 checks; cargo test (all crates) green; `cargo check --target
+x86_64-pc-windows-gnu` clean; PRINTER_BOARDS_TEST 66 checks; describe-all byte-identical (24
+files, against the installed build); the emulated printer on the same emulator build printed
+as before (gd32f303.c's serial path is shared). chip-check basics on a SIMULATED chip: clock
+1.0000, reset, configuration - it says FAIL only for the dictionary's added strings. Not run:
+chip-check on an emulated chip, the RS-485 / unit_bus / bxcan stand-alone tests (not touched),
+macOS and Windows runs.
+
+**A fresh K1C on simulated chips through its first start** (made from firmware 1.3.3.5 with
+`hardware=simulated`, then recipe k1c-stock, 7 m 11 s; an emulated one takes 7 m 47 s): the
+boot loader's version handshake (mcu_util) answered by all three chips, the first-start pages,
+then the factory self-check: nozzle heating completed, bed heating completed, the fans passed,
+input shaping FAILED - "MCU 'mcu' shutdown: Move queue overflow" in the sweep, the screen's
+key:2000 box as on an emulated K1C - Restart, "Self-check completed", home screen, Klipper
+ready. So it gets exactly as far as an emulated K1C does; the one failing step needs the
+sweep's overflow understood (Klipper sends each move to arrive just as a place frees, by its
+reckoning of the chip's clock; a chip's count is exact to the tick, here as in the firmware -
+the board's side of that reckoning is the suspect, as it was for the emulated chips).
+
+**Left.** hx711s / dirzctl (Creality's older probe;
+unmodelled, clear error). A switch per chip in the window. `create NAME MODEL chips=...` from
+firmware (only from=SNAPSHOT takes it; `hardware=simulated` at create is the way - fixed here
+so that a printer just made takes it, seen with `set`, not yet at create itself). The sweep's
+"Move queue overflow". move_count is the stock configuration's (the firmware's depends on what is
+configured: 4086 with nothing, 3794 with the K1C's; a changed printer.cfg gets the table's number). Lower idle cost. Other printers: the table in simulated-chips.md.

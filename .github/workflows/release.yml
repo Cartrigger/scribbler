@@ -12,6 +12,12 @@ permissions:
 
 env:
   QT_VERSION: "6.8.3"
+  # the adb daemon the packages carry (nocry-adbd, for `create ... adb=on` and the window's
+  # "Developer access"): the commit of github.com/destinal/nocry it is built from, and the zig
+  # that builds it (with the download's checksum, from ziglang.org/download/index.json)
+  NOCRY_COMMIT: 9ecca0f96419c5f6fdd3d11a4d5982323a5fc6b0
+  ZIG_VERSION: "0.17.1"
+  ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
   # what the packages' emulators are built without: every window of QEMU's own (the manager
   # shows the screen itself), and what no printer here uses
   SCRIBBLER_CONFIGURE: >-
@@ -28,11 +34,41 @@ env:
     --enable-slirp --enable-vnc --enable-pixman
 
 jobs:
-  linux:
-    name: Linux AppImage
+  # The adb daemons, programs for the printers' processors (static, musl): the same whichever
+  # computer builds them, so built once here and put into all three packages.
+  adbd:
+    name: adb daemons (nocry-adbd)
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+      - name: zig
+        run: |
+          curl -sSfL -o zig.tar.xz https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz
+          echo "$ZIG_SHA256  zig.tar.xz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/zig" && tar -xJf zig.tar.xz -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          zig version
+          tools/package-adbd.sh "$NOCRY_COMMIT" adbd
+          ls -l adbd
+          # as built on the author's computer with the same zig from the same commit (they have come out
+          # byte for byte the same so far; a difference is worth a look, not a failure)
+          printf '%s\n' "27cbf2679001abec434038320cc784170713c3e2d804532cc13771e6514a8f26  nocry-adbd-arm" \
+            "74c742d57b1de5d78dd189f93a668d384a3a34f17ab7bad6be82c29d98c15fd8  nocry-adbd-mipsel" \
+            "0ddd1d6745b8bb95978c54193915c43f901c6bfae202bd95fcaa614cddae4557  nocry-adbd-aarch64" > expected
+          (cd adbd && sha256sum -c ../expected) || echo "::warning::the adb daemons differ from the author's build of nocry $NOCRY_COMMIT with zig $ZIG_VERSION"
+      - uses: actions/upload-artifact@v4
+        with: { name: adbd, path: adbd/ }
+
+  linux:
+    name: Linux AppImage
+    needs: adbd
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: adbd, path: adbd }
       - run: |
           sudo apt-get update
           sudo apt-get install -y qt6-base-dev libqt6opengl6-dev qt6-multimedia-dev qt6-wayland qt6-gtk-platformtheme libgl1-mesa-dev libusb-1.0-0-dev libudev-dev cmake ninja-build libfuse2 file \
@@ -60,6 +96,8 @@ jobs:
           cp gui/build/scribbler-gui host/target/release/scribbler $A/usr/bin/
           cp work/build/qemu-system-mipsel work/build/qemu-system-arm work/build/qemu-system-aarch64 work/build/qemu-system-riscv64 $A/usr/bin/qemu/
           cp "$(command -v debugfs || echo /usr/sbin/debugfs)" $A/usr/bin/tools/
+          # the adb daemons (the printers' programs: linuxdeploy leaves them as they are) and what says where they come from
+          cp adbd/* $A/usr/bin/tools/ && chmod 755 $A/usr/bin/tools/nocry-adbd-arm $A/usr/bin/tools/nocry-adbd-mipsel $A/usr/bin/tools/nocry-adbd-aarch64
           # QEMU's keyboard maps, where the emulators look for them (every VNC screen loads en-us)
           K="$($A/usr/bin/qemu/qemu-system-arm -L help | tail -1)/keymaps"; mkdir -p "$K"
           find work/qemu/pc-bios/keymaps -type f ! -name meson.build -exec cp {} "$K/" \;
@@ -72,6 +110,8 @@ jobs:
           chmod +x linuxdeploy*.AppImage
           export EXTRA_PLATFORM_PLUGINS="libqoffscreen.so;libqwayland-generic.so;libqwayland-egl.so"
           export QMAKE=/usr/bin/qmake6 APPIMAGE_EXTRACT_AND_RUN=1 LDAI_OUTPUT=scribbler-$V-x86_64.AppImage
+          # (said outright: with the printers' ARM and MIPS programs inside, appimagetool finds several architectures and refuses to choose)
+          export ARCH=x86_64
           ./linuxdeploy-x86_64.AppImage --appdir $A --plugin qt --output appimage \
             --executable $A/usr/bin/qemu/qemu-system-mipsel --executable $A/usr/bin/qemu/qemu-system-arm --executable $A/usr/bin/qemu/qemu-system-aarch64 --executable $A/usr/bin/qemu/qemu-system-riscv64 --executable $A/usr/bin/tools/debugfs \
             --desktop-file $A/usr/share/applications/scribbler.desktop --icon-file $A/usr/share/icons/hicolor/256x256/apps/scribbler.png
@@ -87,6 +127,13 @@ jobs:
           squashfs-root/usr/bin/qemu/qemu-system-riscv64 -M help | grep t113-c906
           squashfs-root/usr/bin/qemu/qemu-system-aarch64 -M help | grep sovol-sv08
           squashfs-root/usr/bin/scribbler models
+          # the adb daemons: found by the packaged program for each of the printers' processors, and as they were built
+          squashfs-root/usr/bin/scribbler where --tools | tee tools.txt
+          grep -E "^  arm +.*/usr/bin/tools/nocry-adbd-arm " tools.txt
+          grep -E "^  mips +.*/usr/bin/tools/nocry-adbd-mipsel " tools.txt
+          grep -E "^  aarch64 +.*/usr/bin/tools/nocry-adbd-aarch64 " tools.txt
+          grep "nocry commit: $NOCRY_COMMIT" tools.txt
+          (cd squashfs-root/usr/bin/tools && sed -n 's/^  //p' nocry-adbd.txt | sha256sum -c && ls -l nocry-adbd-LICENSE.txt)
           # a VNC screen starts: the keyboard maps are found
           timeout 5 squashfs-root/usr/bin/qemu/qemu-system-arm -M none -display none -vnc 127.0.0.1:91 -S > vnc.log 2>&1 || true
           cat vnc.log; ! grep -q keymap vnc.log
@@ -100,10 +147,13 @@ jobs:
 
   windows:
     name: Windows (portable folder)
+    needs: adbd
     runs-on: windows-latest
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: adbd, path: adbd }
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -158,6 +208,9 @@ jobs:
           New-Item -ItemType Directory $d | Out-Null
           Copy-Item gui/build/scribbler-gui.exe, host/target/release/scribbler.exe, LICENSE $d/
           Copy-Item -Recurse qemu-stage/* $d/
+          # the adb daemons (the printers' programs) and what says where they come from
+          New-Item -ItemType Directory $d/tools | Out-Null
+          Copy-Item adbd/* $d/tools/
           windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw $d/scribbler-gui.exe
           # the printers' sounds need Qt Multimedia's sound output only (WASAPI, with the "windows" media plugin):
           # not its FFmpeg plugin and FFmpeg's libraries, tens of megabytes of players and decoders
@@ -172,6 +225,15 @@ jobs:
         run: |
           $env:QT_QPA_PLATFORM = 'offscreen'; $env:SCRIBBLER_WORK = "$PWD\smoke"
           $d = (Get-ChildItem -Directory scribbler-*-windows-x64).FullName
+          # the adb daemons: found by the packaged program for each of the printers' processors, and as they were built
+          & "$d\scribbler.exe" where --tools | Tee-Object tools.txt
+          foreach ($a in @('arm +.*tools.nocry-adbd-arm ', 'mips +.*tools.nocry-adbd-mipsel ', 'aarch64 +.*tools.nocry-adbd-aarch64 ', "nocry commit: $env:NOCRY_COMMIT")) {
+            if (-not (Select-String -Quiet -Pattern $a tools.txt)) { Write-Error "where --tools: no line $a"; exit 1 }
+          }
+          foreach ($l in (Get-Content "$d\tools\nocry-adbd.txt" | Where-Object { $_ -match '^  [0-9a-f]{64}  ' })) {
+            $sum, $file = $l.Trim() -split '  '
+            if ((Get-FileHash "$d\tools\$file" -Algorithm SHA256).Hash -ne $sum) { Write-Error "$file is not as it was built"; exit 1 }
+          }
           $p = Start-Process "$d\scribbler-gui.exe" -ArgumentList '--selftest', "$PWD\shot.png" -PassThru -Wait
           if (-not (Test-Path shot.png)) { Write-Error "no picture (exit $($p.ExitCode))"; exit 1 }
           # a VNC screen starts: the keyboard maps are found
@@ -191,9 +253,12 @@ jobs:
 
   macos:
     name: macOS dmg (Apple silicon)
+    needs: adbd
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: adbd, path: adbd }
       - run: brew install ninja meson pkg-config glib pixman libslirp e2fsprogs dylibbundler create-dmg
       - uses: actions/cache@v4
         id: qemu
@@ -245,8 +310,11 @@ jobs:
             n=$(otool -l "$f" | grep -c "path @executable_path/../../libs/" || true)
             while [ "$n" -gt 1 ]; do install_name_tool -delete_rpath @executable_path/../../libs/ "$f"; n=$((n-1)); done
           done
+          # the adb daemons and what says where they come from: the printers' programs (ELF), sealed
+          # with the bundle's other resources, not signed as programs of this computer
+          cp adbd/* $APP/Contents/Resources/tools/ && chmod 755 $APP/Contents/Resources/tools/nocry-adbd-arm $APP/Contents/Resources/tools/nocry-adbd-mipsel $APP/Contents/Resources/tools/nocry-adbd-aarch64
           # ad-hoc signatures (no Apple developer certificate): the programs inside first, the bundle that seals them last
-          for f in $APP/Contents/libs/* $APP/Contents/Resources/qemu/* $APP/Contents/Resources/tools/* $APP/Contents/MacOS/scribbler-cli; do codesign --force -s - "$f"; done
+          for f in $APP/Contents/libs/* $APP/Contents/Resources/qemu/* $APP/Contents/Resources/tools/debugfs $APP/Contents/MacOS/scribbler-cli; do codesign --force -s - "$f"; done
           codesign --force --deep -s - $APP
           codesign --verify --deep $APP
       - name: Smoke test
@@ -257,6 +325,13 @@ jobs:
           $APP/Contents/Resources/qemu/qemu-system-aarch64 -M help | grep sovol-sv08
           $APP/Contents/Resources/qemu/qemu-system-riscv64 -M help | grep t113-c906
           SCRIBBLER_WORK=$PWD/smoke $APP/Contents/MacOS/scribbler-cli models
+          # the adb daemons: found by the packaged program for each of the printers' processors, and as they were built
+          SCRIBBLER_WORK=$PWD/smoke $APP/Contents/MacOS/scribbler-cli where --tools | tee tools.txt
+          grep -E "^  arm +.*/Resources/tools/nocry-adbd-arm " tools.txt
+          grep -E "^  mips +.*/Resources/tools/nocry-adbd-mipsel " tools.txt
+          grep -E "^  aarch64 +.*/Resources/tools/nocry-adbd-aarch64 " tools.txt
+          grep "nocry commit: $NOCRY_COMMIT" tools.txt
+          (cd $APP/Contents/Resources/tools && sed -n 's/^  //p' nocry-adbd.txt | shasum -a 256 -c && ls -l nocry-adbd-LICENSE.txt)
           # a VNC screen starts: the keyboard maps are found
           $APP/Contents/Resources/qemu/qemu-system-arm -M none -display none -vnc 127.0.0.1:91 -S > vnc.log 2>&1 &
           q=$!; sleep 5; kill $q 2>/dev/null || true
@@ -309,5 +384,7 @@ jobs:
             - Linux: `scribbler-*-x86_64.AppImage` (make it executable)
             - Windows: `scribbler-*-windows-x64.zip` (unzip anywhere and run `scribbler-gui.exe`; nothing is installed)
             - macOS: `scribbler-*-macos-arm64.dmg` (not signed by an Apple developer: the first start is refused; allow it under System Settings, Privacy & Security, "Open Anyway")
+
+            For development the packages carry an adb daemon for the printers' processors (nocry-adbd 0.2.0, MIT, built from [nocry](https://github.com/destinal/nocry) at ${{ env.NOCRY_COMMIT }} with zig ${{ env.ZIG_VERSION }}): tick "Developer access" when making a printer, or `scribbler create NAME MODEL adb=on shell=on`.
 
             No firmware of Creality's is in these packages: making a printer fetches it from Creality, or takes a file you have.

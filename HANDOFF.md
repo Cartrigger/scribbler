@@ -6323,3 +6323,103 @@ k3-stock and its nozzle changer, a K1C from k1c-stock, chip-check, the SV08, any
 single-colour and a two-colour print (mains edges first if the watch fires); the move queue at
 saturation in the dynamic control; the regression with a K3 and a K1C; the 3D view (heads in
 docks, colours; `status`'s "docks" is what there is to read).
+
+## The Snapmaker U1 in the 3D view: whole heads in their docks, the carriage fetching them, colours (2026-12-03)
+
+Follows "The Snapmaker U1: the docks". Commits f0c6569 (the record), 181dbcd (the view), f525968
+(the look) and this section's. The look study: ~/scribbler-work/src/snapmaker-u1-look.md. Pictures:
+~/scribbler-work/src/snapmaker-u1-work/view-shots/; scratch, scripts (shot.sh, g.sh) and the test
+G-code: ~/scribbler-work/src/snapmaker-u1-work/view-job/.
+
+**What the U1 looks like now** (gui/looks.json "snapmaker-u1"): the white closed body with the
+dark rim round its open top, the front band with the screen at the right and the word mark's
+place at the left, the door as a black frame with its handle (no pane: the view has no glass),
+feet; two spools flat on each side wall (high at the back, low at the front) and a feeder box
+per side at the back; the gold plate, larger than the printable area, with its front tab; the
+bed on three screws; two round carbon X rods with their end blocks on round Y rods; the white
+carriage with the yellow-orange fan ring, always there; four black tool heads (yellow edge
+stripes, contact socket, three bright pads, latch slot, warning mark, the round motor at the
+back, the orange lever, the tube's fitting) in their docks on the rear bar, each with its long
+pin, side bracket, wiper arm, parking pad, brush and stub; one frosted tray under the four purge
+places; from the rim behind each dock a tube (in the head's filament's colour) and a black cable
+in a tall loop into the head, following it when it is carried. The corner view looks down more
+steeply than on other printers (the body is closed: the inside shows through the top); "See
+through" makes body, spools and screen faint and leaves docks, wipers and tray solid.
+
+**What the format gained** (looks.json's head describes it; every other look is drawn as before -
+the K3, a Hi and a K1C compared pixel for pixel between the installed launcher and this one):
+- `changer {kind: heads, y, x, latch_x, heads | head, colours, each, tube}`: whole tool heads,
+  each a set from `heads`, in its dock or on the carriage; `each` = parts every dock has, `tube`
+  = one or more loops from the frame to each head; in these DX, PX, SIDE, N. The look's `head` is
+  then the carriage (drawn at the nozzle's place whether or not it carries a head).
+- `col: filament` (the head's filament's colour), `{use: SET, shift: [x, y, z]}`, `plate {col,
+  lines}`, `camera {corner: [turned, down]}`, and `est {NAME: number}`: a look's own names for
+  its sums - **every figure judged from photos is in the U1's `est`**, to be corrected there.
+- The waste needed nothing new: four chutes with a pile each inside one tray part.
+- For pictures: `SCRIBBLER_VIEW_SIZE=WxH` (the 3D panel at least that large).
+
+**How tool changes are logged and replayed.** The simulator (printer_boards.c motion_report)
+writes on the motion stream `head <ms> <carried> <dock>` - the head on the carriage and the dock
+the carriage stands in, -1 for none - when either changes (docks_update's latch, not a guess from
+coordinates) and again every second for a listener that came late. The recorder (runner.rs
+HeadWatch) writes it to motion.log when it changes, with `tool <ms> <65 + head> <rrggbb|->` for
+the carried head's filament. motion.rs keeps the state (`Model::head`), ends the strand and a
+purge when the carried head changes, and the window asks it (`nvm_motion_head`): a head is drawn
+in its dock - at the dock's X plus latch_x, where the carriage held it when it let go - until the
+record says the carriage has it, then at the nozzle's place. Without head lines (an older
+emulator's record) the status's `docks` says it; heads taken away by hand (`out`) come from the
+status only. **No change to the World or the description.** The stream has a new kind of line: an
+older recorder copies it into motion.log as it comes (once a second) and an older launcher's
+model passes it over; the new launcher with older emulators falls back to the status. So nothing
+breaks across builds, but **the in-step pick-up needs emulators and launcher of this build**.
+
+**Colours.** A head's filament colour is the printer's own: Klipper's `print_task_config`
+(`filament_color_rgba`, set at the screen, by `SET_PRINT_FILAMENT_CONFIG CONFIG_EXTRUDER=n
+FILAMENT_COLOR_RGBA=RRGGBBAA`, or from a spool's tag), asked of Moonraker every 10 s beside the
+recording and written into the `tool` lines; all four at the factory's white counts as not set.
+Where the record gives no colour the look's `colours` are used (after Snapmaker's product
+picture: black, orange, white, yellow) - also for strands already drawn. The spools' colours in
+the look are those four and do not follow the printer. Purges: the firmware's own flush
+(MOVE_TO_DISCARD_FILAMENT_POSITION, INNER_FLUSH_FILAMENT) stands at park X +10 / -10, Y 300.5
+with the extruder running - the existing purge detection takes it as it is; the coil hangs from
+the nozzle and falls into the tray under that head's place.
+
+**SEEN** (a U1 made by `create` from update 2.1.2.159, fast heating on, started with `scribbler
+start` and SCRIBBLER_QEMU = a private qemu-system-arm with this change; pictures on a private
+Xvfb with the private launcher; the owner's launcher showed it by `--show`):
+- G28 (the firmware fetches head 0), T1, T0, T2, PARK_EXTRUDER1: the head lines at each latch
+  and release (e.g. `head 370252 -1 0`, `-1 -1`, `-1 1`, `1 1` + `tool 372456 66 -`, `1 -1`), the
+  view following: 3-tool-change-T0-to-T2-sequence.png (eight grabs during one change, not in
+  order of time: each is its own window), 1-docked-*.png, 2-head-on-carriage-over-bed.png.
+- Colours set on the printer for heads 0 and 1 (red, blue): `tool 404360 65 E53935`,
+  `tool 400692 66 1E88E5`; squares laid by G-code moves with head 0 then head 1 in those colours
+  (4-two-colours-on-the-bed.png), a purge of each by G-code and one by the firmware's own flush in
+  the tray under their places (4b-purges-in-the-tray.png); 5-see-through.png.
+- **A print was tried and stopped as the docks job expected:** the same moves as a file through
+  `run-test` - Klipper shut down with "mcu: Power loss triggered" (0003-0522-0000-0017) 100 s in,
+  while heating. Not looked into here (the main chip's power-loss watch; no mains edges).
+Checks: cargo test 154 passed (2 new in motion); the launcher builds; the stand-alone
+printer_boards test (63 checks); describe-all byte-identical (24 files); cargo check for
+x86_64-pc-windows-gnu. **Not seen:** the fallback to the status's docks with an older emulator
+(built only); a head taken away by hand; macOS and Windows builds of the launcher; the owner's
+GPU (llvmpipe only). gui/build and host/target were not rebuilt: the installed launcher draws
+the U1 as a plain box until its next build.
+
+**Estimated / open:**
+- **Head 0's body against its nozzle.** The firmware holds the carried heads at X 43.5, 94.2,
+  161.7, 229.2 in their docks (park X +8.5 for head 0, -8.5 for the others), so the nozzles are
+  50.7 mm apart between heads 0 and 1 - yet the photos show the four bodies evenly 67.5 mm apart.
+  The look keeps both: head 0 is the set "u1-first", its body 17 mm left of its nozzle
+  (`HEAD1_DX`), so it hangs off-centre behind the carriage when carried. Which part of that is
+  real (a nozzle off-centre in the "left slot" head, or the carriage mating it elsewhere) is not
+  known; no photo here settles it.
+- Everything in `est`: where the bed sits front to back (BED_BACK), the rim's height over the
+  nozzle (RIM_UP), head and carriage sizes, rod places, the tray's size and place (moved back so
+  that it clears the plate: TRAY_Y 308), wiper arms, spools' and feeders' places, the loops' height.
+- Not drawn: rounded corners, the door's glass, the camera, the LED strips, the top cover (an
+  extra), the plate's sparkle, tubes from the spools to the feeders and up the back.
+- A tube's loop keeps its height wherever the head is (a real tube has a fixed length).
+- A tiny strand shows at a purge place when the head leaves it (the extruder seen a moment late
+  against the axes: motion.rs's rule, as on other printers), at the bed's height.
+- A parked head whose colour the record never said (never carried since the start) shows the
+  look's usual colour even if the printer has one set.

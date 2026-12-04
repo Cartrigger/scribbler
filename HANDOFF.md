@@ -8496,3 +8496,126 @@ patch change. Nothing installed. Printers "probe-ke" and "probe-k1c" (from k1c-s
 SimpleAF's microprobe config and a Tap attached) are kept, stopped.
 
 Commits: 9c3b35f (the probes, launcher, window, README), 294a23b (LDC1612 model), and this section.
+
+## Printers from parts, phase 1: the parts library, the machine file, import, compile, the switch (2026-12-03)
+
+The foundation of `hw-config-design.md` (work folder, section 8, phase 1). No visible change: the
+machine file is made from what describes a printer today and gives back today's printer.json byte
+for byte. Nothing in C changed.
+
+**What exists**
+- `host/core/parts/` - the parts library, compiled in (`src/hw/library_files.rs` lists the files;
+  a test fails when one is missing). `parts/README.md` has the schemas of the three library
+  kinds and of the machine file.
+  - 7 chip families: gd32f303, gd32e230, gd32h737, stm32f103, at32f403a, at32f415, sun8iw20p1
+    (the T113's RISC-V core). Ports, the analogue inputs as the simulator numbers them (the
+    F1 rule; the H737's table), the F1 peripherals' pin options, the emulator, simulated or not.
+  - 34 boards: 11 host (SoC) boards tied to boards.json entries/variants; 22 MCU boards
+    (each model's mainboard chip, tool-head and bed boards, Sovol's two, Snapmaker's main and
+    tool head) with the pins each model's stock printer.cfg uses and their soldered drivers;
+    the attachable Klipper CAN tool head with connector labels. **Printed connector labels are
+    not known for the Creality/Sovol/Snapmaker boards** (`labels_known: false`): parts are wired
+    by the chip's pin names. Labels are a phase-3/5 job (vendor diagrams).
+  - 49 devices by kind: steppers with the three drives (motor/stepper = driver,
+    motor/mclib-stepper = hbridge, motor/closed-loop), TMC2208/2209/2240, heaters, thermistors
+    (NTC 100K curve, 3-point tables), fans (with tach), WS2812, fixed levels, PCF8574, UC1701,
+    buzzer, ADXL345/LIS2DW/LSM6DSO, the probes (built-in CR-Touch, switch, SV08 pad, the four
+    attachable ones, K3 eddy, U1 nozzle coils), load cells (HX711, CS1237, analogue), the prtouch
+    trace, and each per-printer block as a part kind with its parameters: cutter lever and switch,
+    wiper, Hi Z limits, i8 selector, K3 changer/x-stop/eddy, U1 docks/coils/mains/feeders/park
+    sensors, the K1 CFS kit, the box coupling; filament units (from the settings).
+- `host/core/src/hw/` - `import` (description + model + settings + attachments -> machine file),
+  `compile` (machine file -> printer.json; -> the emulators' topology as a structure), `check`
+  (validation: errors / warnings / info), `show` (the tree), `library`, `tests`.
+- **The machine file is `machines/ID/hardware.json`** (machine.json is the printer's record and
+  stays). Boards with chips (run: emulated / simulated / absent; the SoC's core on the host
+  board), links (each chip's line to the SoC as Klipper names it; RS-485 boards behind a chip),
+  parts with `kind`, `part` (library device), `use`, `joint`, `mount` (frame/head/bed, shared by
+  probes, accelerometers, cameras) + `pose`, and `sim`: the simulator's fields of today, with
+  pins as `"chip:PIN"` (or `"chip:LABEL"`), analogue inputs as their pin (`adc`, `analog_in`),
+  drivers by part id. Tool heads by coordinates, units, attachments (adapters, units, probes,
+  cameras), firmware_config (`printer.cfg: manual`, hardware_from), notes (cfg.rs's guesses).
+  The order of printer.json's keys follows cfg.rs's insertions and the stages (config, kit,
+  start, run); a printer.json in an order compile would not make keeps it in `sim_order` (seen
+  only on a run/printer.json written by an older build).
+- **The switch:** `SCRIBBLER_MACHINE_FILE=1` (environment) or `scribbler set ID machine_file=on`
+  (`=off` wins over the environment). In `Machine::prepare`, after cfg.rs's description and the
+  boards behind its chips, `hw::at_start`: switch off - unchanged; switch on - printer.json from
+  hardware.json (imported once if missing; its settings/attachments refreshed each start), then
+  the kit, boxes, guesses, fast heat as before; a note in the run's log when printer.cfg now says
+  something else (the machine file counts). **A printer never started yet** (a new one, or one
+  made from a snapshot - `fresh_meta` drops "started" - including older snapshots without the
+  file) gets hardware.json at its first prepare whatever the switch; with the switch off a
+  failure to write it is only a warning. Snapshots carry it (they copy the printer's files).
+- **Commands (read only):** `scribbler hw ID` (tree), `hw ID check` (exit 1 on an error),
+  `hw ID json`, `hw ID topology`; a printer without a machine file shows one made from its
+  printer.json, not saved. `scribbler parts [chips|boards|devices|KIND] [ID]`.
+  `scribbler describe CFG FW model=M --machine-file OUT` writes the machine file; with
+  `SCRIBBLER_MACHINE_FILE=1` describe prints the description made back from it (written and read).
+- serde_json now has `float_roundtrip` (be01f13): numbers read back exactly. Side effect, a
+  correction: run/printer.json (read and rewritten by the runner at each start) keeps values such
+  as 106.66666666666667 exact where it drifted by one unit in the last place before; a byte change
+  in run/printer.json of existing printers, invisible to the emulators in practice.
+
+**Gates (all held)**
+- `cargo test` (all), with 14 new: every fixture of `src/testdata/hw/` (19 descriptions, 6 golden
+  printers' printer.json with kit/box/guesses/heat, a run's with an attached probe) through a
+  machine file written and read back comes out byte for byte; machine files check without errors
+  and keep no description numbers; the config stage is cfg.rs's; every model has a machine file
+  (with a board: its boards in the library; without one - Ender-3 V3 Mega, K2 Plus, mbox:
+  kinematics and bed only); library complete and valid; validation finds mistakes; topology =
+  runner.rs's chips and each chip's `-M` options (emulated and simulated).
+- **describe-all byte-identical through both paths**, on 19 configurations: describe-all.sh's 12
+  plus the SV08, U1, i8 own board, K1 SE, K1 Max CFS-C, K3 and Hi golden configs
+  (`~/scribbler-work/src/parts-work/describe-more.sh`; `SCRIBBLER_MACHINE_FILE=1` for the new path).
+- **Golden printers started through the new path, SEEN reaching Klipper ready, without speed-ups**
+  (my binary, CPUs 0-7, one at a time, view window on the desktop): parts-k1c (from k1c-stock),
+  parts-hi (hi-cfs-stock), parts-u1 (u1-stock), parts-k3 (k3-stock) - each with machine_file=on,
+  hardware.json imported at its first prepare and printer.json compiled from it. printer.json
+  compared with the old path's for the same printer and settings (prepare with the switch off,
+  a scratch tool in parts-work/oldpath): **byte-identical on all four**. (The Hi's differs from its
+  snapshot's printer.json only in "heat": the snapshot was taken with fast heating on, which its
+  saved settings no longer have.)
+- A printer made from k1c-stock with the switch off: hardware.json written at its first prepare,
+  printer.json unchanged, `hw ID check` clean (then deleted).
+- `cargo check --target x86_64-pc-windows-gnu`: clean.
+
+**What phase 2 must change (World v2, part instances, pin table, bus objects, motor interface)**
+- `qemu/hw/arm/printer_boards.c`:
+  - **BoardDesc** (2178-2440) and **desc_load** (6946, family strings 6976, pins `desc_pin` 6869):
+    read part instances (a list of {kind, id, pins, params}) instead of the fixed blocks; the
+    machine file's `parts` with their `sim` are what a v2 description carries, `compile` emits it.
+    Fixed counts NMCU 5, NDRIVER 8, NFAN 10, NACCEL 2, NHOTEND_MORE 3, ... (2085-2098), NAXIS
+    X/Y/Z/E (2102) become sizes from the description.
+  - **World** (2633-2683): a versioned header and per-part slots laid out by the launcher from
+    the machine file (bitmasks capped at 32 go); every emulator refuses a mismatched version.
+    CAN tool heads (attach.rs 490-523) join the printer's World instead of their own.
+  - **Pin dispatch**: `board_pin_out` (5931-6091) and `board_adc_read` (3027-3085) become a
+    pin -> handler table built at load from the parts' wiring; ADC channels come from the chip
+    family files' `adc` (`library::adc_channel`), not the F1 rule in cfg.rs/mods.rs.
+  - **Bus objects** for I2C/SPI/UART/CAN/RS-485 with devices by address/chip select: the
+    PCF8574 (bit-banged, 2701-2711), the SPI accelerometers (2524-2631, 4514-4870), TMC UART
+    (3091-3300) and TMC2240 (3300-3348) as devices on buses.
+  - **Motor interface**: one motor part with three drives - `axis_step` (5629-5706) for
+    step/dir into a driver; `board_motor_sense` (5863-5903) with qemu/hw/arm/gd32h737.c 442-475
+    for the H-bridge; the closed-loop boards' two halves (step counting here, the RS-485 protocol
+    in qemu/hw/arm/t113_rs485.c from rs485-*.txt) joined through World state. `coordinate()`
+    (2918) becomes a kinematics module.
+  - Per-printer blocks (cutter, kit, changer, docks, coils, mains, feeders, selector, pad, lcd,
+    eddy, z_limits, wiper, x_stop) are already part kinds in the machine file: each becomes a
+    part class like probe_attached.c.inc's (the UnitBoard vtable, unit_frame.h 28-60, is the
+    pattern for a registry).
+- `host/core/src/hw/compile.rs` then emits the v2 description from the parts (and `sim` goes);
+  `runner.rs` starts the emulators from `compile::topology` instead of `runner::chips(desc)`;
+  `cfg.rs` stays only as the importer.
+- Open in phase 1's model: connector labels of the real boards; `toolheads` informative only;
+  units are settings records (not yet parts with links); the machine file does not follow later
+  printer.cfg edits (by design: printer.cfg regeneration is phase 3, design 2.5).
+
+Printers of this job: parts-k1c, parts-hi, parts-u1, parts-k3 (from the golden snapshots, switch
+on), stopped and kept for the next phase's comparisons. Work files in
+`~/scribbler-work/src/parts-work/` (describe-more.sh, gen-boards.py which made the board files,
+the oldpath tool, the KE's machine file ke-hardware.json).
+
+Commits: be01f13 (float_roundtrip), 8cc89cf (library, machine file, import, compile, tests),
+bb40638 (the switch at a start, `hw` and `parts`), and this section.

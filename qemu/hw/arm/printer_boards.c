@@ -2788,6 +2788,13 @@ struct BoardState {
     bool asked_known;
     double dock_y_was;              /* docks_update(): the carriage's Y at the step before */
 
+    /* can=ID: the chip's CAN controller on a bus in another program, a frame a bxcan.h record (attachments: usb_can.c) */
+    char *can_id;
+    uint8_t uid_tag;                /* uid=N: the chip's 96-bit number differs by this (byte 10), so two such boards differ */
+    CharFrontend can_be;
+    uint8_t can_rec[BXCAN_RECORD];
+    int can_have;
+
     /* the report of the motion */
     CharFrontend motion;
     QEMUTimer *motion_timer;
@@ -7441,6 +7448,86 @@ static const BoardDesc *desc_load(const char *path)
 
 #include "klipper_sim_board.c.inc"
 
+/* ---- can=ID: the chip's CAN controller (CAN0; an AT32F403A's CAN2) on a bus elsewhere ---- */
+
+static void boards_can_sent(void *board, const BxCanFrame *f)
+{
+    BoardState *s = ((McuLink *)board)->board;
+    uint8_t rec[BXCAN_RECORD];
+
+    bxcan_pack(f, rec);
+    qemu_chr_fe_write_all(&s->can_be, rec, sizeof(rec));
+}
+
+static int boards_can_room(void *opaque)
+{
+    BoardState *s = opaque;
+
+    return BXCAN_RECORD - s->can_have;
+}
+
+static void boards_can_receive(void *opaque, const uint8_t *buf, int size)
+{
+    BoardState *s = opaque;
+
+    while (size > 0) {
+        int n = MIN(size, BXCAN_RECORD - s->can_have);
+
+        memcpy(s->can_rec + s->can_have, buf, n);
+        s->can_have += n;
+        buf += n;
+        size -= n;
+        if (s->can_have == BXCAN_RECORD) {
+            BxCanFrame f;
+
+            bxcan_unpack(s->can_rec, &f);
+            s->can_have = 0;
+            gd32_can_receive(&s->mcu[s->chip], &f);     /* (one its filters do not take: as on a bus, nobody minds) */
+        }
+    }
+}
+
+static void boards_can_join(BoardState *s)
+{
+    Chardev *chr = s->can_id && *s->can_id ? qemu_chr_find(s->can_id) : NULL;
+
+    if (!s->can_id || !*s->can_id) {
+        return;
+    }
+    if (!chr) {
+        error_report("can: no character device \"%s\"", s->can_id);
+        exit(1);
+    }
+    if (!qemu_chr_fe_init(&s->can_be, chr, &error_fatal)) {
+        exit(1);
+    }
+    qemu_chr_fe_set_handlers(&s->can_be, boards_can_room, boards_can_receive, NULL, NULL, s, NULL, true);
+    s->mcu[s->chip].can_sent = boards_can_sent;
+}
+
+static void boards_get_uid(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    uint8_t tag = BOARDS_MACHINE(obj)->uid_tag;
+
+    visit_type_uint8(v, name, &tag, errp);
+}
+
+static void boards_set_uid(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_uint8(v, name, &BOARDS_MACHINE(obj)->uid_tag, errp);
+}
+
+static char *boards_get_can(Object *obj, Error **errp)
+{
+    return g_strdup(BOARDS_MACHINE(obj)->can_id);
+}
+
+static void boards_set_can(Object *obj, const char *value, Error **errp)
+{
+    g_free(BOARDS_MACHINE(obj)->can_id);
+    BOARDS_MACHINE(obj)->can_id = g_strdup(value);
+}
+
 static void boards_init(MachineState *machine)
 {
     BoardState *s = BOARDS_MACHINE(machine);
@@ -7484,6 +7571,9 @@ static void boards_init(MachineState *machine)
     } else if (d->at32[s->chip] == AT32_F415) {
         at32f415(mcu, s->chip, serial_hd(0));   /* on USB alone, as an STM32F103 */
     }
+    if (s->uid_tag) {
+        mcu->uid[10] = s->uid_tag;              /* (before gd32_init(), which puts the number where the program reads it) */
+    }
     gd32_init(mcu, OBJECT(machine), d->mcu_name[s->chip], d->family[s->chip],
               d->stm32[s->chip] || d->at32[s->chip] == AT32_F415 ? NULL : serial_hd(0));
     if (d->behind[s->chip]) {
@@ -7504,6 +7594,7 @@ static void boards_init(MachineState *machine)
         sim_chip_init(s);           /* no firmware runs: a model of it has the line and the pins */
     }
     gd32_line_rate(mcu, s->line_rate);
+    boards_can_join(s);
     if (s->bootloader) {
         /* Creality's firmware files are named by what the boot loader says: board-firmware.bin */
         g_autofree char *base = g_path_get_basename(machine->kernel_filename ?: s->sim_fw ?: "");
@@ -8033,6 +8124,12 @@ static void boards_class_init(ObjectClass *oc, const void *data)
                                           "hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=0.2 ...");
     object_class_property_add_str(oc, "sim", boards_get_sim, boards_set_sim);
     object_class_property_set_description(oc, "sim", "The chip is simulated: this is its firmware file, read for its dictionary and not run (no -kernel)");
+    object_class_property_add_str(oc, "can", boards_get_can, boards_set_can);
+    object_class_property_set_description(oc, "can", "A character device that is the bus of the chip's CAN controller: "
+                                          "frames as 16-byte records both ways (bxcan.h)");
+    object_class_property_add(oc, "uid", "uint8", boards_get_uid, boards_set_uid, NULL, NULL);
+    object_class_property_set_description(oc, "uid", "Makes the chip's 96-bit number differ (byte 10): two boards of one "
+                                          "description, e.g. CAN nodes Klipper tells apart by it");
     object_class_property_add_str(oc, "sim-state", boards_get_sim_state, NULL);
     object_class_property_set_description(oc, "sim-state", "\"emulated\", or what the simulated chip is doing");
     object_class_property_add_str(oc, "description", boards_get_description, NULL);

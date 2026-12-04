@@ -604,7 +604,7 @@ diff --git a/hw/arm/meson.build b/hw/arm/meson.build
 index 4233a80..9102303 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
-@@ -15,6 +15,13 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
+@@ -15,6 +15,14 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
  arm_common_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa-ref.c'))
  arm_common_ss.add(when: 'CONFIG_STELLARIS', if_true: files('stellaris.c'))
  arm_common_ss.add(when: 'CONFIG_STM32VLDISCOVERY', if_true: files('stm32vldiscovery.c'))
@@ -613,6 +613,7 @@ index 4233a80..9102303 100644
 +arm_common_ss.add(when: 'CONFIG_SNAPMAKER_U1', if_true: files('rk3562.c', 'usb_chip_link.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('t113_rs485.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('usb_adapter.c'))
++arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('usb_can.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('creality_cfs.c', 'creality_nano.c'))
 +arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'gd32h737.c', 'printer_boards.c', 'unit_frame.c', 'nano_board.c', 'lite_board.c', 'mini_board.c', 'cfs_board.c', 'unit_bus.c', 'bxcan.c', 'stm32_usbfs.c', 'at32.c'))
  arm_common_ss.add(when: 'CONFIG_ZYNQ', if_true: files('xilinx_zynq.c'))
@@ -871,12 +872,13 @@ diff --git a/hw/mips/meson.build b/hw/mips/meson.build
 index 390f0fd..a643662 100644
 --- a/hw/mips/meson.build
 +++ b/hw/mips/meson.build
-@@ -4,6 +4,8 @@ common_ss.add(when: 'CONFIG_FW_CFG_MIPS', if_true: files('fw_cfg.c'))
+@@ -4,6 +4,9 @@ common_ss.add(when: 'CONFIG_FW_CFG_MIPS', if_true: files('fw_cfg.c'))
  common_ss.add(when: 'CONFIG_LOONGSON3V', if_true: files('loongson3_bootp.c'))
  mips_ss.add(when: 'CONFIG_LOONGSON3V', if_true: files('loongson3_virt.c'))
  mips_ss.add(when: 'CONFIG_MALTA', if_true: files('malta.c'))
 +mips_ss.add(when: 'CONFIG_X2000', if_true: files('x2000.c', 'x2000_soc.c', 'x2000_msc.c', 'x2000_dpu.c', 'x2000_touch.c', 'x2000_eeprom.c', 'x2000_vpu.c', 'x2000_cfsc.c', 'x2000_eth.c', 'cfsc_kit.c', '../arm/creality_cfs.c', 'x2000_ch341.c', '../arm/t113_rs485.c', '../arm/creality_nano.c', '../arm/t113_can.c'))
 +mips_ss.add(when: 'CONFIG_X2000', if_true: files('../arm/usb_adapter.c'))
++mips_ss.add(when: 'CONFIG_X2000', if_true: files('../arm/usb_can.c'))
  mips_ss.add(when: 'CONFIG_MIPS_CPS', if_true: files('cps.c'))
  
  if 'CONFIG_TCG' in config_all_accel

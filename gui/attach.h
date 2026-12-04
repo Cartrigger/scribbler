@@ -37,6 +37,8 @@ public:
         row->addWidget(addAdapter);
         row->addWidget(addUnit);
         row->addWidget(addProbe);
+        addCamera = new QPushButton(themed("camera-web", QStyle::SP_DesktopIcon), tr("Add a camera…"));
+        row->addWidget(addCamera);
         row->addStretch(1);
         row->addWidget(remove);
         bl->addLayout(row);
@@ -48,6 +50,7 @@ public:
         connect(addAdapter, &QPushButton::clicked, this, [this] { askAdapter(); });
         connect(addUnit, &QPushButton::clicked, this, [this] { askUnit(); });
         connect(addProbe, &QPushButton::clicked, this, [this] { askProbe(); });
+        connect(addCamera, &QPushButton::clicked, this, [this] { askCamera(); });
         connect(remove, &QPushButton::clicked, this, [this] {
             if (auto *it = tree->currentItem())
                 act("detach", it->data(0, Qt::UserRole).toString());
@@ -220,6 +223,122 @@ private:
         act(unit->currentData().toString().toUtf8(), words);
     }
 
+    // the camera a row is (its settings), or nothing
+    QJsonObject cameraOf(QTreeWidgetItem *it) const
+    {
+        return it ? cameraNamed(it->data(0, Qt::UserRole).toString()) : QJsonObject();
+    }
+    QJsonObject cameraNamed(const QString &n) const
+    {
+        for (const auto &v : last["cameras"].toObject()["attached"].toArray())
+            if (!n.isEmpty() && v.toObject()["name"].toString() == n)
+                return v.toObject();
+        return QJsonObject();
+    }
+
+    // A virtual webcam - a UVC camera on the USB socket that shows scribbler's own picture of the
+    // printer - or the chosen one changed: where it is, where it looks, how wide, its size and rate.
+    void askCamera()
+    {
+        const QJsonObject cams = last["cameras"].toObject(), kind = catalogue["cameras"].toObject()["webcam"].toObject();
+        const QJsonObject mine = cameraOf(tree->currentItem());
+        const QJsonObject cur = mine.isEmpty() ? cams["new"].toObject() : mine;
+        const QString editing = mine["name"].toString();
+        QDialog d(this);
+        d.setWindowTitle(editing.isEmpty() ? tr("Add a camera") : tr("Camera %1").arg(editing));
+        auto *f = new QFormLayout(&d);
+        auto *about = new QLabel(editing.isEmpty() ? tr("A USB webcam (UVC, MJPEG and YUYV) in the printer's USB socket that shows scribbler's picture of the printer from where it is placed. "
+                                                        "Pictures are drawn only while the printer's software reads the stream. Placed by default: %1.").arg(cur["about"].toString())
+                                                   : tr("Moved and turned at once; a new size, rate or transfer unplugs it and plugs it in again."));
+        about->setWordWrap(true);
+        f->addRow(about);
+        const QJsonObject k = cams["kernel"].toObject();
+        if (k["uvcvideo"].isBool() && !k["uvcvideo"].toBool())
+            f->addRow(new QLabel(tr("This printer's kernel (%1) has no camera driver (uvcvideo).").arg(k["kernel"].toString())));
+        if (!k["notice"].toString().isEmpty()) {
+            auto *n = new QLabel(k["notice"].toString());
+            n->setWordWrap(true);
+            f->addRow(n);
+        }
+        auto *name = new QLineEdit(editing);
+        name->setPlaceholderText(tr("(named for you: cam, cam2 ...)"));
+        name->setEnabled(editing.isEmpty());
+        auto three = [](const QJsonValue &v, const QString &tip) {
+            auto *box = new QWidget;
+            auto *h = new QHBoxLayout(box);
+            h->setContentsMargins(0, 0, 0, 0);
+            QList<QDoubleSpinBox *> out;
+            const QJsonArray a = v.toArray();
+            for (int i = 0; i < 3; i++) {
+                auto *sp = new QDoubleSpinBox;
+                sp->setRange(-2000, 2000);
+                sp->setDecimals(1);
+                sp->setPrefix(QStringList{"X ", "Y ", "Z "}[i]);
+                sp->setValue(a[i].toDouble());
+                sp->setToolTip(tip);
+                h->addWidget(sp);
+                out << sp;
+            }
+            return std::make_pair(box, out);
+        };
+        const QString coords = tr("mm: X and Y as the firmware's (the bed's front left corner is 0, 0), Z 0 the bed's surface at its lowest; "
+                                  "on the tool head: from the nozzle's tip; on the bed: from its front left corner at its surface");
+        auto pos = three(cur["pos"], coords), look = three(cur["look"], coords);
+        auto *fov = new QDoubleSpinBox;
+        fov->setRange(10, 150);
+        fov->setSuffix(tr(" °"));
+        fov->setValue(cur["fov"].toDouble(60));
+        fov->setToolTip(tr("The picture's field of view from top to bottom"));
+        auto *res = new QComboBox;
+        for (const auto &v : kind["sizes"].toArray())
+            res->addItem(v.toString());
+        if (res->findText(cur["res"].toString()) < 0)
+            res->addItem(cur["res"].toString());
+        res->setCurrentText(cur["res"].toString());
+        res->setToolTip(tr("The camera's own size (its default frame); it offers the others too, as webcams do: the printer's software chooses"));
+        auto *fps = new QSpinBox;
+        fps->setRange(1, 30);
+        fps->setValue(cur["fps"].toInt(15));
+        fps->setSuffix(tr(" frames a second"));
+        fps->setToolTip(tr("Its default rate; it offers 30, 15, 10 and 5 too: the printer's software chooses"));
+        auto *transfer = new QComboBox;
+        transfer->addItem(tr("bulk (held transfers: nothing polls while waiting)"), "bulk");
+        transfer->addItem(tr("isochronous (as most webcams)"), "iso");
+        transfer->setCurrentIndex(cur["transfer"].toString() == "iso" ? 1 : 0);
+        auto *on = new QComboBox;
+        on->addItem(tr("the frame (it stands still)"), "frame");
+        on->addItem(tr("the tool head (a nozzle camera)"), "head");
+        on->addItem(tr("the bed (moves with it)"), "bed");
+        on->setCurrentIndex(qMax(0, on->findData(cur["on"].toString())));
+        auto *render = new QComboBox;
+        render->addItem(tr("on the GPU where there is one, else in software"), "auto");
+        render->addItem(tr("in software"), "software");
+        render->setCurrentIndex(cur["render"].toString() == "software" ? 1 : 0);
+        f->addRow(tr("Name"), name);
+        f->addRow(tr("Where it is"), pos.first);
+        f->addRow(tr("Looks at"), look.first);
+        f->addRow(tr("Fixed to"), on);
+        f->addRow(tr("Field of view"), fov);
+        f->addRow(tr("Size"), res);
+        f->addRow(tr("Rate"), fps);
+        f->addRow(tr("Transfer"), transfer);
+        f->addRow(tr("Pictures drawn"), render);
+        auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        f->addRow(bb);
+        connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+        connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        if (d.exec() != QDialog::Accepted)
+            return;
+        auto triple = [](const QList<QDoubleSpinBox *> &l) { return QStringLiteral("%1,%2,%3").arg(l[0]->value()).arg(l[1]->value()).arg(l[2]->value()); };
+        QStringList words;
+        if (!name->text().trimmed().isEmpty())
+            words << "name=" + name->text().trimmed();
+        words << "pos=" + triple(pos.second) << "look=" + triple(look.second) << QStringLiteral("fov=%1").arg(fov->value()) << "res=" + res->currentText()
+              << QStringLiteral("fps=%1").arg(fps->value()) << "transfer=" + transfer->currentData().toString() << "on=" + on->currentData().toString()
+              << "render=" + render->currentData().toString();
+        act("webcam", words.join(' '));
+    }
+
     // A bed probe (probes.rs): what, where it is wired, where it sits. A printer that has one attached
     // asks first: replace it, or fit both (the owner's rule: never one taken off unasked).
     void askProbe()
@@ -336,7 +455,7 @@ private:
         opWords = words;
         opFailed = false;
         const bool probe = catalogue["probes"].toObject()["types"].toObject().contains(QString::fromUtf8(what));
-        const bool unit = what != "detach" && !probe && !catalogue["adapters"].toObject().contains(QString::fromUtf8(what))
+        const bool unit = what != "detach" && what != "webcam" && !probe && !catalogue["adapters"].toObject().contains(QString::fromUtf8(what))
                           && !catalogue["ports"].toObject().contains(QString::fromUtf8(what));
         opText = what == "detach" ? tr("taking it out…")
                  : unit && running ? tr("plugging in… (its adapter is pulled and put back)") : tr("plugging in…");
@@ -437,6 +556,7 @@ private:
                 watching = false;
         }
         const QString shownNow = QJsonDocument(r["adapters"].toArray()).toJson(QJsonDocument::Compact) + QJsonDocument(r["probes"].toObject()).toJson(QJsonDocument::Compact)
+                                 + QJsonDocument(r["cameras"].toObject()["attached"].toArray()).toJson(QJsonDocument::Compact)
                                  + QStringList(nodes.values()).join('|')
                                  + QStringLiteral("|%1|%2|%3|%4").arg(QString::fromUtf8(opWhat), opWords, opText).arg(watching);
         if (shownNow == shown) {
@@ -553,11 +673,38 @@ private:
             if (name == chosen)
                 tree->setCurrentItem(it);
         }
-        // an adapter being plugged in: its row, before it is in any list
-        if (!opWhat.isEmpty() && opWhat != "detach" && word(opWords, "to").isEmpty()) {
+        // virtual webcams: where each is, and whether anything reads it now
+        for (const auto &v : r["cameras"].toObject()["attached"].toArray()) {
+            const QJsonObject c = v.toObject(), live = c["live"].toObject(), drawn = c["renderer"].toObject();
+            const QString name = c["name"].toString();
+            auto v3 = [](const QJsonValue &x) {
+                const QJsonArray a = x.toArray();
+                return QStringLiteral("%1, %2, %3").arg(a[0].toDouble()).arg(a[1].toDouble()).arg(a[2].toDouble());
+            };
+            const QString on = c["on"].toString() == "head" ? tr(" (on the tool head)") : c["on"].toString() == "bed" ? tr(" (on the bed)") : QString();
+            const QString what = tr("USB webcam %1 at %2 frames a second (UVC, %3), at %4 looking at %5, %6°%7")
+                                     .arg(c["res"].toString()).arg(c["fps"].toInt()).arg(c["transfer"].toString(), v3(c["pos"]), v3(c["look"])).arg(c["fov"].toDouble()).arg(on);
+            QString state = live.isEmpty() ? tr("in the socket at the next start")
+                            : live["streaming"].toBool() ? tr("streaming %1 %2x%3 at %4 a second").arg(live["format"].toString()).arg(live["width"].toInt()).arg(live["height"].toInt()).arg(live["fps"].toDouble(), 0, 'f', 0)
+                            : tr("plugged in; nothing reads it, nothing is drawn");
+            if (live["streaming"].toBool() && drawn["running"].toBool())
+                state += tr("; drawn by %1").arg(drawn["render"].toString());
+            auto *it = new QTreeWidgetItem(tree, {name, what, live.isEmpty() ? QString() : tr("a UVC camera (/dev/video*)"), state});
+            it->setData(0, Qt::UserRole, name);
+            it->setToolTip(1, what);
+            it->setToolTip(3, state + (live.isEmpty() ? QString() : "\n" + tr("%1 pictures asked for: %2 drawn, %3 unchanged (sent again)").arg(live["requests"].toVariant().toLongLong())
+                                                                             .arg(live["new"].toVariant().toLongLong()).arg(live["same"].toVariant().toLongLong())));
+            mark(it, name);
+            if (name == chosen)
+                tree->setCurrentItem(it);
+        }
+        // an adapter being plugged in: its row, before it is in any list (a camera changed has its row)
+        if (!opWhat.isEmpty() && opWhat != "detach" && word(opWords, "to").isEmpty() && !(opWhat == "webcam" && !cameraNamed(word(opWords, "name")).isEmpty())) {
             QString kind = catalogue["adapters"].toObject()[QString::fromUtf8(opWhat)].toObject()["name"].toString();
             if (kind.isEmpty())
                 kind = catalogue["ports"].toObject()[QString::fromUtf8(opWhat)].toObject()["name"].toString();
+            if (kind.isEmpty())
+                kind = catalogue["cameras"].toObject()[QString::fromUtf8(opWhat)].toObject()["name"].toString();
             auto *it = new QTreeWidgetItem(tree, {word(opWords, "name").isEmpty() ? QStringLiteral("…") : word(opWords, "name"), kind.isEmpty() ? QString::fromUtf8(opWhat) : kind, QString(), opText});
             it->setToolTip(3, opText);
             Busy::set(it, 3, !opFailed);
@@ -593,6 +740,11 @@ private:
         addAdapter->setEnabled(hasSocket && !busy && !catalogue.isEmpty());
         addUnit->setEnabled(!busy && named);
         addProbe->setEnabled(!busy && !catalogue["probes"].toObject().isEmpty());
+        const bool camera = !cameraOf(it).isEmpty();
+        addCamera->setEnabled(!busy && (camera || (hasSocket && !catalogue["cameras"].toObject().isEmpty())));
+        addCamera->setText(camera ? tr("Change the camera…") : tr("Add a camera…"));
+        addCamera->setToolTip(camera ? tr("Move or turn the chosen camera, or change its size or rate")
+                              : tr("A USB webcam that shows scribbler's picture of the printer, placed in it like a real camera: drawn only while the printer's software reads it"));
         remove->setEnabled(!busy && named);
         // a button that cannot be pressed says why
         const QString waits = tr("Waits until what is being plugged in or taken out is done.");
@@ -614,7 +766,7 @@ private:
     QMap<QString, QString> nodes;
     QLabel *head, *said;
     QTreeWidget *tree;
-    QPushButton *addAdapter, *addUnit, *addProbe, *remove;
+    QPushButton *addAdapter, *addUnit, *addProbe, *addCamera, *remove;
     QTimer *timer;
     int rounds = 0;
     bool hasSocket = false, busy = false, asking = false;

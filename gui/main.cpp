@@ -8,6 +8,7 @@
 #include <thread>
 #include "widgets.h"
 #include "view3d.h"
+#include "camera.h"
 #include "terminal.h"
 #include "files.h"
 #include "klipperlog.h"
@@ -2824,6 +2825,8 @@ private:
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--camera"))     // a virtual webcam's pictures, headless (camera.h)
+        return cameraMain(argc, argv);
     Machine3D::setDefaultFormat();
     QApplication app(argc, argv);
     QApplication::setApplicationName("scribbler");

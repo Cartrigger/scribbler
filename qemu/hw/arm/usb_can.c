@@ -4,7 +4,9 @@
  * sold with a CAN port.  Nothing of the host's USB or CAN.
  *
  * The adapter is a candleLight: USB 1d50:606f, one vendor interface with a bulk IN pipe 0x81 and a
- * bulk OUT pipe 0x02 - what Linux's gs_usb binds to.  Written from the protocol as the gs_usb
+ * bulk OUT pipe 0x02 - what Linux's gs_usb binds to; a full-speed device only, 32-byte packets,
+ * as the real one (an STM32F072) is: behind a USB 2.0 hub it runs through the hub's transaction
+ * translator.  Written from the protocol as the gs_usb
  * driver and the candleLight firmware document it (no code of either is in here):
  *   control requests to the interface (vendor, little-endian words):
  *     0 HOST_FORMAT   the host's byte order (0x0000beef): taken
@@ -1038,7 +1040,6 @@ static const USBDescStrings uc_strings = {
     } }
 
 static const USBDescIface uc_iface_full = UC_IFACE(32);
-static const USBDescIface uc_iface_high = UC_IFACE(512);
 
 #define UC_DEVICE(ep0, iface) { \
     .bcdUSB = 0x0200, .bMaxPacketSize0 = (ep0), .bNumConfigurations = 1, \
@@ -1046,13 +1047,11 @@ static const USBDescIface uc_iface_high = UC_IFACE(512);
                                    .bMaxPower = 75, .nif = 1, .ifs = (iface) } } }
 
 static const USBDescDevice uc_full = UC_DEVICE(64, &uc_iface_full);
-static const USBDescDevice uc_high = UC_DEVICE(64, &uc_iface_high);
 
 static const USBDesc uc_desc = {
     .id = { .idVendor = 0x1d50, .idProduct = 0x606f, .bcdDevice = 0x0000, .iManufacturer = STR_MANUFACTURER,
             .iProduct = STR_PRODUCT, .iSerialNumber = STR_SERIAL },
     .full = &uc_full,
-    .high = &uc_high,
     .str = uc_strings,
 };
 

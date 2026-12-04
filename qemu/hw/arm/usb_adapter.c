@@ -10,8 +10,11 @@
  *   cp2102   10c4:ea60  Silicon Labs CP2102 (cp210x)
  *   cdc-acm  1a86:55d3  a CDC ACM device (cdc_acm; the identity of QinHeng's CH343, which is one)
  * What each driver does at probe and open is answered; modem lines never change.  The adapter is
- * described at full speed and at high speed, so that it can sit on a high-speed-only host port
- * as it would behind a board's hub; the launcher puts it on the full-speed host where a board has one.
+ * a full-speed device only, as every one of these chips is (the CH343 too; QinHeng's high-speed
+ * parts are others, the CH347 for one): no device qualifier, no other-speed configuration, the
+ * chips' own packet sizes.  Behind a USB 2.0 hub (the K1's) it runs at 12 Mb/s through the hub's
+ * transaction translator; the launcher puts it on the full-speed host where a board has its socket's
+ * two hosts side by side.
  *
  * Behind it, one of:
  *   - the line of t113_rs485.c, made here and named "<id>-bus" (QOM /chardevs/<id>-bus: its
@@ -103,25 +106,13 @@ static const USBDescIface ch340_iface_full = {
     .bNumEndpoints = 3, .bInterfaceClass = 0xff, .bInterfaceSubClass = 0x01, .bInterfaceProtocol = 0x02,
     .eps = (USBDescEndpoint[]) { AD_BULK(USB_DIR_IN | 2, 32), AD_BULK(USB_DIR_OUT | 2, 32), AD_INT(USB_DIR_IN | 1, 8, 1) },
 };
-static const USBDescIface ch340_iface_high = {
-    .bNumEndpoints = 3, .bInterfaceClass = 0xff, .bInterfaceSubClass = 0x01, .bInterfaceProtocol = 0x02,
-    .eps = (USBDescEndpoint[]) { AD_BULK(USB_DIR_IN | 2, 512), AD_BULK(USB_DIR_OUT | 2, 512), AD_INT(USB_DIR_IN | 1, 8, 4) },
-};
 static const USBDescIface ftdi_iface_full = {
     .bNumEndpoints = 2, .bInterfaceClass = 0xff, .bInterfaceSubClass = 0xff, .bInterfaceProtocol = 0xff, .iInterface = STR_PRODUCT,
     .eps = (USBDescEndpoint[]) { AD_BULK(USB_DIR_IN | 1, 64), AD_BULK(USB_DIR_OUT | 2, 64) },
 };
-static const USBDescIface ftdi_iface_high = {
-    .bNumEndpoints = 2, .bInterfaceClass = 0xff, .bInterfaceSubClass = 0xff, .bInterfaceProtocol = 0xff, .iInterface = STR_PRODUCT,
-    .eps = (USBDescEndpoint[]) { AD_BULK(USB_DIR_IN | 1, 512), AD_BULK(USB_DIR_OUT | 2, 512) },
-};
 static const USBDescIface cp_iface_full = {
     .bNumEndpoints = 2, .bInterfaceClass = 0xff, .iInterface = STR_PRODUCT,
     .eps = (USBDescEndpoint[]) { AD_BULK(USB_DIR_IN | 1, 64), AD_BULK(USB_DIR_OUT | 1, 64) },
-};
-static const USBDescIface cp_iface_high = {
-    .bNumEndpoints = 2, .bInterfaceClass = 0xff, .iInterface = STR_PRODUCT,
-    .eps = (USBDescEndpoint[]) { AD_BULK(USB_DIR_IN | 1, 512), AD_BULK(USB_DIR_OUT | 1, 512) },
 };
 
 /* CDC ACM: a communication interface with its four functional descriptors, and a data interface */
@@ -138,12 +129,6 @@ static const USBDescIface acm_ifaces_full[] = {
     { .bInterfaceNumber = 1, .bNumEndpoints = 2, .bInterfaceClass = 0x0a,
       .eps = (USBDescEndpoint[]) { AD_BULK(USB_DIR_IN | 1, 64), AD_BULK(USB_DIR_OUT | 1, 64) } },
 };
-static const USBDescIface acm_ifaces_high[] = {
-    { .bInterfaceNumber = 0, .bNumEndpoints = 1, .bInterfaceClass = 0x02, .bInterfaceSubClass = 0x02, .bInterfaceProtocol = 0x01,
-      ACM_OTHERS, .eps = (USBDescEndpoint[]) { AD_INT(USB_DIR_IN | 2, 16, 4) } },
-    { .bInterfaceNumber = 1, .bNumEndpoints = 2, .bInterfaceClass = 0x0a,
-      .eps = (USBDescEndpoint[]) { AD_BULK(USB_DIR_IN | 1, 512), AD_BULK(USB_DIR_OUT | 1, 512) } },
-};
 
 #define AD_DEVICE(usb, class, ep0, n, ifaces, ma) { \
     .bcdUSB = (usb), .bDeviceClass = (class), .bMaxPacketSize0 = (ep0), .bNumConfigurations = 1, \
@@ -156,12 +141,6 @@ static const USBDescDevice ad_full[CHIP_N] = {
     [CHIP_CP2102]  = AD_DEVICE(0x0110, 0, 64, 1, &cp_iface_full, 100),
     [CHIP_CDC_ACM] = AD_DEVICE(0x0110, 0x02, 8, 2, acm_ifaces_full, 100),
 };
-static const USBDescDevice ad_high[CHIP_N] = {
-    [CHIP_CH340]   = AD_DEVICE(0x0200, 0xff, 64, 1, &ch340_iface_high, 98),
-    [CHIP_FT232R]  = AD_DEVICE(0x0200, 0, 64, 1, &ftdi_iface_high, 90),
-    [CHIP_CP2102]  = AD_DEVICE(0x0200, 0, 64, 1, &cp_iface_high, 100),
-    [CHIP_CDC_ACM] = AD_DEVICE(0x0200, 0x02, 64, 2, acm_ifaces_high, 100),
-};
 
 static const USBDescStrings ad_strings[CHIP_N] = {
     [CHIP_CH340]   = { [STR_PRODUCT] = "USB Serial" },
@@ -172,16 +151,16 @@ static const USBDescStrings ad_strings[CHIP_N] = {
 
 static const USBDesc ad_desc[CHIP_N] = {
     [CHIP_CH340]   = { .id = { .idVendor = 0x1a86, .idProduct = 0x7523, .bcdDevice = 0x0254, .iProduct = STR_PRODUCT },
-                       .full = &ad_full[CHIP_CH340], .high = &ad_high[CHIP_CH340], .str = ad_strings[CHIP_CH340] },
+                       .full = &ad_full[CHIP_CH340], .str = ad_strings[CHIP_CH340] },
     [CHIP_FT232R]  = { .id = { .idVendor = 0x0403, .idProduct = 0x6001, .bcdDevice = 0x0600, .iManufacturer = STR_MANUFACTURER,
                                .iProduct = STR_PRODUCT, .iSerialNumber = STR_SERIAL },
-                       .full = &ad_full[CHIP_FT232R], .high = &ad_high[CHIP_FT232R], .str = ad_strings[CHIP_FT232R] },
+                       .full = &ad_full[CHIP_FT232R], .str = ad_strings[CHIP_FT232R] },
     [CHIP_CP2102]  = { .id = { .idVendor = 0x10c4, .idProduct = 0xea60, .bcdDevice = 0x0100, .iManufacturer = STR_MANUFACTURER,
                                .iProduct = STR_PRODUCT, .iSerialNumber = STR_SERIAL },
-                       .full = &ad_full[CHIP_CP2102], .high = &ad_high[CHIP_CP2102], .str = ad_strings[CHIP_CP2102] },
+                       .full = &ad_full[CHIP_CP2102], .str = ad_strings[CHIP_CP2102] },
     [CHIP_CDC_ACM] = { .id = { .idVendor = 0x1a86, .idProduct = 0x55d3, .bcdDevice = 0x0443, .iManufacturer = STR_MANUFACTURER,
                                .iProduct = STR_PRODUCT, .iSerialNumber = STR_SERIAL },
-                       .full = &ad_full[CHIP_CDC_ACM], .high = &ad_high[CHIP_CDC_ACM], .str = ad_strings[CHIP_CDC_ACM] },
+                       .full = &ad_full[CHIP_CDC_ACM], .str = ad_strings[CHIP_CDC_ACM] },
 };
 
 /* ---- the tap ---- */

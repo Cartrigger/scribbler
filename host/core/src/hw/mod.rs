@@ -261,6 +261,8 @@ pub(crate) const SLOTS: &[Slot] = &[
     slot("thermistor_tables", "thermistor-table", "", Shape::MapObject),
     slot("held_high", "fixed-level", "high", Shape::MapScalar),
     slot("accel_spi", "accelerometer", "spi", Shape::One),
+    // thermistors on inputs nothing else is on (cfg.rs unwired_sensors): they read as unplugged
+    slot("unwired_sensors", "thermistor", "unwired", Shape::Many),
     // the K1 CFS kit (hardware_mods.rs)
     slot("kit", "mod-kit", "", Shape::One),
     // the description's coupling to the filament boxes (machine.rs box_member)
@@ -287,6 +289,7 @@ pub(crate) const ORDER: &[(&str, Stage)] = &[
     ("changer", Stage::Config), ("x_stop", Stage::Config), ("eddy", Stage::Config), ("z_motors", Stage::Config),
     ("gantry_points", Stage::Config), ("probe_offset", Stage::Config), ("pad", Stage::Config),
     ("thermistor_tables", Stage::Config), ("held_high", Stage::Config), ("accel_spi", Stage::Config),
+    ("unwired_sensors", Stage::Config),
     ("held_low", Stage::Kit), ("cut_switch", Stage::Kit), ("cut_switch_high", Stage::Kit), ("kit", Stage::Kit),
     ("box", Stage::Start), ("guesses", Stage::Start), ("heat", Stage::Start),
     ("probes", Stage::Run),

@@ -2096,6 +2096,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(BoardState, BOARDS_MACHINE)
 #define NPLACE          4           /* places in a nozzle changer's rack */
 #define NBUTTON         3
 #define NANALOG         32          /* analogue inputs that are held at a level */
+#define NUNWIRED        8           /* thermistors of the configuration that nothing simulated is on */
 #define P(mcu, port, n) ((mcu) << 8 | GD32_PIN(port, n))    /* a pin of one of the printer's chips */
 #define NOPIN           (-1)
 
@@ -2267,6 +2268,11 @@ typedef struct BoardDesc {
     struct {                        /* thermistors that only feel the room, or mcu -1 */
         int mcu, channel;
     } extra_adc[4];
+    struct {                        /* thermistors nothing simulated is on ("unwired_sensors"): they read as unplugged */
+        int mcu, channel;
+        char what[96];              /* "PC5 (heater_generic chamber_heater's sensor)" */
+    } unwired[NUNWIRED];
+    int nunwired;
     /*
      * A coil around each tool head's nozzle (the Snapmaker U1's probe; "coils"): an oscillator on a
      * pin that the head's chip counts (at32.c, "the coil").  See board_count_hz().  pin NOPIN: none.
@@ -3068,6 +3074,22 @@ static unsigned board_adc_read(void *opaque, int channel)
             double height = nozzle_height(s);
 
             return height < 0 ? MIN(-height * s->d->gauge_per_mm, 4095) : 0;
+        }
+    }
+    for (i = 0; i < s->d->nunwired; i++) {
+        /*
+         * A thermistor the configuration names on an input nothing simulated is on: unplugged,
+         * only the pull-up (full scale) - Klipper then says the sensor is open, where 0 would
+         * read as a short (thousands of degrees).  Said once.  Other free inputs stay at 0.
+         */
+        if (s->d->unwired[i].mcu == l->index && s->d->unwired[i].channel == channel) {
+            static uint32_t told;
+
+            if (!(told >> i & 1)) {
+                told |= 1u << i;
+                fprintf(stderr, "%s: nothing simulated on this pin - it reads as unplugged\n", s->d->unwired[i].what);
+            }
+            return 4095;
         }
     }
     if (s->d->family[l->index] == GD32_H737) {
@@ -7335,6 +7357,20 @@ static const BoardDesc *desc_load(const char *path)
             if (sub && i < 4) {
                 d->extra_adc[i].mcu = desc_num(sub, "mcu", -1);
                 d->extra_adc[i++].channel = desc_num(sub, "channel", 0);
+            }
+        }
+    }
+    /* thermistors of the configuration on inputs nothing is on (cfg.rs unwired_sensors) */
+    l = qdict_get_qlist(o, "unwired_sensors");
+    d->nunwired = 0;
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && d->nunwired < NUNWIRED) {
+                d->unwired[d->nunwired].mcu = desc_num(sub, "mcu", -1);
+                d->unwired[d->nunwired].channel = desc_num(sub, "channel", 0);
+                snprintf(d->unwired[d->nunwired++].what, sizeof(d->unwired[0].what), "%s (%s's sensor)",
+                         qdict_get_try_str(sub, "pin") ?: "?", qdict_get_try_str(sub, "section") ?: "?");
             }
         }
     }

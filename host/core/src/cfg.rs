@@ -1253,7 +1253,50 @@ pub fn describe_with(path: &Path, fw: Option<&Path>, hints: &Hints) -> Result<(V
         }
     }
     sovol_gantry(&p, &mut d, &mut guesses);
+    unwired_sensors(&p, &mut d);
     Ok((Value::Object(d), guesses))
+}
+
+/// Thermistors the configuration has on an analogue input that nothing above wires - a
+/// [heater_generic] or [temperature_fan] on a pin of its own: "unwired_sensors", each with its
+/// chip, channel, section and pin. The simulator reads them as unplugged (full scale: only the
+/// pull-up), so that Klipper says the sensor is open instead of reading a short's 5000 C. Any
+/// other input nothing is on reads as before (0: some firmware reads free inputs for a board id).
+fn unwired_sensors(p: &Printer, d: &mut serde_json::Map<String, Value>) {
+    // sensors that are not read through the chip's converter (sensor_pin is a select line, or none)
+    const NOT_ANALOGUE: &[&str] = &["MAX6675", "MAX31855", "MAX31856", "MAX31865", "DS18B20", "temperature_mcu", "temperature_host"];
+    // wired: every input the description puts something on, under any key ({adc_mcu, adc_channel} or {mcu, channel})
+    fn walk(v: &Value, wired: &mut HashSet<(i64, i64)>) {
+        match v {
+            Value::Object(o) => {
+                for (mcu, channel) in [("adc_mcu", "adc_channel"), ("mcu", "channel")] {
+                    if let (Some(m), Some(c)) = (o.get(mcu).and_then(Value::as_i64), o.get(channel).and_then(Value::as_i64)) {
+                        wired.insert((m, c));
+                    }
+                }
+                o.values().for_each(|v| walk(v, wired));
+            }
+            Value::Array(a) => a.iter().for_each(|v| walk(v, wired)),
+            _ => {}
+        }
+    }
+    let mut wired = HashSet::new();
+    d.values().for_each(|v| walk(v, &mut wired));
+    let mut list = Vec::new();
+    for (name, s) in p.cfg.iter() {
+        let (Some(pin), Some(kind)) = (s.get("sensor_pin"), s.get("sensor_type")) else { continue };
+        if NOT_ANALOGUE.iter().any(|k| kind.trim().eq_ignore_ascii_case(k)) {
+            continue;
+        }
+        let Some(adc) = p.adc(Some(pin)) else { continue };
+        if wired.insert(adc) {
+            let pin = pin.rsplit(':').next().unwrap_or(pin).trim().trim_start_matches(['^', '~', '!']).trim();
+            list.push(json!({"mcu": adc.0, "channel": adc.1, "section": name, "pin": pin}));
+        }
+    }
+    if !list.is_empty() {
+        d.insert("unwired_sensors".into(), Value::Array(list));
+    }
 }
 
 /// A three-point [thermistor NAME] table and the pull-up it is read against, for a heater
@@ -1527,6 +1570,35 @@ cut_pos_max:-10
         let (d, _) = describe(&path, None).unwrap();
         assert_eq!((d["axes"][0]["stop"].as_str(), d["axes"][0].get("stop_above")), (Some("0:PB11"), None));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_thermistor_nothing_wires_is_listed_as_unwired() {
+        // a fork's [heater_generic] on a pin of its own; a [temperature_sensor] (wired: it feels the room), a
+        // MAX31865 (its sensor_pin is a select line) and the probe's sensor_pin (no sensor_type) are not listed
+        let dir = std::env::temp_dir().join(format!("scribbler-unwiredcfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("printer.cfg"), "[mcu]\nserial: /dev/ttyS1\n[mcu nozzle_mcu]\nserial: /dev/ttyS7\n[printer]\nkinematics: cartesian\n\
+            [extruder]\nheater_pin: nozzle_mcu:PB8\nsensor_type: EPCOS 100K B57560G104F\nsensor_pin: nozzle_mcu:PA0\n\
+            [heater_bed]\nheater_pin: PB2\nsensor_type: EPCOS 100K B57560G104F\nsensor_pin: PC4\n\
+            [heater_generic chamber_heater]\nheater_pin: PB3\nsensor_type: Generic 3950\nsensor_pin: ^PC5\n\
+            [temperature_fan board_fan]\npin: PB4\nsensor_type: EPCOS 100K B57560G104F\nsensor_pin: nozzle_mcu:PA1\n\
+            [temperature_sensor room]\nsensor_type: EPCOS 100K B57560G104F\nsensor_pin: PC3\n\
+            [temperature_sensor pt100]\nsensor_type: MAX31865\nsensor_pin: PA4\n\
+            [bltouch]\nsensor_pin: PC14\ncontrol_pin: PC13\n").unwrap();
+        let (d, _) = describe(&dir.join("printer.cfg"), None).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(d["unwired_sensors"], json!([{"mcu": 0, "channel": 15, "section": "heater_generic chamber_heater", "pin": "PC5"},
+                                                {"mcu": 1, "channel": 1, "section": "temperature_fan board_fan", "pin": "PA1"}]));
+        assert_eq!(d["thermistors"][0], json!({"mcu": 0, "channel": 13, "name": "room"}));
+        // nothing unwired: no key, the description as before
+        let dir = std::env::temp_dir().join(format!("scribbler-wiredcfg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("printer.cfg"), "[mcu]\nserial: /dev/ttyS1\n[printer]\nkinematics: cartesian\n\
+            [extruder]\nheater_pin: PB8\nsensor_type: EPCOS 100K B57560G104F\nsensor_pin: PA0\n").unwrap();
+        let (d, _) = describe(&dir.join("printer.cfg"), None).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(d.get("unwired_sensors").is_none());
     }
 
     #[test]

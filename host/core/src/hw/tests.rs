@@ -73,6 +73,18 @@ fn every_description_comes_back_byte_for_byte() {
     }
 }
 
+/// A thermistor nothing wires (cfg.rs "unwired_sensors") goes through the machine file and comes back as it was.
+#[test]
+fn unwired_sensors_come_back() {
+    let (_, mut d) = fixture("desc-ke.json");
+    d["unwired_sensors"] = serde_json::json!([{"mcu": 0, "channel": 15, "section": "heater_generic chamber_heater", "pin": "PC5"}]);
+    let hw = machine_file(&d, "ender3-v3-ke", &serde_json::json!({}), &serde_json::json!({}));
+    let back: Value = serde_json::from_str(&serde_json::to_string_pretty(&hw).unwrap()).unwrap();
+    let made = compile::printer_json(&back).unwrap();
+    assert_eq!(serde_json::to_string_pretty(&made).unwrap(), serde_json::to_string_pretty(&d).unwrap());
+    assert!(hw.get("sim_order").is_none());
+}
+
 #[test]
 fn machine_files_of_todays_models_check_without_errors() {
     for (name, model, settings, attachments) in fixtures() {

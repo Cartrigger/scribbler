@@ -894,15 +894,16 @@ index 1543ee6..07896c8 100644
 +config SCRIBBLER_WIFI_AP
 +    bool
 diff --git a/hw/misc/meson.build b/hw/misc/meson.build
-index 23265f6..6b674eb 100644
+index 23265f6..c41628e 100644
 --- a/hw/misc/meson.build
 +++ b/hw/misc/meson.build
-@@ -168,3 +168,5 @@ system_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa_ec.c'))
+@@ -168,3 +168,6 @@ system_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa_ec.c'))
  
  # HPPA devices
  system_ss.add(when: 'CONFIG_LASI', if_true: files('lasi.c'))
 +
 +system_ss.add(when: 'CONFIG_SCRIBBLER_WIFI_AP', if_true: files('scribbler_wifi_ap.c', 'scribbler_bcm43430.c'))
++system_ss.add(when: 'CONFIG_USB', if_true: files('scribbler_usb2_hub.c'))
 diff --git a/hw/net/Kconfig b/hw/net/Kconfig
 index b56a173..5edcbb1 100644
 --- a/hw/net/Kconfig
@@ -1535,10 +1536,335 @@ index 040cf15..64f0b2b 100644
                      if (s->data_len == 0) {
                          s->mode = USB_MSDM_CSW;
 diff --git a/hw/usb/hcd-dwc2.c b/hw/usb/hcd-dwc2.c
-index cd3b611..d80a7af 100644
+index cd3b611..290efa8 100644
 --- a/hw/usb/hcd-dwc2.c
 +++ b/hw/usb/hcd-dwc2.c
-@@ -461,9 +461,28 @@ static void dwc2_attach(USBPort *port)
+@@ -220,6 +220,138 @@ static const char *dirs[] = {
+     "Out", "In"
+ };
+ 
++/*
++ * scribbler: what the model keeps beside DWC2State (whose layout is QEMU's header):
++ * - split transactions under way.  A full- or low-speed device behind a high-speed hub is
++ *   reached through the hub's transaction translator: the driver sends a start split (HCSPLT
++ *   SpltEna; the data of an OUT or SETUP goes with it) and, once that is ACKed, a complete
++ *   split (CompSplt) that brings the device's answer.  Here the start split is taken at once
++ *   (ACK) and the transaction is carried out with the device when the complete split comes;
++ *   a NAK of a bulk or control endpoint is tried again by the model as for an unsplit one,
++ *   an interrupt endpoint's NAK halts the channel as the hardware does.  Isochronous splits
++ *   are not done (transaction error).
++ * - what a device delivered beyond the packets the guest asked for.  A device of this
++ *   computer (usb-host) keeps its own packet size whatever speed the guest sees it at: a
++ *   SuperSpeed stick sends 512- or 1024-byte packets where the guest, at full speed, asks
++ *   for 64 at a time.  Such an IN is asked of the device in whole device packets and the
++ *   rest kept for the endpoint's next INs, as the bytes would have come at full speed.
++ */
++#define DWC2_SPLITS     16
++#define DWC2_SURPLUS    8
++#define DWC2_PKT_MAX    1024
++
++typedef struct DWC2Split {
++    bool used;
++    uint8_t devadr, epnum, epdir;
++    uint32_t pid, len;
++    uint8_t data[DWC2_PKT_MAX];
++} DWC2Split;
++
++typedef struct DWC2Surplus {
++    USBEndpoint *ep;                    /* NULL: free */
++    uint32_t len, off;
++    uint8_t data[DWC2_MAX_XFER_SIZE > 4096 ? 4096 : DWC2_MAX_XFER_SIZE];
++} DWC2Surplus;
++
++typedef struct DWC2Extra {
++    DWC2State *s;
++    DWC2Split split[DWC2_SPLITS];
++    DWC2Surplus surplus[DWC2_SURPLUS];
++    uint32_t glen[DWC2_NB_CHAN];        /* an IN asked of the device in whole device packets: the guest's size */
++    bool isoc_said;
++} DWC2Extra;
++
++static DWC2Extra *dwc2_extra(DWC2State *s)
++{
++    static DWC2Extra *all[4];
++    int i;
++
++    for (i = 0; i < ARRAY_SIZE(all); i++) {
++        if (all[i] && all[i]->s == s) {
++            return all[i];
++        }
++    }
++    for (i = 0; i < ARRAY_SIZE(all); i++) {
++        if (!all[i]) {
++            all[i] = g_new0(DWC2Extra, 1);
++            all[i]->s = s;
++            return all[i];
++        }
++    }
++    g_assert_not_reached();
++}
++
++static DWC2Split *dwc2_split_find(DWC2Extra *x, uint32_t devadr, uint32_t epnum,
++                                  uint32_t epdir, bool make)
++{
++    DWC2Split *free = NULL;
++    int i;
++
++    for (i = 0; i < DWC2_SPLITS; i++) {
++        DWC2Split *sp = &x->split[i];
++        if (sp->used && sp->devadr == devadr && sp->epnum == epnum && sp->epdir == epdir) {
++            return sp;
++        }
++        if (!sp->used && !free) {
++            free = sp;
++        }
++    }
++    if (!make) {
++        return NULL;
++    }
++    if (!free) {
++        free = &x->split[0];            /* more than the driver can have going: the oldest slot */
++    }
++    memset(free, 0, offsetof(DWC2Split, data));
++    free->used = true;
++    free->devadr = devadr;
++    free->epnum = epnum;
++    free->epdir = epdir;
++    return free;
++}
++
++static DWC2Surplus *dwc2_surplus_find(DWC2Extra *x, USBEndpoint *ep, bool make)
++{
++    DWC2Surplus *free = NULL;
++    int i;
++
++    for (i = 0; i < DWC2_SURPLUS; i++) {
++        if (x->surplus[i].ep == ep) {
++            return &x->surplus[i];
++        }
++        if (!x->surplus[i].ep && !free) {
++            free = &x->surplus[i];
++        }
++    }
++    if (!make) {
++        return NULL;
++    }
++    if (!free) {
++        free = &x->surplus[0];
++    }
++    free->ep = ep;
++    free->len = free->off = 0;
++    return free;
++}
++
++/* a device gone, reset or set up anew: nothing it said before is handed out any more */
++static void dwc2_forget_device(DWC2State *s, USBDevice *dev, int devadr)
++{
++    DWC2Extra *x = dwc2_extra(s);
++    int i;
++
++    for (i = 0; i < DWC2_SURPLUS; i++) {
++        if (x->surplus[i].ep && x->surplus[i].ep->dev == dev) {
++            x->surplus[i].ep = NULL;
++        }
++    }
++    for (i = 0; devadr >= 0 && i < DWC2_SPLITS; i++) {
++        if (x->split[i].used && x->split[i].devadr == devadr) {
++            x->split[i].used = false;
++        }
++    }
++}
++
+ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
+                                USBEndpoint *ep, uint32_t index, bool send)
+ {
+@@ -230,6 +362,13 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
+     uint32_t chan, epnum, epdir, eptype, mps, pid, pcnt, len, tlen, intr = 0;
+     uint32_t tpcnt, stsidx, actual = 0;
+     bool do_intr = false, done = false;
++    /* scribbler: split transactions, and INs asked of the device in its own packet size */
++    uint32_t hcsplt = s->hreg1[index + 1];
++    bool split = hcsplt & HCSPLT_SPLTENA;
++    bool csplit = split && (hcsplt & HCSPLT_COMPSPLT);
++    DWC2Extra *x = dwc2_extra(s);
++    DWC2Split *sp = NULL;
++    uint32_t dmps = 0;
+ 
+     epnum = get_field(hcchar, HCCHAR_EPNUM);
+     epdir = get_bit(hcchar, HCCHAR_EPDIR);
+@@ -262,15 +401,66 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
+         pid = epdir ? USB_TOKEN_IN : USB_TOKEN_OUT;
+     }
+ 
++    if (split && eptype == USB_ENDPOINT_XFER_ISOC) {
++        if (!x->isoc_said) {
++            qemu_log_mask(LOG_UNIMP, "%s: isochronous split transactions are not done\n", __func__);
++            x->isoc_said = true;
++        }
++        intr = HCINTMSK_XACTERR | HCINTMSK_CHHLTD;
++        goto halt;
++    }
++    if (split && !csplit) {
++        /* start split: the hub's translator takes the transaction (and an OUT's data) */
++        if (!send) {
++            return;
++        }
++        sp = dwc2_split_find(x, devadr, epnum, epdir, true);
++        sp->pid = pid;
++        sp->len = 0;
++        if (pid != USB_TOKEN_IN) {
++            sp->len = MIN(len, DWC2_PKT_MAX);
++            trace_usb_dwc2_memory_read(hcdma, sp->len);
++            if (dma_memory_read(&s->dma_as, hcdma, sp->data, sp->len,
++                                MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
++                qemu_log_mask(LOG_GUEST_ERROR, "%s: dma_memory_read failed\n", __func__);
++            }
++        }
++        if (pid == USB_TOKEN_SETUP && dev) {
++            dwc2_forget_device(s, dev, -1);
++        }
++        intr = HCINTMSK_ACK | HCINTMSK_CHHLTD;
++        goto halt;
++    }
++    if (csplit && send) {
++        sp = dwc2_split_find(x, devadr, epnum, epdir, false);
++        if (!sp) {                      /* a complete split with no start split taken */
++            intr = HCINTMSK_XACTERR | HCINTMSK_CHHLTD;
++            goto halt;
++        }
++        pid = sp->pid;
++    }
++    if (ep && (eptype == USB_ENDPOINT_XFER_BULK || eptype == USB_ENDPOINT_XFER_INT)) {
++        dmps = ep->max_packet_size;
++    }
++
+     if (send) {
+         tlen = len;
+-        if (p->small) {
+-            if (tlen > mps) {
+-                tlen = mps;
++        if (p->small && !split) {
++            /*
++             * scribbler: one packet at a time - but never less than the device's own packet,
++             * which a device of this computer may have bigger than the guest's (a USB 3
++             * stick seen at full speed: 1024 against 64).  Cut at the guest's 64 bytes, the
++             * stick's 512-byte answer overflowed the host's request (babble) and the guest
++             * reset the stick for good.
++             */
++            if (tlen > MAX(mps, dmps)) {
++                tlen = MAX(mps, dmps);
+             }
+         }
+-
+-        if (pid != USB_TOKEN_IN) {
++        if (csplit && pid != USB_TOKEN_IN) {
++            tlen = sp->len;
++            memcpy(s->usb_buf[chan], sp->data, tlen);
++        } else if (pid != USB_TOKEN_IN) {
+             trace_usb_dwc2_memory_read(hcdma, tlen);
+             if (dma_memory_read(&s->dma_as, hcdma, s->usb_buf[chan], tlen,
+                                 MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
+@@ -278,10 +468,37 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
+                               __func__);
+             }
+         }
++        if (pid == USB_TOKEN_SETUP && dev && !csplit) {
++            dwc2_forget_device(s, dev, -1);
++        }
+ 
+         usb_packet_init(&p->packet);
+         usb_packet_setup(&p->packet, pid, ep, 0, hcdma,
+                          pid != USB_TOKEN_IN, true);
++        x->glen[chan] = 0;
++        if (pid == USB_TOKEN_IN && dmps > mps && tlen % dmps) {
++            /* scribbler: the device's packets are bigger than the guest's: see DWC2Extra */
++            DWC2Surplus *sur = dwc2_surplus_find(x, ep, false);
++
++            if (sur && sur->off < sur->len) {
++                uint32_t n = MIN(tlen, sur->len - sur->off);
++
++                memcpy(s->usb_buf[chan], sur->data + sur->off, n);
++                sur->off += n;
++                if (sur->off >= sur->len) {
++                    sur->ep = NULL;
++                }
++                usb_packet_addbuf(&p->packet, s->usb_buf[chan], tlen);
++                p->async = DWC2_ASYNC_NONE;
++                p->packet.status = USB_RET_SUCCESS;
++                p->packet.actual_length = n;
++                goto have_status;
++            }
++            if (ROUND_UP(tlen, dmps) <= DWC2_MAX_XFER_SIZE) {
++                x->glen[chan] = tlen;
++                tlen = ROUND_UP(tlen, dmps);
++            }
++        }
+         usb_packet_addbuf(&p->packet, s->usb_buf[chan], tlen);
+         p->async = DWC2_ASYNC_NONE;
+         usb_handle_packet(dev, &p->packet);
+@@ -289,6 +506,7 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
+         tlen = p->len;
+     }
+ 
++have_status:
+     stsidx = -p->packet.status;
+     assert(stsidx < sizeof(pstatus) / sizeof(*pstatus));
+     actual = p->packet.actual_length;
+@@ -320,6 +538,23 @@ babble:
+         return;
+     }
+ 
++    if (p->packet.status == USB_RET_SUCCESS && x->glen[chan]) {
++        /* scribbler: hand the guest what it asked for, keep the rest for its next IN */
++        uint32_t g = x->glen[chan];
++
++        x->glen[chan] = 0;
++        if (actual > g) {
++            DWC2Surplus *sur = dwc2_surplus_find(x, ep, true);
++            uint32_t keep = MIN(actual - g, (uint32_t)sizeof(sur->data));
++
++            memcpy(sur->data, s->usb_buf[chan] + g, keep);
++            sur->len = keep;
++            sur->off = 0;
++            actual = g;
++        }
++        tlen = g;
++    }
++
+     if (p->packet.status == USB_RET_SUCCESS) {
+         if (actual > tlen) {
+             p->packet.status = USB_RET_BABBLE;
+@@ -384,6 +619,13 @@ babble:
+         s->hreg1[index + 2] |= intr;
+         p->needs_service = false;
+         trace_usb_dwc2_packet_done(pstatus[stsidx], actual, len, pcnt);
++        if (csplit) {
++            /* scribbler: the split transaction is over, whatever its outcome */
++            sp = dwc2_split_find(x, devadr, epnum, epdir, false);
++            if (sp) {
++                sp->used = false;
++            }
++        }
+         dwc2_update_hc_irq(s, index);
+         return;
+     }
+@@ -401,6 +643,15 @@ babble:
+     if (do_intr) {
+         dwc2_update_hc_irq(s, index);
+     }
++    return;
++
++halt:
++    /* scribbler: a channel halted without a transfer to the device (a split's first half, an error) */
++    hcchar &= ~HCCHAR_CHENA;
++    s->hreg1[index] = hcchar;
++    s->hreg1[index + 2] |= intr & ~HCINTMSK_RESERVED14_31;
++    p->needs_service = false;
++    dwc2_update_hc_irq(s, index);
+ }
+ 
+ /* Attach or detach a device on root hub */
+@@ -461,9 +712,32 @@ static void dwc2_attach(USBPort *port)
      dwc2_raise_global_irq(s, GINTSTS_PRTINT);
  }
  
@@ -1564,10 +1890,14 @@ index cd3b611..d80a7af 100644
 +    for (i = 0; i < DWC2_NB_CHAN; i++) {
 +        dwc2_drop_packet(&s->packet[i]);
 +    }
++    memset(dwc2_extra(s)->split, 0, sizeof(dwc2_extra(s)->split));
++    for (i = 0; i < DWC2_SURPLUS; i++) {
++        dwc2_extra(s)->surplus[i].ep = NULL;
++    }
  
      trace_usb_dwc2_detach(port);
      assert(port->index == 0);
-@@ -478,8 +497,21 @@ static void dwc2_detach(USBPort *port)
+@@ -478,8 +752,22 @@ static void dwc2_detach(USBPort *port)
  
  static void dwc2_child_detach(USBPort *port, USBDevice *child)
  {
@@ -1586,10 +1916,11 @@ index cd3b611..d80a7af 100644
 +            dwc2_drop_packet(p);
 +        }
 +    }
++    dwc2_forget_device(s, child, child->addr);
  }
  
  static void dwc2_wakeup(USBPort *port)
-@@ -490,8 +522,16 @@ static void dwc2_wakeup(USBPort *port)
+@@ -490,8 +778,16 @@ static void dwc2_wakeup(USBPort *port)
      assert(port->index == 0);
  
      if (s->hprt0 & HPRT0_SUSP) {
@@ -1607,7 +1938,7 @@ index cd3b611..d80a7af 100644
      }
  
      qemu_bh_schedule(s->async_bh);
-@@ -905,8 +945,16 @@ static void dwc2_hreg0_write(void *ptr, hwaddr addr, int index, uint64_t val,
+@@ -905,8 +1201,16 @@ static void dwc2_hreg0_write(void *ptr, hwaddr addr, int index, uint64_t val,
          /* don't allow clearing of read-only bits */
          val |= old & (HPRT0_SPD_MASK | HPRT0_LNSTS_MASK | HPRT0_OVRCURRACT |
                        HPRT0_CONNSTS);
@@ -1626,7 +1957,7 @@ index cd3b611..d80a7af 100644
          /* don't allow setting of self-setting bits */
          if (!(old & HPRT0_ENA) && (val & HPRT0_ENA)) {
              val &= ~HPRT0_ENA;
-@@ -1042,6 +1090,15 @@ static void dwc2_hreg1_write(void *ptr, hwaddr addr, int index, uint64_t val,
+@@ -1042,6 +1346,15 @@ static void dwc2_hreg1_write(void *ptr, hwaddr addr, int index, uint64_t val,
      *mmio = val;
  
      if (disflg) {
@@ -1642,6 +1973,29 @@ index cd3b611..d80a7af 100644
          /* set ChHltd in HCINT */
          s->hreg1[(index & ~7) + 2] |= HCINTMSK_CHHLTD;
          iflg = 1;
+@@ -1274,10 +1587,21 @@ static void dwc2_reset_enter(Object *obj, ResetType type)
+                  ((DWC2_NB_CHAN - 1) << GHWCFG2_NUM_HOST_CHAN_SHIFT) |
+                  (GHWCFG2_INT_DMA_ARCH << GHWCFG2_ARCHITECTURE_SHIFT) |
+                  (GHWCFG2_OP_MODE_NO_SRP_CAPABLE_HOST << GHWCFG2_OP_MODE_SHIFT);
++    if (s->usb_version == 2) {
++        /*
++         * scribbler: a high-speed core has a high-speed PHY, a UTMI+ one on the SoCs this
++         * model stands for (the Ingenic X2000's driver sets UTMI, 16 bits; the BCM2835 has
++         * one too).  Said "none", Linux's dwc2 driver configured itself for full speed only
++         * (HCFG.FSLSSupp, GUSBCFG.PHYSel) - unlike the real chip - on a port that then
++         * served high speed all the same.
++         */
++        s->ghwcfg2 |= GHWCFG2_HS_PHY_TYPE_UTMI << GHWCFG2_HS_PHY_TYPE_SHIFT;
++    }
+     s->ghwcfg3 = (4096 << GHWCFG3_DFIFO_DEPTH_SHIFT) |
+                  (4 << GHWCFG3_PACKET_SIZE_CNTR_WIDTH_SHIFT) |
+                  (4 << GHWCFG3_XFER_SIZE_CNTR_WIDTH_SHIFT);
+-    s->ghwcfg4 = 0;
++    s->ghwcfg4 = s->usb_version == 2 ?
++                 GHWCFG4_UTMI_PHY_DATA_WIDTH_16 << GHWCFG4_UTMI_PHY_DATA_WIDTH_SHIFT : 0;
+     s->glpmcfg = 0;
+     s->gpwrdn = GPWRDN_PWRDNRSTN;
+     s->gdfifocfg = 0;
 diff --git a/hw/usb/hcd-ohci-sysbus.c b/hw/usb/hcd-ohci-sysbus.c
 index 1a2cf29..63bdf2f 100644
 --- a/hw/usb/hcd-ohci-sysbus.c

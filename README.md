@@ -1342,6 +1342,15 @@ has been offered to QEMU.
   carried out later, its data went by DMA into a buffer the kernel had freed (seen as a
   kernel oops in an unrelated program after plugging sticks in and out). Such packets are
   now dropped, and taken back from the device where they were in flight.
+  The model also said its core had no high-speed PHY, so Linux set itself up for full speed
+  only (unlike the real chip); it now reports the UTMI+ PHY a high-speed core has. Transfers
+  of up to 1536 bytes were cut into packets of the guest's packet size: a device of this
+  computer (usb-host) keeps its own, and a USB 3 stick seen at full speed answered a 64-byte
+  request with a 512-byte packet - overflow, babble, the stick reset three times a second,
+  nothing read. Such INs are now asked of the device in its own packet size and the rest is
+  handed out on the next ones. Split transactions (a full-speed device behind a high-speed
+  hub's transaction translator) were not there at all; control, bulk and interrupt splits
+  are done now (not isochronous).
 - *USB mass storage* (`hw/usb/dev-storage.c`): when a SCSI command gave less data than the
   host's command block asked for, the stick padded the WHOLE packet the controller offered,
   not just up to the asked length. The DWC2 driver rounds an IN up to whole packets - 512

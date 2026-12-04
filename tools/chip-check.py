@@ -145,7 +145,8 @@ def basics(path, dict_file):
         for i in u.interfaces:
             print('USB: interface %d class %d/%d/%d: %s' % (i['number'], i['class'], i['subclass'], i['protocol'],
                                                          ', '.join('%s %s %d' % (e['address'], e['type'], e['max_packet']) for e in i['endpoints'])))
-        ok &= u.device['vendor'] == '1d50' and u.device['product'] == '614e' and len(u.strings['serial']) == 24
+        # the serial number is the chip's unique id in hex: 96 bits on an STM32, the flash's 64 on an RP2040
+        ok &= u.device['vendor'] == '1d50' and u.device['product'] == '614e' and len(u.strings['serial']) in (16, 24)
     d = m.identify()
     print('identify: version %s, MCU %s, %d commands, %d responses' % (d['version'], d['config'].get('MCU'), len(d['commands']), len(d['responses'])))
     if dict_file:

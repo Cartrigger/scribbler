@@ -62,6 +62,7 @@
 #include "ui/input.h"
 #include "gd32f303.h"
 #include "gd32h737.h"
+#include "rp2040.h"
 #include "creality_cfs.h"
 #include <math.h>
 #endif
@@ -2184,6 +2185,7 @@ typedef struct BoardDesc {
     GD32Family family[NMCU];
     bool stm32[NMCU];                   /* an STM32F103 on USB (the Sovol SV08's two): family GD32_F303 with stm32f103() */
     int at32[NMCU];                     /* an Artery chip (the Snapmaker U1's): AT32_F403A, AT32_F415 (at32.c); 0: not one */
+    bool rp2040[NMCU];                  /* a Raspberry Pi RP2040 (the BTT Eddy's; rp2040.c), on USB; pins gpio0-29 */
     /*
      * CoreXY: the X and Y entries are the two belt motors, A = x + y and B = x - y.
      * Sensorless: no end switches; a motor that is driven against the end of its travel
@@ -2826,6 +2828,7 @@ struct BoardState {
     /* can=ID: the chip's CAN controller on a bus in another program, a frame a bxcan.h record (attachments: usb_can.c) */
     char *can_id;
     uint8_t uid_tag;                /* uid=N: the chip's 96-bit number differs by this (byte 10), so two such boards differ */
+    Rp2040 *rp;                     /* the chip is an RP2040 (rp2040.c): the GD32State holds it, rp2040.c runs it */
     CharFrontend can_be;
     uint8_t can_rec[BXCAN_RECORD];
     int can_have;
@@ -6657,7 +6660,11 @@ static void board_reset(void *opaque)
     BoardState *s = opaque;
     int i;
 
-    gd32_reset(&s->mcu[s->chip]);
+    if (s->rp) {
+        rp2040_reset(s->rp);
+    } else {
+        gd32_reset(&s->mcu[s->chip]);
+    }
     for (i = 0; i < NACCEL; i++) {              /* the chip that reads it starts over: nothing is being measured */
         Accel *a = &s->accel[i];
 
@@ -6716,6 +6723,7 @@ static char *boards_get_description(Object *obj, Error **errp)
     g_string_append_printf(o, "\"name\": \"%s\", \"mcus\": [", d->desc);
     for (i = 0; i < d->nmcu; i++) {
         g_string_append_printf(o, "%s{\"name\": \"%s\", \"family\": \"%s\"}", i ? ", " : "", d->mcu_name[i],
+                               d->rp2040[i] ? "rp2040" :
                                d->at32[i] == AT32_F403A ? "at32f403a" : d->at32[i] == AT32_F415 ? "at32f415" :
                                d->stm32[i] ? "stm32f103" : d->family[i] == GD32_E230 ? "gd32e230" : d->family[i] == GD32_H737 ? "gd32h737" : "gd32f303");
     }
@@ -6928,6 +6936,10 @@ static int desc_pin(const QDict *o, const char *key)
     if (!v) {
         return NOPIN;
     }
+    /* an RP2040's pins: "<chip>:gpio<n>", 0 to 29 (port A for 0-15, B for 16-29: rp2040.h) */
+    if (sscanf(v, "%d:gpio%d", &mcu, &n) == 2 && mcu >= 0 && mcu < NMCU && n >= 0 && n < RP2040_NGPIO) {
+        return P(mcu, 'A' + n / 16, n % 16);
+    }
     /* an H737 has ports to K; its port J is where the K3's firmware has the motors it drives itself */
     if (sscanf(v, "%d:P%c%d", &mcu, &port, &n) != 3 || mcu < 0 || mcu >= NMCU || port < 'A' ||
         port > (desc_reading && desc_reading->family[mcu] == GD32_H737 ? 'K' : 'G') || n < 0 || n > 15) {
@@ -7024,6 +7036,7 @@ static const BoardDesc *desc_load(const char *path)
                 d->behind[d->nmcu] = g_strdup(qdict_get_try_str(sub, "behind"));
                 d->mcu_name[d->nmcu] = g_strdup(qdict_get_try_str(sub, "name") ?: "mcu");
                 d->stm32[d->nmcu] = !g_strcmp0(qdict_get_try_str(sub, "family"), "stm32f103");
+                d->rp2040[d->nmcu] = !g_strcmp0(qdict_get_try_str(sub, "family"), "rp2040");
                 d->at32[d->nmcu] = !g_strcmp0(qdict_get_try_str(sub, "family"), "at32f403a") ? AT32_F403A :
                                    !g_strcmp0(qdict_get_try_str(sub, "family"), "at32f415") ? AT32_F415 : 0;
                 d->family[d->nmcu++] = !g_strcmp0(qdict_get_try_str(sub, "family"), "gd32e230") ? GD32_E230 :
@@ -7687,6 +7700,14 @@ static void boards_init(MachineState *machine)
     mcu->count_hz = board_count_hz;
     mcu->count_steady = board_count_steady;
     mcu->line_bytes = board_line_bytes;
+    if (d->rp2040[s->chip]) {
+        /* an RP2040 (rp2040.c): its USB cable is the first "serial"; its firmware a .uf2 or the flash's image */
+        s->rp = rp2040_init(mcu, OBJECT(machine), d->mcu_name[s->chip], s->chip, s->uid_tag, serial_hd(0));
+        if (machine->kernel_filename) {
+            rp2040_load(s->rp, machine->kernel_filename);
+        }
+        goto chip_made;
+    }
     if (d->stm32[s->chip]) {
         /* its line to the printer is its USB port: the first "serial" is that cable (usb_chip_link.h), no UART */
         stm32f103(mcu, s->chip, serial_hd(0));
@@ -7715,6 +7736,7 @@ static void boards_init(MachineState *machine)
     } else if (machine->kernel_filename) {
         gd32_load_app(mcu, machine->kernel_filename);
     }
+chip_made:
     if (s->sim_fw) {
         sim_chip_init(s);           /* no firmware runs: a model of it has the line and the pins */
     }

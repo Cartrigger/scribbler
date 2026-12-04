@@ -8619,3 +8619,122 @@ the oldpath tool, the KE's machine file ke-hardware.json).
 
 Commits: be01f13 (float_roundtrip), 8cc89cf (library, machine file, import, compile, tests),
 bb40638 (the switch at a start, `hw` and `parts`), and this section.
+
+## A virtual USB webcam that shows the printer - `scribbler attach ID webcam` (2026-12-03)
+
+The owner's aim (hw-config-design.md 2.7): a UVC camera on an emulated printer's USB socket that
+streams scribbler's own picture of the printer, placed in it like a real camera, so timelapse,
+failure detection, print-farm monitoring and the firmware's own camera features can be tested
+without a printer - and **no frame rendered unless something consumes it**. Design and the
+measured choice of stream: ~/scribbler-work/src/webcam-design.md. Work files:
+~/scribbler-work/src/webcam-work/ (qemu/ a private copy of the QEMU tree, qbuild/ gbuild/ target/
+private builds, shots/, logs/, re/ the firmware read for identity=creality, notes-measure.md).
+
+**How it works**
+- `qemu/hw/misc/scribbler_uvc.c` (`scribbler-uvc`): UVC 1.1, high speed, MJPEG + YUYV,
+  640x480/1280x720/1920x1080 (+res=), fps= and the usual lower rates (never above fps=: a
+  streamer taking the highest listed gets fps=), default 1280x720 at 15;
+  `transfer=bulk` (default; an IN with nothing due is held - USB_RET_ASYNC - so nothing polls)
+  or `iso`; `identity=generic|creality`; id 1d6b:0102. It asks the run process for a picture
+  once a frame interval only while the guest reads (bulk: INs come/one is held; iso: alt > 0),
+  says "stop" at CLEAR_FEATURE(halt)/alt 0/reset/no IN for 3 intervals. QOM `status`.
+  Stand-alone test: `cc -DSCRIBBLER_UVC_TEST -o /tmp/uvc qemu/hw/misc/scribbler_uvc.c && /tmp/uvc`.
+  Built by one line in the patch's hw/misc/meson.build section (CONFIG_USB).
+- `host/core/src/webcam.rs`: machine.json `"attachments": {"cameras": [{name, type: "webcam",
+  pos, look, fov, res, fps, transfer, on, render, identity}]}` (frame coordinates: X, Y from the
+  bed's front left corner, Z up from the bed's surface with the printer at Z 0; on=head from the
+  nozzle, on=bed from the bed's corner); defaults and each model's camera
+  place, the kernels' uvcvideo, in attachments.json "cameras". The run process serves ONE socket
+  "camera" (the device says "hello ID"), starts the renderer at a camera's first request
+  (`scribbler-gui --camera ID NAME`, found beside the CLI / macOS bundle / gui/build, or
+  $SCRIBBLER_CAMERA_RENDERER), passes requests and pictures over its pipes, ends it 2 s after the
+  last request (at once on "stop"). run/NAME-camera.json says what it draws with;
+  run/NAME-camera.log its stderr. Hot-plug: chardev-add + device_add; detach: device_del +
+  chardev-remove. A change of res/fps/transfer/identity replugs; pos/look/fov/on follow live.
+- `gui/scene3d.h` (the 3D view's scene without widget or GL, a Painter interface, setMount),
+  `gui/scene3d_gl.h` (the view's shaders), `gui/view3d.h` (the widget, now Scene3D + SceneGl:
+  view3d-test pictures 0 pixels different from before on a stopped printer, 4 views),
+  `gui/softraster.h` (software painter, 4 threads), `gui/camera.h` (the headless renderer:
+  GPU through the session's platform - Wayland/X11/Windows/macOS - with an offscreen FBO, else
+  software; "same" when nothing moved; JPEG by Qt q80, YUYV BT.601; `--bench N fmt WxH`),
+  main.cpp's 2-line hook, gui/attach.h ("Add a camera…" / "Change the camera…", the camera rows).
+
+**identity=creality** (what the K1 family's stock service checks, read from the firmware, nothing
+copied): auto_uvc.sh runs `cam_util -g`, which asks extension unit 3 control 12 (else unit 6
+control 15) for 60 bytes over UVCIOC_CTRL_QUERY; the maker is characters 15..23 -> /tmp/.cam_version;
+cam_app streams only for STsmart_-, STJC-000I, JHTG-66K1, CCX2F3299, CCX2F3298 (no VID:PID check).
+The camera answers "SCRIBBLER_UVC__CCX2F3299_000100" (an accepted maker never offered a firmware
+update; the rest names the emulator - a real module's string is unknown), product "CREALITY CAM
+(scribbler)". The Hi's scripts use the same scheme (not run).
+
+**SEEN** (my emulator build of the shared tree's copy, my CLI and window builds; printers shown in
+the owner's launcher; all mine deleted afterwards)
+- **K1C SimpleAF** (from golden k1c-simpleaf, fast heating on, no heat soak - a plain G-code file:
+  G28, heat, 8 layers of a 30 mm square; SimpleAF's START_PRINT hung twice in its load-cell
+  probing, with and without the camera streaming, not looked into): uvcvideo binds the camera at
+  high speed at 1-1.1 behind the board's hub; SimpleAF's ustreamer streams it; Fluidd's webcam URL
+  (http://PRINTER/webcam/?action=snapshot through the printer's nginx) shows the empty bed, then
+  the square growing layer by layer with the head moving - ~/scribbler-work/src/webcam-work/
+  shots/print3/*.jpg (montage shots/print3-montage.jpg). Moving the camera with `attach ID webcam
+  name=cam pos=...` changed the picture live. GPU path (NVIDIA, Wayland session).
+- **No waste** (board emulator, % of one core, 20-30 s, idle printer): attached and unopened
+  80.2-80.5, no camera at all 80.5, hot-plugged and unopened 79.1, no renderer process; streaming
+  MJPEG bulk 95.6-108 (+15-28) with the renderer at 1.4 % (a still printer: 1972 of 2041 frames
+  "unchanged", sent again); stopped -> the renderer gone 2.4 s after the stop command (now ended at
+  the guest's "stop" at once), board back to 74. Run process 1.0 % throughout.
+- **Cheapest stream** (webcam-design.md section 3): MJPEG bulk (board +15..28 %, ustreamer 0-4 % in
+  the guest) beats YUYV (board 118.8, ustreamer encoding in the guest 10 %, 50x the USB bytes) and
+  isochronous MJPEG (board 128.1, guest sys 16 %). Renderer per 1280x720 picture: GPU 1.5-3.5 ms +
+  JPEG 2.7-3.7 ms; software 4 threads 7-11 ms (1 thread 24); llvmpipe 15 ms; H.264 (x264
+  reference) 8-21 ms - not offered.
+- **Stock K1C**, generic identity: uvcvideo binds, /dev/v4l/by-id/main-video-4, auto_uvc.sh runs,
+  cam_app ends ("open file /tmp/.cam_version failed") - as with a real generic webcam; Creality's
+  mjpg_streamer input_uvc.so is broken on 1.3.3.5 (undefined symbol). v4l2-ctl took 20 MJPEG
+  frames. **identity=creality**: cam_util prints the FwVersion, /tmp/.cam_version has maker
+  CCX2F3299 version 000100 can_update false, cam_app takes the camera (1280x720, 15 fps), opens
+  the JPEG decoder and the H.264 encoder, receives frames (6 drawn, 65 unchanged) - and then ends:
+  the emulated X2000 VPU has no H.264 encoder ("helix-venc: wait vpu run timeout!", "Unable to
+  encode frame"; x2000_vpu.c models the JPEG decoder only), so its mjpg_streamer on :8080, the
+  timelapse and the cloud view get nothing. Also seen once: "readframe fail!" 1 s after stream on.
+- Hot-plug into a running printer (device_add, `/dev/video4` seconds later), detach (device_del),
+  a replug for transfer=iso and back; iso works on the DWC2 too. A printer saved with a camera
+  starts with it; `snapshot` + `create from=` carries it (the tree shows it).
+- The window: the USB page's "Adapters and units" shows the camera row and "Add a camera…"
+  (screenshot ~/scribbler-work/src/webcam-work/shots/gui-attach-section.png); the dialog itself
+  was not driven. The 3D view after the split: same pictures (view3d-test, 0 pixels differ in four
+  views of a stopped printer).
+
+| printer | kernel | uvcvideo | its camera service | result |
+|---|---|---|---|---|
+| K1C stock 1.3.3.5 | 4.4.94 | built in | auto_uvc.sh, cam_app, mjpg_streamer :8080 (Creality cameras only) | SEEN: binds; generic refused by cam_app; creality accepted, ends at the VPU's missing H.264 encoder |
+| K1C SimpleAF | 4.4.94 | built in | ustreamer -> nginx /webcam/ (Fluidd) | SEEN streaming, moving print |
+| K1, K1 Max, K1 SE | 4.4.94 | built in (same image) | as the K1C | not run |
+| K1 CFS-C line, Nebula Pad | 5.10.186 / 4.4.94 | not looked at | Creality's | not run |
+| Hi | 5.4.61 | y (kernel.config) | auto_uvc.sh: cam_app 1920x1080@15 (same identity scheme) | not run |
+| SV08 | 5.16.17 | not looked at | crowsnest + ustreamer 1280x720 | not run |
+| U1 | 6.1.99 | y (kernel strings) | stock: its MIPI camera only; USB only with the Extended Firmware (/webcam2/) | not run; `attach` says so |
+
+**Regression**: cargo test (198 + 15 + 7 + 2 + 2) passed; `cargo check --target
+x86_64-pc-windows-gnu` clean; describe-all byte-identical (24 files); the camera's stand-alone
+test; the window built (private build dir); the patch's meson section applies to the release's
+hw/misc/meson.build. Only qemu-system-mipsel was built and run here (the camera is in
+system_ss: the arm/aarch64 emulators build it too - not built by this job). Nothing installed.
+
+**Left / mind**
+- **Install**: the shared QEMU tree needs the meson line (the patch) and link-qemu-tree.sh (the
+  scribbler_uvc.c link) before its next build.
+- The X2000 VPU's H.264 encoder (x2000_vpu.c) for Creality's cam_app (timelapse, Creality Print /
+  cloud view, AI frames): without it identity=creality stops at cam_app. A stub that completes
+  jobs might already let mjpg_streamer :8080 serve; a real encoder for the timelapse files.
+- The Hi, the SV08, the U1 (Extended Firmware's /webcam2/), the K1 Max's AI detection not run.
+- Where the K1C's own camera really is: only a K1 Max review ("top-right corner") was found;
+  the K1 family's default is the front right corner below the gantry - correct it in
+  attachments.json "places" with a photo.
+- A headless Linux server with a GPU draws in software (Qt's offscreen platform needs GLX): an
+  EGL device/surfaceless context would give it the GPU.
+- The first picture after a renderer start takes ~0.25 s (GPU) / 0.05 s (software) on the host.
+- `SCRIBBLER_CAMERA_PLACE="X,Y,Z X,Y,Z FOV [on]"` with `scribbler-gui --camera ID NAME --bench 1
+  mjpeg WxH` and SCRIBBLER_CAMERA_BENCH_SAVE=FILE renders a place to try without moving the camera.
+
+Commits: 2089ae9 (device + patch line), 8261d66 (host), a2d4711 (scene split, renderer, window),
+335a429 (identity, README), aef7052 (rates, coordinates, places), and this section.

@@ -1253,6 +1253,10 @@ impl Machine {
                 self.meta["settings"][k] = v.clone();
             }
         }
+        // (the machine file says how each chip runs: in step with the settings at once)
+        if update.as_object().into_iter().flatten().any(|(k, _)| crate::simchips::is_setting(k) || k == "hardware") {
+            crate::simchips::keep_machine_file(self);
+        }
         self.save()
     }
 

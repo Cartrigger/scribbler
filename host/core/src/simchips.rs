@@ -160,6 +160,95 @@ pub fn status(m: &Machine) -> Value {
     json!(list)
 }
 
+/// The file a chip's emulator is given: the program written through its boot loader where one
+/// is kept (runner.rs `chip_flash`), else the printer's copy of the firmware's own.
+pub fn firmware_file(dir: &std::path::Path, chip: &Value) -> Option<std::path::PathBuf> {
+    let name = chip["name"].as_str()?;
+    let flashed = dir.join(crate::runner::CHIP_FLASH).join(format!("{name}.bin"));
+    if flashed.is_file() {
+        return Some(flashed);
+    }
+    let f = dir.join("fw").join(chip["firmware"].as_str().filter(|f| !f.is_empty())?);
+    f.is_file().then_some(f)
+}
+
+/// Whether the file has a Klipper dictionary in it (what a simulated chip gives out as its
+/// own). Kept per file, size and time: the window asks every few seconds.
+fn has_dictionary(file: &std::path::Path) -> bool {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static SEEN: Mutex<Option<HashMap<(std::path::PathBuf, u64, Option<std::time::SystemTime>), bool>>> = Mutex::new(None);
+    let meta = std::fs::metadata(file).ok();
+    let key = (file.to_path_buf(), meta.as_ref().map_or(0, |m| m.len()), meta.and_then(|m| m.modified().ok()));
+    if let Some(known) = SEEN.lock().ok().and_then(|s| s.as_ref().and_then(|s| s.get(&key).copied())) {
+        return known;
+    }
+    let has = crate::firmware::dictionary(file).is_some_and(|d| d["commands"].is_object() && d["responses"].is_object());
+    if let Ok(mut s) = SEEN.lock() {
+        s.get_or_insert_with(HashMap::new).insert(key, has);
+    }
+    has
+}
+
+/// For the window's list of chips: `status`'s entries, each with whether it can be switched to
+/// simulated now ("can_simulate") and why not ("why_not": no model of the chip's kind, no
+/// firmware file, no dictionary in it, or simulated chips not tried on this model yet - the
+/// last can still be set by hand), and its Klipper name.
+pub fn window(m: &Machine) -> Value {
+    let desc = m.desc();
+    let model = m.model();
+    let mut list = status(m);
+    for e in list.as_array_mut().into_iter().flatten() {
+        let name = e["name"].as_str().unwrap_or("").to_string();
+        let chip = desc["mcus"].as_array().into_iter().flatten().find(|c| c["name"] == name.as_str()).cloned().unwrap_or(Value::Null);
+        let why = if let Some(w) = e["emulated_only"].as_str() {
+            Some(w.to_string())
+        } else {
+            match firmware_file(&m.dir, &chip) {
+                None => Some(format!("chip \"{name}\": its firmware file is not in the printer's folder (fw/{})", chip["firmware"].as_str().unwrap_or("?"))),
+                Some(f) if !has_dictionary(&f) => Some(format!("chip \"{name}\": no Klipper dictionary was found in its firmware file, and a simulated chip gives out the firmware's own")),
+                Some(_) if !proven(&model) => Some(format!("simulated chips have not been tried on the {} yet (so far: {}); to try one: scribbler set {} chip.{name}=simulated",
+                                                           model["name"].as_str().unwrap_or("this model"), proven_names(), m.id)),
+                Some(_) => None,
+            }
+        };
+        e["can_simulate"] = json!(why.is_none());
+        e["why_not"] = json!(why);
+        e["klipper"] = json!(match name.as_str() { "mcu" => "mcu".to_string(), "bed" => "leveling_mcu".to_string(), n => format!("{n}_mcu") });
+    }
+    list
+}
+
+fn proven_names() -> String {
+    PROVEN.iter().map(|id| crate::machine::model(id).and_then(|m| m["name"].as_str().map(str::to_string)).unwrap_or_else(|| id.to_string()))
+        .collect::<Vec<_>>().join(", ")
+}
+
+/// The machine file (hardware.json) says for each chip how it runs: kept in step with the
+/// settings when they change, not only at the next start.
+pub fn keep_machine_file(m: &Machine) {
+    let Ok(Some(mut hw)) = crate::hw::load(&m.dir) else { return };
+    let settings = &m.meta["settings"];
+    let mut changed = false;
+    for b in hw["boards"].as_array_mut().into_iter().flatten() {
+        for c in b["chips"].as_array_mut().into_iter().flatten() {
+            if c["run"] == "absent" || c["core"] == true {
+                continue;
+            }
+            let want = json!(kind(settings, c["id"].as_str().unwrap_or("")));
+            if c["run"] != want {
+                c["run"] = want;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        if let Err(e) = crate::hw::save(&m.dir, &hw) {
+            eprintln!("warning: the machine file (hardware.json) could not be updated: {e:#}");
+        }
+    }
+}
+
 fn word(said: &str, key: &str) -> Option<String> {
     said.split_whitespace().find_map(|w| w.strip_prefix(&format!("{key}=")).map(str::to_string))
 }

@@ -478,6 +478,8 @@ pub fn list(m: &Machine) -> Value {
     json!({"running": running, "klippy": if l.there { json!(l.klippy) } else { Value::Null }, "klippy_message": l.message,
            "printing": l.printing() || l.busy, "firmware": fw, "firmware_how": how, "tweaks": out, "restart": restart,
            "dials": dials(&m.model(), settings),
+           // each controller chip with its switch, simulated or emulated (`simchips::window`)
+           "chips": crate::simchips::window(m),
            // (the note on the controller chips is this printer's own: which chip is which - `simchips`)
            "presets": {"print": presets()["print"], "hardware": presets()["hardware"], "chips_note": crate::simchips::note(&m.desc(), settings)}})
 }

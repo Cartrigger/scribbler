@@ -79,9 +79,26 @@ private:
         auto *kind = new QComboBox;
         for (const QString &k : adapters.keys())
             kind->addItem(adapters[k].toObject()["name"].toString(), k);
+        // this printer's own ports that can be a bus (the U1's CAN connector), not yet in use
+        for (const auto &p : ports) {
+            const QString k = p.toObject()["name"].toString();
+            if (!nodes.contains(k))
+                kind->addItem(tr("%1 (built in)").arg(p.toObject()["what"].toString()), k);
+        }
         auto *chip = new QComboBox;
         auto *why = new QLabel;
         why->setWordWrap(true);
+        // a CAN bus's rate
+        auto *rate = new QComboBox;
+        rate->setEditable(true);
+        for (const char *r : {"500000", "1000000", "250000", "125000"})
+            rate->addItem(QString::fromLatin1(r));
+        rate->setToolTip(tr("The bus's bit rate (bit/s). The printer's interface must be set to the same rate (ip link set canN type can bitrate …), "
+                            "else nothing passes; a Klipper toolhead board on the bus is built for it"));
+        auto isCan = [&] {
+            const QString k = kind->currentData().toString();
+            return adapters[k].toObject()["bus"].toString() == "can" || catalogue["ports"].toObject().contains(k);
+        };
         auto fill = [&] {
             chip->clear();
             for (const auto &c : adapters[kind->currentData().toString()].toObject()["chips"].toArray()) {
@@ -110,24 +127,47 @@ private:
         connect(chip, &QComboBox::currentIndexChanged, &d, note);
         note();
         auto *name = new QLineEdit;
-        name->setPlaceholderText(tr("(named for you: rs485a ...)"));
+        name->setPlaceholderText(tr("(named for you: rs485a, cana ...)"));
         f->addRow(tr("Adapter"), kind);
         f->addRow(tr("Its chip"), chip);
         f->addRow(why);
         f->addRow(force);
         f->addRow(tr("Name"), name);
+        f->addRow(tr("Bit rate"), rate);
+        // a built-in port has no chip and no name of its own choosing; only a CAN bus has a bit rate
+        auto shape = [&] {
+            const bool port = catalogue["ports"].toObject().contains(kind->currentData().toString());
+            for (QWidget *w : {static_cast<QWidget *>(chip), static_cast<QWidget *>(name)}) {
+                w->setVisible(!port);
+                if (auto *l = f->labelForField(w))
+                    l->setVisible(!port);
+            }
+            why->setVisible(!port);
+            if (port)
+                force->setVisible(false);
+            else
+                note();
+            rate->setVisible(isCan());
+            if (auto *l = f->labelForField(rate))
+                l->setVisible(isCan());
+        };
+        connect(kind, &QComboBox::currentIndexChanged, &d, shape);
+        shape();
         auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
         f->addRow(bb);
         connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
         connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
         if (d.exec() != QDialog::Accepted)
             return;
-        QString words = "chip=" + chip->currentData().toString();
-        if (!name->text().trimmed().isEmpty())
+        const bool port = catalogue["ports"].toObject().contains(kind->currentData().toString());
+        QString words = port ? QString() : "chip=" + chip->currentData().toString();
+        if (!port && !name->text().trimmed().isEmpty())
             words += " name=" + name->text().trimmed();
-        if (force->isVisible() && force->isChecked())
+        if (!port && force->isVisible() && force->isChecked())
             words += " force";
-        act(kind->currentData().toString().toUtf8(), words);
+        if (isCan() && !rate->currentText().trimmed().isEmpty())
+            words += " bitrate=" + rate->currentText().trimmed();
+        act(kind->currentData().toString().toUtf8(), words.trimmed());
     }
 
     void askUnit()
@@ -151,6 +191,19 @@ private:
         f->addRow(tr("Unit"), unit);
         f->addRow(tr("Emulated as"), kind);
         f->addRow(tr("Slots"), slotsEdit);
+        // a board that runs its own program and has no slots (a Klipper toolhead): nothing to choose but the unit
+        auto shape = [&] {
+            const bool box = units[unit->currentData().toString()].toObject()["slots"].toInt() > 0;
+            for (QWidget *w : {static_cast<QWidget *>(kind), static_cast<QWidget *>(slotsEdit)}) {
+                w->setVisible(box);
+                if (auto *l = f->labelForField(w))
+                    l->setVisible(box);
+            }
+            if (!box)
+                kind->setCurrentIndex(kind->findData("firmware"));
+        };
+        connect(unit, &QComboBox::currentIndexChanged, &d, shape);
+        shape();
         auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
         f->addRow(bb);
         connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
@@ -189,7 +242,8 @@ private:
         opWhat = what;
         opWords = words;
         opFailed = false;
-        const bool unit = what != "detach" && !catalogue["adapters"].toObject().contains(QString::fromUtf8(what));
+        const bool unit = what != "detach" && !catalogue["adapters"].toObject().contains(QString::fromUtf8(what))
+                          && !catalogue["ports"].toObject().contains(QString::fromUtf8(what));
         opText = what == "detach" ? tr("taking it out…")
                  : unit && running ? tr("plugging in… (its adapter is pulled and put back)") : tr("plugging in…");
         const int turnOf = ++opCount;
@@ -271,8 +325,9 @@ private:
         kernel = r["kernel"].toObject();
         hasSocket = !r["socket"].isNull();
         running = r["running"].toBool();
+        ports = r["ports"].toArray();
         head->setText(!hasSocket ? r["note"].toString()
-                      : tr("Hardware this printer was never sold with: an adapter in its USB socket, and filament units on the adapter's bus. "
+                      : tr("Hardware this printer was never sold with: an adapter in its USB socket (RS-485, CAN), and units on the adapter's bus (filament boxes, Klipper boards). "
                            "The printer gets the hardware only; its kernel: %1.").arg(kernel["kernel"].toString()));
         for (const auto &v : r["adapters"].toArray()) {
             const QJsonObject a = v.toObject();
@@ -283,7 +338,7 @@ private:
         if (watching) {
             bool waiting = false;
             for (const auto &v : r["adapters"].toArray())
-                waiting = waiting || (v.toObject()["plugged"].toBool() && !nodes.value(v.toObject()["name"].toString()).startsWith('/'));
+                waiting = waiting || (v.toObject()["plugged"].toBool() && !isDevice(nodes.value(v.toObject()["name"].toString())));
             if (!waiting || !running || watchClock.elapsed() > 20000)
                 watching = false;
         }
@@ -299,21 +354,41 @@ private:
         for (const auto &v : r["adapters"].toArray()) {
             const QJsonObject a = v.toObject(), line = a["line"].toObject();
             const QString name = a["name"].toString();
-            QString what = tr("%1 adapter, %2 (USB %3, Linux's %4)").arg(a["type"].toString(), a["chip_name"].toString(), a["usb"].toString(), a["driver"].toString());
+            const bool native = a["port"].toString() == "native", can = a["bus"].toString() == "can";
+            QString what = native ? tr("%1, a CAN bus at %2 bit/s").arg(a["port_name"].toString()).arg(a["bitrate"].toInt())
+                           : tr("%1 adapter, %2 (USB %3, Linux's %4)").arg(a["type"].toString(), a["chip_name"].toString(), a["usb"].toString(), a["driver"].toString());
+            if (can && !native)
+                what += tr(", a CAN bus at %1 bit/s").arg(a["bitrate"].toInt());
             if (a["driven"].isBool() && !a["driven"].toBool())
                 what += tr(" - no driver in this kernel");
-            QString state = a["plugged"].isNull() ? tr("in the socket at the next start") : a["plugged"].toBool() ? tr("plugged in") : tr("from the next start");
-            if (!line.isEmpty())
+            QString state = a["plugged"].isNull() ? (native ? tr("in use from the next start") : tr("in the socket at the next start"))
+                            : a["plugged"].toBool() ? (native ? tr("in use") : tr("plugged in")) : tr("from the next start");
+            if (!line.isEmpty() && can && line["adapter"].toBool(true)) {
+                // the printer's side of a CAN adapter: up at the rate it set, or down; and why nothing passes
+                state += line["started"].toBool() ? tr("; up at %1 bit/s").arg(line["bitrate_set"].toInt()) : tr("; down");
+                state += tr("; %1 frames out, %2 in").arg(line["to_bus"].toVariant().toLongLong()).arg(line["from_bus"].toVariant().toLongLong());
+                if (line["started"].toBool() && !line["passing"].toBool())
+                    state += tr(" - NOTHING PASSES: %1").arg(line["why"].toString());
+            } else if (!line.isEmpty() && can) {
+                state += tr("; %1 frames from the test peer, %2 from the others").arg(line["peer_sent"].toVariant().toLongLong()).arg(line["peer_heard"].toVariant().toLongLong());
+            } else if (!line.isEmpty()) {
                 state += tr("; %1 bytes out, %2 in").arg(line["to_line"].toVariant().toLongLong()).arg(line["from_line"].toVariant().toLongLong());
+            }
             // (a device's name as it is; anything else - "not seen yet", "no driver took it" - short, whole in the tip)
-            const QString node = nodes.value(name);
-            const bool awaited = watching && a["plugged"].toBool() && !node.startsWith('/');
-            auto *it = new QTreeWidgetItem(tree, {name, what, awaited ? tr("waiting for the printer to see it…") : node.startsWith('/') || node.isEmpty() ? node : tr("no device (see the tip)"), state});
+            QString node = nodes.value(name);
+            if (native) {
+                // the printer's own interface that the port's chip bridges to
+                const QJsonArray own = r["own_can"].toArray();
+                node = own.size() == 1 ? tr("%1 (its main chip's bridge)").arg(own[0].toObject()["node"].toString()) : tr("its own CAN interface (can0)");
+            }
+            const bool awaited = !native && watching && a["plugged"].toBool() && !isDevice(node);
+            auto *it = new QTreeWidgetItem(tree, {name, what, awaited ? tr("waiting for the printer to see it…") : native || isDevice(node) || node.isEmpty() ? node : tr("no device (see the tip)"), state});
             it->setData(0, Qt::UserRole, name);
             it->setToolTip(0, name);
             it->setToolTip(2, node);
             it->setToolTip(1, what);
-            it->setToolTip(3, state + "\n" + tr("Every byte on the line: %1").arg(a["tap"].toString()));
+            it->setToolTip(3, state + "\n" + (can ? tr("Every frame on the bus: %1 (scribbler can %2 %3 dump)").arg(a["tap"].toString(), id, name)
+                                                  : tr("Every byte on the line: %1").arg(a["tap"].toString())));
             Busy::set(it, 2, awaited);
             mark(it, name);
             for (const auto &uv : a["units"].toArray()) {
@@ -332,6 +407,21 @@ private:
                 if (u["name"].toString() == chosen)
                     tree->setCurrentItem(ui);
             }
+            for (const auto &bv : a["boards"].toArray()) {
+                const QJsonObject b = bv.toObject();
+                const QString bw = tr("Klipper toolhead board (STM32F103), canbus_uuid %1").arg(b["canbus_uuid"].toString());
+                const QString bs = b["running"].toBool() ? tr("running; its heater %1 °C%2").arg(b["hotend"].toDouble(), 0, 'f', 1).arg(b["heating"].toInt() ? tr(", on") : QString())
+                                   : tr("from the next start");
+                auto *bi = new QTreeWidgetItem(it, {b["name"].toString(), bw, QString(), bs});
+                bi->setData(0, Qt::UserRole, b["name"].toString());
+                const QJsonObject p = b["pins"].toObject();
+                bi->setToolTip(1, bw + "\n" + tr("printer.cfg: [mcu %1] canbus_uuid: %2; heater %1:%3, sensor %1:%4 (%5), fan %1:%6")
+                                       .arg(b["name"].toString(), b["canbus_uuid"].toString(), p["heater"].toString(), p["thermistor"].toString(),
+                                            p["sensor_type"].toString(), p["fan"].toString()) + "\n" + tr("Its emulator's messages: %1").arg(b["console"].toString()));
+                mark(bi, b["name"].toString());
+                if (b["name"].toString() == chosen)
+                    tree->setCurrentItem(bi);
+            }
             // a unit being plugged in on this adapter's bus: its row, before it is in any list
             if (!opWhat.isEmpty() && opWhat != "detach" && word(opWords, "to") == name) {
                 auto *ui = new QTreeWidgetItem(it, {word(opWords, "name").isEmpty() ? QStringLiteral("…") : word(opWords, "name"), QString::fromUtf8(opWhat), QString(), opText});
@@ -344,7 +434,9 @@ private:
         }
         // an adapter being plugged in: its row, before it is in any list
         if (!opWhat.isEmpty() && opWhat != "detach" && word(opWords, "to").isEmpty()) {
-            const QString kind = catalogue["adapters"].toObject()[QString::fromUtf8(opWhat)].toObject()["name"].toString();
+            QString kind = catalogue["adapters"].toObject()[QString::fromUtf8(opWhat)].toObject()["name"].toString();
+            if (kind.isEmpty())
+                kind = catalogue["ports"].toObject()[QString::fromUtf8(opWhat)].toObject()["name"].toString();
             auto *it = new QTreeWidgetItem(tree, {word(opWords, "name").isEmpty() ? QStringLiteral("…") : word(opWords, "name"), kind.isEmpty() ? QString::fromUtf8(opWhat) : kind, QString(), opText});
             it->setToolTip(3, opText);
             Busy::set(it, 3, !opFailed);
@@ -355,6 +447,12 @@ private:
             tree->setCurrentItem(tree->topLevelItem(0));
         columns->fit();
         enable();
+    }
+
+    // what the printer's Linux made of an adapter: a device file, or a network interface (canN)
+    static bool isDevice(const QString &node)
+    {
+        return node.startsWith('/') || (node.startsWith("can") && node.size() <= 6);
     }
 
     // the row that is being taken away says so
@@ -379,13 +477,14 @@ private:
         addAdapter->setToolTip(addAdapter->isEnabled() ? tr("Plug an adapter into the printer's USB socket: the printer gets the hardware, the program on it that speaks to the bus is yours")
                                : !hasSocket ? tr("This printer's board has no USB socket in the emulator.")
                                : busy ? waits : tr("The list of adapters has not been read yet."));
-        addUnit->setToolTip(addUnit->isEnabled() ? tr("A filament unit on the chosen adapter's bus") : busy ? waits : tr("Mark an adapter in the list to plug a unit in on its bus."));
+        addUnit->setToolTip(addUnit->isEnabled() ? tr("A unit on the chosen adapter's bus: a filament box (RS-485), a Klipper toolhead board (CAN)") : busy ? waits : tr("Mark an adapter in the list to plug a unit in on its bus."));
         remove->setToolTip(remove->isEnabled() ? tr("Take the chosen adapter (with its units) or unit away") : busy ? waits : tr("Mark an adapter or a unit in the list to take it away."));
     }
 
     QString id, shown, opWords, opText;
     QByteArray opWhat;                 // what is being done now (or failed a moment ago), for its row
     QJsonObject catalogue, kernel, last;
+    QJsonArray ports;                  // this printer's own ports that can be a bus
     Columns *columns;
     QElapsedTimer watchClock;
     int opCount = 0;

@@ -631,6 +631,9 @@ impl Machine {
                 }
             }
         }
+        // the printer's machine file (hw.rs, printers from parts): made for a new printer; with the switch
+        // on (SCRIBBLER_MACHINE_FILE=1, or machine_file=on) the description is made from it instead
+        let (mut d, guesses) = crate::hw::at_start(self, d, guesses)?;
         // fitted hardware the configuration does not know (the K1 CFS kit's head: hardware_mods.rs)
         let mut guesses = guesses;
         guesses.extend(crate::hardware_mods::describe(&mut d, &self.model(), &self.meta["settings"]));

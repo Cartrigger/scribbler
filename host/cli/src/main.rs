@@ -339,8 +339,20 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
                                      reported it done
   describe PRINTER.CFG [FW-DIR] [model=MODEL] [CHIP=DONOR ...]
                                      the simulator's description of a Klipper configuration; bed_mcu=nozzle_mcu:
-                                     a chip without firmware of its own runs another's (as the Hi's does)
-  install-update ID FILE             on a Snapmaker U1 that is switched off: install the update file FILE as an update on
+                                     a chip without firmware of its own runs another's (as the Hi's does);
+                                     --machine-file OUT: also the machine file made of it (SCRIBBLER_MACHINE_FILE=1:
+                                     the description printed is the one made back from that machine file)
+  hw ID [check|json|topology]        the printer's hardware as parts (its machine file, hardware.json): boards, chips,
+                                     links and the parts on each chip's pins, as a tree; check: validated against the
+                                     parts library (errors, warnings, info; exit 1 on an error); json: the file;
+                                     topology: the emulators it makes. Read only. A printer made before machine files
+                                     shows one made from its printer.json (not saved). At a start printer.json is made
+                                     from the machine file instead of printer.cfg with SCRIBBLER_MACHINE_FILE=1 or
+                                     `set ID machine_file=on` (otherwise as before)
+  parts [chips|boards|devices|KIND] [ID]
+                                     the parts library: chip families, boards, devices (KIND: driver, accel, probe ...);
+                                     with an ID, that part's file
+  install-update ID FILE            on a Snapmaker U1 that is switched off: install the update file FILE as an update on
                                      the printer does - both slots' boot and system partitions anew, the printer's own
                                      data (settings, calibrations, Wi-Fi, files) kept, the root file system's kept overlay
                                      cleared (adb, on a printer made with it, is put back). For Snapmaker's own updates of
@@ -573,6 +585,55 @@ fn go(args: &[String]) -> Result<()> {
                 eprintln!("guess: {g}");
             }
             show(&d);
+        }
+        "hw" => {
+            use scribbler_core::hw;
+            let m = id()?;
+            let (file, own) = hw::of_printer(&m)?;
+            match args.get(2).map(String::as_str) {
+                None => {
+                    if !own {
+                        println!("(no machine file yet: this one is made from the printer's printer.json, not saved)");
+                    }
+                    for l in hw::show::tree(&file) {
+                        println!("{l}");
+                    }
+                }
+                Some("check") => {
+                    let issues = hw::check::check(&file);
+                    for i in &issues {
+                        println!("{:7} {}: {}", i.level, i.at, i.what);
+                    }
+                    let errors = issues.iter().filter(|i| i.level == "error").count();
+                    println!("{} error(s), {} warning(s){}", errors, issues.iter().filter(|i| i.level == "warning").count(),
+                             if own { "" } else { " (a machine file made from printer.json, not the printer's own)" });
+                    if errors > 0 {
+                        std::process::exit(1);
+                    }
+                }
+                Some("json") => show(&file),
+                Some("topology") => show(&hw::compile::topology(&file)?),
+                Some(other) => bail!("hw ID [check|json|topology]: not \"{other}\""),
+            }
+        }
+        "parts" => {
+            use scribbler_core::hw::library;
+            let kind = args.get(1).map(String::as_str).unwrap_or("");
+            if let Some(one) = args.get(2) {
+                let folder = if library::KINDS.contains(&kind) { kind.to_string() } else { "devices".to_string() };
+                let id = if folder == "devices" && !library::KINDS.contains(&kind) { format!("{kind}/{one}") } else { one.clone() };
+                let Some(p) = library::get(&folder, &id).or_else(|| library::get(&folder, one)) else { bail!("no part \"{one}\" among {kind}") };
+                show(p);
+                return Ok(());
+            }
+            let list = library::list(kind);
+            if list.is_empty() {
+                bail!("no parts of kind \"{kind}\": chips, boards, devices, or a device kind ({})",
+                      library::list("devices").iter().filter_map(|(id, _)| id.split('/').next()).fold(Vec::<&str>::new(), |mut a, k| { if !a.contains(&k) { a.push(k) } a }).join(", "));
+            }
+            for (id, p) in list {
+                println!("{id:40} {}", p["name"].as_str().unwrap_or(""));
+            }
         }
         "console" => console::run(&id()?, args.get(2).map(String::as_str).unwrap_or("console"))?,
         "adb" if args.len() > 2 => {

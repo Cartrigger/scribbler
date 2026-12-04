@@ -74,6 +74,76 @@ pub fn save(dir: &Path, hw: &Value) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What `prepare` hands on, after cfg.rs's description of printer.cfg and the boards behind its
+/// chips (`d`, `guesses`): the same, by default; with the switch on, the description made from the
+/// printer's machine file. The machine file is written (imported from `d`, the settings and the
+/// attachments) where it is missing: always for a printer never started yet (a new one, or one
+/// just made from a snapshot taken before machine files), and for any printer with the switch on.
+/// With the switch off nothing here can stop a start: a machine file that cannot be written is a
+/// warning, and the description is cfg.rs's.
+pub fn at_start(m: &crate::machine::Machine, d: Value, guesses: Vec<String>) -> anyhow::Result<(Value, Vec<String>)> {
+    let settings = &m.meta["settings"];
+    let on = switched_on(settings);
+    let missing = !m.dir.join(FILE).is_file();
+    if missing && (on || m.meta["started"].is_null()) {
+        let made = of_description(m, &d, &guesses).and_then(|hw| save(&m.dir, &hw));
+        if let Err(e) = made {
+            if on {
+                return Err(e.context("the machine file (hardware.json) could not be made"));
+            }
+            eprintln!("warning: the printer's machine file (hardware.json) could not be made ({e:#}); the start goes on without it");
+        }
+    }
+    if !on {
+        return Ok((d, guesses));
+    }
+    let mut hw = load(&m.dir)?.ok_or_else(|| anyhow::anyhow!("no machine file (hardware.json)"))?;
+    // what the settings and attachments say, as they are now
+    let before = hw.clone();
+    import::settings(&mut hw, settings, &m.model());
+    import::attachments(&mut hw, &m.meta["attachments"]);
+    if hw != before {
+        save(&m.dir, &hw)?;
+    }
+    let made = compile::printer_json_upto(&hw, Stage::Config)?;
+    if made != d {
+        eprintln!("note: printer.json is made from the machine file (hardware.json), which differs from what printer.cfg says now: the machine file is what counts");
+    }
+    let notes = hw["notes"].as_array().into_iter().flatten().filter_map(|g| g.as_str().map(str::to_string)).collect();
+    Ok((made, notes))
+}
+
+/// A printer's machine file from its description as cfg.rs makes it (with the boards behind its
+/// chips), its guesses, settings and attachments.
+pub fn of_description(m: &crate::machine::Machine, d: &Value, guesses: &[String]) -> anyhow::Result<Value> {
+    let cx = import::Context { model: m.model(), settings: m.meta["settings"].clone(), attachments: m.meta["attachments"].clone() };
+    let mut hw = import::from_description(d, &cx)?;
+    if !guesses.is_empty() {
+        hw["notes"] = serde_json::json!(guesses);
+    }
+    import::settings(&mut hw, &cx.settings, &cx.model);
+    import::attachments(&mut hw, &cx.attachments);
+    Ok(hw)
+}
+
+/// A printer's machine file, or - for a printer that has none (made before machine files, or never
+/// started) - one made now from its printer.json, settings and attachments, not saved. (the file,
+/// whether it is the printer's own)
+pub fn of_printer(m: &crate::machine::Machine) -> anyhow::Result<(Value, bool)> {
+    if let Some(hw) = load(&m.dir)? {
+        return Ok((hw, true));
+    }
+    let d = m.desc();
+    if d.is_null() {
+        anyhow::bail!("this printer has neither a machine file nor a description (printer.json) yet: start it once");
+    }
+    let cx = import::Context { model: m.model(), settings: m.meta["settings"].clone(), attachments: m.meta["attachments"].clone() };
+    let mut hw = import::from_description(&d, &cx)?;
+    import::settings(&mut hw, &cx.settings, &cx.model);
+    import::attachments(&mut hw, &cx.attachments);
+    Ok((hw, false))
+}
+
 /// A pin in the description's form, "N:PXn" -> (N, "PXn").
 pub(crate) fn desc_pin(s: &str) -> Option<(usize, &str)> {
     let (n, pin) = s.split_once(':')?;

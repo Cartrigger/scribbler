@@ -493,6 +493,7 @@ pub fn from_description(d: &Value, cx: &Context) -> Result<Value> {
                 if v.as_array().is_some_and(Vec::is_empty) {
                     // an empty list the description has: kept as such
                     let mut p = part_head(&mut ids, &format!("no_{key}"), slot.kind, slot.use_, None);
+                    p.remove("part");
                     p.insert("empty".into(), json!(true));
                     parts.push(Value::Object(p));
                 }
@@ -506,6 +507,7 @@ pub fn from_description(d: &Value, cx: &Context) -> Result<Value> {
                 }
                 if entries.is_empty() {
                     let mut p = part_head(&mut ids, &format!("no_{key}"), slot.kind, slot.use_, None);
+                    p.remove("part");
                     p.insert("empty".into(), json!(true));
                     parts.push(Value::Object(p));
                 }
@@ -585,6 +587,15 @@ fn toolheads(hw: &Map<String, Value>) -> Value {
 /// Settings that say what hardware a printer has, into its machine file: the chips' run modes,
 /// the host board's options, the filament units, where the simulated hardware is read from.
 pub fn settings(hw: &mut Value, settings: &Value, model: &Value) {
+    // (made anew each time: what the settings no longer say goes)
+    if let Some(o) = hw.as_object_mut() {
+        for k in ["units", "units_of_model", "sim_settings"] {
+            o.remove(k);
+        }
+    }
+    if let Some(b) = hw["boards"].as_array_mut().and_then(|b| b.iter_mut().find(|b| b["host"] == true)).and_then(Value::as_object_mut) {
+        b.remove("options");
+    }
     // per chip: emulated or simulated (simchips: chips=simulated, chip.NAME=simulated)
     for b in hw["boards"].as_array_mut().into_iter().flatten() {
         for c in b["chips"].as_array_mut().into_iter().flatten() {
@@ -647,6 +658,9 @@ pub fn settings(hw: &mut Value, settings: &Value, model: &Value) {
 /// its machine file: each with its kind, its record as it is kept, and - for a probe - its pins
 /// as the machine file's references.
 pub fn attachments(hw: &mut Value, attachments: &Value) {
+    if let Some(o) = hw.as_object_mut() {
+        o.remove("attachments");
+    }
     let chips: Vec<String> = hw["boards"].as_array().into_iter().flatten()
         .flat_map(|b| b["chips"].as_array().cloned().unwrap_or_default())
         .filter(|c| c["run"] != "absent" && c["core"] != true).filter_map(|c| c["id"].as_str().map(str::to_string)).collect();

@@ -5,6 +5,19 @@
    "port": "usb", "bus": "rs485", "baud": 230400,
    "chips": ["ch340", "cdc-acm", "ft232r", "cp2102"],
    "about": "A USB serial adapter with an RS-485 transceiver: two wires, half duplex. The printer's Linux sees a serial port."
+  },
+  "usb-can": {
+   "name": "USB to CAN adapter",
+   "port": "usb", "bus": "can", "bitrate": 500000,
+   "chips": ["gs_usb"],
+   "about": "A candleLight-style adapter: the printer's Linux makes a CAN interface (canN) of it. Behind it a CAN bus with scribbler's test peer on it (scribbler can ID BUS send / dump)."
+  }
+ },
+ "ports": {
+  "can-connector": {
+   "name": "the U1's CAN connector",
+   "boards": ["rk3562"], "chip": "mcu", "bus": "can", "bitrate": 500000,
+   "about": "The connector on the U1's main board: its main chip's CAN controller, which the chip bridges to the printer's own can0 (gs_usb, usb 3-1). Snapmaker's enable_can0.sh brings can0 up at 500 kbit/s."
   }
  },
  "chips": {
@@ -12,7 +25,8 @@
               "by_id": "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"},
   "cdc-acm": {"name": "CDC ACM (QinHeng CH343)", "usb": "1a86:55d3", "driver": "cdc_acm", "config": "CONFIG_USB_ACM", "node": "ttyACM"},
   "ft232r":  {"name": "FTDI FT232R", "usb": "0403:6001", "driver": "ftdi_sio", "config": "CONFIG_USB_SERIAL_FTDI_SIO", "node": "ttyUSB"},
-  "cp2102":  {"name": "Silicon Labs CP2102", "usb": "10c4:ea60", "driver": "cp210x", "config": "CONFIG_USB_SERIAL_CP210X", "node": "ttyUSB"}
+  "cp2102":  {"name": "Silicon Labs CP2102", "usb": "10c4:ea60", "driver": "cp210x", "config": "CONFIG_USB_SERIAL_CP210X", "node": "ttyUSB"},
+  "gs_usb":  {"name": "candleLight (gs_usb)", "usb": "1d50:606f", "driver": "gs_usb", "config": "CONFIG_CAN_GS_USB", "node": "can"}
  },
  "units": {
   "cfs": {
@@ -23,6 +37,14 @@
    "firmware": {"board": "cfs", "package_dir": "cfs", "hardware": "cfs0_050_G30",
                 "from": "the box program of a Creality Hi's or K2's firmware package (unpacked here once such a printer was made)"},
    "about": "Addresses are handed out by whoever speaks to the boxes (a1 to class fe, then a0): there is no address switch."
+  },
+  "klipper-toolhead": {
+   "name": "Klipper toolhead board (an STM32F103 on CAN)",
+   "bus": "can", "max_on_bus": 4, "kinds": ["firmware"],
+   "firmware": {"chip": "stm32f103", "file": "klipper-can-f103-{bitrate}.bin", "dir": "klipper-can",
+                "build": "tools/build-klipper-can.sh {bitrate}", "klipper": "upstream Klipper (the commit in tools/build-klipper-can.sh), STM32F103, 8 MHz crystal, no boot loader, CAN on PB8/PB9"},
+   "pins": {"heater": "PA1", "thermistor": "PA0", "sensor_type": "EPCOS 100K B57560G104F", "fan": "PA8"},
+   "about": "Upstream Klipper in an emulated STM32F103 on the bus: canbus_query.py finds it by its canbus_uuid; a heater, a 100k thermistor and a fan on its pins (a hot end of its own, not the printer's)."
   }
  },
  "kernels": {

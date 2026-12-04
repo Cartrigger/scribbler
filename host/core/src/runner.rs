@@ -974,6 +974,7 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         let kernel = flash.as_ref().filter(|f| f.file.is_file()).map(|f| f.file.clone()).unwrap_or(kernel);
         let mut cmd = emulator("qemu-system-arm", run)?;
         cmd.args(chip_args_with(&board, &m.meta["settings"], c, &kernel, ends, flash.as_ref()))
+            .args(crate::attach::chip_args(m, &c.name, ends))
             .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
             .env("SCRIBBLER_CLOCK_FILE", run.join("clock"))
             .stdout(Stdio::null())
@@ -1152,6 +1153,16 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         children.push(cmd.spawn().context("starting the emulator of an attached unit")?);
         let qmp = ends.get(&format!("{}-qmp", u.id));
         wait_for("an attached unit", 30, children.last_mut().unwrap(), || Qmp::connect(&qmp, Duration::from_secs(1)).is_ok())?;
+    }
+    // ... the attached boards on CAN (a Klipper toolhead): chips' emulators of their own, on their own description and world,
+    // their time slowed with the printer's (the shared clock: Klipper on the board reckons in the board's slowed time)
+    for (name, chip) in crate::attach::start_chips(m, run, ends)? {
+        let mut cmd = emulator("qemu-system-arm", run)?;
+        cmd.args(chip).env("SCRIBBLER_CLOCK_FILE", run.join("clock")).stdout(Stdio::null()).stderr(File::create(run.join(format!("{name}.err")))?);
+        ends.save()?;
+        children.push(cmd.spawn().context("starting the emulator of an attached board")?);
+        let qmp = ends.get(&format!("{name}-qmp"));
+        wait_for("an attached board", 30, children.last_mut().unwrap(), || Qmp::connect(&qmp, Duration::from_secs(1)).is_ok())?;
     }
     args.extend(crate::attach::start_args(m, &m.board()?, run, ends, &|l| eprintln!("{l}")));
     let board = machine;

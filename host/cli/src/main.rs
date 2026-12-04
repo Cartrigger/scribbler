@@ -12,6 +12,7 @@ mod recipes;
 mod tweaks;
 mod usb;
 mod attach;
+mod can;
 
 const USAGE: &str = "usage: scribbler <command>
   list                               the printers
@@ -232,7 +233,27 @@ const USAGE: &str = "usage: scribbler <command>
                                      printer's own: `control ID cfs1a=out|in|empty|jam|ok`, `cfs1=off|on` and the
                                      status's \"cfs\" are theirs too. An attached box runs electrically only: it is not
                                      joined to the simulated machine, what it feeds reaches no tool head
-  detach ID NAME                     take an adapter (with its units) or one unit away
+  attach ID usb-can [name=NAME] [bitrate=500000] [force]
+                                     plug a USB-to-CAN adapter (a candleLight: gs_usb, 1d50:606f) into the printer's USB
+                                     socket: the printer's Linux makes a CAN interface of it (canN; the U1, the SV08 and
+                                     the K1 CFS-C line have gs_usb; the stock K1 and the T113 printers have no CAN: refused).
+                                     Behind it a CAN bus at bitrate= with scribbler's test peer on it (it acknowledges
+                                     every frame). Classic CAN; nothing passes while the printer's interface is at
+                                     another bit rate than the bus (error frames, said in `attach ID`)
+  attach ID can-connector [bitrate=500000]
+                                     the U1's CAN connector (its main chip's CAN, which the chip bridges to the printer's
+                                     own can0) as a bus with the test peer, from the next start
+  attach ID klipper-toolhead [to=BUS] [name=NAME]
+                                     a Klipper toolhead board on a CAN bus (an adapter's or can-connector): an emulated
+                                     STM32F103 running upstream Klipper built for CAN (tools/build-klipper-can.sh RATE
+                                     builds it once), with a heater on PA1, a 100k thermistor on PA0 and a fan on PA8;
+                                     its canbus_uuid is in `attach ID`. From the next start
+  can ID BUS send ID#DATA            the test peer sends a frame (cansend's words: 123#DEADBEEF, 12345678#00, 123#R)
+  can ID BUS dump [--all] [--seconds N]
+                                     the bus's frames as candump prints them, as they come (--all: from the start);
+                                     who sent each (printer, peer, a unit or chip by name), and what did not pass and why
+  can ID BUS bitrate N               the bus's rate, now and at later starts
+  detach ID NAME                     take an adapter (with its units), a port, or one unit away
   attach --list                      what can be attached: adapters, their chips, units; each printer family's kernel drivers
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
   gcode ID COMMAND                   a G-code command to the running printer's Klipper (over its network), and its answer
@@ -530,6 +551,7 @@ fn go(args: &[String]) -> Result<()> {
         "mkdir" => files::mkdir(&id()?, &args[2.min(args.len())..])?,
         "usb" => usb::run(args)?,
         "attach" | "detach" => attach::run(args)?,
+        "can" => can::run(args)?,
         "sound" => {
             // the tones the printer's buzzers have made since it was switched on; --follow: and those to come;
             // --wav FILE: the same as a sound file (the silences between them cut to a quarter second)

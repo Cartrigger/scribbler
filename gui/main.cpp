@@ -65,6 +65,7 @@ public:
     {
         setAttribute(Qt::WA_DeleteOnClose, false);
         screen = new ScreenView(id);
+        screen->setZoom(zoom);
         auto *holder = new QWidget;
         auto *hl = new QGridLayout(holder);
         hl->setContentsMargins(0, 0, 0, 0);
@@ -126,12 +127,13 @@ public:
         for (double z : {1.0, 1.5, 2.0, 3.0}) {
             auto *a = view->addAction(tr("Screen at %1 %").arg(int(z * 100)));
             a->setCheckable(true);
-            a->setChecked(z == 1.0);
+            a->setChecked(z == zoom);
             zooms->addAction(a);
             connect(a, &QAction::triggered, this, [this, z] { zoom = z; screen->setZoom(z); fitToScreen(); });
         }
         auto *fit = view->addAction(tr("Screen fills the window"));
         fit->setCheckable(true);
+        fit->setChecked(zoom <= 0);
         zooms->addAction(fit);
         connect(fit, &QAction::triggered, this, [this] { zoom = 0; screen->setZoom(0); });
         view->addSeparator();
@@ -1369,7 +1371,7 @@ private:
     QGridLayout *screenGrid = nullptr;
     KnobPanel *knobPanel = nullptr;
     ScreenView *touchView = nullptr;    // the SV08's HDMI touch screen above its knob LCD (screen=both)
-    double zoom = 1;
+    double zoom = 0;    // the screen fills the window unless a scale is chosen in View
     bool busy = false, built = false, running = false, sized = false, settingBed = false;
     QJsonObject boxes;                  // the printer's filament boxes, as its status has them
     QList<QCheckBox *> boxChecks;       // 13 for each box: its four slots' three, and its cable

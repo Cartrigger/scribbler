@@ -177,6 +177,14 @@ struct GD32State {
     QEMUTimer *us_rt_timer;
     uint8_t rxq[4096];              /* USART1: what has come and waits its turn (usart_feed()) */
     unsigned rxq_head, rxq_len;
+    /* USART1: what has come from the other end before this emulator's time had reached the moment it came (usart_hold_run()) */
+    uint8_t hq[8192];
+    int64_t hq_at[8192];            /* ... each byte's moment, in the machine's time */
+    unsigned hq_head, hq_len;
+    bool hq_off, hq_busy;
+    QEMUTimer *hq_timer;
+    uint64_t hq_held;               /* bytes that had to wait, and the longest wait, ns (for the state line) */
+    int64_t hq_longest;
 
     /* an STM32F103 (stm32f103(); stm32_usbfs.c): such a whole chip with ST's USB device controller and SPI2 */
     bool stm32;
@@ -197,6 +205,10 @@ struct GD32State {
     struct N32 *n32;                /* N32G455, N32G430: the rest of the chip (n32g4xx.c) */
     /* a byte the chip sent on a second serial port (an N32G455's USART2 or USART3: its stepper driver; n32g4xx.c) */
     void (*uart_out)(void *board, int uart, uint8_t byte);
+    /* ... and for how long from now it cannot change, ns (0: it may at any moment; no such function: likewise) */
+    int64_t (*count_steady)(void *board, int pin);
+    /* a chip without a program (gd32_sim()): where the bytes of its line go instead of to a firmware */
+    void (*sim_rx)(void *board, const uint8_t *buf, int size);
 };
 
 /*
@@ -232,6 +244,7 @@ void gd32_line_rate(GD32State *s, bool on);
 uint64_t gd32_cycles(GD32State *s);                     /* CPU cycles since power-on */
 int64_t gd32_cycles_time(GD32State *s, uint64_t cyc);   /* when that count is (or was) `cyc`, in the machine's time */
 void gd32_set_pin(GD32State *s, int pin, int level);    /* the board drives a pin; -1: lets go */
+void gd32_capture(GD32State *s, int pin);                /* ... and the edge it just made there, for a timer that captures on that pin */
 void gd32_set_idle(GD32State *s, int pin, int level);
 int gd32_get_pin(GD32State *s, int pin);                /* the level on a pin */
 int gd32_pin_pull(GD32State *s, int pin);               /* the chip's own pull resistor there: 1 up, 0 down, -1 none */
@@ -267,6 +280,11 @@ bool at32_periph_write(GD32State *s, unsigned page, unsigned reg, uint32_t val);
 uint32_t gd32_usart_f303_read(GD32State *s, unsigned reg);
 void gd32_usart_f303_write(GD32State *s, unsigned reg, uint32_t val);
 uint32_t gd32_tim_clk(GD32State *s);
+
+/* a chip without a program: a model of its firmware has its line and its pins (gd32f303.c, "a chip without a program") */
+void gd32_sim(GD32State *s, void (*rx)(void *board, const uint8_t *buf, int size));
+void gd32_sim_send(GD32State *s, const uint8_t *buf, int len);
+void gd32_sim_pin(GD32State *s, int pin, int level, bool pull);
 
 /* register layouts the H737 shares with the E230, for gd32h737.c, and the N32s with either (n32g4xx.c) */
 uint32_t gd32_gpio_e230_read(GD32State *s, int n, unsigned reg);

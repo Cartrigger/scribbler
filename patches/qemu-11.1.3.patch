@@ -1,5 +1,5 @@
 diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
-index b2f4c80..0a2bbed 100644
+index b2f4c80..910794c 100644
 --- a/accel/tcg/cpu-exec.c
 +++ b/accel/tcg/cpu-exec.c
 @@ -37,6 +37,7 @@
@@ -23,7 +23,7 @@ index b2f4c80..0a2bbed 100644
  
  static void align_clocks(SyncClocks *sc, CPUState *cpu)
  {
-@@ -83,13 +90,15 @@ static void align_clocks(SyncClocks *sc, CPUState *cpu)
+@@ -83,18 +90,30 @@ static void align_clocks(SyncClocks *sc, CPUState *cpu)
      sc->diff_clk += icount_to_ns(sc->last_cpu_icount - cpu_icount);
      sc->last_cpu_icount = cpu_icount;
  
@@ -35,6 +35,12 @@ index b2f4c80..0a2bbed 100644
 -        sleep_delay.tv_nsec = sc->diff_clk % 1000000000LL;
 +        int64_t host_ns = sc->diff_clk / 100 * cpu_clock_slow_pct;
 +
++#ifdef __APPLE__
++        /* scribbler: nanosleep() is put off by macOS: the sleep that is not, where there is one (util/qemu-timer.c) */
++        qemu_sleep_ns_precise(host_ns);
++        sc->diff_clk = 0;
++        return;
++#endif
 +        sleep_delay.tv_sec = host_ns / 1000000000LL;
 +        sleep_delay.tv_nsec = host_ns % 1000000000LL;
          if (nanosleep(&sleep_delay, &rem_delay) < 0) {
@@ -43,7 +49,17 @@ index b2f4c80..0a2bbed 100644
          } else {
              sc->diff_clk = 0;
          }
-@@ -374,10 +383,30 @@ static inline bool check_for_breakpoints(CPUState *cpu, vaddr pc,
+ #else
+-        Sleep(sc->diff_clk / SCALE_MS);
++        /*
++         * scribbler: as above - in the host's time when the guest's is slowed, and for the time
++         * asked: Sleep() takes whole milliseconds (250 us: none at all) and ends at a clock tick
++         */
++        qemu_sleep_ns_precise(sc->diff_clk / 100 * cpu_clock_slow_pct);
+         sc->diff_clk = 0;
+ #endif
+     }
+@@ -374,10 +393,30 @@ static inline bool check_for_breakpoints(CPUState *cpu, vaddr pc,
   * If found, return the code pointer.  If not found, return
   * the tcg epilogue so that we return into cpu_tb_exec.
   */
@@ -74,7 +90,7 @@ index b2f4c80..0a2bbed 100644
  
      /*
       * By definition we've just finished a TB, so I/O is OK.
-@@ -389,22 +418,30 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
+@@ -389,22 +428,30 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
      cpu->neg.can_do_io = true;
  
      TCGTBCPUState s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
@@ -354,10 +370,18 @@ index dc83f3b..5c9dd98 100644
  
  /*
 diff --git a/accel/tcg/icount-common.c b/accel/tcg/icount-common.c
-index b1b6c00..9bff9a9 100644
+index b1b6c00..eb7ebcd 100644
 --- a/accel/tcg/icount-common.c
 +++ b/accel/tcg/icount-common.c
-@@ -45,6 +45,8 @@
+@@ -36,6 +36,7 @@
+ #include "system/runstate.h"
+ #include "hw/core/cpu.h"
+ #include "exec/icount.h"
++#include "system/cpu-timers.h"
+ #include "system/cpu-timers-internal.h"
+ 
+ /*
+@@ -45,6 +46,8 @@
   * is TCG-specific, and does not need to be built for other accels.
   */
  static bool icount_sleep = true;
@@ -366,7 +390,7 @@ index b1b6c00..9bff9a9 100644
  /* Arbitrarily pick 1MIPS as the minimum allowable speed.  */
  #define MAX_ICOUNT_SHIFT 10
  
-@@ -232,6 +234,7 @@ static void icount_warp_rt(void)
+@@ -232,6 +235,7 @@ static void icount_warp_rt(void)
  {
      unsigned seq;
      int64_t warp_start;
@@ -374,7 +398,7 @@ index b1b6c00..9bff9a9 100644
  
      /*
       * The icount_warp_timer is rescheduled soon after vm_clock_warp_start
-@@ -246,6 +249,21 @@ static void icount_warp_rt(void)
+@@ -246,6 +250,21 @@ static void icount_warp_rt(void)
          return;
      }
  
@@ -396,7 +420,7 @@ index b1b6c00..9bff9a9 100644
      seqlock_write_lock(&timers_state.vm_clock_seqlock,
                         &timers_state.vm_clock_lock);
      if (runstate_is_running()) {
-@@ -254,6 +272,9 @@ static void icount_warp_rt(void)
+@@ -254,6 +273,9 @@ static void icount_warp_rt(void)
          int64_t warp_delta;
  
          warp_delta = clock - timers_state.vm_clock_warp_start;
@@ -406,7 +430,121 @@ index b1b6c00..9bff9a9 100644
          if (icount_enabled() == ICOUNT_ADAPTATIVE) {
              /*
               * In adaptive mode, do not let QEMU_CLOCK_VIRTUAL run too far
-@@ -350,7 +371,21 @@ void icount_start_warp_timer(void)
+@@ -276,7 +298,7 @@ static void icount_warp_rt(void)
+                        &timers_state.vm_clock_lock);
+ 
+     if (qemu_clock_expired(QEMU_CLOCK_VIRTUAL)) {
+-        qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
++        icount_notify_clock();
+     }
+ }
+ 
+@@ -289,6 +311,93 @@ static void icount_timer_cb(void *opaque)
+     icount_warp_rt();
+ }
+ 
++/*
++ * scribbler: an idle processor's thread sleeps until the next timer itself.  As QEMU has it,
++ * a processor that waits for its next timer (WFI) wakes the main loop, which sets the warp
++ * timer and sleeps; at the deadline the main loop wakes again, moves the clock on and hands the
++ * processor work to wake it, and only then does the processor's thread run the timer and the
++ * interrupt it raises: three threads woken, and the big lock passed twice, for every timer.  A
++ * controller chip's firmware sleeps between thousands of timers a second (Klipper: its timers,
++ * the chip's sampling), and that hand-over was most of what an idle chip's emulator cost the
++ * host - 40 to 60 microseconds a timer, half of it in the kernel (the Snapmaker U1's five chips,
++ * 2026-12).  Here the processor's thread waits on its own condition until the host time that
++ * icount_start_warp_timer() would have set the warp timer to, then moves the clock on as the
++ * warp timer would (icount_account_warp_timer()) and runs the timers.  Anything else that
++ * wakes the processor (an interrupt raised by the main loop, a timer put earlier) ends the wait
++ * as before.  While it waits the main loop leaves the warp alone.  Linux only (a wait to the
++ * nanosecond with the main loop's timer slack of 1 ns); SCRIBBLER_VCPU_SLEEP=0: as QEMU has it.
++ */
++bool icount_vcpu_sleeping;
++
++bool icount_vcpu_sleeps_itself(void)
++{
++#ifdef __linux__
++    static int on = -1;
++
++    if (on < 0) {
++        on = icount_sleep && replay_mode == REPLAY_MODE_NONE && !qtest_enabled() &&
++             !(g_getenv("SCRIBBLER_VCPU_SLEEP") && !strcmp(g_getenv("SCRIBBLER_VCPU_SLEEP"), "0"));
++    }
++    return on;
++#else
++    return false;
++#endif
++}
++
++/*
++ * scribbler: QEMU_CLOCK_VIRTUAL's timers may be due: tell whoever runs them.  Where the processor's
++ * thread sleeps itself (above), only the main loop's list (its notice runs them in the processor's
++ * thread) and other lists with a timer due (qemu_clock_notify_due()): every notice to the others
++ * woke a thread with nothing to do - the main loop twice and the monitor's I/O thread - at every
++ * timer of the machine's, thousands of times a second on a controller chip.
++ */
++void icount_notify_clock(void)
++{
++    if (icount_vcpu_sleeps_itself()) {
++        qemu_clock_notify_due(QEMU_CLOCK_VIRTUAL);
++    } else {
++        qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
++    }
++}
++
++/* how long (host ns) the idle processor's thread may sleep: -1 no timer, until woken; 0 not at all */
++int64_t icount_vcpu_idle_wait_ns(void)
++{
++    int64_t clock, deadline, behind, wait;
++
++    if (!runstate_is_running()) {
++        return -1;
++    }
++    clock = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL_RT);
++    deadline = qemu_clock_deadline_ns_all(QEMU_CLOCK_VIRTUAL, ~QEMU_TIMER_ATTR_EXTERNAL);
++    if (deadline < 0) {
++        return -1;
++    }
++    if (deadline == 0) {
++        return 0;
++    }
++    /* as icount_start_warp_timer() */
++    behind = icount_idle_catch_up ? clock - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) : 0;
++    if (behind >= deadline) {
++        seqlock_write_lock(&timers_state.vm_clock_seqlock, &timers_state.vm_clock_lock);
++        qatomic_set(&timers_state.qemu_icount_bias, timers_state.qemu_icount_bias + deadline);
++        seqlock_write_unlock(&timers_state.vm_clock_seqlock, &timers_state.vm_clock_lock);
++        return 0;
++    }
++    wait = deadline;
++    if (behind > 0) {
++        clock -= behind;
++        wait -= behind;
++    }
++    seqlock_write_lock(&timers_state.vm_clock_seqlock, &timers_state.vm_clock_lock);
++    if (timers_state.vm_clock_warp_start == -1 || timers_state.vm_clock_warp_start > clock) {
++        timers_state.vm_clock_warp_start = clock;
++    }
++    seqlock_write_unlock(&timers_state.vm_clock_seqlock, &timers_state.vm_clock_lock);
++    /* the slowed clock's time to the host's, as timerlist_deadline_ns() reckons a deadline on it */
++    return wait / 100 * cpu_clock_slow_pct + wait % 100 * cpu_clock_slow_pct / 100;
++}
++
+ void icount_start_warp_timer(void)
+ {
+     int64_t clock;
+@@ -296,6 +405,10 @@ void icount_start_warp_timer(void)
+ 
+     assert(icount_enabled());
+ 
++    if (qatomic_read(&icount_vcpu_sleeping)) {
++        return;         /* scribbler: the processor's thread keeps the time itself (above) */
++    }
++
+     /*
+      * Nothing to do if the VM is stopped: QEMU_CLOCK_VIRTUAL timers
+      * do not fire, so computing the deadline does not make sense.
+@@ -350,7 +463,21 @@ void icount_start_warp_timer(void)
           * the vCPU isn't running any insns and thus doesn't advance the
           * QEMU_CLOCK_VIRTUAL.
           */
@@ -429,6 +567,24 @@ index b1b6c00..9bff9a9 100644
              /*
               * We never let VCPUs sleep in no sleep icount mode.
               * If there is a pending QEMU_CLOCK_VIRTUAL timer we just advance
+@@ -364,7 +491,7 @@ void icount_start_warp_timer(void)
+                         timers_state.qemu_icount_bias + deadline);
+             seqlock_write_unlock(&timers_state.vm_clock_seqlock,
+                                  &timers_state.vm_clock_lock);
+-            qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
++            icount_notify_clock();
+         } else {
+             /*
+              * We do stop VCPUs and only advance QEMU_CLOCK_VIRTUAL after some
+@@ -386,7 +513,7 @@ void icount_start_warp_timer(void)
+                                  clock + deadline);
+         }
+     } else if (deadline == 0) {
+-        qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
++        icount_notify_clock();
+     }
+ }
+ 
 diff --git a/accel/tcg/internal-common.h b/accel/tcg/internal-common.h
 index 9e7be2d..9a678dd 100644
 --- a/accel/tcg/internal-common.h
@@ -454,6 +610,61 @@ index 4313864..31bb20d 100644
      tb_remove_all();
  
      tcg_region_reset_all();
+diff --git a/accel/tcg/tcg-accel-ops-icount.c b/accel/tcg/tcg-accel-ops-icount.c
+index d0f7b41..7730745 100644
+--- a/accel/tcg/tcg-accel-ops-icount.c
++++ b/accel/tcg/tcg-accel-ops-icount.c
+@@ -68,8 +68,8 @@ static int64_t icount_get_limit(void)
+ 
+ static void icount_notify_aio_contexts(void)
+ {
+-    /* Wake up other AioContexts.  */
+-    qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
++    /* Wake up other AioContexts.  (scribbler: those with a timer due - icount_notify_clock()) */
++    icount_notify_clock();
+     qemu_clock_run_timers(QEMU_CLOCK_VIRTUAL);
+ }
+ 
+diff --git a/accel/tcg/tcg-accel-ops-rr.c b/accel/tcg/tcg-accel-ops-rr.c
+index cdaa3e1..0382c75 100644
+--- a/accel/tcg/tcg-accel-ops-rr.c
++++ b/accel/tcg/tcg-accel-ops-rr.c
+@@ -112,6 +112,22 @@ static void rr_wait_io_event(void)
+ 
+     while (all_cpu_threads_idle()) {
+         rr_stop_kick_timer();
++#ifndef _WIN32
++        if (icount_enabled() && icount_vcpu_sleeps_itself()) {
++            /* scribbler: sleep to the next timer here (icount-common.c); the loop then moves the clock on and runs it */
++            int64_t ns = icount_vcpu_idle_wait_ns();
++
++            if (ns >= 0) {
++                if (ns > 0) {
++                    qatomic_set(&icount_vcpu_sleeping, true);
++                    qemu_cond_timedwait_ns_bql(first_cpu->halt_cond, ns);
++                    qatomic_set(&icount_vcpu_sleeping, false);
++                }
++                break;
++            }
++            qemu_notify_event();        /* no timer: the main loop's way */
++        }
++#endif
+         qemu_cond_wait_bql(first_cpu->halt_cond);
+     }
+ 
+@@ -225,10 +241,11 @@ static void *rr_cpu_thread_fn(void *arg)
+             qatomic_set(&cpu->exit_request, false);
+         }
+ 
+-        if (icount_enabled() && all_cpu_threads_idle()) {
++        if (icount_enabled() && all_cpu_threads_idle() && !icount_vcpu_sleeps_itself()) {
+             /*
+              * When all cpus are sleeping (e.g in WFI), to avoid a deadlock
+              * in the main_loop, wake it up in order to start the warp timer.
++             * (scribbler: not when the processor's thread sleeps itself - rr_wait_io_event())
+              */
+             qemu_notify_event();
+         }
 diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
 index 328d96a..fdd9319 100644
 --- a/accel/tcg/translate-all.c
@@ -588,7 +799,7 @@ diff --git a/hw/arm/meson.build b/hw/arm/meson.build
 index 4233a80..9102303 100644
 --- a/hw/arm/meson.build
 +++ b/hw/arm/meson.build
-@@ -15,6 +15,12 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
+@@ -15,6 +15,14 @@ arm_common_ss.add(when: 'CONFIG_REALVIEW', if_true: files('realview.c'))
  arm_common_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa-ref.c'))
  arm_common_ss.add(when: 'CONFIG_STELLARIS', if_true: files('stellaris.c'))
  arm_common_ss.add(when: 'CONFIG_STM32VLDISCOVERY', if_true: files('stm32vldiscovery.c'))
@@ -596,8 +807,10 @@ index 4233a80..9102303 100644
 +arm_common_ss.add(when: 'CONFIG_SOVOL_SV08', if_true: files('h616.c', 'usb_chip_link.c'))
 +arm_common_ss.add(when: 'CONFIG_SNAPMAKER_U1', if_true: files('rk3562.c', 'usb_chip_link.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('t113_rs485.c'))
++arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('usb_adapter.c'))
++arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('usb_can.c'))
 +arm_common_ss.add(when: 'CONFIG_CREALITY_RS485', if_true: files('creality_cfs.c', 'creality_nano.c'))
-+arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'gd32h737.c', 'n32g4xx.c', 'printer_boards.c', 'unit_frame.c', 'nano_board.c', 'lite_board.c', 'mini_board.c', 'cfs_board.c', 'unit_bus.c', 'bxcan.c', 'stm32_usbfs.c', 'at32.c'))
++arm_common_ss.add(when: 'CONFIG_KE_MAINBOARD', if_true: files('gd32f303.c', 'gd32h737.c', 'n32g4xx.c', 'printer_boards.c', 'unit_frame.c', 'nano_board.c', 'lite_board.c', 'mini_board.c', 'cfs_board.c', 'unit_bus.c', 'bxcan.c', 'stm32_usbfs.c', 'at32.c', 'rp2040.c', 'rp2040_usb.c'))
  arm_common_ss.add(when: 'CONFIG_ZYNQ', if_true: files('xilinx_zynq.c'))
  arm_common_ss.add(when: 'CONFIG_SABRELITE', if_true: files('sabrelite.c'))
  
@@ -854,11 +1067,13 @@ diff --git a/hw/mips/meson.build b/hw/mips/meson.build
 index 390f0fd..a643662 100644
 --- a/hw/mips/meson.build
 +++ b/hw/mips/meson.build
-@@ -4,6 +4,7 @@ common_ss.add(when: 'CONFIG_FW_CFG_MIPS', if_true: files('fw_cfg.c'))
+@@ -4,6 +4,9 @@ common_ss.add(when: 'CONFIG_FW_CFG_MIPS', if_true: files('fw_cfg.c'))
  common_ss.add(when: 'CONFIG_LOONGSON3V', if_true: files('loongson3_bootp.c'))
  mips_ss.add(when: 'CONFIG_LOONGSON3V', if_true: files('loongson3_virt.c'))
  mips_ss.add(when: 'CONFIG_MALTA', if_true: files('malta.c'))
-+mips_ss.add(when: 'CONFIG_X2000', if_true: files('x2000.c', 'x2600.c', 'x2000_soc.c', 'x2000_msc.c', 'x2000_dpu.c', 'x2000_touch.c', 'x2000_eeprom.c', 'x2000_vpu.c', 'x2000_cfsc.c', 'x2000_eth.c', 'cfsc_kit.c', '../arm/creality_cfs.c', 'x2000_ch341.c', '../arm/t113_rs485.c', '../arm/creality_nano.c', '../arm/t113_can.c'))
++mips_ss.add(when: 'CONFIG_X2000', if_true: files('x2000.c', 'x2000_soc.c', 'x2000_msc.c', 'x2000_dpu.c', 'x2000_touch.c', 'x2000_eeprom.c', 'x2000_vpu.c', 'x2000_cfsc.c', 'x2000_eth.c', 'cfsc_kit.c', '../arm/creality_cfs.c', 'x2000_ch341.c', '../arm/t113_rs485.c', '../arm/creality_nano.c', '../arm/t113_can.c'))
++mips_ss.add(when: 'CONFIG_X2000', if_true: files('../arm/usb_adapter.c'))
++mips_ss.add(when: 'CONFIG_X2000', if_true: files('../arm/usb_can.c'))
  mips_ss.add(when: 'CONFIG_MIPS_CPS', if_true: files('cps.c'))
  
  if 'CONFIG_TCG' in config_all_accel
@@ -874,15 +1089,17 @@ index 1543ee6..07896c8 100644
 +config SCRIBBLER_WIFI_AP
 +    bool
 diff --git a/hw/misc/meson.build b/hw/misc/meson.build
-index 23265f6..6b674eb 100644
+index 23265f6..c41628e 100644
 --- a/hw/misc/meson.build
 +++ b/hw/misc/meson.build
-@@ -168,3 +168,5 @@ system_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa_ec.c'))
+@@ -168,3 +168,7 @@ system_ss.add(when: 'CONFIG_SBSA_REF', if_true: files('sbsa_ec.c'))
  
  # HPPA devices
  system_ss.add(when: 'CONFIG_LASI', if_true: files('lasi.c'))
 +
 +system_ss.add(when: 'CONFIG_SCRIBBLER_WIFI_AP', if_true: files('scribbler_wifi_ap.c', 'scribbler_bcm43430.c'))
++system_ss.add(when: 'CONFIG_USB', if_true: files('scribbler_usb2_hub.c'))
++system_ss.add(when: 'CONFIG_USB', if_true: files('scribbler_uvc.c'))
 diff --git a/hw/net/Kconfig b/hw/net/Kconfig
 index b56a173..5edcbb1 100644
 --- a/hw/net/Kconfig
@@ -1477,6 +1694,504 @@ index bb99531..e4560e1 100644
              }
              if (s->control[index] & AW_A10_PIT_TIMER_EN) {
                  int oneshot = 0;
+diff --git a/hw/usb/dev-storage.c b/hw/usb/dev-storage.c
+index 040cf15..64f0b2b 100644
+--- a/hw/usb/dev-storage.c
++++ b/hw/usb/dev-storage.c
+@@ -285,10 +285,16 @@ void usb_msd_command_complete(SCSIRequest *req, size_t resid)
+         } else {
+             if (s->data_len) {
+                 int len = (p->iov.size - p->actual_length);
+-                usb_packet_skip(p, len);
++                /*
++                 * scribbler: pad no further than the data length the CBW asked for.  The packet can
++                 * be longer (a host controller rounds an IN up to whole max-size packets: the DWC2 to 512
++                 * bytes at high speed), and what is passed beyond dCBWDataTransferLength lands past the end
++                 * of the guest's buffer.
++                 */
+                 if (len > s->data_len) {
+                     len = s->data_len;
+                 }
++                usb_packet_skip(p, len);
+                 s->data_len -= len;
+             }
+             if (s->data_len == 0) {
+@@ -526,11 +532,11 @@ static void usb_msd_handle_data(USBDevice *dev, USBPacket *p)
+             }
+             if (le32_to_cpu(s->csw.residue)) {
+                 len = p->iov.size - p->actual_length;
++                if (len > s->data_len) {
++                    len = s->data_len;     /* scribbler: as above, never past the CBW's length */
++                }
+                 if (len) {
+                     usb_packet_skip(p, len);
+-                    if (len > s->data_len) {
+-                        len = s->data_len;
+-                    }
+                     s->data_len -= len;
+                     if (s->data_len == 0) {
+                         s->mode = USB_MSDM_CSW;
+diff --git a/hw/usb/hcd-dwc2.c b/hw/usb/hcd-dwc2.c
+index cd3b611..290efa8 100644
+--- a/hw/usb/hcd-dwc2.c
++++ b/hw/usb/hcd-dwc2.c
+@@ -220,6 +220,138 @@ static const char *dirs[] = {
+     "Out", "In"
+ };
+ 
++/*
++ * scribbler: what the model keeps beside DWC2State (whose layout is QEMU's header):
++ * - split transactions under way.  A full- or low-speed device behind a high-speed hub is
++ *   reached through the hub's transaction translator: the driver sends a start split (HCSPLT
++ *   SpltEna; the data of an OUT or SETUP goes with it) and, once that is ACKed, a complete
++ *   split (CompSplt) that brings the device's answer.  Here the start split is taken at once
++ *   (ACK) and the transaction is carried out with the device when the complete split comes;
++ *   a NAK of a bulk or control endpoint is tried again by the model as for an unsplit one,
++ *   an interrupt endpoint's NAK halts the channel as the hardware does.  Isochronous splits
++ *   are not done (transaction error).
++ * - what a device delivered beyond the packets the guest asked for.  A device of this
++ *   computer (usb-host) keeps its own packet size whatever speed the guest sees it at: a
++ *   SuperSpeed stick sends 512- or 1024-byte packets where the guest, at full speed, asks
++ *   for 64 at a time.  Such an IN is asked of the device in whole device packets and the
++ *   rest kept for the endpoint's next INs, as the bytes would have come at full speed.
++ */
++#define DWC2_SPLITS     16
++#define DWC2_SURPLUS    8
++#define DWC2_PKT_MAX    1024
++
++typedef struct DWC2Split {
++    bool used;
++    uint8_t devadr, epnum, epdir;
++    uint32_t pid, len;
++    uint8_t data[DWC2_PKT_MAX];
++} DWC2Split;
++
++typedef struct DWC2Surplus {
++    USBEndpoint *ep;                    /* NULL: free */
++    uint32_t len, off;
++    uint8_t data[DWC2_MAX_XFER_SIZE > 4096 ? 4096 : DWC2_MAX_XFER_SIZE];
++} DWC2Surplus;
++
++typedef struct DWC2Extra {
++    DWC2State *s;
++    DWC2Split split[DWC2_SPLITS];
++    DWC2Surplus surplus[DWC2_SURPLUS];
++    uint32_t glen[DWC2_NB_CHAN];        /* an IN asked of the device in whole device packets: the guest's size */
++    bool isoc_said;
++} DWC2Extra;
++
++static DWC2Extra *dwc2_extra(DWC2State *s)
++{
++    static DWC2Extra *all[4];
++    int i;
++
++    for (i = 0; i < ARRAY_SIZE(all); i++) {
++        if (all[i] && all[i]->s == s) {
++            return all[i];
++        }
++    }
++    for (i = 0; i < ARRAY_SIZE(all); i++) {
++        if (!all[i]) {
++            all[i] = g_new0(DWC2Extra, 1);
++            all[i]->s = s;
++            return all[i];
++        }
++    }
++    g_assert_not_reached();
++}
++
++static DWC2Split *dwc2_split_find(DWC2Extra *x, uint32_t devadr, uint32_t epnum,
++                                  uint32_t epdir, bool make)
++{
++    DWC2Split *free = NULL;
++    int i;
++
++    for (i = 0; i < DWC2_SPLITS; i++) {
++        DWC2Split *sp = &x->split[i];
++        if (sp->used && sp->devadr == devadr && sp->epnum == epnum && sp->epdir == epdir) {
++            return sp;
++        }
++        if (!sp->used && !free) {
++            free = sp;
++        }
++    }
++    if (!make) {
++        return NULL;
++    }
++    if (!free) {
++        free = &x->split[0];            /* more than the driver can have going: the oldest slot */
++    }
++    memset(free, 0, offsetof(DWC2Split, data));
++    free->used = true;
++    free->devadr = devadr;
++    free->epnum = epnum;
++    free->epdir = epdir;
++    return free;
++}
++
++static DWC2Surplus *dwc2_surplus_find(DWC2Extra *x, USBEndpoint *ep, bool make)
++{
++    DWC2Surplus *free = NULL;
++    int i;
++
++    for (i = 0; i < DWC2_SURPLUS; i++) {
++        if (x->surplus[i].ep == ep) {
++            return &x->surplus[i];
++        }
++        if (!x->surplus[i].ep && !free) {
++            free = &x->surplus[i];
++        }
++    }
++    if (!make) {
++        return NULL;
++    }
++    if (!free) {
++        free = &x->surplus[0];
++    }
++    free->ep = ep;
++    free->len = free->off = 0;
++    return free;
++}
++
++/* a device gone, reset or set up anew: nothing it said before is handed out any more */
++static void dwc2_forget_device(DWC2State *s, USBDevice *dev, int devadr)
++{
++    DWC2Extra *x = dwc2_extra(s);
++    int i;
++
++    for (i = 0; i < DWC2_SURPLUS; i++) {
++        if (x->surplus[i].ep && x->surplus[i].ep->dev == dev) {
++            x->surplus[i].ep = NULL;
++        }
++    }
++    for (i = 0; devadr >= 0 && i < DWC2_SPLITS; i++) {
++        if (x->split[i].used && x->split[i].devadr == devadr) {
++            x->split[i].used = false;
++        }
++    }
++}
++
+ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
+                                USBEndpoint *ep, uint32_t index, bool send)
+ {
+@@ -230,6 +362,13 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
+     uint32_t chan, epnum, epdir, eptype, mps, pid, pcnt, len, tlen, intr = 0;
+     uint32_t tpcnt, stsidx, actual = 0;
+     bool do_intr = false, done = false;
++    /* scribbler: split transactions, and INs asked of the device in its own packet size */
++    uint32_t hcsplt = s->hreg1[index + 1];
++    bool split = hcsplt & HCSPLT_SPLTENA;
++    bool csplit = split && (hcsplt & HCSPLT_COMPSPLT);
++    DWC2Extra *x = dwc2_extra(s);
++    DWC2Split *sp = NULL;
++    uint32_t dmps = 0;
+ 
+     epnum = get_field(hcchar, HCCHAR_EPNUM);
+     epdir = get_bit(hcchar, HCCHAR_EPDIR);
+@@ -262,15 +401,66 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
+         pid = epdir ? USB_TOKEN_IN : USB_TOKEN_OUT;
+     }
+ 
++    if (split && eptype == USB_ENDPOINT_XFER_ISOC) {
++        if (!x->isoc_said) {
++            qemu_log_mask(LOG_UNIMP, "%s: isochronous split transactions are not done\n", __func__);
++            x->isoc_said = true;
++        }
++        intr = HCINTMSK_XACTERR | HCINTMSK_CHHLTD;
++        goto halt;
++    }
++    if (split && !csplit) {
++        /* start split: the hub's translator takes the transaction (and an OUT's data) */
++        if (!send) {
++            return;
++        }
++        sp = dwc2_split_find(x, devadr, epnum, epdir, true);
++        sp->pid = pid;
++        sp->len = 0;
++        if (pid != USB_TOKEN_IN) {
++            sp->len = MIN(len, DWC2_PKT_MAX);
++            trace_usb_dwc2_memory_read(hcdma, sp->len);
++            if (dma_memory_read(&s->dma_as, hcdma, sp->data, sp->len,
++                                MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
++                qemu_log_mask(LOG_GUEST_ERROR, "%s: dma_memory_read failed\n", __func__);
++            }
++        }
++        if (pid == USB_TOKEN_SETUP && dev) {
++            dwc2_forget_device(s, dev, -1);
++        }
++        intr = HCINTMSK_ACK | HCINTMSK_CHHLTD;
++        goto halt;
++    }
++    if (csplit && send) {
++        sp = dwc2_split_find(x, devadr, epnum, epdir, false);
++        if (!sp) {                      /* a complete split with no start split taken */
++            intr = HCINTMSK_XACTERR | HCINTMSK_CHHLTD;
++            goto halt;
++        }
++        pid = sp->pid;
++    }
++    if (ep && (eptype == USB_ENDPOINT_XFER_BULK || eptype == USB_ENDPOINT_XFER_INT)) {
++        dmps = ep->max_packet_size;
++    }
++
+     if (send) {
+         tlen = len;
+-        if (p->small) {
+-            if (tlen > mps) {
+-                tlen = mps;
++        if (p->small && !split) {
++            /*
++             * scribbler: one packet at a time - but never less than the device's own packet,
++             * which a device of this computer may have bigger than the guest's (a USB 3
++             * stick seen at full speed: 1024 against 64).  Cut at the guest's 64 bytes, the
++             * stick's 512-byte answer overflowed the host's request (babble) and the guest
++             * reset the stick for good.
++             */
++            if (tlen > MAX(mps, dmps)) {
++                tlen = MAX(mps, dmps);
+             }
+         }
+-
+-        if (pid != USB_TOKEN_IN) {
++        if (csplit && pid != USB_TOKEN_IN) {
++            tlen = sp->len;
++            memcpy(s->usb_buf[chan], sp->data, tlen);
++        } else if (pid != USB_TOKEN_IN) {
+             trace_usb_dwc2_memory_read(hcdma, tlen);
+             if (dma_memory_read(&s->dma_as, hcdma, s->usb_buf[chan], tlen,
+                                 MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
+@@ -278,10 +468,37 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
+                               __func__);
+             }
+         }
++        if (pid == USB_TOKEN_SETUP && dev && !csplit) {
++            dwc2_forget_device(s, dev, -1);
++        }
+ 
+         usb_packet_init(&p->packet);
+         usb_packet_setup(&p->packet, pid, ep, 0, hcdma,
+                          pid != USB_TOKEN_IN, true);
++        x->glen[chan] = 0;
++        if (pid == USB_TOKEN_IN && dmps > mps && tlen % dmps) {
++            /* scribbler: the device's packets are bigger than the guest's: see DWC2Extra */
++            DWC2Surplus *sur = dwc2_surplus_find(x, ep, false);
++
++            if (sur && sur->off < sur->len) {
++                uint32_t n = MIN(tlen, sur->len - sur->off);
++
++                memcpy(s->usb_buf[chan], sur->data + sur->off, n);
++                sur->off += n;
++                if (sur->off >= sur->len) {
++                    sur->ep = NULL;
++                }
++                usb_packet_addbuf(&p->packet, s->usb_buf[chan], tlen);
++                p->async = DWC2_ASYNC_NONE;
++                p->packet.status = USB_RET_SUCCESS;
++                p->packet.actual_length = n;
++                goto have_status;
++            }
++            if (ROUND_UP(tlen, dmps) <= DWC2_MAX_XFER_SIZE) {
++                x->glen[chan] = tlen;
++                tlen = ROUND_UP(tlen, dmps);
++            }
++        }
+         usb_packet_addbuf(&p->packet, s->usb_buf[chan], tlen);
+         p->async = DWC2_ASYNC_NONE;
+         usb_handle_packet(dev, &p->packet);
+@@ -289,6 +506,7 @@ static void dwc2_handle_packet(DWC2State *s, uint32_t devadr, USBDevice *dev,
+         tlen = p->len;
+     }
+ 
++have_status:
+     stsidx = -p->packet.status;
+     assert(stsidx < sizeof(pstatus) / sizeof(*pstatus));
+     actual = p->packet.actual_length;
+@@ -320,6 +538,23 @@ babble:
+         return;
+     }
+ 
++    if (p->packet.status == USB_RET_SUCCESS && x->glen[chan]) {
++        /* scribbler: hand the guest what it asked for, keep the rest for its next IN */
++        uint32_t g = x->glen[chan];
++
++        x->glen[chan] = 0;
++        if (actual > g) {
++            DWC2Surplus *sur = dwc2_surplus_find(x, ep, true);
++            uint32_t keep = MIN(actual - g, (uint32_t)sizeof(sur->data));
++
++            memcpy(sur->data, s->usb_buf[chan] + g, keep);
++            sur->len = keep;
++            sur->off = 0;
++            actual = g;
++        }
++        tlen = g;
++    }
++
+     if (p->packet.status == USB_RET_SUCCESS) {
+         if (actual > tlen) {
+             p->packet.status = USB_RET_BABBLE;
+@@ -384,6 +619,13 @@ babble:
+         s->hreg1[index + 2] |= intr;
+         p->needs_service = false;
+         trace_usb_dwc2_packet_done(pstatus[stsidx], actual, len, pcnt);
++        if (csplit) {
++            /* scribbler: the split transaction is over, whatever its outcome */
++            sp = dwc2_split_find(x, devadr, epnum, epdir, false);
++            if (sp) {
++                sp->used = false;
++            }
++        }
+         dwc2_update_hc_irq(s, index);
+         return;
+     }
+@@ -401,6 +643,15 @@ babble:
+     if (do_intr) {
+         dwc2_update_hc_irq(s, index);
+     }
++    return;
++
++halt:
++    /* scribbler: a channel halted without a transfer to the device (a split's first half, an error) */
++    hcchar &= ~HCCHAR_CHENA;
++    s->hreg1[index] = hcchar;
++    s->hreg1[index + 2] |= intr & ~HCINTMSK_RESERVED14_31;
++    p->needs_service = false;
++    dwc2_update_hc_irq(s, index);
+ }
+ 
+ /* Attach or detach a device on root hub */
+@@ -461,9 +712,32 @@ static void dwc2_attach(USBPort *port)
+     dwc2_raise_global_irq(s, GINTSTS_PRTINT);
+ }
+ 
++/* scribbler: a channel's packet given up - taken back from the device if it is in flight, not tried again */
++static void dwc2_drop_packet(DWC2Packet *p)
++{
++    if (p->async == DWC2_ASYNC_INFLIGHT) {
++        if (usb_packet_is_inflight(&p->packet)) {
++            usb_cancel_packet(&p->packet);
++        }
++        usb_packet_cleanup(&p->packet);
++    }
++    p->async = DWC2_ASYNC_NONE;
++    p->needs_service = false;
++}
++
+ static void dwc2_detach(USBPort *port)
+ {
+     DWC2State *s = port->opaque;
++    int i;
++
++    /* scribbler: with the port's device gone, so is everything behind it */
++    for (i = 0; i < DWC2_NB_CHAN; i++) {
++        dwc2_drop_packet(&s->packet[i]);
++    }
++    memset(dwc2_extra(s)->split, 0, sizeof(dwc2_extra(s)->split));
++    for (i = 0; i < DWC2_SURPLUS; i++) {
++        dwc2_extra(s)->surplus[i].ep = NULL;
++    }
+ 
+     trace_usb_dwc2_detach(port);
+     assert(port->index == 0);
+@@ -478,8 +752,22 @@ static void dwc2_detach(USBPort *port)
+ 
+ static void dwc2_child_detach(USBPort *port, USBDevice *child)
+ {
++    DWC2State *s = port->opaque;
++    int i;
++
+     trace_usb_dwc2_child_detach(port, child);
+     assert(port->index == 0);
++
++    /* scribbler: nothing more is done for a device that was taken out (as the other controllers do) */
++    for (i = 0; i < DWC2_NB_CHAN; i++) {
++        DWC2Packet *p = &s->packet[i];
++
++        if ((p->async == DWC2_ASYNC_INFLIGHT && p->packet.ep && p->packet.ep->dev == child) ||
++            (p->needs_service && p->devadr == child->addr)) {
++            dwc2_drop_packet(p);
++        }
++    }
++    dwc2_forget_device(s, child, child->addr);
+ }
+ 
+ static void dwc2_wakeup(USBPort *port)
+@@ -490,8 +778,16 @@ static void dwc2_wakeup(USBPort *port)
+     assert(port->index == 0);
+ 
+     if (s->hprt0 & HPRT0_SUSP) {
++        /*
++         * scribbler: a device (a hub that got something plugged in) asks the suspended port
++         * to wake up.  As the hardware does: the core drives resume (HPRT0.PrtRes) and raises
++         * GINTSTS.WkUpInt; the driver ends the resume by clearing PrtRes (see the HPRT0
++         * write).  This was PRTINT with no change bit set, which no driver can acknowledge:
++         * the interrupt stayed up for good (seen under the K1's Linux 4.4: millions a minute,
++         * the stick never found).
++         */
+         s->hprt0 |= HPRT0_RES;
+-        dwc2_raise_global_irq(s, GINTSTS_PRTINT);
++        dwc2_raise_global_irq(s, GINTSTS_WKUPINT);
+     }
+ 
+     qemu_bh_schedule(s->async_bh);
+@@ -905,8 +1201,16 @@ static void dwc2_hreg0_write(void *ptr, hwaddr addr, int index, uint64_t val,
+         /* don't allow clearing of read-only bits */
+         val |= old & (HPRT0_SPD_MASK | HPRT0_LNSTS_MASK | HPRT0_OVRCURRACT |
+                       HPRT0_CONNSTS);
+-        /* don't allow clearing of self-clearing bits */
+-        val |= old & (HPRT0_SUSP | HPRT0_RES);
++        /*
++         * scribbler: PrtSusp is cleared by the core, not by the driver; PrtRes by the
++         * driver, which ends the resume and with it the suspension.  (Both were kept for
++         * good once set, so a port that was suspended once stayed so.)  A reset ends a
++         * suspension as well.
++         */
++        val |= old & HPRT0_SUSP;
++        if (((old & HPRT0_RES) && !(val & HPRT0_RES)) || (val & HPRT0_RST)) {
++            val &= ~(HPRT0_SUSP | HPRT0_RES);
++        }
+         /* don't allow setting of self-setting bits */
+         if (!(old & HPRT0_ENA) && (val & HPRT0_ENA)) {
+             val &= ~HPRT0_ENA;
+@@ -1042,6 +1346,15 @@ static void dwc2_hreg1_write(void *ptr, hwaddr addr, int index, uint64_t val,
+     *mmio = val;
+ 
+     if (disflg) {
++        /*
++         * scribbler: a channel the driver disabled does no more transfers.  Its packet
++         * stayed marked for another try (a NAKed interrupt or bulk IN) or in flight, and was
++         * carried out later with whatever the channel's registers held by then - data
++         * written by DMA to the buffer of a transfer the driver had given up and freed (a
++         * hub's status bytes after its URB was unlinked for suspend: seen as an oops in
++         * epoll's tree under the K1's Linux 4.4, plugging sticks in and out).
++         */
++        dwc2_drop_packet(&s->packet[index >> 3]);
+         /* set ChHltd in HCINT */
+         s->hreg1[(index & ~7) + 2] |= HCINTMSK_CHHLTD;
+         iflg = 1;
+@@ -1274,10 +1587,21 @@ static void dwc2_reset_enter(Object *obj, ResetType type)
+                  ((DWC2_NB_CHAN - 1) << GHWCFG2_NUM_HOST_CHAN_SHIFT) |
+                  (GHWCFG2_INT_DMA_ARCH << GHWCFG2_ARCHITECTURE_SHIFT) |
+                  (GHWCFG2_OP_MODE_NO_SRP_CAPABLE_HOST << GHWCFG2_OP_MODE_SHIFT);
++    if (s->usb_version == 2) {
++        /*
++         * scribbler: a high-speed core has a high-speed PHY, a UTMI+ one on the SoCs this
++         * model stands for (the Ingenic X2000's driver sets UTMI, 16 bits; the BCM2835 has
++         * one too).  Said "none", Linux's dwc2 driver configured itself for full speed only
++         * (HCFG.FSLSSupp, GUSBCFG.PHYSel) - unlike the real chip - on a port that then
++         * served high speed all the same.
++         */
++        s->ghwcfg2 |= GHWCFG2_HS_PHY_TYPE_UTMI << GHWCFG2_HS_PHY_TYPE_SHIFT;
++    }
+     s->ghwcfg3 = (4096 << GHWCFG3_DFIFO_DEPTH_SHIFT) |
+                  (4 << GHWCFG3_PACKET_SIZE_CNTR_WIDTH_SHIFT) |
+                  (4 << GHWCFG3_XFER_SIZE_CNTR_WIDTH_SHIFT);
+-    s->ghwcfg4 = 0;
++    s->ghwcfg4 = s->usb_version == 2 ?
++                 GHWCFG4_UTMI_PHY_DATA_WIDTH_16 << GHWCFG4_UTMI_PHY_DATA_WIDTH_SHIFT : 0;
+     s->glpmcfg = 0;
+     s->gpwrdn = GPWRDN_PWRDNRSTN;
+     s->gdfifocfg = 0;
 diff --git a/hw/usb/hcd-ohci-sysbus.c b/hw/usb/hcd-ohci-sysbus.c
 index 1a2cf29..63bdf2f 100644
 --- a/hw/usb/hcd-ohci-sysbus.c
@@ -1612,6 +2327,22 @@ index f7f7020..740e422 100644
  
  /**
   * tlb_flush_by_mmuidx_all_cpus_synced:
+diff --git a/include/exec/icount.h b/include/exec/icount.h
+index 7a26b40..3097d46 100644
+--- a/include/exec/icount.h
++++ b/include/exec/icount.h
+@@ -71,6 +71,11 @@ int64_t icount_round(int64_t count);
+ /* if the CPUs are idle, start accounting real time to virtual clock. */
+ void icount_start_warp_timer(void);
+ void icount_account_warp_timer(void);
++/* scribbler: the processor's thread sleeps until the next timer itself (tcg-accel-ops-rr.c) */
++bool icount_vcpu_sleeps_itself(void);
++int64_t icount_vcpu_idle_wait_ns(void);
++extern bool icount_vcpu_sleeping;
++void icount_notify_clock(void);
+ void icount_notify_exit(void);
+ 
+ #endif /* EXEC_ICOUNT_H */
 diff --git a/include/hw/char/serial-mm.h b/include/hw/char/serial-mm.h
 index 0076bdc..530a4c4 100644
 --- a/include/hw/char/serial-mm.h
@@ -1731,6 +2462,20 @@ index d154d81..f6c489a 100644
  };
  
  #endif /* HW_SD_ALLWINNER_SDHOST_H */
+diff --git a/include/qemu/main-loop.h b/include/qemu/main-loop.h
+index 8c1241a..cd4694f 100644
+--- a/include/qemu/main-loop.h
++++ b/include/qemu/main-loop.h
+@@ -423,6 +423,9 @@ void qemu_cond_wait_bql(QemuCond *cond);
+  * qemu_cond_timedwait_bql: like the previous, but with timeout
+  */
+ void qemu_cond_timedwait_bql(QemuCond *cond, int ms);
++#ifndef _WIN32
++bool qemu_cond_timedwait_ns_bql(QemuCond *cond, int64_t ns);      /* scribbler */
++#endif
+ 
+ /* internal interfaces */
+ 
 diff --git a/include/qemu/osdep.h b/include/qemu/osdep.h
 index 1ec5b42..997d2cf 100644
 --- a/include/qemu/osdep.h
@@ -1765,6 +2510,44 @@ index 758c7ac..c04f627 100644
  /**
   * qht_resize - resize a QHT
   * @ht: QHT to be resized
+diff --git a/include/qemu/thread.h b/include/qemu/thread.h
+index 98cc5c4..d63a010 100644
+--- a/include/qemu/thread.h
++++ b/include/qemu/thread.h
+@@ -177,6 +177,10 @@ void qemu_cond_signal(QemuCond *cond);
+ void qemu_cond_broadcast(QemuCond *cond);
+ void TSA_NO_TSA qemu_cond_wait_impl(QemuCond *cond, QemuMutex *mutex,
+                                     const char *file, const int line);
++#ifndef _WIN32
++bool qemu_cond_timedwait_ns_impl(QemuCond *cond, QemuMutex *mutex, int64_t ns,
++                                 const char *file, const int line);
++#endif
+ bool qemu_cond_timedwait_impl(QemuCond *cond, QemuMutex *mutex, int ms,
+                               const char *file, const int line);
+ 
+diff --git a/include/qemu/timer.h b/include/qemu/timer.h
+index 9a62ac8..3e4aab6 100644
+--- a/include/qemu/timer.h
++++ b/include/qemu/timer.h
+@@ -199,6 +199,8 @@ int64_t qemu_clock_deadline_ns_all(QEMUClockType type, int attr_mask);
+  * list linked to the clock, or qemu_notify() if none.
+  */
+ void qemu_clock_notify(QEMUClockType type);
++/* scribbler: the same for the default timer list and those with a timer due only (util/qemu-timer.c) */
++void qemu_clock_notify_due(QEMUClockType type);
+ 
+ /**
+  * qemu_clock_enable:
+@@ -767,6 +769,9 @@ int qemu_timeout_ns_to_ms(int64_t ns);
+  */
+ int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout);
+ 
++/* scribbler: a thread's sleep; g_usleep() but on Windows, where it keeps to the time asked (util/qemu-timer.c) */
++void qemu_sleep_ns_precise(int64_t ns);
++
+ /**
+  * qemu_soonest_timeout:
+  * @timeout1: first timeout in nanoseconds (or -1 for infinite)
 diff --git a/include/system/cpu-timers.h b/include/system/cpu-timers.h
 index a1abed0..054a5f8 100644
 --- a/include/system/cpu-timers.h
@@ -1820,6 +2603,48 @@ index c7d1529..d1ed0e2 100644
  
  void tcg_gen_plugin_cb(unsigned from);
  void tcg_gen_plugin_mem_cb(TCGv_i64 addr, unsigned meminfo);
+diff --git a/os-win32.c b/os-win32.c
+index c1bff80..1165911 100644
+--- a/os-win32.c
++++ b/os-win32.c
+@@ -47,12 +47,37 @@ static void os_undo_timer_resolution(void)
+     timeEndPeriod(mm_tc.wPeriodMin);
+ }
+ 
++/*
++ * scribbler: not throttled.  Windows 11 may ignore a program's request for a fine clock tick (the
++ * timeBeginPeriod below) while the program has no window a person can see - an emulator here
++ * never has one - and may run such a program at "efficiency" speed, on a hybrid processor's
++ * small cores.  A printer's emulators keep deadlines of milliseconds against each other, seen or
++ * not: both are declined (ProcessPowerThrottling: the execution-speed and timer-resolution
++ * bits under control and off).  Windows 10 knows the first bit only and refuses the pair; a
++ * Windows without the call is left as it is.  The numbers are spelt out: older headers lack them.
++ */
++static void os_decline_throttling(void)
++{
++    typedef BOOL (WINAPI *SetInfo)(HANDLE, int, void *, DWORD);
++    struct {
++        ULONG version, control, state;
++    } t = { 1, 0x1 | 0x4, 0 };      /* EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, neither applied */
++    HMODULE k = GetModuleHandleA("kernel32.dll");
++    SetInfo set = k ? (SetInfo)(void *)GetProcAddress(k, "SetProcessInformation") : NULL;
++
++    if (set && !set(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &t, sizeof(t))) {
++        t.control = 0x1;
++        set(GetCurrentProcess(), 4, &t, sizeof(t));
++    }
++}
++
+ void os_setup_early_signal_handling(void)
+ {
+     SetConsoleCtrlHandler(qemu_ctrl_handler, TRUE);
+     timeGetDevCaps(&mm_tc, sizeof(mm_tc));
+     timeBeginPeriod(mm_tc.wPeriodMin);
+     atexit(os_undo_timer_resolution);
++    os_decline_throttling();
+ }
+ 
+ void os_set_line_buffering(void)
 diff --git a/stubs/cpu-get-clock.c b/stubs/cpu-get-clock.c
 index 53b9c83..3365525 100644
 --- a/stubs/cpu-get-clock.c
@@ -1845,7 +2670,7 @@ index 53b9c83..3365525 100644
 +    return &none;
 +}
 diff --git a/system/cpu-timers.c b/system/cpu-timers.c
-index 9919b46..6e8171c 100644
+index 9919b46..d2851ab 100644
 --- a/system/cpu-timers.c
 +++ b/system/cpu-timers.c
 @@ -23,6 +23,9 @@
@@ -1858,7 +2683,7 @@ index 9919b46..6e8171c 100644
  #include "qemu/cutils.h"
  #include "migration/vmstate.h"
  #include "qapi/error.h"
-@@ -31,12 +34,14 @@
+@@ -31,12 +34,15 @@
  #include "qemu/main-loop.h"
  #include "qemu/option.h"
  #include "qemu/seqlock.h"
@@ -1870,10 +2695,11 @@ index 9919b46..6e8171c 100644
  #include "system/cpu-timers-internal.h"
  #include "exec/icount.h"
 +#include "qemu/rcu.h"
++#include "hw/misc/scribbler_darwin.h"
  
  /* clock and ticks */
  
-@@ -71,13 +76,135 @@ int64_t cpu_get_ticks(void)
+@@ -71,13 +77,135 @@ int64_t cpu_get_ticks(void)
      return ticks;
  }
  
@@ -2010,7 +2836,7 @@ index 9919b46..6e8171c 100644
      }
  
      return time;
-@@ -110,7 +237,7 @@ void cpu_enable_ticks(void)
+@@ -110,7 +238,7 @@ void cpu_enable_ticks(void)
                         &timers_state.vm_clock_lock);
      if (!timers_state.cpu_ticks_enabled) {
          timers_state.cpu_ticks_offset -= cpu_get_host_ticks();
@@ -2019,7 +2845,7 @@ index 9919b46..6e8171c 100644
          timers_state.cpu_ticks_enabled = 1;
      }
      seqlock_write_unlock(&timers_state.vm_clock_seqlock,
-@@ -266,9 +393,183 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
+@@ -266,9 +394,186 @@ void qemu_timer_notify_cb(void *opaque, QEMUClockType type)
  
  TimersState timers_state;
  
@@ -2122,7 +2948,7 @@ index 9919b46..6e8171c 100644
 +    }
 +    start = get_clock();
 +    for (;;) {
-+        g_usleep(WATCH_TICK_US);
++        qemu_sleep_ns_precise(WATCH_TICK_US * 1000);    /* (g_usleep() but on Windows: 1 ms there, not 1 to 2 or 15.6) */
 +        if (runstate_is_running()) {
 +            WITH_RCU_READ_LOCK_GUARD() {
 +                CPU_FOREACH(cpu) {
@@ -2181,6 +3007,9 @@ index 9919b46..6e8171c 100644
 +    const char *slow = scribbler_getenv("SLOW"), *file = scribbler_getenv("CLOCK_FILE");
 +
 +    lifeline_init();
++#ifdef __APPLE__
++    scribbler_mac_process();    /* scribbler: this emulator's waits are not to be put off by macOS */
++#endif
 +
 +    if (slow && atof(slow) >= 1) {
 +        slow_base = slow_local.wanted = atof(slow) * 100 + 0.5;
@@ -2203,6 +3032,25 @@ index 9919b46..6e8171c 100644
      seqlock_init(&timers_state.vm_clock_seqlock);
      qemu_spin_init(&timers_state.vm_clock_lock);
      vmstate_register(NULL, 0, &vmstate_timers, &timers_state);
+diff --git a/system/cpus.c b/system/cpus.c
+index 97e5a5e..9c18c83 100644
+--- a/system/cpus.c
++++ b/system/cpus.c
+@@ -597,6 +597,14 @@ void qemu_cond_timedwait_bql(QemuCond *cond, int ms)
+     qemu_cond_timedwait(cond, &bql, ms);
+ }
+ 
++#ifndef _WIN32
++/* scribbler: see icount_vcpu_idle_wait_ns() */
++bool qemu_cond_timedwait_ns_bql(QemuCond *cond, int64_t ns)
++{
++    return qemu_cond_timedwait_ns_impl(cond, &bql, ns, __FILE__, __LINE__);
++}
++#endif
++
+ /* signal CPU creation */
+ void cpu_thread_signal_created(CPUState *cpu)
+ {
 diff --git a/target/arm/cpu.h b/target/arm/cpu.h
 index c0492c8..9f782a0 100644
 --- a/target/arm/cpu.h
@@ -3940,11 +4788,85 @@ index 4d15d1a..4a3898b 100644
  void tcg_gen_lookup_and_goto_ptr(void)
  {
      TCGv_ptr ptr;
+diff --git a/util/qemu-thread-posix.c b/util/qemu-thread-posix.c
+index 089606c..8acab80 100644
+--- a/util/qemu-thread-posix.c
++++ b/util/qemu-thread-posix.c
+@@ -17,6 +17,7 @@
+ #include "qemu-thread-common.h"
+ #include "qemu/tsan.h"
+ #include "qemu/bitmap.h"
++#include "hw/misc/scribbler_darwin.h"
+ 
+ #if defined(CONFIG_PTHREAD_SET_NAME_NP) || defined(CONFIG_PTHREAD_GET_NAME_NP)
+ #include <pthread_np.h>
+@@ -259,6 +260,19 @@ qemu_cond_timedwait_ts(QemuCond *cond, QemuMutex *mutex, struct timespec *ts,
+     return err != ETIMEDOUT;
+ }
+ 
++/* scribbler: a wait of so many nanoseconds (qemu_cond_timedwait()'s are whole milliseconds) */
++bool qemu_cond_timedwait_ns_impl(QemuCond *cond, QemuMutex *mutex, int64_t ns,
++                                 const char *file, const int line)
++{
++    struct timespec ts;
++
++    clock_gettime(qemu_timedwait_clockid(), &ts);
++    ns += ts.tv_nsec;
++    ts.tv_sec += ns / 1000000000;
++    ts.tv_nsec = ns % 1000000000;
++    return qemu_cond_timedwait_ts(cond, mutex, &ts, file, line);
++}
++
+ bool qemu_cond_timedwait_impl(QemuCond *cond, QemuMutex *mutex, int ms,
+                               const char *file, const int line)
+ {
+@@ -388,6 +402,9 @@ static void *qemu_thread_start(void *args)
+     void *arg = qemu_thread_args->arg;
+     void *r;
+ 
++#ifdef __APPLE__
++    scribbler_mac_thread();     /* scribbler: macOS times a thread's waits by its class of service */
++#endif
+     if (qemu_thread_args->name) {
+         qemu_thread_set_name(qemu_thread_args->name);
+     }
 diff --git a/util/qemu-timer.c b/util/qemu-timer.c
-index d93a020..ff73cad 100644
+index d93a020..69248df 100644
 --- a/util/qemu-timer.c
 +++ b/util/qemu-timer.c
-@@ -240,6 +240,11 @@ int64_t timerlist_deadline_ns(QEMUTimerList *timer_list)
+@@ -31,6 +31,7 @@
+ #include "system/replay.h"
+ #include "system/cpus.h"
+ #include "hw/core/cpu.h"
++#include "hw/misc/scribbler_darwin.h"
+ 
+ #ifdef CONFIG_POSIX
+ #include <pthread.h>
+@@ -149,6 +150,23 @@ void qemu_clock_notify(QEMUClockType type)
+     }
+ }
+ 
++/*
++ * scribbler: qemu_clock_notify() but for the lists of other threads (an AioContext's: the main
++ * loop's own two, an I/O thread's) only when a timer of theirs is due - each such notice wakes
++ * that thread.  For a processor's thread that runs its clock's timers itself (icount): see
++ * icount_notify_aio_contexts().
++ */
++void qemu_clock_notify_due(QEMUClockType type)
++{
++    QEMUTimerList *timer_list;
++    QEMUClock *clock = qemu_clock_ptr(type);
++    QLIST_FOREACH(timer_list, &clock->timerlists, list) {
++        if (timer_list == main_loop_tlg.tl[type] || timerlist_expired(timer_list)) {
++            timerlist_notify(timer_list);
++        }
++    }
++}
++
+ /* Disabling the clock will wait for related timerlists to stop
+  * executing qemu_run_timers.  Thus, this functions should not
+  * be used from the callback of a timer that is based on @clock.
+@@ -240,6 +258,11 @@ int64_t timerlist_deadline_ns(QEMUTimerList *timer_list)
      if (delta <= 0) {
          return 0;
      }
@@ -3955,6 +4877,126 @@ index d93a020..ff73cad 100644
 +    }
  
      return delta;
+ }
+@@ -321,11 +344,90 @@ int qemu_timeout_ns_to_ms(int64_t ns)
+ }
+ 
+ 
++#ifdef _WIN32
++/*
++ * scribbler: waits finer than Windows' clock tick.  A wait there ends at a tick of the system's
++ * clock - every 15.6 ms, or every millisecond once a program has asked (timeBeginPeriod, which
++ * os-win32.c does) - and is given in whole milliseconds: a main loop that wants 0.2 ms asks for
++ * 1 and gets 1 to 2.  A printer's chip sleeps between timers a millisecond and less apart, so
++ * its emulator woke up to 2 ms late every time, which the printer's emulators take for a busy
++ * host and slow time for ("keeping chips in sync": printer_boards.c lag_tick(), over 1.5 ms
++ * behind).  A high-resolution waitable timer (Windows 10 1803 and later) ends when asked, to a
++ * fraction of a millisecond, whatever the tick; where there is none, the whole milliseconds
++ * as before.  One timer a thread, kept.
++ */
++#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
++#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
++#endif
++#define HIRES_WAIT_BELOW_NS     NANOSECONDS_PER_SECOND  /* longer waits can be a tick late */
++#define HIRES_WAIT_MAX_FDS      (MAXIMUM_WAIT_OBJECTS - 4)
++
++static HANDLE hires_timer(void)
++{
++    static __thread HANDLE timer;
++    static __thread bool tried;
++
++    if (!tried) {
++        tried = true;
++        timer = g_getenv("SCRIBBLER_HIRES_WAIT") && !strcmp(g_getenv("SCRIBBLER_HIRES_WAIT"), "0") ? NULL :
++                CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
++    }
++    return timer;
++}
++
++static bool hires_arm(HANDLE timer, int64_t ns)
++{
++    LARGE_INTEGER due;
++
++    due.QuadPart = -MAX(ns / 100, 1);       /* from now, in 100 ns */
++    return SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
++}
++#endif
++
++/*
++ * scribbler: a thread's sleep of so many nanoseconds.  g_usleep() elsewhere; on Windows, where
++ * that is Sleep() in whole milliseconds ending at a clock tick (1 ms asked: 1 to 2, and 15.6
++ * when the tick is the system's own), the high-resolution timer above; on macOS, where a sleep
++ * is put off by a share of its time that goes by who started the program (8 times it for a
++ * launchd job's), a timer that is not (hw/misc/scribbler_darwin.h).
++ */
++void qemu_sleep_ns_precise(int64_t ns)
++{
++#ifdef _WIN32
++    HANDLE timer = hires_timer();
++
++    if (ns <= 0) {
++        return;
++    }
++    if (timer && hires_arm(timer, ns) && WaitForSingleObject(timer, INFINITE) == WAIT_OBJECT_0) {
++        return;
++    }
++    Sleep((ns + SCALE_MS - 1) / SCALE_MS);
++#else
++#ifdef __APPLE__
++    if (scribbler_mac_sleep_ns(ns)) {
++        return;
++    }
++#endif
++    g_usleep(ns / 1000);
++#endif
++}
++
+ /* qemu implementation of g_poll which uses a nanosecond timeout but is
+  * otherwise identical to g_poll
+  */
+ int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout)
+ {
++#ifdef __APPLE__
++    /* scribbler: the time to wait as a timer among what is waited for, not as g_poll()'s whole milliseconds put off by macOS */
++    {
++        int ret = scribbler_mac_poll_ns(fds, nfds, timeout);
++
++        if (ret != -2) {
++            return ret;
++        }
++    }
++#endif
+ #ifdef CONFIG_PPOLL
+     if (timeout < 0) {
+         return ppoll((struct pollfd *)fds, nfds, NULL, NULL);
+@@ -343,6 +445,28 @@ int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout)
+         return ppoll((struct pollfd *)fds, nfds, &ts, NULL);
+     }
+ #else
++#ifdef _WIN32
++    /* scribbler: the time to wait as a timer among what is waited for, not as g_poll()'s whole milliseconds */
++    if (timeout > 0 && timeout < HIRES_WAIT_BELOW_NS && nfds < HIRES_WAIT_MAX_FDS) {
++        HANDLE timer = hires_timer();
++
++        if (timer && hires_arm(timer, timeout)) {
++            GPollFD *all = g_newa(GPollFD, nfds + 1);
++            int ret;
++
++            memcpy(all, fds, nfds * sizeof(GPollFD));
++            all[nfds] = (GPollFD){ .fd = (gintptr)timer, .events = G_IO_IN };
++            /* (g_poll()'s own time only in case the timer never ends) */
++            ret = g_poll(all, nfds + 1, qemu_timeout_ns_to_ms(timeout) + 100);
++            CancelWaitableTimer(timer);
++            if (ret > 0 && all[nfds].revents) {
++                ret--;
++            }
++            memcpy(fds, all, nfds * sizeof(GPollFD));
++            return ret;
++        }
++    }
++#endif
+     return g_poll(fds, nfds, qemu_timeout_ns_to_ms(timeout));
+ #endif
  }
 diff --git a/util/qht.c b/util/qht.c
 index 208c2f4..68d582d 100644

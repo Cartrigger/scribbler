@@ -1,0 +1,23 @@
+{
+ "schema": "device",
+ "id": "thermistor/ntc-100k",
+ "kind": "thermistor",
+ "name": "NTC 100K thermistor (EPCOS B57560G104F curve)",
+ "machine_kinds": [
+  "thermistor"
+ ],
+ "about": "The simulator's built-in curve against a 4.7k pull-up. A thermistor not on a heater reads the room, warmed by the bed.",
+ "pins": {
+  "analog_in": {
+   "dir": "analog"
+  }
+ },
+ "params": {
+  "pullup_ohm": 4700,
+  "beta": "EPCOS 100K B57560G104F"
+ },
+ "sources": [
+  "qemu/hw/arm/printer_boards.c thermistor curve",
+  "EPCOS B57560G104F datasheet"
+ ]
+}

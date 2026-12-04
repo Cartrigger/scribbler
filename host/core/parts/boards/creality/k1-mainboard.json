@@ -1,0 +1,188 @@
+{
+ "schema": "board",
+ "id": "creality/k1-mainboard",
+ "name": "K1 family mainboard chip (CR4CU220812S12 board)",
+ "about": "The K1 family's motion chip on the mainboard with the X2000E: drivers on UART, bed heater, fans.",
+ "chips": [
+  {
+   "id": "mcu",
+   "family": "gd32f303"
+  }
+ ],
+ "fits": [
+  {
+   "model": "k1",
+   "chip": "mcu"
+  },
+  {
+   "model": "k1-max",
+   "chip": "mcu"
+  },
+  {
+   "model": "k1c",
+   "chip": "mcu"
+  },
+  {
+   "model": "k1-se",
+   "chip": "mcu"
+  },
+  {
+   "model": "k1c-cfsc",
+   "chip": "mcu"
+  },
+  {
+   "model": "k1max-cfsc",
+   "chip": "mcu"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA9": {
+   "uses": [
+    "drivers[0].tx (k1, k1-max, k1c, k1-se, k1max-cfsc)",
+    "drivers[0].rx (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PA10": {
+   "uses": [
+    "drivers[1].tx (k1, k1-max, k1c, k1-se, k1max-cfsc)",
+    "drivers[1].rx (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PA11": {
+   "uses": [
+    "drivers[2].tx (k1, k1-max, k1c, k1-se, k1max-cfsc)",
+    "drivers[2].rx (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PB2": {
+   "uses": [
+    "fans[1].drive0 (k1, k1-max, k1c, k1-se)"
+   ]
+  },
+  "PB5": {
+   "uses": [
+    "stepper_z dir (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PB6": {
+   "uses": [
+    "stepper_z step (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PB7": {
+   "uses": [
+    "stepper_y dir (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PB8": {
+   "uses": [
+    "stepper_y step (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PB9": {
+   "uses": [
+    "stepper_x dir (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PB10": {
+   "uses": [
+    "bed.pin (k1, k1c, k1-se)"
+   ]
+  },
+  "PB12": {
+   "uses": [
+    "drivers[0].diag (k1, k1-max, k1c, k1-se, k1max-cfsc)",
+    "drivers[3].diag (k1max-cfsc)"
+   ]
+  },
+  "PB13": {
+   "uses": [
+    "drivers[1].diag (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PB14": {
+   "uses": [
+    "drivers[2].diag (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PC2": {
+   "uses": [
+    "stepper_x step (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PC4": {
+   "uses": [
+    "bed thermistor/analogue in (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PC5": {
+   "uses": [
+    "chamber analogue in (k1, k1-max, k1c)",
+    "thermistors[0] analogue in (k1max-cfsc)"
+   ]
+  },
+  "PC6": {
+   "uses": [
+    "fans[1].tach (k1, k1-max, k1c, k1-se)"
+   ]
+  },
+  "PC8": {
+   "uses": [
+    "bed.pin (k1-max, k1max-cfsc)"
+   ]
+  },
+  "PC10": {
+   "uses": [
+    "wire.0 (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PC15": {
+   "uses": [
+    "held_low.0 (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  }
+ },
+ "soldered": [
+  {
+   "part": "driver/tmc2209",
+   "for": "stepper_x",
+   "pins": {
+    "tx": "PA9",
+    "rx": "PA9",
+    "diag": "PB12"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "stepper_y",
+   "pins": {
+    "tx": "PA10",
+    "rx": "PA10",
+    "diag": "PB13"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "stepper_z",
+   "pins": {
+    "tx": "PA11",
+    "rx": "PA11",
+    "diag": "PB14"
+   }
+  }
+ ],
+ "power": {
+  "in_v": 24,
+  "about": "the printer's 24 V supply"
+ },
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Creality's printer.cfg K1C_CR4CU220812S12, K1 firmware 1.3.3.5",
+  "pins and what is on them: Creality's printer.cfg K1_CR4CU220812S12, K1 firmware 1.3.3.5",
+  "pins and what is on them: Creality's printer.cfg K1_MAX_CR4CU220812S12, K1 firmware 1.3.3.5",
+  "pins and what is on them: Creality's printer.cfg k1max-x2000-cfs-c (golden printer k1max-cfsc-stock)",
+  "pins and what is on them: Creality's printer.cfg of the K1 SE (golden printer k1-se-stock)",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

@@ -43,6 +43,7 @@
 #include "qapi/error.h"
 #include "qemu/main-loop.h"
 #include "system/cpu-timers.h"
+#include "hw/misc/scribbler_darwin.h"
 #include "qapi/visitor.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
@@ -62,6 +63,7 @@
 #include "gd32f303.h"
 #include "gd32h737.h"
 #include "n32g4xx.h"
+#include "rp2040.h"
 #include "creality_cfs.h"
 #include <math.h>
 #endif
@@ -279,7 +281,7 @@ static const char *kit_wrong(const KitRegion *r, int was, int now, double z, boo
 #define KW_BLOCK_MAX    64
 
 enum { KW_NONE, KW_IDENTIFY_RESPONSE, KW_CLOCK, KW_TRSYNC_STATE, KW_RESET_STEP_CLOCK, KW_QUEUE_STEP,
-       KW_TRSYNC_START, KW_TRSYNC_SET_TIMEOUT, KW_TRSYNC_TRIGGER };
+       KW_TRSYNC_START, KW_TRSYNC_SET_TIMEOUT, KW_TRSYNC_TRIGGER, KW_CONFIG, KW_SHUTDOWN };
 enum { KW_OID, KW_A, KW_B, KW_C };      /* where in a message the arguments that matter are */
 
 typedef struct KwFormat {
@@ -309,6 +311,14 @@ typedef struct KWatch {
     uint32_t zlen, zcap;
     bool zdone;                         /* whole: for the emulator to unpack (kw_dictionary()) */
     unsigned blocks;                    /* whole blocks seen, both ways */
+    /* the chip's queue of moves, as its steppers' messages fill it: see kw_moves() */
+    uint32_t *mv[KW_OIDS];              /* each stepper's moves not yet begun: the clock each begins at (a ring of KW_MOVES) */
+    uint16_t mv_head[KW_OIDS], mv_len[KW_OIDS];
+    int mv_count, mv_room;              /* how many of them in all; how many moves the chip said it has room for */
+    int mv_peak;                        /* the most since it was last asked (the trace) */
+    int64_t mv_early;                   /* the last move to arrive while the queue was full: how long before a place was free, ns */
+    FILE *trace;                        /* SCRIBBLER_KW_TRACE: what arrives while the queue is nearly full */
+    int64_t lag_us;                     /* how far the emulator is behind the host's time (told by the emulator), for the trace */
 } KWatch;
 
 static int kw_vlq(const uint8_t *p, int n, int *i, int64_t *v)
@@ -361,6 +371,8 @@ static void kw_format(KWatch *k, bool to_chip, int id, const char *f)
         { "trsync_start", KW_TRSYNC_START, { "oid", "report_clock" } },
         { "trsync_set_timeout", KW_TRSYNC_SET_TIMEOUT, { "oid", "clock" } },
         { "trsync_trigger", KW_TRSYNC_TRIGGER, { "oid" } },
+        { "config", KW_CONFIG, { NULL, "move_count" } },
+        { "shutdown", KW_SHUTDOWN, { NULL, "clock" } },
     };
     KwFormat *m;
     const char *p = f, *sp;
@@ -423,11 +435,16 @@ static void kw_reset(KWatch *k)
 {
     uint8_t *z = k->zdict;
     uint32_t zc = k->zcap;
+    FILE *trace = k->trace;
     int d, i;
 
+    for (i = 0; i < KW_OIDS; i++) {
+        free(k->mv[i]);
+    }
     memset(k, 0, sizeof(*k));
     k->zdict = z;
     k->zcap = zc;
+    k->trace = trace;
     for (d = 0; d < 2; d++) {
         for (i = 0; i < KW_IDS; i++) {
             k->fmt[d][i].nargs = 0xff;
@@ -441,6 +458,42 @@ static void kw_reset(KWatch *k)
 static uint32_t kw_clock(const KWatch *k, int64_t ns)
 {
     return k->clk0 + (uint32_t)(int64_t)llround((double)(ns - k->ns0) * k->rate);
+}
+
+/*
+ * The chip's queue of moves.  Every queue_step takes one place of the chip's move queue
+ * (move_count in its "config" answer) and gives it back when the stepper begins that move -
+ * at the last step of the move before, which is the clock the message was reckoned from.
+ * Klipper keeps the same account (steppersync.c) and sends a message no sooner than its idea
+ * of the chip's clock says a place is free: there is no spare place, only the time the
+ * message takes.  So a move that arrives while the chip's clock is still before that moment
+ * finds no place - "Move queue overflow".  Kept here: each stepper's moves not yet begun, by
+ * the chip's clock at the machine's time.  (The few places digital and PWM outputs take are
+ * not counted.)  Returns how many moves wait; *free_in: when the queue holds mv_room or more,
+ * how long until the next place is free, ns.
+ */
+#define KW_MOVES        4096
+
+static int kw_moves(KWatch *k, int64_t ns, int64_t *free_in)
+{
+    uint32_t now = kw_clock(k, ns);
+    int32_t next = INT32_MAX;
+    int i;
+
+    for (i = 0; i < KW_OIDS; i++) {
+        while (k->mv_len[i] && (int32_t)(k->mv[i][k->mv_head[i]] - now) <= 0) {
+            k->mv_head[i] = (k->mv_head[i] + 1) % KW_MOVES;
+            k->mv_len[i]--;
+            k->mv_count--;
+        }
+        if (k->mv_len[i]) {
+            next = MIN(next, (int32_t)(k->mv[i][k->mv_head[i]] - now));
+        }
+    }
+    if (free_in) {
+        *free_in = k->mv_room && k->mv_count >= k->mv_room && k->rate > 0 ? (int64_t)(next / k->rate) : 0;
+    }
+    return k->mv_count;
 }
 
 static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int8_t *at, const uint8_t *data, int dlen, int64_t ns)
@@ -492,11 +545,47 @@ static void kw_message(KWatch *k, int dir, int kind, const int64_t *v, const int
     case KW_RESET_STEP_CLOCK:
         k->step_last[oid] = a;
         break;
+    case KW_CONFIG:
+        k->mv_room = a;
+        break;
+    case KW_SHUTDOWN:
+        if (k->trace) {
+            fprintf(k->trace, "%.6f shutdown: %d moves waiting of %d, the emulator %.3f ms behind\n", ns / 1e9, kw_moves(k, ns, NULL), k->mv_room, k->lag_us / 1e3);
+            fflush(k->trace);
+        }
+        break;
     case KW_QUEUE_STEP:
+        if (k->have_clk && k->rate > 0) {
+            int64_t free_in = 0;
+            int n = kw_moves(k, ns, &free_in);
+
+            if (free_in > 0) {
+                k->mv_early = free_in;
+            }
+            if (k->trace && k->mv_room && n >= k->mv_room - k->mv_room / 16) {
+                fprintf(k->trace, "%.6f move oid=%d waiting=%d of %d free_in=%.3f ms behind=%.3f ms\n", ns / 1e9, oid, n, k->mv_room,
+                        free_in / 1e6, k->lag_us / 1e3);
+            }
+            if (!k->mv[oid]) {
+                k->mv[oid] = calloc(KW_MOVES, sizeof(uint32_t));
+            }
+        }
         if (at[KW_B] >= 0 && at[KW_C] >= 0) {
             int64_t count = v[at[KW_B]], add = v[at[KW_C]];
+            uint32_t begins = k->step_last[oid], now = kw_clock(k, ns);
 
             k->step_last[oid] += (uint32_t)(count * (int64_t)a + add * count * (count - 1) / 2);
+            /*
+             * It waits from now until the stepper begins it.  (The first move after a rest is
+             * reckoned from the last step before the rest: begun at once - and that clock, more
+             * than half the counter's range ago, would read as one far ahead.)
+             */
+            if (k->have_clk && k->rate > 0 && (int32_t)(begins - now) > 0 && (int32_t)(begins - now) <= (int32_t)(k->step_last[oid] - now) &&
+                k->mv_len[oid] < KW_MOVES) {
+                k->mv[oid][(k->mv_head[oid] + k->mv_len[oid]++) % KW_MOVES] = begins;
+                k->mv_count++;
+                k->mv_peak = MAX(k->mv_peak, k->mv_count);
+            }
             if (!k->step_any || (int32_t)(k->step_last[oid] - k->step_end) > 0) {
                 k->step_end = k->step_last[oid];
             }
@@ -1683,6 +1772,12 @@ int main(void)
         kw_test_send(&k, 0, 2600000000, "\x16", 1, 1200, 10, 10);
         CHECK(k.step_last[1] == 312000000u + 120000 + 12000 + 450, "kw: queue_step reckoned as the chip does (last step at %u)", k.step_last[1]);
         CHECK(llabs(kw_step_ahead(&k, 2600000000) - 1103750) < 1000, "kw: the steps reach %.3f ms ahead", kw_step_ahead(&k, 2600000000) / 1e6);
+        /* the chip's queue of moves: the first move begins at once, the second waits until the first's last step, 1 ms on */
+        kw_format(&k, false, 10, "config is_config=%c crc=%u is_shutdown=%c move_count=%hu");
+        kw_test_send(&k, 1, 2600000000, "\x0a", 1, 5, 0, 1024);
+        CHECK(k.mv_room == 1024, "kw: the chip's room for moves from its config answer (%d)", k.mv_room);
+        CHECK(kw_moves(&k, 2600000000, NULL) == 1, "kw: one move waits in the chip's queue (%d)", kw_moves(&k, 2600000000, NULL));
+        CHECK(kw_moves(&k, 2601100000, NULL) == 0, "kw: ... and none once the stepper has begun it (%d)", kw_moves(&k, 2601100000, NULL));
     }
     {
         /*
@@ -1991,7 +2086,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(BoardState, BOARDS_MACHINE)
 
 #define NMCU            5           /* the Snapmaker U1 has five: the mainboard's and one in each of four tool heads */
 #define NDRIVER         8           /* the Sovol SV08 has seven: X, Y, four on Z, the extruder */
-#define NFAN            3           /* the hot end's, the model's, and (the Hi) a second on the model fan's drive */
+#define NFAN            10          /* the hot end's, the model's, and (the Hi) a second on the model fan's drive; the Snapmaker U1: two in each of four heads, and the chamber's */
+#define NFAN_FIRST       3           /* ... of which a description always names this many */
 #define NGAUGE          4
 #define NLED            2
 #define NACCEL          2           /* the Hi: one on the tool head, one on the bed */
@@ -2002,6 +2098,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(BoardState, BOARDS_MACHINE)
 #define NPLACE          4           /* places in a nozzle changer's rack */
 #define NBUTTON         3
 #define NANALOG         32          /* analogue inputs that are held at a level */
+#define NUNWIRED        8           /* thermistors of the configuration that nothing simulated is on */
 #define P(mcu, port, n) ((mcu) << 8 | GD32_PIN(port, n))    /* a pin of one of the printer's chips */
 #define NOPIN           (-1)
 
@@ -2054,7 +2151,32 @@ typedef struct AccelDesc {          /* an accelerometer on four pins of a chip, 
      * one on the tool head feels X only and the one screwed under the bed Y only.
      */
     bool feels[2];
+    /* one on a hardware SPI bus of its chip (the Snapmaker U1's: "bus"; clk, mosi and miso NOPIN), and
+       the tool head it sits in where each head has a dock ("head"; -1: on the carriage itself) */
+    int bus, head;
 } AccelDesc;
+
+/* probes a person fitted (`scribbler attach`): probe_attached.c.inc */
+#define NAPROBE         2
+enum { AP_SERVO = 1, AP_SWITCH };
+typedef struct AProbe {
+    int kind;                       /* AP_SERVO (BLTouch, CR-Touch), AP_SWITCH (inductive, Tap) */
+    char name[17], variant[12];
+    int pin[2];                     /* control (servo only), signal */
+    double off[2], z, spread, hyst, drift;
+    bool low;                       /* a switch that pulls its line low when it triggers */
+    uint32_t seed;
+} AProbe;
+typedef struct AProbeRun {          /* what one emulator keeps of an attached probe */
+    struct BoardState *board;
+    int index;
+    uint64_t rise;                  /* chip cycle at which its control pin went high */
+    bool high;
+    char last;                      /* the servo command last acted on, 0: none */
+    int64_t last_at;
+    int strokes;                    /* of the self-test */
+    QEMUTimer *timer, *timer2;      /* the trigger pulse's end; the self-test's next stroke */
+} AProbeRun;
 
 typedef struct BoardDesc {
     const char *desc;
@@ -2064,6 +2186,7 @@ typedef struct BoardDesc {
     GD32Family family[NMCU];
     bool stm32[NMCU];                   /* an STM32F103 on USB (the Sovol SV08's two): family GD32_F303 with stm32f103() */
     int at32[NMCU];                     /* an Artery chip (the Snapmaker U1's): AT32_F403A, AT32_F415 (at32.c); 0: not one */
+    bool rp2040[NMCU];                  /* a Raspberry Pi RP2040 (the BTT Eddy's; rp2040.c), on USB; pins gpio0-29 */
     /*
      * The FlashForge Creator 5's chips: "family": "n32g455" / "n32g430" (n32g4xx.c), and its
      * mainboard's "gd32h737" with "board": "creator5" (gd32h737.c: USART0, its motors' routes).
@@ -2156,6 +2279,11 @@ typedef struct BoardDesc {
     struct {                        /* thermistors that only feel the room, or mcu -1 */
         int mcu, channel;
     } extra_adc[4];
+    struct {                        /* thermistors nothing simulated is on ("unwired_sensors"): they read as unplugged */
+        int mcu, channel;
+        char what[96];              /* "PC5 (heater_generic chamber_heater's sensor)" */
+    } unwired[NUNWIRED];
+    int nunwired;
     /*
      * A coil around each tool head's nozzle (the Snapmaker U1's probe; "coils"): an oscillator on a
      * pin that the head's chip counts (at32.c, "the coil").  See board_count_hz().  pin NOPIN: none.
@@ -2164,11 +2292,56 @@ typedef struct BoardDesc {
         int pin, head;
         double hz;                  /* its frequency with nothing near */
     } coil[NPLACE];
+    /*
+     * The mains watch (the Snapmaker U1's power-loss recovery; "mains"): a signal from the power
+     * supply on a capture input of the mainboard's chip, and a line to each tool head's chip that
+     * is low while there is power.  See mains_tick().  pin NOPIN: none.
+     */
+    struct {
+        int pin, lost[NPLACE];
+        double hz, high;            /* the signal's frequency, and the share of its period it is high */
+    } mains;
+    /*
+     * Filament feeders with wheels that the filament turns on its way to a tool head (the Snapmaker
+     * U1's; "feeders"): each wheel a pin of the mainboard's chip that pulses as the filament
+     * passes.  See feeder_wheels().  nfeeder 0: none.
+     */
+    struct {
+        int head, wheel[2];
+        double mm;                  /* filament from one edge on a wheel's pin to the next */
+    } feeder[NPLACE];
+    int nfeeder;
+    /*
+     * Tool heads that each have a dock (the Snapmaker U1; "docks"): see docks_update().  n 0: none.
+     * From the configuration: where the carriage stands when it is in a head's dock (x, y:
+     * [extruder] xy_park_position), the sideways travel that latches the head onto the carriage
+     * (`latch`, with its sign: horizontal_move_x, to the right for extruder_grab_dir True), how far
+     * the firmware comes back from the end of it (retract_x_dist), and each head's own extruder
+     * motor (ext; head 0's is the E axis).  Not from the configuration (marked guesses in cfg.rs):
+     * what a millimetre of the nozzle pressed in does to its coil's frequency (hz_per_mm), the
+     * bed's calibration hole under the build plate (hole: x, y, radius as the nozzle's middle can
+     * go, depth) and the plate's thickness.
+     */
+    struct {
+        int n;
+        double x[NPLACE], y[NPLACE], latch[NPLACE], retract[NPLACE];
+        double off[NPLACE][3];      /* how each head's nozzle sits against the carriage's place at the start, mm */
+        double hz_per_mm;
+        double hole[4], plate;
+        struct {
+            int step_pin, dir_pin, driver;
+            bool dir_low_is_up;
+        } ext[NPLACE];
+    } dock;
     struct {                        /* analogue inputs something on the board holds at a level ("analog"): 0 to 4095 */
         int mcu, channel, value;
         /* one that says where a tool head is (the Snapmaker U1's docks and heads): the head's number,
            and the level while that head is on the carriage instead of in its dock; head -1: always `value` */
         int head, carried;
+        /* what it senses (docks): SENSE_DOCK the dock's own sensor - `carried` while the head is not in the dock;
+           SENSE_ACTIVE the head's contact pins on the carriage's; SENSE_LATCHED the head's latch; SENSE_FILAMENT
+           filament in the head (`carried`: none, control filamentN=out).  0: by the head on the carriage alone */
+        int sense;
     } analog[NANALOG];
     int nanalog;
     struct {                        /* a probe that is a switch: closed with the nozzle at z and lower; or pin NOPIN */
@@ -2279,6 +2452,8 @@ typedef struct BoardDesc {
         int motor[2], photo[3];
         uint8_t level[8][3], dark[3];
     } sel;
+    AProbe aprobe[NAPROBE];         /* probes a person fitted ("probes"): probe_attached.c.inc */
+    int naprobe;
 } BoardDesc;
 
 /* what heaters are made of, where the description does not say: 60 W in the hotend that would
@@ -2512,6 +2687,20 @@ typedef struct World {
     /* tool heads that each have a dock (the Snapmaker U1): the one on the carriage, counted from 1; 0: every head
        is in its dock.  Set by hand for now (control tool=N | none): the docks' latches are not simulated yet */
     int32_t tool_on;
+    /* ... and the rest of the docks (docks_update(); new fields at the end): heads taken away by hand and docks
+       whose latch is jammed (a bit each), the dock the carriage stands in, well enough aligned for its pins to
+       touch the head there (from 1; 0: none), the build plate taken off the bed, each head's nozzle against
+       the carriage's place (mm), and each head's own extruder: microsteps made while it was not on the carriage */
+    int32_t head_out, dock_jam, dock_in, plate_off;
+    float head_off[NPLACE][3];
+    int64_t epos[NPLACE];
+    int32_t mains_off;              /* the mains are cut (control mains=off): see mains_tick() */
+    int64_t fpos[NPLACE];           /* all that each head's extruder has moved, wherever the head was, microsteps: see feeder_wheels() */
+    /* probes a person fitted (probe_attached.c.inc): each one's state (AP_DOWN ...), the height its next
+       trigger comes at, how many approaches it has had (its scatter's place in its sequence) */
+    int32_t ap_state[NAPROBE];
+    float ap_trip[NAPROBE];
+    uint32_t ap_count[NAPROBE];
 } World;
 
 /* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
@@ -2558,6 +2747,8 @@ struct BoardState {
     bool bootloader;                /* it starts in Creality's boot loader (gd32f303.c) */
     char *boot_hw;                  /* ... which says this as its own half of the version ("mcu0_120_G32") */
     char *boot_flash;               /* ... and takes a new program, kept in this file */
+    char *sim_fw;                   /* the chip is simulated, not emulated: its firmware file, for the dictionary (klipper_sim_board.c.inc) */
+    struct SimChip *sim;
     bool line_rate;                 /* its serial line carries bytes at the baud rate, not at once */
     char *world_path;
     World *w, own_world;
@@ -2614,6 +2805,11 @@ struct BoardState {
     uint32_t lag_seen[NMCU];
     int lag_quiet[NMCU], lag_peak_pct, lag_peak_us, lag_worst;
     int64_t lag_since;
+    /* the mains watch's signal: see mains_tick() */
+    QEMUTimer *mains_timer;
+    bool mains_high;
+    int mains_lost;                 /* what the tool heads' lines were last told; -1: nothing yet */
+    int8_t wheel_told[NPLACE];      /* the feeders' wheels: the level last told; -1: nothing yet */
     /* Klipper's deadlines on this chip's line: see kw_tick() */
     KWatch kw;
     QEMUTimer *kw_timer;
@@ -2640,11 +2836,22 @@ struct BoardState {
     int64_t asked[2];               /* with frame_give: where the X and Y motors' steps would have the carriage, frame or not */
     int refused[2];                 /* steps in a row that the motor could not make */
     bool asked_known;
+    double dock_y_was;              /* docks_update(): the carriage's Y at the step before */
+
+    /* can=ID: the chip's CAN controller on a bus in another program, a frame a bxcan.h record (attachments: usb_can.c) */
+    char *can_id;
+    uint8_t uid_tag;                /* uid=N: the chip's 96-bit number differs by this (byte 10), so two such boards differ */
+    Rp2040 *rp;                     /* the chip is an RP2040 (rp2040.c): the GD32State holds it, rp2040.c runs it */
+    CharFrontend can_be;
+    uint8_t can_rec[BXCAN_RECORD];
+    int can_have;
 
     /* the report of the motion */
     CharFrontend motion;
     QEMUTimer *motion_timer;
     int64_t motion_pos[NAXIS], motion_at;
+    int32_t motion_head;            /* motion_report(): tool_on and dock_in as last said, + 1 (0: not said yet) */
+    int64_t motion_head_at;
 
     /* filament boxes: see box_tick() */
     CfsLink *box_link;
@@ -2664,6 +2871,10 @@ struct BoardState {
     int sel_pin[2];
     int64_t sel_at;
     QEMUTimer *sel_timer;
+    /* probes a person fitted (probe_attached.c.inc) */
+    AProbeRun ap[NAPROBE];
+    bool ap_down_slow;
+    int64_t ap_down_at;
 };
 
 #define IFCNT       0x02
@@ -2681,6 +2892,10 @@ static void kit_update(BoardState *s);
 static void axis_stop_update(BoardState *s, int axis);
 static void probe_update(BoardState *s);
 static void pad_update(BoardState *s);
+static void ap_look(BoardState *s);
+static void ap_check(BoardState *s);
+static void ap_descent(BoardState *s, bool up);
+static void ap_descent_rest(BoardState *s, int64_t now);
 static bool i2c_pin(I2cDev *d, int pin, int level);
 
 static void board_slow(BoardState *s, int reason, bool on, const char *why);
@@ -2691,6 +2906,11 @@ static void lcd_reset(BoardState *s);
 static void probe_descent_rest(BoardState *s, int64_t now);
 static void changer_update(BoardState *s);
 static void changer_head(BoardState *s);
+static void docks_update(BoardState *s);
+struct Accel;
+static uint8_t accel_spi_byte(struct Accel *a, uint8_t in);
+enum { SENSE_HEAD, SENSE_DOCK, SENSE_ACTIVE, SENSE_LATCHED, SENSE_FILAMENT };
+static bool head_sense(BoardState *s, int head, int sense);
 
 static GD32State *pin_mcu(BoardState *s, int pin)
 {
@@ -2851,7 +3071,7 @@ static unsigned board_adc_read(void *opaque, int channel)
     }
     for (i = 0; i < s->d->nanalog; i++) {
         if (s->d->analog[i].mcu == l->index && s->d->analog[i].channel == channel) {
-            return s->d->analog[i].head >= 0 && s->w->tool_on == s->d->analog[i].head + 1 ? s->d->analog[i].carried : s->d->analog[i].value;
+            return s->d->analog[i].head >= 0 && head_sense(s, s->d->analog[i].head, s->d->analog[i].sense) ? s->d->analog[i].carried : s->d->analog[i].value;
         }
     }
     if (s->d->chamber_mcu == l->index && s->d->chamber_channel == channel) {
@@ -2870,6 +3090,22 @@ static unsigned board_adc_read(void *opaque, int channel)
             double height = nozzle_height(s);
 
             return height < 0 ? MIN(-height * s->d->gauge_per_mm, 4095) : 0;
+        }
+    }
+    for (i = 0; i < s->d->nunwired; i++) {
+        /*
+         * A thermistor the configuration names on an input nothing simulated is on: unplugged,
+         * only the pull-up (full scale) - Klipper then says the sensor is open, where 0 would
+         * read as a short (thousands of degrees).  Said once.  Other free inputs stay at 0.
+         */
+        if (s->d->unwired[i].mcu == l->index && s->d->unwired[i].channel == channel) {
+            static uint32_t told;
+
+            if (!(told >> i & 1)) {
+                told |= 1u << i;
+                fprintf(stderr, "%s: nothing simulated on this pin - it reads as unplugged\n", s->d->unwired[i].what);
+            }
+            return 4095;
         }
     }
     if (s->d->family[l->index] == GD32_H737) {
@@ -3199,37 +3435,211 @@ static uint8_t driver_spi_byte(Driver *d, uint8_t out)
 }
 
 /*
- * The frequency of a nozzle's coil (the Snapmaker U1; at32.c asks at every measurement).  The
- * bed's steel raises it as the nozzle comes near.  How much and from how far is NOT measured on a
- * printer: Snapmaker's probing takes the frequency where it starts as its rest and calls a rise of
- * 300 Hz ([inductance_coil] relative_trigger_freq) the bed, with a z_offset of -0.05 mm - so the
- * rise is taken to be sharp and close: COIL_RISE at the bed's surface, falling to 1/e of it every
- * COIL_REACH above.  A head in its dock is far from the bed whatever Z is.  Not modelled: the
- * plate's hole and edges (the firmware looks for them sideways), temperature, noise.
+ * ---- tool heads that each have a dock (the Snapmaker U1) ----
+ * Four heads; each is in its dock at the back, on the carriage, or taken away by hand.  Nothing
+ * in a dock moves: the carriage alone fetches a head and brings it back [u1-klipper
+ * klippy/kinematics/extruder.py, _cmd_SWITCH_EXTRUDER; the figures are the configuration's]:
+ *   fetching: empty, it goes to the dock's X, in along Y to the dock's depth (xy_park_position),
+ *     then sideways by horizontal_move_x, which latches the head on, back by retract_x_dist, and out;
+ *   bringing back: it goes in with the head at that last X, sideways back to the dock's X, which
+ *     lets the head go, and out.
+ * So here: the carriage "stands in" a dock once it has come in to within DOCK_SEAT_MM of the
+ * dock's depth and was then within DOCK_ALIGN_MM of the X it should have had (the dock's X when
+ * empty, the latched X with that dock's head); standing in it, sideways travel past the last
+ * half of the retract distance latches (empty carriage, the head there) and travel back to within
+ * half of it of the dock's X lets go.  A carriage that came in misaligned moves nothing - on a
+ * real printer it would have struck the head or the dock; a jammed dock's latch (control
+ * dockN=jam) does not change either way.  A head is only ever let go in its own dock.
+ * The three sensors a head has, as Snapmaker's park_detector reads them: the dock's (a Hall sensor
+ * on the hub board, the main chip's ADC) sees the head within DOCK_SENSE_MM of its dock; the
+ * head's "active" input is its contact pins on the carriage's - on the carriage, or with the
+ * carriage standing in its dock; its "grab valid" input is the latch.
+ * NOT from a real printer: the three tolerances, and that latching is by travel alone.
  */
-#define COIL_RISE   600.0           /* Hz */
-#define COIL_REACH  0.07            /* mm */
+#define DOCK_SEAT_MM    0.5
+#define DOCK_ALIGN_MM   1.0
+#define DOCK_SENSE_MM   3.0
+
+static bool head_sense(BoardState *s, int head, int sense)
+{
+    const typeof(s->d->dock) *k = &s->d->dock;
+    World *w = s->w;
+    bool on = w->tool_on == head + 1, out = w->head_out >> head & 1;
+
+    switch (sense) {
+    case SENSE_DOCK:                            /* the dock's sensor does not see its head */
+        if (out || !on || head >= k->n) {
+            return out;
+        }
+        return !(coordinate(s, AXIS_Y) >= k->y[head] - DOCK_SENSE_MM &&
+                 fabs(coordinate(s, AXIS_X) - k->x[head] - k->latch[head] / 2) <= fabs(k->latch[head]) / 2 + DOCK_SENSE_MM);
+    case SENSE_ACTIVE:
+        return !out && (on || w->dock_in == head + 1);
+    case SENSE_LATCHED:
+        return !out && on;
+    case SENSE_FILAMENT:
+        return w->filament_out >> head & 1;
+    default:
+        return on;
+    }
+}
+
+/* the carriage has moved (in the emulator of the chip that steps X and Y) */
+static void docks_update(BoardState *s)
+{
+    const typeof(s->d->dock) *k = &s->d->dock;
+    World *w = s->w;
+    double x, y, was = s->dock_y_was;
+    int i, in = w->dock_in - 1, on = w->tool_on - 1;
+
+    if (!k->n) {
+        return;
+    }
+    x = coordinate(s, AXIS_X);
+    y = coordinate(s, AXIS_Y);
+    s->dock_y_was = y;
+    if (in >= 0 && y < k->y[in] - DOCK_SEAT_MM) {
+        in = -1;                                /* drawn out of the dock */
+    }
+    for (i = 0; in < 0 && i < k->n; i++) {
+        if (y >= k->y[i] - DOCK_SEAT_MM && was < k->y[i] - DOCK_SEAT_MM) {
+            /* it comes in: empty at the dock's X to a head that is there, or with this dock's head at its latched X */
+            double want = on == i ? k->x[i] + k->latch[i] - copysign(k->retract[i], k->latch[i]) : k->x[i];
+
+            if ((on == i || (on < 0 && !(w->head_out >> i & 1))) && fabs(x - want) <= DOCK_ALIGN_MM) {
+                in = i;
+            } else if (fabs(x - k->x[i] - k->latch[i] / 2) <= fabs(k->latch[i]) / 2 + 3 * DOCK_ALIGN_MM) {
+                fprintf(stderr, "docks: the carriage (%s) came into dock %d at X %.2f, not at %.2f: nothing latches\n",
+                        on < 0 ? "empty" : "with a head", i, x, want);
+            }
+        }
+    }
+    if (in >= 0 && !(w->dock_jam >> in & 1)) {
+        double u = (x - k->x[in]) * (k->latch[in] < 0 ? -1 : 1), full = fabs(k->latch[in]);
+
+        if (on < 0 && !(w->head_out >> in & 1) && u >= full - k->retract[in] / 2) {
+            on = in;                            /* latched on */
+            fprintf(stderr, "docks: head %d latched onto the carriage\n", in);
+        } else if (on == in && u <= k->retract[in] / 2) {
+            on = -1;                            /* let go, into its dock */
+            fprintf(stderr, "docks: head %d let go in its dock\n", in);
+        }
+    }
+    if (w->dock_in != in + 1) {
+        qatomic_set(&w->dock_in, in + 1);
+    }
+    if (w->tool_on != on + 1) {
+        qatomic_set(&w->tool_on, on + 1);
+    }
+}
+
+/*
+ * The nozzles' coils (the Snapmaker U1; at32.c asks for the frequency at every measurement).
+ * What the firmware does with them says what they are - a sensor of the nozzle TOUCHING, not of
+ * the bed's nearness [u1-klipper klippy/extras/probe_inductance_coil.py, inductance_coil.py,
+ * src/stm32/inductance_coil.c; printer.cfg, xyz_offset_calibration.cfg]:
+ * - every probing move first takes the frequency of that moment as its rest and stops at a change
+ *   of relative_trigger_freq (300 Hz) in EITHER direction (trigger_mode 1), with a z_offset of
+ *   -0.05 mm on the first head: the nozzle is 0.05 mm INTO the bed when the coil says 300 Hz;
+ * - the offsets between the four nozzles are found with the build plate taken off, in a round
+ *   hole of the bed at X 13 Y 234.5: Z down in it, up by 0.7 mm, then sideways along Y from
+ *   points 6 mm around its middle until the frequency changes - ten places on a circle, whose
+ *   middle is the nozzle's own X and Y; nozzles are cleaned and cooled before, as for a probe
+ *   that touches;
+ * - the plate's presence: probing over that hole (X 13 Y 233) gives the same height as beside it
+ *   (Y 220) with the plate on, and one deeper by more than 1.1 mm with it off.
+ * So the model: the frequency is the coil's rest (the middle of the configuration's range) plus
+ * hz_per_mm for every millimetre the nozzle is pressed against the plate, the bare bed, the
+ * hole's bottom or its wall - 6000 Hz/mm, which is the configuration's 300 Hz at 0.05 mm.
+ * MODELLED FROM THE DRIVER'S EXPECTATIONS, not measured on a printer: that the change is
+ * proportional and upwards, the same sideways as down; the hole's radius and depth and the
+ * plate's thickness (cfg.rs's guesses); no noise, no temperature drift, no sag of the plate over
+ * the hole.  A head in its dock touches nothing.
+ */
+#define COIL_PRESS_MAX  1.0         /* mm: beyond this the frequency rises no further */
+#define HOLE_WALL_MM    1.0         /* the hole's wall: this far beyond its radius the bed's top begins */
+
+/* how far head `head`'s nozzle is pressed against something, mm (0: it is free); *clear: how far over the
+   highest thing near it the nozzle is - the frequency cannot change before it has come down that far */
+static double nozzle_press(BoardState *s, int head, double *clear)
+{
+    const typeof(s->d->dock) *k = &s->d->dock;
+    World *w = s->w;
+    double x, y, z, top = 0, floor, side = 1e3;
+
+    *clear = 1e3;
+    if (w->tool_on != head + 1) {
+        return 0;
+    }
+    x = coordinate(s, AXIS_X) + w->head_off[head][0];
+    y = coordinate(s, AXIS_Y) + w->head_off[head][1];
+    z = height_beside(s, w->head_off[head][0], w->head_off[head][1]) + w->head_off[head][2];
+    if (w->plate_off) {
+        top = -k->plate;
+    }
+    floor = top;
+    if (w->plate_off && k->hole[2] > 0) {
+        double r = hypot(x - k->hole[0], y - k->hole[1]);
+
+        if (r < k->hole[2] + HOLE_WALL_MM) {
+            floor = top - k->hole[3];
+            if (z < top) {                      /* down in the hole: its wall is beside the nozzle */
+                side = k->hole[2] - r;
+            }
+        }
+    }
+    *clear = MAX(0, z - top);
+    return MIN(MAX(0, floor - z) + MAX(0, -side), COIL_PRESS_MAX);
+}
+
+static int coil_of(BoardState *s, int mcu, int chip_pin)
+{
+    int i;
+
+    for (i = 0; i < NPLACE; i++) {
+        if (s->d->coil[i].pin == P(mcu, 'A', 0) + chip_pin - GD32_PIN('A', 0)) {
+            return i;
+        }
+    }
+    return -1;
+}
 
 static double board_count_hz(void *opaque, int chip_pin)
 {
     McuLink *l = opaque;
     BoardState *s = l->board;
-    int i;
+    int i = coil_of(s, l->index, chip_pin);
+    double clear;
 
-    for (i = 0; i < NPLACE; i++) {
-        if (s->d->coil[i].pin == P(l->index, 'A', 0) + chip_pin - GD32_PIN('A', 0)) {
-            double hz = s->d->coil[i].hz;
-
-            if (s->w->tool_on == s->d->coil[i].head + 1) {
-                hz += COIL_RISE * exp(-MAX(nozzle_height(s), 0) / COIL_REACH);
-            }
-            return hz;
-        }
-    }
-    return 0;
+    return i < 0 ? 0 : s->d->coil[i].hz + s->d->dock.hz_per_mm * nozzle_press(s, s->d->coil[i].head, &clear);
 }
 
-static uint8_t accel_byte(Accel *a, uint8_t in);
+/*
+ * For how long (ns) that frequency cannot change: at32.c then leaves out the measurements in
+ * between, which would all be the same - the firmware's sums are what they would have been, at a
+ * fraction of the emulator's work.  A head in its dock: COIL_PARKED_NS (it must be fetched
+ * first).  The one on the carriage: the time its nozzle needs to whatever is nearest under it at
+ * the fastest Z can go, at most COIL_FREE_NS; touching or down in the calibration hole: 0.
+ */
+#define COIL_PARKED_NS  (20 * SCALE_MS)
+#define COIL_FREE_NS    (5 * SCALE_MS)
+#define COIL_Z_MM_S     40.0
+
+static int64_t board_count_steady(void *opaque, int chip_pin)
+{
+    McuLink *l = opaque;
+    BoardState *s = l->board;
+    int i = coil_of(s, l->index, chip_pin);
+    double clear;
+
+    if (i < 0 || s->w->tool_on != s->d->coil[i].head + 1) {
+        return COIL_PARKED_NS;
+    }
+    if (nozzle_press(s, s->d->coil[i].head, &clear) > 0) {
+        return 0;
+    }
+    return MIN(COIL_FREE_NS, (int64_t)(clear / COIL_Z_MM_S * NANOSECONDS_PER_SECOND));
+}
 
 /* a byte on SPI bus `bus` of a chip: what the device selected there sends back with it (none: the line idles high) */
 static uint8_t board_spi_bus_byte(void *opaque, int bus, uint8_t out)
@@ -3246,11 +3656,10 @@ static uint8_t board_spi_bus_byte(void *opaque, int bus, uint8_t out)
         }
     }
     for (i = 0; i < NACCEL; i++) {
-        /* an accelerometer on the chip's own SPI controller (the Creator 5's eBoard: its LIS2DW on SPI1) */
         Accel *a = &s->accel[i];
 
-        if (a->timer && a->d->cs != NOPIN && a->d->cs >> 8 == l->index && !pin_get(s, a->d->cs)) {
-            return accel_byte(a, out);
+        if (a->timer && a->d->bus == bus && a->d->cs >> 8 == l->index && a->selected) {
+            return accel_spi_byte(a, out);
         }
     }
     return 0xff;
@@ -3490,7 +3899,26 @@ static void gauge_clock(Gauge *g, int level)
  * A fan's speed signal is a square wave, two pulses a turn, for as long as the fan runs.  It
  * is driven with pulses of its own (the speed setting), so "runs" is: was driven within the
  * last tenth of a second.
+ *   The tick runs only while a fan whose signal is on this chip runs (fan_wanted()), and is
+ * started again by its drive (board_pin_out()): a chip's emulator whose fans stand still is not
+ * woken 320 times a second for nothing - each wake of an idle chip costs the host tens of
+ * microseconds (the Snapmaker U1's five chips, 2026-12).
  */
+#define FAN_TICK_NS     (NANOSECONDS_PER_SECOND * 60 / (FAN_RPM * 4))
+
+static bool fan_wanted(BoardState *s, int64_t now)
+{
+    int i;
+
+    for (i = 0; i < NFAN; i++) {
+        if (s->d->fan[i].tach != NOPIN && pin_here(s, s->d->fan[i].tach) &&
+            (s->fan_high[i] || now - s->fan_on_at[i] < 100 * SCALE_MS)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void fan_tick(void *opaque)
 {
     BoardState *s = opaque;
@@ -3515,7 +3943,9 @@ static void fan_tick(void *opaque)
             qatomic_and(&s->w->fan_run, ~(1 << i));
         }
     }
-    timer_mod(s->fan_timer, now + NANOSECONDS_PER_SECOND * 60 / (FAN_RPM * 4));
+    if (fan_wanted(s, now)) {
+        timer_mod(s->fan_timer, now + FAN_TICK_NS);
+    }
 }
 
 /* ---- accelerometers ---- */
@@ -3572,14 +4002,25 @@ static void accel_counts(Accel *a, const double *acc, int16_t *e)
     }
 }
 
+/* where the thing it is screwed to is, in X (0) or Y (1): the carriage - or, in a tool head that has a dock
+   and is not on the carriage, that dock, which does not move */
+static double accel_at(Accel *a, int i)
+{
+    BoardState *s = a->board;
+    int head = a->d->head;
+
+    if (head >= 0 && head < s->d->dock.n && s->w->tool_on != head + 1) {
+        return i ? s->d->dock.y[head] : s->d->dock.x[head] + s->d->dock.latch[head];
+    }
+    return coordinate(s, i);
+}
+
 /* measuring starts: from rest, where the belts hold the head and the bed */
 static void accel_start(Accel *a)
 {
-    BoardState *s = a->board;
-
     a->unread = 0;
-    a->x[0] = a->was[0][0] = a->was[0][1] = coordinate(s, AXIS_X);
-    a->x[1] = a->was[1][0] = a->was[1][1] = coordinate(s, AXIS_Y);
+    a->x[0] = a->was[0][0] = a->was[0][1] = accel_at(a, AXIS_X);
+    a->x[1] = a->was[1][0] = a->was[1][1] = accel_at(a, AXIS_Y);
     a->v[0] = a->v[1] = 0;
     a->knock[0] = a->knock[1] = 0;
     a->head = a->count = 0;
@@ -3622,7 +4063,7 @@ static double accel_knock(Accel *a, int i, double dt)
 {
     BoardState *s = a->board;
     const BoardDesc *d = s->d;
-    double c = coordinate(s, i), w = 2 * M_PI * KNOCK_HZ, out = 0;
+    double c = accel_at(a, i), w = 2 * M_PI * KNOCK_HZ, out = 0;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     /* (the end of travel to within a microstep or so: the head's place is kept in the motors' steps) */
@@ -3666,7 +4107,7 @@ static void accel_sample(void *opaque)
         if (!a->d->feels[i]) {
             continue;
         }
-        acc[i] = w * w * (coordinate(s, i) - a->x[i]) - 2 * ACCEL_DAMPING * w * a->v[i];
+        acc[i] = w * w * (accel_at(a, i) - a->x[i]) - 2 * ACCEL_DAMPING * w * a->v[i];
         a->v[i] += acc[i] * dt;
         a->x[i] += a->v[i] * dt;
         acc[i] += accel_knock(a, i, dt);
@@ -3763,6 +4204,78 @@ static void board_slow(BoardState *s, int reason, bool on, const char *why)
 }
 
 /*
+ * The mains, as the Snapmaker U1's firmware watches them for its power-loss recovery
+ * (u1-klipper src/stm32/power_loss_check.c).  The mainboard's chip has a signal from the power
+ * supply on a timer's capture input (PB7, TMR4 channel 2, both edges; the timer counts 0.1 ms
+ * and every edge sets it back to 0): with no edge for power_loss_trigger_time (25 ms) the timer
+ * runs over, and once a print is on the chip saves the steppers' places to its flash, pulls its
+ * outputs to their safe levels and tells Klipper, which stops ("mcu: Power loss triggered").
+ * From the two times between edges it also tells 110 V from 230 V mains (high for more than
+ * duty_threshold, 0.6, of the period: 230 V) for the bed's PID.  Each tool head's chip looks at
+ * a line of its own every 2 ms (PB8): high twice running is power lost.
+ *   What the circuit is nobody has published.  Assumed: a detector across the rectified mains,
+ * so two pulses a mains cycle - 100 Hz at 50 Hz mains - high for 0.7 of the period, which the
+ * firmware reads as 230 V; and the heads' lines low while there is power.  control mains=off
+ * cuts it: the signal stays low with no more edges, and the heads' lines go high; =on.
+ */
+static void mains_tick(void *opaque)
+{
+    BoardState *s = opaque;
+    const typeof(s->d->mains) *m = &s->d->mains;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), period = NANOSECONDS_PER_SECOND / m->hz;
+
+    if (s->w->mains_off && !s->mains_high) {
+        timer_mod(s->mains_timer, now + SCALE_MS);      /* nothing comes; looked at again for =on */
+        return;
+    }
+    s->mains_high = !s->mains_high;
+    pin_set(s, m->pin, s->mains_high);
+    gd32_capture(pin_mcu(s, m->pin), m->pin & 0xff);
+    timer_mod(s->mains_timer, now + llround(period * (s->mains_high ? m->high : 1 - m->high)));    /* (whole ms stay whole) */
+}
+
+/* the tool heads' "power lost" lines, each in its own chip's emulator */
+static void mains_lines(BoardState *s)
+{
+    int i, lost = s->w->mains_off != 0;
+
+    if (s->d && lost != s->mains_lost) {
+        s->mains_lost = lost;
+        for (i = 0; i < NPLACE; i++) {
+            pin_set(s, s->d->mains.lost[i], lost);
+        }
+    }
+}
+
+/*
+ * The feeders' wheels (the Snapmaker U1's [filament_feed left/right], two channels each).  The
+ * filament of each tool head runs over two small wheels in its feeder, each with a sensor that
+ * gives 6 pulses a turn (31.4 mm of filament), counted by the mainboard's chip.  The firmware
+ * reads them while it loads - "did the extruder take the filament: 20 mm fed, at least 2 pulses"
+ * - and against the feeder's motor.  Here the filament is always in the head (the heads'
+ * filament sensors say so unless control filamentN=out), so the wheels turn as that head's
+ * extruder moves it, both alike.  The feeder's own motor, its speed signal and the port's
+ * sensor are not simulated (the port reads "filament in").
+ */
+static void feeder_wheels(BoardState *s)
+{
+    const BoardDesc *d = s->d;
+    int i, n;
+
+    for (i = 0; d && i < d->nfeeder; i++) {
+        double mm = s->w->fpos[d->feeder[i].head] / s->axis[AXIS_E].steps_per_mm;
+        int level = (int64_t)floor(mm / d->feeder[i].mm) & 1;
+
+        if (level != s->wheel_told[i]) {
+            s->wheel_told[i] = level;
+            for (n = 0; n < 2; n++) {
+                pin_set(s, d->feeder[i].wheel[n], level);
+            }
+        }
+    }
+}
+
+/*
  * Keeping the chips' emulators together.  Each keeps to the host's time by itself, and on a
  * busy host one falls behind - the tool head's first, it computes all the time - and then
  * runs to catch up.  Klipper, which reckons each chip's clock from the SoC's, sees that
@@ -3779,6 +4292,13 @@ static void board_slow(BoardState *s, int reason, bool on, const char *why)
  */
 #define LAG_TICK_NS     SCALE_MS
 #define LAG_FREE_US     1500
+/*
+ * The next whole millisecond of the machine's time after `now`.  The emulator's own timers that
+ * run every millisecond or every few (lag_tick(), kw_tick() at rest, motion_report()) are kept
+ * on that grid so that they come due together: an idle chip is then woken once a millisecond
+ * for all of them, not once for each (each wake costs the host tens of microseconds).
+ */
+#define MS_GRID_NEXT(now)   ((now) - (now) % SCALE_MS + SCALE_MS)
 #define LAG_CLOSE_US    500
 #define LAG_GONE_TICKS  500
 
@@ -3793,6 +4313,9 @@ static void lag_tick(void *opaque)
     w->lag_us[s->chip] = MAX(lag, 0);
     w->lag_seq[s->chip]++;
     probe_descent_rest(s, now);
+    ap_descent_rest(s, now);
+    mains_lines(s);
+    feeder_wheels(s);
     if (s->chip == 0) {
         int max_pct = slow_factor_pct("LAG_SLOW", 2000), worst = 0, worst_chip = 0, want, cur = MAX(w->lag_pct, 100);
 
@@ -3827,7 +4350,7 @@ static void lag_tick(void *opaque)
             }
         }
     }
-    timer_mod(s->lag_timer, now + LAG_TICK_NS);
+    timer_mod(s->lag_timer, MS_GRID_NEXT(now));
 }
 
 /*
@@ -3886,8 +4409,10 @@ static void kw_dictionary(BoardState *s)
 static void board_line_bytes(void *board, bool to_chip, const uint8_t *buf, int size)
 {
     BoardState *s = ((McuLink *)board)->board;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
-    kw_bytes(&s->kw, !to_chip, buf, size, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    s->kw.lag_us = (qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL_RT) - now) / 1000;
+    kw_bytes(&s->kw, !to_chip, buf, size, now);
     if (s->kw.zdone) {
         kw_dictionary(s);
     }
@@ -3963,7 +4488,8 @@ static int lsm_arm_pct(BoardState *s, int64_t now, int max_pct)
  * its own lag report, made after it ran again, within LAG_FREE_US (at most STALL_CATCH_NS) -
  * and then lets go as lag does (kw_tick(): 2 % a millisecond, no hold).  Only while Klipper
  * runs; a chip silent for 2 s is taken to be gone (switched off), not stalled.
- * SCRIBBLER_STALL_WATCH=0 switches it off.
+ * SCRIBBLER_STALL_WATCH=0 switches it off; =2 has it watch without Klipper too (`scribbler timing`,
+ * whose chips run a program of ours: what the watch makes of this computer's waits).
  *   The request is not held for 2 s as a deadline's is.  It was until 2026-12-01: on a host
  * loaded by other work (load 20-30) a beat thread now and then waits more than 8 ms for a
  * processor, and every such wait restarted the 2 s hold at the most - the printer sat at 20
@@ -3980,9 +4506,13 @@ static void *stall_beat(void *opaque)
 {
     BoardState *s = opaque;
 
+#ifdef __APPLE__
+    /* (macOS puts a thread's waits off by its standing, up to 9 ms for this one: a thread that only keeps time says so) */
+    scribbler_mac_thread_keeps_time(SCALE_MS);
+#endif
     for (;;) {
         qatomic_set(&s->w->beat_rt[s->chip], get_clock_realtime());
-        g_usleep(1000);
+        qemu_sleep_ns_precise(SCALE_MS);        /* (g_usleep() but on Windows and macOS: 1 ms there, not 1 to 2 - or 9, or 15.6, every beat a "stall") */
     }
     return NULL;
 }
@@ -3994,9 +4524,9 @@ static int stall_pct(BoardState *s, int64_t rt, int max_pct)
     int i, silent = -1;
 
     if (on < 0) {
-        on = !scribbler_getenv("STALL_WATCH") || atoi(scribbler_getenv("STALL_WATCH")) != 0;
+        on = !scribbler_getenv("STALL_WATCH") ? 1 : atoi(scribbler_getenv("STALL_WATCH"));
     }
-    if (!on || !s->d || !s->w || !qatomic_read(&cpu_clock_shared()->klipper)) {
+    if (!on || !s->d || !s->w || (on != 2 && !qatomic_read(&cpu_clock_shared()->klipper))) {
         return 100;
     }
     for (i = 0; i < s->d->nmcu && i < NMCU; i++) {
@@ -4039,6 +4569,9 @@ static void kw_tick(void *opaque)
     int arm = s->d ? lsm_arm_pct(s, now, max_pct) : 100;
     bool open = left != INT64_MAX || arm > 100;
 
+    if (s->kw.have_clk && s->kw.mv_count) {
+        kw_moves(&s->kw, now, NULL);        /* (begun moves leave here too: the clock's count wraps in seconds) */
+    }
     want = MAX(want, arm);
     if (want >= s->kw_top) {
         /* only a deadline's factor is held: a stall's lasts as the stall does (stall_pct()) */
@@ -4093,7 +4626,7 @@ static void kw_tick(void *opaque)
     if (arm > 100) {
         next = MIN(next, 250 * SCALE_US);
     }
-    timer_mod(s->kw_timer, now + next);
+    timer_mod(s->kw_timer, next == SCALE_MS ? MS_GRID_NEXT(now) : now + next);
 }
 
 /*
@@ -4396,14 +4929,11 @@ static void accel_reg_write(Accel *a, int addr, uint8_t value)
  * address and counts it up in a longer transfer if the bit between says so, an LIS2DW has
  * seven and counts up unless its CTRL2 says not to.
  */
-/* a whole byte has come in (on pins, or from a chip's SPI controller): what goes out with the next */
-static uint8_t accel_byte(Accel *a, uint8_t in)
+/* a whole byte has come in (a->in): the register's address, or what is written to it; a->out is what goes out with the next */
+static void accel_byte(Accel *a)
 {
     const AccelDesc *d = a->d;
     int top = d->lis2dw || d->lsm6dso ? 0x7f : 0x3f;
-    uint8_t back = a->out;
-
-    a->in = in;
     if (a->nbyte++ == 0) {
         a->addr = a->in & top;
         a->read = a->in & 0x80;
@@ -4417,6 +4947,15 @@ static uint8_t accel_byte(Accel *a, uint8_t in)
         }
     }
     a->out = a->read ? accel_reg_read(a, a->addr) : 0;
+}
+
+/* one on a hardware SPI bus (board_spi_bus_byte()): a byte in, and the one that goes out with it */
+static uint8_t accel_spi_byte(Accel *a, uint8_t in)
+{
+    uint8_t back = a->out;
+
+    a->in = in;
+    accel_byte(a);
     return back;
 }
 
@@ -4452,7 +4991,7 @@ static bool accel_pin(Accel *a, int pin, int level)
             return true;
         }
         a->nbit = 0;
-        accel_byte(a, a->in);
+        accel_byte(a);
     } else {
         return false;
     }
@@ -4511,6 +5050,7 @@ static void board_look(void *opaque)
         pin_set(s, d->touch_signal, w->touch_mode ? !w->touch_down || w->touch_hit : w->touch_hit);
     }
     probe_update(s);
+    ap_look(s);
     pad_update(s);
     {
         int i;
@@ -5237,6 +5777,13 @@ static void axis_step(BoardState *s, int axis, int level)
         axis_step_give(s, axis, up);
         return;
     }
+    if (axis == AXIS_E) {
+        s->w->fpos[0] += up ? 1 : -1;
+    }
+    if (axis == AXIS_E && d->dock.n && s->w->tool_on != 1) {
+        s->w->epos[0] += up ? 1 : -1;           /* the first head's extruder turns in its dock: nothing lands on the part */
+        return;
+    }
     s->w->pos[axis] += up ? 1 : -1;
     if (d->sensorless && axis <= AXIS_Y) {
         double x = coordinate(s, AXIS_X), y = coordinate(s, AXIS_Y);
@@ -5268,6 +5815,7 @@ static void axis_step(BoardState *s, int axis, int level)
     }
     if (axis <= AXIS_Y) {
         changer_update(s);
+        docks_update(s);
     }
     if (axis == AXIS_E && d->changer.nplace && s->clamp_motor) {
         /* the extruder's motor works the changer's clamp */
@@ -5280,10 +5828,17 @@ static void axis_step(BoardState *s, int axis, int level)
         touch_check(s);
         probe_check(s);
         pad_check(s);
+        if (d->naprobe) {
+            ap_descent(s, up);
+            ap_check(s);
+        }
     } else if (axis <= AXIS_Y && (d->nz || d->pad.pin != NOPIN)) {
         /* under a gantry that is not level, and beside a pad, going sideways changes what they read */
         probe_check(s);
         pad_check(s);
+    }
+    if (axis <= AXIS_Y && d->naprobe) {
+        ap_check(s);                            /* an attached probe beside the nozzle: over another part of the bed */
     }
 }
 
@@ -5334,6 +5889,8 @@ static void probe_descent_rest(BoardState *s, int64_t now)
     }
 }
 
+#include "probe_attached.c.inc"
+
 /* a step of the second, third or fourth motor of a gantry on four */
 static void zmotor_step(BoardState *s, int n, int level)
 {
@@ -5348,6 +5905,9 @@ static void zmotor_step(BoardState *s, int n, int level)
     touch_check(s);
     probe_check(s);
     pad_check(s);
+    if (d->naprobe) {
+        ap_check(s);
+    }
 }
 
 /*
@@ -5538,6 +6098,19 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
             return;
         }
     }
+    for (i = 1; i < d->dock.n; i++) {
+        /* the further tool heads' extruders: what the one on the carriage feeds is the E axis' filament */
+        if (pin == d->dock.ext[i].step_pin && level >= 0) {
+            int dr = d->dock.ext[i].driver;
+            bool up = pin_get(s, d->dock.ext[i].dir_pin) != d->dock.ext[i].dir_low_is_up;
+
+            if (level || (dr >= 0 && (s->driver[dr].reg[CHOPCONF] & (1u << 29)))) {
+                *(s->w->tool_on == i + 1 ? &s->w->pos[AXIS_E] : &s->w->epos[i]) += up ? 1 : -1;
+                s->w->fpos[i] += up ? 1 : -1;
+            }
+            return;
+        }
+    }
     for (i = 0; i < d->ndriver; i++) {
         if (pin == s->driver[i].tx_pin && s->driver[i].timer) {
             driver_pin(&s->driver[i], level);
@@ -5550,6 +6123,9 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
     }
     if (pin == d->touch_control) {
         touch_control(s, level);
+        return;
+    }
+    if (d->naprobe && ap_pin_out(s, pin, level)) {
         return;
     }
     if (d->eddy.capture_pin != NOPIN && pin == d->eddy.enable_pin) {
@@ -5623,6 +6199,9 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
                 s->fan_high[i / 2] = on;
                 if (on) {
                     s->fan_on_at[i / 2] = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+                    if (s->fan_timer && !timer_pending(s->fan_timer) && fan_wanted(s, s->fan_on_at[i / 2])) {
+                        timer_mod(s->fan_timer, s->fan_on_at[i / 2] + FAN_TICK_NS);
+                    }
                 }
                 a_fan = true;
             }
@@ -5948,8 +6527,17 @@ static void board_init(BoardState *s)
             s->w->hotend_at[i] = i == d->changer.in_head ? NPLACE : i;
         }
         s->w->clamp_open = s->w->head_sees = 0;
+        /* tool heads with docks: all in their docks, the plate on, the nozzles where the description puts them */
+        s->w->tool_on = s->w->head_out = s->w->dock_jam = s->w->dock_in = s->w->plate_off = 0;
+        for (i = 0; i < NPLACE; i++) {
+            s->w->epos[i] = 0;
+            for (int c = 0; c < 3; c++) {
+                s->w->head_off[i][c] = d->dock.off[i][c];
+            }
+        }
         memset(s->w->led_bytes, 0, sizeof(s->w->led_bytes));
         s->w->sel_angle = 0;                    /* a filament selector at its first place */
+        ap_world_reset(s);                      /* attached probes: stowed, untriggered */
     }
     probe_update(s);
     for (i = 0; i < NAXIS; i++) {
@@ -6038,7 +6626,19 @@ static void board_init(BoardState *s)
         s->lag_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, lag_tick, s);
         timer_mod(s->lag_timer, now + NANOSECONDS_PER_SECOND);     /* not while the emulators are being started */
     }
+    s->mains_lost = -1;
+    memset(s->wheel_told, -1, sizeof(s->wheel_told));
+    if (s->d && pin_here(s, s->d->mains.pin) && s->d->mains.hz > 0) {
+        s->mains_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, mains_tick, s);
+        timer_mod(s->mains_timer, now + SCALE_MS);
+    }
     kw_reset(&s->kw);
+    if (scribbler_getenv("KW_TRACE") && s->d) {
+        /* SCRIBBLER_KW_TRACE=PREFIX: the moves that arrive with the chip's queue nearly full, into PREFIX-CHIP.log */
+        g_autofree char *path = g_strdup_printf("%s-%s.log", scribbler_getenv("KW_TRACE"), s->d->mcu_name[s->chip]);
+
+        s->kw.trace = fopen(path, "a");
+    }
     s->stall_chip = -1;
     if (s->world_path) {
         QemuThread beat;
@@ -6050,6 +6650,7 @@ static void board_init(BoardState *s)
     timer_mod(s->kw_timer, now + NANOSECONDS_PER_SECOND);
     s->touch_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, touch_pulse_end, s);
     touch_update(s);
+    ap_init(s);
     for (i = 0; i < NACCEL; i++) {
         Accel *a = &s->accel[i];
 
@@ -6106,6 +6707,24 @@ static void motion_report(void *opaque)
         moved |= s->w->pos[i] != s->motion_pos[i];
         s->motion_pos[i] = s->w->pos[i];
     }
+    if (s->d->dock.n) {
+        /*
+         * Tool heads with docks: which head the carriage carries (-1: none) and which dock it
+         * stands in (-1: none), as a line of its own, "head <ms> <carried> <dock>", before the
+         * axes' line of the moment it changed - the axes' lines do not say whose filament E is.
+         * Said again every second: a listener that came late learns it.
+         */
+        int32_t head = 1 + s->w->tool_on + (s->w->dock_in << 8);
+
+        if (head != s->motion_head || now - s->motion_head_at >= NANOSECONDS_PER_SECOND) {
+            g_autofree char *line = g_strdup_printf("head %" PRId64 " %d %d\n", now / SCALE_MS, s->w->tool_on - 1, s->w->dock_in - 1);
+
+            moved |= head != s->motion_head;    /* (with the axes' line, even if the latch took it standing) */
+            qemu_chr_fe_write(&s->motion, (const uint8_t *)line, strlen(line));
+            s->motion_head = head;
+            s->motion_head_at = now;
+        }
+    }
     if (moved || now - s->motion_at >= NANOSECONDS_PER_SECOND) {
         g_autofree char *line = NULL;
 
@@ -6118,7 +6737,7 @@ static void motion_report(void *opaque)
         qemu_chr_fe_write(&s->motion, (const uint8_t *)line, strlen(line));
         s->motion_at = now;
     }
-    timer_mod(s->motion_timer, now + MOTION_NS);
+    timer_mod(s->motion_timer, MS_GRID_NEXT(now) + MOTION_NS - SCALE_MS);     /* (on the millisecond grid: see lag_tick()) */
 }
 
 static void board_reset(void *opaque)
@@ -6126,7 +6745,11 @@ static void board_reset(void *opaque)
     BoardState *s = opaque;
     int i;
 
-    gd32_reset(&s->mcu[s->chip]);
+    if (s->rp) {
+        rp2040_reset(s->rp);
+    } else {
+        gd32_reset(&s->mcu[s->chip]);
+    }
     for (i = 0; i < NACCEL; i++) {              /* the chip that reads it starts over: nothing is being measured */
         Accel *a = &s->accel[i];
 
@@ -6147,6 +6770,7 @@ static void board_reset(void *opaque)
         s->w->touch_down = s->w->touch_mode = s->w->touch_hit = 0;
         touch_update(s);
     }
+    ap_chip_reset(s);
 }
 
 /* ---- a printer's description as a file ---- */
@@ -6184,6 +6808,7 @@ static char *boards_get_description(Object *obj, Error **errp)
     g_string_append_printf(o, "\"name\": \"%s\", \"mcus\": [", d->desc);
     for (i = 0; i < d->nmcu; i++) {
         g_string_append_printf(o, "%s{\"name\": \"%s\", \"family\": \"%s\"}", i ? ", " : "", d->mcu_name[i],
+                               d->rp2040[i] ? "rp2040" :
                                d->at32[i] == AT32_F403A ? "at32f403a" : d->at32[i] == AT32_F415 ? "at32f415" :
                                d->stm32[i] ? "stm32f103" : d->family[i] == GD32_E230 ? "gd32e230" : d->family[i] == GD32_H737 ? "gd32h737" :
                                d->family[i] == GD32_N32G455 ? "n32g455" : d->family[i] == GD32_N32G430 ? "n32g430" : "gd32f303");
@@ -6328,7 +6953,7 @@ static char *boards_get_description(Object *obj, Error **errp)
         desc_put_pin(o, (const char *[]){ "0", "1", "2", "3" }[i], d->held_low[i]);
     }
     g_string_append(o, "\"\": 0}, \"fans\": [");
-    for (i = 0; i < NFAN; i++) {
+    for (i = 0; i < NFAN && (i < NFAN_FIRST || d->fan[i].tach != NOPIN || d->fan[i].drive[0] != NOPIN); i++) {
         g_string_append_printf(o, "%s{", i ? ", " : "");
         desc_put_pin(o, "drive0", d->fan[i].drive[0]);
         desc_put_pin(o, "drive1", d->fan[i].drive[1]);
@@ -6397,6 +7022,10 @@ static int desc_pin(const QDict *o, const char *key)
     if (!v) {
         return NOPIN;
     }
+    /* an RP2040's pins: "<chip>:gpio<n>", 0 to 29 (port A for 0-15, B for 16-29: rp2040.h) */
+    if (sscanf(v, "%d:gpio%d", &mcu, &n) == 2 && mcu >= 0 && mcu < NMCU && n >= 0 && n < RP2040_NGPIO) {
+        return P(mcu, 'A' + n / 16, n % 16);
+    }
     /* an H737 has ports to K; its port J is where the K3's firmware has the motors it drives itself */
     if (sscanf(v, "%d:P%c%d", &mcu, &port, &n) != 3 || mcu < 0 || mcu >= NMCU || port < 'A' ||
         port > (desc_reading && desc_reading->family[mcu] == GD32_H737 ? 'K' : 'G') || n < 0 || n > 15) {
@@ -6461,6 +7090,8 @@ static void desc_accel(const QDict *o, AccelDesc *a)
     }
     a->feels[0] = strchr(feels, 'x');
     a->feels[1] = strchr(feels, 'y');
+    a->bus = desc_num(o, "bus", -1);
+    a->head = desc_num(o, "head", -1);
 }
 
 static const BoardDesc *desc_load(const char *path)
@@ -6491,6 +7122,7 @@ static const BoardDesc *desc_load(const char *path)
                 d->behind[d->nmcu] = g_strdup(qdict_get_try_str(sub, "behind"));
                 d->mcu_name[d->nmcu] = g_strdup(qdict_get_try_str(sub, "name") ?: "mcu");
                 d->stm32[d->nmcu] = !g_strcmp0(qdict_get_try_str(sub, "family"), "stm32f103");
+                d->rp2040[d->nmcu] = !g_strcmp0(qdict_get_try_str(sub, "family"), "rp2040");
                 d->at32[d->nmcu] = !g_strcmp0(qdict_get_try_str(sub, "family"), "at32f403a") ? AT32_F403A :
                                    !g_strcmp0(qdict_get_try_str(sub, "family"), "at32f415") ? AT32_F415 : 0;
                 d->creator5[d->nmcu] = !g_strcmp0(qdict_get_try_str(sub, "board"), "creator5");
@@ -6831,6 +7463,20 @@ static const BoardDesc *desc_load(const char *path)
             }
         }
     }
+    /* thermistors of the configuration on inputs nothing is on (cfg.rs unwired_sensors) */
+    l = qdict_get_qlist(o, "unwired_sensors");
+    d->nunwired = 0;
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && d->nunwired < NUNWIRED) {
+                d->unwired[d->nunwired].mcu = desc_num(sub, "mcu", -1);
+                d->unwired[d->nunwired].channel = desc_num(sub, "channel", 0);
+                snprintf(d->unwired[d->nunwired++].what, sizeof(d->unwired[0].what), "%s (%s's sensor)",
+                         qdict_get_try_str(sub, "pin") ?: "?", qdict_get_try_str(sub, "section") ?: "?");
+            }
+        }
+    }
     for (i = 0; i < NPLACE; i++) {
         d->coil[i].pin = NOPIN;
     }
@@ -6846,6 +7492,84 @@ static const BoardDesc *desc_load(const char *path)
             }
         }
     }
+    l = qdict_get_qlist(o, "feeders");
+    d->nfeeder = 0;
+    if (l) {
+        QLIST_FOREACH_ENTRY(l, e) {
+            sub = qobject_to(QDict, qlist_entry_obj(e));
+            if (sub && d->nfeeder < NPLACE) {
+                const QList *wheels = qdict_get_qlist(sub, "wheels");
+                const QListEntry *we;
+                int n = 0;
+
+                i = d->nfeeder++;
+                d->feeder[i].head = MIN(MAX(desc_num(sub, "head", i), 0), NPLACE - 1);
+                d->feeder[i].mm = MAX(desc_num(sub, "mm", 2.618), 0.01);
+                d->feeder[i].wheel[0] = d->feeder[i].wheel[1] = NOPIN;
+                if (wheels) {
+                    QLIST_FOREACH_ENTRY(wheels, we) {
+                        if (n < 2) {
+                            d->feeder[i].wheel[n++] = desc_pin(qobject_to(QDict, qlist_entry_obj(we)), "pin");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    d->mains.pin = NOPIN;
+    for (i = 0; i < NPLACE; i++) {
+        d->mains.lost[i] = NOPIN;
+    }
+    sub = qdict_get_qdict(o, "mains");
+    if (sub) {
+        d->mains.pin = desc_pin(sub, "pin");
+        d->mains.hz = desc_num(sub, "hz", 100);
+        d->mains.high = MIN(MAX(desc_num(sub, "high", 0.7), 0.05), 0.95);
+        l = qdict_get_qlist(sub, "lost");
+        i = 0;
+        if (l) {
+            QLIST_FOREACH_ENTRY(l, e) {
+                QDict *line = qobject_to(QDict, qlist_entry_obj(e));
+
+                if (line && i < NPLACE) {
+                    d->mains.lost[i++] = desc_pin(line, "pin");
+                }
+            }
+        }
+    }
+    sub = qdict_get_qdict(o, "docks");
+    l = sub ? qdict_get_qlist(sub, "heads") : NULL;
+    d->dock.n = 0;
+    if (l) {
+        const QDict *hole = qdict_get_qdict(sub, "hole");
+
+        d->dock.hz_per_mm = desc_num(sub, "hz_per_mm", 6000);
+        d->dock.plate = MAX(0, desc_num(sub, "plate", 0));
+        if (hole) {
+            d->dock.hole[0] = desc_num(hole, "x", 0);
+            d->dock.hole[1] = desc_num(hole, "y", 0);
+            d->dock.hole[2] = MAX(0, desc_num(hole, "radius", 0));
+            d->dock.hole[3] = MAX(0, desc_num(hole, "depth", 0));
+        }
+        QLIST_FOREACH_ENTRY(l, e) {
+            const QDict *h = qobject_to(QDict, qlist_entry_obj(e));
+
+            if (h && d->dock.n < NPLACE) {
+                i = d->dock.n++;
+                d->dock.x[i] = desc_num(h, "x", 0);
+                d->dock.y[i] = desc_num(h, "y", 0);
+                d->dock.latch[i] = desc_num(h, "latch", 10);
+                d->dock.retract[i] = MAX(0.1, MIN(fabs(d->dock.latch[i]) / 2, desc_num(h, "retract", 1.5)));
+                for (int c = 0; c < 3; c++) {
+                    d->dock.off[i][c] = desc_item(qdict_get_qlist(h, "offset"), c, 0);
+                }
+                d->dock.ext[i].step_pin = desc_pin(h, "step");
+                d->dock.ext[i].dir_pin = desc_pin(h, "dir");
+                d->dock.ext[i].dir_low_is_up = qdict_get_try_bool(h, "dir_low_is_up", false);
+                d->dock.ext[i].driver = desc_num(h, "driver", -1);
+            }
+        }
+    }
     l = qdict_get_qlist(o, "analog");
     if (l) {
         QLIST_FOREACH_ENTRY(l, e) {
@@ -6854,6 +7578,7 @@ static const BoardDesc *desc_load(const char *path)
                 d->analog[d->nanalog].mcu = desc_num(sub, "mcu", -1);
                 d->analog[d->nanalog].channel = desc_num(sub, "channel", 0);
                 d->analog[d->nanalog].head = desc_num(sub, "head", -1);
+                d->analog[d->nanalog].sense = desc_num(sub, "sense", SENSE_HEAD);
                 d->analog[d->nanalog].carried = MAX(0, MIN(4095, desc_num(sub, "carried", 0)));
                 d->analog[d->nanalog++].value = MAX(0, MIN(4095, desc_num(sub, "value", 0)));
             }
@@ -6945,7 +7670,90 @@ static const BoardDesc *desc_load(const char *path)
             }
         }
     }
+    ap_desc_read(d, o);                         /* probes a person fitted */
     return d;
+}
+
+#include "klipper_sim_board.c.inc"
+
+/* ---- can=ID: the chip's CAN controller (CAN0; an AT32F403A's CAN2) on a bus elsewhere ---- */
+
+static void boards_can_sent(void *board, const BxCanFrame *f)
+{
+    BoardState *s = ((McuLink *)board)->board;
+    uint8_t rec[BXCAN_RECORD];
+
+    bxcan_pack(f, rec);
+    qemu_chr_fe_write_all(&s->can_be, rec, sizeof(rec));
+}
+
+static int boards_can_room(void *opaque)
+{
+    BoardState *s = opaque;
+
+    return BXCAN_RECORD - s->can_have;
+}
+
+static void boards_can_receive(void *opaque, const uint8_t *buf, int size)
+{
+    BoardState *s = opaque;
+
+    while (size > 0) {
+        int n = MIN(size, BXCAN_RECORD - s->can_have);
+
+        memcpy(s->can_rec + s->can_have, buf, n);
+        s->can_have += n;
+        buf += n;
+        size -= n;
+        if (s->can_have == BXCAN_RECORD) {
+            BxCanFrame f;
+
+            bxcan_unpack(s->can_rec, &f);
+            s->can_have = 0;
+            gd32_can_receive(&s->mcu[s->chip], &f);     /* (one its filters do not take: as on a bus, nobody minds) */
+        }
+    }
+}
+
+static void boards_can_join(BoardState *s)
+{
+    Chardev *chr = s->can_id && *s->can_id ? qemu_chr_find(s->can_id) : NULL;
+
+    if (!s->can_id || !*s->can_id) {
+        return;
+    }
+    if (!chr) {
+        error_report("can: no character device \"%s\"", s->can_id);
+        exit(1);
+    }
+    if (!qemu_chr_fe_init(&s->can_be, chr, &error_fatal)) {
+        exit(1);
+    }
+    qemu_chr_fe_set_handlers(&s->can_be, boards_can_room, boards_can_receive, NULL, NULL, s, NULL, true);
+    s->mcu[s->chip].can_sent = boards_can_sent;
+}
+
+static void boards_get_uid(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    uint8_t tag = BOARDS_MACHINE(obj)->uid_tag;
+
+    visit_type_uint8(v, name, &tag, errp);
+}
+
+static void boards_set_uid(Object *obj, Visitor *v, const char *name, void *opaque, Error **errp)
+{
+    visit_type_uint8(v, name, &BOARDS_MACHINE(obj)->uid_tag, errp);
+}
+
+static char *boards_get_can(Object *obj, Error **errp)
+{
+    return g_strdup(BOARDS_MACHINE(obj)->can_id);
+}
+
+static void boards_set_can(Object *obj, const char *value, Error **errp)
+{
+    g_free(BOARDS_MACHINE(obj)->can_id);
+    BOARDS_MACHINE(obj)->can_id = g_strdup(value);
 }
 
 static void boards_init(MachineState *machine)
@@ -6980,7 +7788,16 @@ static void boards_init(MachineState *machine)
     mcu->capture_hz = board_capture_hz;
     mcu->spi_bus_byte = board_spi_bus_byte;
     mcu->count_hz = board_count_hz;
+    mcu->count_steady = board_count_steady;
     mcu->line_bytes = board_line_bytes;
+    if (d->rp2040[s->chip]) {
+        /* an RP2040 (rp2040.c): its USB cable is the first "serial"; its firmware a .uf2 or the flash's image */
+        s->rp = rp2040_init(mcu, OBJECT(machine), d->mcu_name[s->chip], s->chip, s->uid_tag, serial_hd(0));
+        if (machine->kernel_filename) {
+            rp2040_load(s->rp, machine->kernel_filename);
+        }
+        goto chip_made;
+    }
     mcu->uart_out = board_uart_out;
     if (d->stm32[s->chip]) {
         /* its line to the printer is its USB port: the first "serial" is that cable (usb_chip_link.h), no UART */
@@ -6992,6 +7809,9 @@ static void boards_init(MachineState *machine)
         at32f415(mcu, s->chip, serial_hd(0));   /* on USB alone, as an STM32F103 */
     }
     mcu->h7_creator5 = d->creator5[s->chip];
+    if (s->uid_tag) {
+        mcu->uid[10] = s->uid_tag;              /* (before gd32_init(), which puts the number where the program reads it) */
+    }
     gd32_init(mcu, OBJECT(machine), d->mcu_name[s->chip], d->family[s->chip],
               d->stm32[s->chip] || d->at32[s->chip] == AT32_F415 ? NULL : serial_hd(0));
     if (d->behind[s->chip]) {
@@ -7016,10 +7836,15 @@ static void boards_init(MachineState *machine)
     } else if (machine->kernel_filename) {
         gd32_load_app(mcu, machine->kernel_filename);
     }
+chip_made:
+    if (s->sim_fw) {
+        sim_chip_init(s);           /* no firmware runs: a model of it has the line and the pins */
+    }
     gd32_line_rate(mcu, s->line_rate);
+    boards_can_join(s);
     if (s->bootloader) {
         /* Creality's firmware files are named by what the boot loader says: board-firmware.bin */
-        g_autofree char *base = g_path_get_basename(machine->kernel_filename ?: "");
+        g_autofree char *base = g_path_get_basename(machine->kernel_filename ?: s->sim_fw ?: "");
 
         gd32_boot_loader(mcu, base);
         gd32_boot_loader_writable(mcu, s->boot_hw, s->boot_flash);
@@ -7147,6 +7972,11 @@ static char *boards_get_state(Object *obj, Error **errp)
         if (s->kw.known) {
             g_string_append_printf(out, " steps_ahead=%.0fms", kw_step_ahead(&s->kw, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL)) / 1e6);
         }
+        /* this chip's queue of moves (kw_moves(): now, the most so far, of how many), and the bytes that waited for its time (gd32f303.c) */
+        if (s->kw.mv_room) {
+            g_string_append_printf(out, " moves=%d/%d/%d", kw_moves(&s->kw, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), NULL), s->kw.mv_peak, s->kw.mv_room);
+        }
+        g_string_append_printf(out, " held=%" PRIu64 "/%.1fms", s->mcu[s->chip].hq_held, s->mcu[s->chip].hq_longest / 1e6);
     }
     return g_string_free(out, false);
 }
@@ -7193,6 +8023,32 @@ static void boards_set_control(Object *obj, const char *value, Error **errp)
         } else if (!strcmp(words[i], "tool")) {
             /* which tool head is on the carriage (0 to 3), or "none": all in their docks */
             w->tool_on = g_ascii_isdigit(v[0]) ? MIN(atoi(v), 3) + 1 : 0;
+            w->head_out &= ~(w->tool_on ? 1 << (w->tool_on - 1) : 0);
+        } else if (g_str_has_suffix(words[i], "_offset") && sscanf(words[i], "head%d", &n) == 1 && n >= 0 && n < NPLACE) {
+            /* head2_offset=0.1/-0.05/0.02: how that head's nozzle sits against the carriage's place, mm in X, Y, Z */
+            g_auto(GStrv) part = g_strsplit(v, "/", 3);
+            int k;
+
+            for (k = 0; k < 3 && part[k]; k++) {
+                w->head_off[n][k] = g_ascii_strtod(part[k], NULL);
+            }
+        } else if (sscanf(words[i], "head%d", &n) == 1 && n >= 0 && n < NPLACE) {
+            /* head1=out: taken away by hand, from its dock or off the carriage; =in: put back into its dock */
+            if (!strcmp(v, "out")) {
+                w->head_out |= 1 << n;
+                if (w->tool_on == n + 1) {
+                    w->tool_on = 0;
+                }
+            } else {
+                w->head_out &= ~(1 << n);
+            }
+        } else if (sscanf(words[i], "dock%d", &n) == 1 && n >= 0 && n < NPLACE) {
+            /* dock1=jam: its latch neither takes hold nor lets go; =ok */
+            w->dock_jam = !strcmp(v, "jam") ? w->dock_jam | 1 << n : w->dock_jam & ~(1 << n);
+        } else if (!strcmp(words[i], "plate")) {
+            w->plate_off = !strcmp(v, "off");   /* the build plate taken off the bed; =on */
+        } else if (!strcmp(words[i], "mains")) {
+            w->mains_off = !strcmp(v, "off");   /* the mains cut, for the firmware's power-loss recovery; =on */
         } else if (!strcmp(words[i], "bed_tilt_x")) {
             w->bed_tilt[0] = g_ascii_strtod(v, NULL);
         } else if (!strcmp(words[i], "bed_tilt_y")) {
@@ -7319,6 +8175,7 @@ static char *boards_get_status(Object *obj, Error **errp)
     if (d->probe.pin != NOPIN) {
         g_string_append_printf(o, ", \"probe\": %s", w->probe_hit ? "true" : "false");
     }
+    ap_status(s, o);
     if (d->nz) {
         /* the gantry's four corners, mm over the bed's level, in Klipper's order of the Z motors */
         g_string_append_printf(o, ", \"gantry\": [%.4f", w->pos[AXIS_Z] / s->axis[AXIS_Z].steps_per_mm);
@@ -7338,6 +8195,35 @@ static char *boards_get_status(Object *obj, Error **errp)
     if (d->buzzer != NOPIN && pin_here(s, d->buzzer)) {
         g_string_append_printf(o, ", \"beeper\": {\"on\": %s, \"beeps\": %u, \"hz\": %d}", s->tone.said_hz ? "true" : "false",
                                s->tone.changes, s->tone.said_hz);
+    }
+    if (d->dock.n) {
+        /* tool heads with docks: where each is ("dock", "carriage", "out"), the dock the carriage stands in (-1: none),
+           jammed docks, filament in each head, the build plate, each nozzle against the carriage's place */
+        g_string_append(o, ", \"docks\": {\"at\": [");
+        for (i = 0; i < d->dock.n; i++) {
+            g_string_append_printf(o, "%s\"%s\"", i ? ", " : "", w->head_out >> i & 1 ? "out" : w->tool_on == i + 1 ? "carriage" : "dock");
+        }
+        g_string_append_printf(o, "], \"tool\": %d, \"in\": %d, \"jammed\": [", w->tool_on - 1, w->dock_in - 1);
+        for (i = 0; i < d->dock.n; i++) {
+            g_string_append_printf(o, "%s%s", i ? ", " : "", w->dock_jam >> i & 1 ? "true" : "false");
+        }
+        g_string_append(o, "], \"filament\": [");     /* each head's own filament sensor: filament in it */
+        for (i = 0; i < d->dock.n; i++) {
+            g_string_append_printf(o, "%s%s", i ? ", " : "", w->filament_out >> i & 1 ? "false" : "true");
+        }
+        g_string_append_printf(o, "], \"plate\": %s, \"x\": [", w->plate_off ? "false" : "true");
+        for (i = 0; i < d->dock.n; i++) {
+            g_string_append_printf(o, "%s%g", i ? ", " : "", d->dock.x[i]);
+        }
+        g_string_append_printf(o, "], \"y\": %g, \"offsets\": [", d->dock.y[0]);
+        for (i = 0; i < d->dock.n; i++) {
+            g_string_append_printf(o, "%s[%g, %g, %g]", i ? ", " : "", w->head_off[i][0], w->head_off[i][1], w->head_off[i][2]);
+        }
+        g_string_append(o, "]}");
+    }
+    if (d->mains.pin != NOPIN) {
+        /* a printer that watches the mains: whether they are there (control mains=off cuts them) */
+        g_string_append_printf(o, ", \"mains\": %s", w->mains_off ? "false" : "true");
     }
     if (d->changer.nplace) {
         /* the nozzle changer: its places, and where each hot end is (the place's number; the number of places: in the head) */
@@ -7484,6 +8370,16 @@ static void boards_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "control", NULL, boards_set_control);
     object_class_property_set_description(oc, "control", "What the person at the printer does to it: filament0=out, fan0=blocked, "
                                           "hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=0.2 ...");
+    object_class_property_add_str(oc, "sim", boards_get_sim, boards_set_sim);
+    object_class_property_set_description(oc, "sim", "The chip is simulated: this is its firmware file, read for its dictionary and not run (no -kernel)");
+    object_class_property_add_str(oc, "can", boards_get_can, boards_set_can);
+    object_class_property_set_description(oc, "can", "A character device that is the bus of the chip's CAN controller: "
+                                          "frames as 16-byte records both ways (bxcan.h)");
+    object_class_property_add(oc, "uid", "uint8", boards_get_uid, boards_set_uid, NULL, NULL);
+    object_class_property_set_description(oc, "uid", "Makes the chip's 96-bit number differ (byte 10): two boards of one "
+                                          "description, e.g. CAN nodes Klipper tells apart by it");
+    object_class_property_add_str(oc, "sim-state", boards_get_sim_state, NULL);
+    object_class_property_set_description(oc, "sim-state", "\"emulated\", or what the simulated chip is doing");
     object_class_property_add_str(oc, "description", boards_get_description, NULL);
     object_class_property_set_description(oc, "description", "The printer's description in use, in the form desc=FILE takes");
 }

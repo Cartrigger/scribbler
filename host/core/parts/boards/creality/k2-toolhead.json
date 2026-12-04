@@ -1,0 +1,115 @@
+{
+ "schema": "board",
+ "id": "creality/k2-toolhead",
+ "name": "K2 tool-head board",
+ "about": "The K2's tool-head board; its extruder's closed-loop drive hangs behind its USART2.",
+ "chips": [
+  {
+   "id": "nozzle",
+   "family": "gd32f303"
+  }
+ ],
+ "fits": [
+  {
+   "model": "k2",
+   "chip": "nozzle"
+  },
+  {
+   "model": "k2-pro",
+   "chip": "nozzle"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA0": {
+   "uses": [
+    "hotend thermistor/analogue in (k2, k2-pro)"
+   ]
+  },
+  "PA4": {
+   "uses": [
+    "accels[0].cs (k2, k2-pro)"
+   ]
+  },
+  "PA5": {
+   "uses": [
+    "accels[0].clk (k2, k2-pro)"
+   ]
+  },
+  "PA6": {
+   "uses": [
+    "accels[0].miso (k2, k2-pro)"
+   ]
+  },
+  "PA7": {
+   "uses": [
+    "accels[0].mosi (k2, k2-pro)"
+   ]
+  },
+  "PA11": {
+   "uses": [
+    "held_low.0 (k2, k2-pro)"
+   ]
+  },
+  "PA12": {
+   "uses": [
+    "fans[1].tach (k2)",
+    "fans[0].tach (k2-pro)"
+   ]
+  },
+  "PA15": {
+   "uses": [
+    "wire.1 (k2, k2-pro)"
+   ]
+  },
+  "PB4": {
+   "uses": [
+    "extruder dir (k2, k2-pro)"
+   ]
+  },
+  "PB5": {
+   "uses": [
+    "extruder step (k2, k2-pro)"
+   ]
+  },
+  "PB7": {
+   "uses": [
+    "fans[0].drive0 (k2, k2-pro)"
+   ]
+  },
+  "PB8": {
+   "uses": [
+    "hotend.pin (k2, k2-pro)"
+   ]
+  },
+  "PB13": {
+   "uses": [
+    "gauges[0].clock (k2, k2-pro)"
+   ]
+  },
+  "PB14": {
+   "uses": [
+    "gauges[0].data (k2, k2-pro)"
+   ]
+  },
+  "PB15": {
+   "uses": [
+    "fans[1].drive0 (k2)",
+    "fans[2].drive0 (k2)"
+   ]
+  },
+  "PC13": {
+   "uses": [
+    "fans[2].tach (k2)",
+    "fans[1].tach (k2-pro)"
+   ]
+  }
+ },
+ "soldered": [],
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Creality's printer.cfg F012_CR0CN200400C10",
+  "pins and what is on them: Creality's printer.cfg F021_CR0CN200400C10",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

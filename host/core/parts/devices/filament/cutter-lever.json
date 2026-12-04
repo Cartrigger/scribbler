@@ -1,0 +1,18 @@
+{
+ "schema": "device",
+ "id": "filament/cutter-lever",
+ "kind": "filament",
+ "name": "Filament cutter lever (found by a motor's stall)",
+ "machine_kinds": [
+  "cutter-finder"
+ ],
+ "about": "Where the cutter's lever stands and the stall line that finds it (Hi, K2).",
+ "pins": {
+  "stalled": {
+   "dir": "in"
+  }
+ },
+ "sources": [
+  "host/core/src/cfg.rs [motor_control] cutter"
+ ]
+}

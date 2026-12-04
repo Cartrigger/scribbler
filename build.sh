@@ -8,7 +8,9 @@
 # usage: build.sh            build (first run: fetch QEMU, configure)
 #        build.sh --clean    throw the QEMU tree and the build away first
 # Work directory: $SCRIBBLER_WORK (default ~/scribbler-work/vm).  Result: <work>/build/qemu-system-{mipsel,arm,aarch64,riscv64}
-# Needs: git, a C compiler, meson, ninja, glib2, pixman, libslirp (the printers' network), GTK 3
+# Needs: git, a C compiler, meson, ninja, glib2, pixman, libslirp (the printers' network), libusb-1.0
+# (this computer's own USB devices for a printer, `scribbler usb ID pc`: QEMU takes it when it is
+# installed; without it the emulators have no usb-host and that command says so), GTK 3
 # for run.sh's window (and SDL2 if wanted).  SCRIBBLER_CONFIGURE replaces "--enable-gtk" among
 # the options for QEMU's configure: the manager needs no window of QEMU's ("--disable-gtk").
 set -euo pipefail

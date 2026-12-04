@@ -1,0 +1,31 @@
+{
+ "schema": "device",
+ "id": "motor/stepper",
+ "kind": "motor",
+ "name": "Stepper motor (step/dir, through a driver)",
+ "machine_kinds": [
+  "stepper",
+  "z-motor"
+ ],
+ "about": "A two-phase stepper moved by step pulses on the chip's step pin, through a stepper driver (`drive`: driver). The simulator counts steps into the axis (axis_step).",
+ "pins": {
+  "step": {
+   "dir": "out"
+  },
+  "dir": {
+   "dir": "out"
+  },
+  "stop": {
+   "dir": "in",
+   "about": "the axis's end switch, where it has one"
+  }
+ },
+ "params": {
+  "steps_per_mm": "full steps x microsteps x gear ratio / rotation distance (from printer.cfg)"
+ },
+ "drive": "driver",
+ "sources": [
+  "host/core/src/cfg.rs describe_with: the axes",
+  "qemu/hw/arm/printer_boards.c axis_step"
+ ]
+}

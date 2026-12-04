@@ -1,0 +1,216 @@
+{
+ "schema": "board",
+ "id": "creality/k3-mainboard",
+ "name": "K3 mainboard chip (CR0CUF039C13, GD32H737)",
+ "about": "The K3's GD32H737: drives its motors through its own H-bridges (mclib), four hot ends, the nozzle changer.",
+ "chips": [
+  {
+   "id": "mcu",
+   "family": "gd32h737"
+  }
+ ],
+ "fits": [
+  {
+   "model": "k3",
+   "chip": "mcu"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA0": {
+   "uses": [
+    "hotends[1] thermistor/analogue in"
+   ]
+  },
+  "PA1": {
+   "uses": [
+    "hotends[2] thermistor/analogue in"
+   ]
+  },
+  "PA2": {
+   "uses": [
+    "changer.places[1].pin"
+   ]
+  },
+  "PA3": {
+   "uses": [
+    "changer.places[0].pin"
+   ]
+  },
+  "PA4": {
+   "uses": [
+    "changer.buttons[0].pin"
+   ]
+  },
+  "PA5": {
+   "uses": [
+    "changer.buttons[2].pin"
+   ]
+  },
+  "PA8": {
+   "uses": [
+    "i2c[0].scl"
+   ]
+  },
+  "PA15": {
+   "uses": [
+    "eddy.capture"
+   ]
+  },
+  "PB4": {
+   "uses": [
+    "wire.0"
+   ]
+  },
+  "PB10": {
+   "uses": [
+    "changer.places[2].pin"
+   ]
+  },
+  "PB11": {
+   "uses": [
+    "changer.buttons[1].pin"
+   ]
+  },
+  "PB13": {
+   "uses": [
+    "fans[2].drive0"
+   ]
+  },
+  "PC0": {
+   "uses": [
+    "chamber analogue in"
+   ]
+  },
+  "PC1": {
+   "uses": [
+    "bed thermistor/analogue in"
+   ]
+  },
+  "PC2": {
+   "uses": [
+    "hotend thermistor/analogue in"
+   ]
+  },
+  "PC3": {
+   "uses": [
+    "hotends[0] thermistor/analogue in"
+   ]
+  },
+  "PC12": {
+   "uses": [
+    "bed.pin"
+   ]
+  },
+  "PD4": {
+   "uses": [
+    "eddy.enable"
+   ]
+  },
+  "PD7": {
+   "uses": [
+    "fans[0].tach"
+   ]
+  },
+  "PD10": {
+   "uses": [
+    "hotend.pin"
+   ]
+  },
+  "PD11": {
+   "uses": [
+    "hotends[0].pin"
+   ]
+  },
+  "PD12": {
+   "uses": [
+    "hotends[1].pin"
+   ]
+  },
+  "PD13": {
+   "uses": [
+    "hotends[2].pin"
+   ]
+  },
+  "PD15": {
+   "uses": [
+    "i2c[0].sda"
+   ]
+  },
+  "PE2": {
+   "uses": [
+    "fans[1].drive0"
+   ]
+  },
+  "PE15": {
+   "uses": [
+    "changer.places[3].pin"
+   ]
+  },
+  "PJ0": {
+   "uses": [
+    "stepper_y step"
+   ]
+  },
+  "PJ1": {
+   "uses": [
+    "stepper_y dir"
+   ]
+  },
+  "PJ2": {
+   "uses": [
+    "stepper_y enable"
+   ]
+  },
+  "PJ3": {
+   "uses": [
+    "stepper_y stall"
+   ]
+  },
+  "PJ4": {
+   "uses": [
+    "stepper_x step"
+   ]
+  },
+  "PJ5": {
+   "uses": [
+    "stepper_x dir"
+   ]
+  },
+  "PJ6": {
+   "uses": [
+    "stepper_x enable"
+   ]
+  },
+  "PJ7": {
+   "uses": [
+    "stepper_x stall"
+   ]
+  },
+  "PJ8": {
+   "uses": [
+    "stepper_z step"
+   ]
+  },
+  "PJ9": {
+   "uses": [
+    "stepper_z dir"
+   ]
+  },
+  "PJ10": {
+   "uses": [
+    "stepper_z enable"
+   ]
+  }
+ },
+ "soldered": [],
+ "power": {
+  "in_v": 24,
+  "about": "the printer's 24 V supply"
+ },
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Creality's printer.cfg F039_CR0CUF039C13",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

@@ -1,0 +1,135 @@
+{
+ "schema": "board",
+ "id": "creality/v4-mainboard",
+ "name": "Ender-3 V4 mainboard chip (CR4NU200360C20)",
+ "about": "The Ender-3 V4's motion chip beside its T113.",
+ "chips": [
+  {
+   "id": "mcu",
+   "family": "gd32f303"
+  }
+ ],
+ "fits": [
+  {
+   "model": "ender3-v4",
+   "chip": "mcu"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA4": {
+   "uses": [
+    "drivers[2].tx",
+    "drivers[2].rx"
+   ]
+  },
+  "PA6": {
+   "uses": [
+    "drivers[1].diag"
+   ]
+  },
+  "PA8": {
+   "uses": [
+    "cutter.stalled"
+   ]
+  },
+  "PA9": {
+   "uses": [
+    "drivers[0].tx",
+    "drivers[0].rx"
+   ]
+  },
+  "PA10": {
+   "uses": [
+    "drivers[1].tx",
+    "drivers[1].rx"
+   ]
+  },
+  "PB5": {
+   "uses": [
+    "stepper_z dir"
+   ]
+  },
+  "PB6": {
+   "uses": [
+    "stepper_z step"
+   ]
+  },
+  "PB7": {
+   "uses": [
+    "stepper_y dir"
+   ]
+  },
+  "PB8": {
+   "uses": [
+    "stepper_y step"
+   ]
+  },
+  "PB9": {
+   "uses": [
+    "stepper_x dir"
+   ]
+  },
+  "PB10": {
+   "uses": [
+    "stepper_x step"
+   ]
+  },
+  "PB13": {
+   "uses": [
+    "stepper_y stop"
+   ]
+  },
+  "PC4": {
+   "uses": [
+    "bed thermistor/analogue in"
+   ]
+  },
+  "PC7": {
+   "uses": [
+    "wire.0"
+   ]
+  },
+  "PC8": {
+   "uses": [
+    "bed.pin"
+   ]
+  }
+ },
+ "soldered": [
+  {
+   "part": "driver/tmc2209",
+   "for": "stepper_x",
+   "pins": {
+    "tx": "PA9",
+    "rx": "PA9"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "stepper_y",
+   "pins": {
+    "tx": "PA10",
+    "rx": "PA10",
+    "diag": "PA6"
+   }
+  },
+  {
+   "part": "driver/tmc2208",
+   "for": "stepper_z",
+   "pins": {
+    "tx": "PA4",
+    "rx": "PA4"
+   }
+  }
+ ],
+ "power": {
+  "in_v": 24,
+  "about": "the printer's 24 V supply"
+ },
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Creality's printer.cfg F009_CR4NU200360C20",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

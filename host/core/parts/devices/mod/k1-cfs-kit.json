@@ -1,0 +1,15 @@
+{
+ "schema": "device",
+ "id": "mod/k1-cfs-kit",
+ "kind": "mod",
+ "name": "K1 CFS kit head",
+ "machine_kinds": [
+  "mod-kit"
+ ],
+ "about": "The K1 CFS kit: a head sensor, a cutter lever and switch, a chute and a wiper (mods.json).",
+ "sources": [
+  "host/core/src/mods.json k1-cfs-kit",
+  "host/core/src/hardware_mods.rs",
+  "~/scribbler-work/src/k1-cfs-kit-simpleaf.md"
+ ]
+}

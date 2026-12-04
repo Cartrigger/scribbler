@@ -1,0 +1,304 @@
+{
+  "name": "Creality printer, from cfg/printer.cfg",
+  "kinematics": "corexy",
+  "corexy": true,
+  "mcus": [
+    {
+      "name": "mcu",
+      "family": "gd32h737",
+      "serial": "/dev/ttyS2",
+      "firmware": "mcu0_110_G41-mcu0_121_000.bin"
+    },
+    {
+      "name": "nozzle",
+      "family": "gd32f303",
+      "serial": "/dev/ttyS3",
+      "firmware": "noz1_100_G30-noz1_110_000.bin"
+    }
+  ],
+  "absent": [],
+  "axes": [
+    {
+      "step": "0:PJ4",
+      "dir": "0:PJ5",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 160.0,
+      "driver": -1,
+      "stop_at": 0,
+      "stop_high": false,
+      "in_chip": true,
+      "enable": "0:PJ6",
+      "enable_low": true,
+      "stall": "0:PJ7",
+      "motor": {
+        "ohm": 1.18,
+        "henry": 0.0015,
+        "volt_per_rad_s": 0.1697,
+        "full_steps": 200.0,
+        "microsteps": 32.0,
+        "amps": 2.0,
+        "sense_volt_per_amp": 0.375
+      }
+    },
+    {
+      "step": "0:PJ0",
+      "dir": "0:PJ1",
+      "stop": null,
+      "dir_low_is_up": true,
+      "steps_per_mm": 160.0,
+      "driver": -1,
+      "stop_at": 0,
+      "stop_high": false,
+      "in_chip": true,
+      "enable": "0:PJ2",
+      "enable_low": true,
+      "stall": "0:PJ3",
+      "motor": {
+        "ohm": 1.18,
+        "henry": 0.0015,
+        "volt_per_rad_s": 0.1697,
+        "full_steps": 200.0,
+        "microsteps": 32.0,
+        "amps": 2.0,
+        "sense_volt_per_amp": 0.375
+      }
+    },
+    {
+      "step": "0:PJ8",
+      "dir": "0:PJ9",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 1280.0,
+      "driver": -1,
+      "stop_at": 0,
+      "stop_high": false,
+      "in_chip": true,
+      "enable": "0:PJ10",
+      "enable_low": true,
+      "stall": null,
+      "motor": {
+        "ohm": 2.3,
+        "henry": 0.005,
+        "volt_per_rad_s": 0.1729,
+        "full_steps": 200.0,
+        "microsteps": 16.0,
+        "amps": 0.8,
+        "sense_volt_per_amp": 0.375
+      }
+    },
+    {
+      "step": "1:PB5",
+      "dir": "1:PB4",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 472.11566833874303,
+      "driver": -1,
+      "stop_at": 0,
+      "stop_high": false
+    }
+  ],
+  "drivers": [],
+  "travel": [
+    [
+      -1.5,
+      272.5
+    ],
+    [
+      -2.3,
+      324.5
+    ]
+  ],
+  "frame_give": [
+    0.5,
+    0.7
+  ],
+  "sensorless": true,
+  "bed_size": [
+    260.0,
+    260.0
+  ],
+  "height": 270.0,
+  "start": [
+    130.0,
+    130.0,
+    20
+  ],
+  "hotend": {
+    "pin": "0:PD10",
+    "adc_mcu": 0,
+    "adc_channel": 64
+  },
+  "bed": {
+    "pin": "0:PC12",
+    "adc_mcu": 0,
+    "adc_channel": 75
+  },
+  "hotends": [
+    {
+      "pin": "0:PD11",
+      "adc_mcu": 0,
+      "adc_channel": 65
+    },
+    {
+      "pin": "0:PD12",
+      "adc_mcu": 0,
+      "adc_channel": 16
+    },
+    {
+      "pin": "0:PD13",
+      "adc_mcu": 0,
+      "adc_channel": 17
+    }
+  ],
+  "chamber": {
+    "mcu": 0,
+    "channel": 74
+  },
+  "thermistors": [],
+  "gauge_per_mm": 450000,
+  "wire": {
+    "0": "0:PB4",
+    "1": "1:PA15"
+  },
+  "wiper": {
+    "x0": 29.0,
+    "x1": 44.0,
+    "y": 298.0,
+    "reach": 4.0,
+    "counts": 30000.0
+  },
+  "gauges": [
+    {
+      "clock": "1:PB13",
+      "data": "1:PB14",
+      "cs1237": true,
+      "x": 0.0,
+      "y": 0.0
+    }
+  ],
+  "leds": [],
+  "held_low": {
+    "0": "1:PA11"
+  },
+  "fans": [
+    {
+      "drive0": null,
+      "drive1": null,
+      "tach": "0:PD7",
+      "drive_low": false
+    },
+    {
+      "drive0": "1:PB7",
+      "drive1": null,
+      "tach": "1:PA12",
+      "drive_low": false
+    },
+    {
+      "drive0": "1:PB15",
+      "drive1": null,
+      "tach": "1:PC13",
+      "drive_low": true
+    }
+  ],
+  "accels": [
+    {
+      "type": "lsm6dso",
+      "cs": "1:PA4",
+      "clk": "1:PA5",
+      "mosi": "1:PA7",
+      "miso": "1:PA6",
+      "map": [
+        3,
+        1,
+        2
+      ],
+      "feels": "xy"
+    }
+  ],
+  "i2c": [
+    {
+      "type": "pcf8574",
+      "scl": "0:PA8",
+      "sda": "0:PD15",
+      "address": 32,
+      "pins": 170
+    }
+  ],
+  "changer": {
+    "places": [
+      {
+        "pin": "0:PA3",
+        "x": 34.0
+      },
+      {
+        "pin": "0:PA2",
+        "x": 92.0
+      },
+      {
+        "pin": "0:PB10",
+        "x": 150.0
+      },
+      {
+        "pin": "0:PE15",
+        "x": 208.0
+      }
+    ],
+    "place_y": 312.0,
+    "place_on": false,
+    "head": "1:PA8",
+    "head_on": false,
+    "clamp": "1:PA10",
+    "clamp_on": false,
+    "clamp_motor": "1:PB2",
+    "clamp_motor_on": false,
+    "clamp_travel": 3.0,
+    "in_head": -1,
+    "front": 306.2,
+    "slot": [
+      -1.0,
+      7.01
+    ],
+    "buttons": [
+      {
+        "pin": "0:PA4",
+        "on": false,
+        "x": 2.4,
+        "y": 310.0,
+        "axis": "x",
+        "toward": -1
+      },
+      {
+        "pin": "0:PB11",
+        "on": false,
+        "x": 9.6,
+        "y": 312.5,
+        "axis": "y",
+        "toward": 1
+      },
+      {
+        "pin": "0:PA5",
+        "on": false,
+        "x": 263.5,
+        "y": 312.5,
+        "axis": "y",
+        "toward": 1
+      }
+    ]
+  },
+  "x_stop": {
+    "x": 265.6,
+    "y0": 222.0,
+    "y1": 238.0
+  },
+  "eddy": {
+    "capture": "0:PA15",
+    "enable": "0:PD4",
+    "x": 22.0,
+    "y": 270.0,
+    "hz": 1200000,
+    "rise": 40000,
+    "width": 1.5,
+    "reach": 1.0
+  }
+}

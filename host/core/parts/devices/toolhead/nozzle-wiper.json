@@ -1,0 +1,13 @@
+{
+ "schema": "device",
+ "id": "toolhead/nozzle-wiper",
+ "kind": "toolhead",
+ "name": "Nozzle wiper",
+ "machine_kinds": [
+  "nozzle-wiper"
+ ],
+ "about": "Where the wiper is and how it resists (K2, K3).",
+ "sources": [
+  "host/core/src/cfg.rs wiper"
+ ]
+}

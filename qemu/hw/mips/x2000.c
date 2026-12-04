@@ -363,6 +363,26 @@ void x2000_init(MachineState *ms)
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
         sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, X2000_OTG);
         sysbus_connect_irq(SYS_BUS_DEVICE(dev), 0, s->irq[X2000_IRQ_OTG]);
+        /*
+         * The board's hub in front of the port, always there (Creality's udev rules name the
+         * devices 1-1.N): a high-speed one by default (scribbler-usb2-hub), as the board has;
+         * usb-hub=usb1: QEMU's full-speed usb-hub instead, for a slow set-up; none: nothing
+         * (QEMU then puts its usb-hub in front by itself once a second device comes).  Given
+         * port 1, so that QEMU does not chain a hub of its own in front of it.
+         */
+        if (!s->usb_hub || strcmp(s->usb_hub, "none")) {
+            bool usb1 = s->usb_hub && !strcmp(s->usb_hub, "usb1");
+            USBDevice *hub = USB_DEVICE(qdev_new(usb1 ? "usb-hub" : "scribbler-usb2-hub"));
+
+            if (s->usb_hub && !usb1 && strcmp(s->usb_hub, "usb2")) {
+                error_report("usb-hub=%s: usb2, usb1 or none", s->usb_hub);
+                exit(1);
+            }
+            qdev_prop_set_string(DEVICE(hub), "port", "1");
+            qdev_prop_set_uint32(DEVICE(hub), "ports", s->usb_hub_ports ? s->usb_hub_ports : 7);
+            object_property_add_child(OBJECT(ms), "board-hub", OBJECT(hub));
+            usb_realize_and_unref(hub, &DWC2_USB(dev)->bus, &error_fatal);
+        }
         if (ch341) {
             x2000_ch341_plug(OBJECT(ms), &DWC2_USB(dev)->bus, s->cfs, s->cfs_link, s->cfs_store, s->rs485_unit);
         } else if (s->cfs) {
@@ -457,6 +477,7 @@ X2000_STR_PROP("cfs", cfs)
 X2000_STR_PROP("cfs-link", cfs_link)
 X2000_STR_PROP("cfs-store", cfs_store)
 X2000_STR_PROP("cfs-usb", cfs_usb)
+X2000_STR_PROP("usb-hub", usb_hub)
 X2000_STR_PROP("rs485-unit", rs485_unit)
 X2000_STR_PROP("eth-trace", eth_trace)
 X2000_STR_PROP("eth-trace-pins", eth_trace_pins)
@@ -477,6 +498,12 @@ static void x2000_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "cfs-usb", x2000_get_cfs_usb, x2000_set_cfs_usb);
     object_class_property_set_description(oc, "cfs-usb",
         "ch341: the K1 CFS kit's CH340 USB cable with an RS-485 line of filament boxes (cfs=FILE describes them) instead of the CFS-C kit");
+    object_class_property_add_str(oc, "usb-hub", x2000_get_usb_hub, x2000_set_usb_hub);
+    object_class_property_set_description(oc, "usb-hub",
+        "The hub in front of the USB port: usb2 (a high-speed hub, as on the board; the default), usb1 (QEMU's full-speed hub), none");
+    object_class_property_add_uint32_ptr(oc, "usb-hub-ports", (uint32_t *)offsetof(X2000State, usb_hub_ports),
+                                         OBJ_PROP_FLAG_READWRITE);
+    object_class_property_set_description(oc, "usb-hub-ports", "The ports of that hub (default 7)");
     object_class_property_add_str(oc, "rs485-unit", x2000_get_rs485_unit, x2000_set_rs485_unit);
     object_class_property_set_description(oc, "rs485-unit", "With cfs-usb=ch341: character devices (ID:ID...) that are the line to units in emulators of their own");
 

@@ -166,6 +166,8 @@ struct X2000State {
     bool ethernet;                  /* the board has its Ethernet socket and PHY fitted (K1 Max) */
     char *cfs, *cfs_link, *cfs_store;  /* the CFS-C kit's USB-to-CAN adapter on it, with box and cutter module (x2000_cfsc.c) */
     char *cfs_usb;                  /* "ch341": instead, the K1 CFS kit's CH340 cable with an RS-485 line (x2000_ch341.c) */
+    char *usb_hub;                  /* the hub in front of the USB port: "usb2" (default), "usb1" (QEMU's usb-hub), "none" */
+    uint32_t usb_hub_ports;         /* its ports (default 7) */
     char *rs485_unit;               /* ... and the units at its far end in emulators of their own (ID:ID...) */
     struct X2000Eth *eth;           /* the Ethernet PHY and its trace (x2000_eth.c), with ethernet=on */
     char *eth_trace;                /* file the trace goes to (none: no trace) */

@@ -1,0 +1,165 @@
+{
+  "name": "Creality printer, from F030_CR3SUF030C10_i/printer.cfg",
+  "kinematics": "cartesian",
+  "corexy": false,
+  "mcus": [
+    {
+      "name": "nozzle",
+      "family": "gd32f303",
+      "serial": "/dev/ttyS1",
+      "firmware": "noz0_110_G31-noz0_043_010.bin"
+    },
+    {
+      "name": "bed",
+      "family": "gd32e230",
+      "serial": "/dev/ttyS0",
+      "firmware": "bed0_110_G21-bed0_025_000.bin"
+    }
+  ],
+  "absent": [
+    "mcu"
+  ],
+  "core": {
+    "name": "mcu",
+    "family": "sun8iw20p1",
+    "serial": "/dev/ttyS5",
+    "firmware": "amp_rv0.bin"
+  },
+  "axes": [
+    {
+      "step": null,
+      "dir": null,
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 82.05128205128206,
+      "driver": -1,
+      "stop_at": 0,
+      "stop_high": false
+    },
+    {
+      "step": null,
+      "dir": null,
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 82.05128205128206,
+      "driver": -1,
+      "stop_at": 0,
+      "stop_high": false
+    },
+    {
+      "step": null,
+      "dir": null,
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 800.0,
+      "driver": -1,
+      "stop_at": 0,
+      "stop_high": false
+    },
+    {
+      "step": "0:PB5",
+      "dir": "0:PB4",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 709.5343680709535,
+      "driver": 0,
+      "stop_at": 0,
+      "stop_high": false
+    }
+  ],
+  "drivers": [
+    {
+      "tx": "0:PB10",
+      "rx": "0:PB11",
+      "diag": null,
+      "version": 32
+    }
+  ],
+  "travel": [
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ]
+  ],
+  "sensorless": false,
+  "bed_size": [
+    260.0,
+    260.0
+  ],
+  "height": 270.0,
+  "start": [
+    130.0,
+    130.0,
+    20
+  ],
+  "hotend": {
+    "pin": "0:PB8",
+    "adc_mcu": 0,
+    "adc_channel": 0,
+    "heat_low": true
+  },
+  "thermistors": [],
+  "gauge_per_mm": 450000,
+  "gauges": [
+    {
+      "clock": "0:PB13",
+      "data": "0:PB14",
+      "cs1237": true,
+      "x": 0.0,
+      "y": 0.0
+    }
+  ],
+  "leds": [],
+  "held_low": {
+    "0": "0:PC2",
+    "1": "0:PC3",
+    "2": "0:PC0",
+    "3": "0:PC1"
+  },
+  "selector": {
+    "motor1": "0:PB1",
+    "motor2": "0:PB0",
+    "photo0": "0:PC6",
+    "photo1": "0:PC7",
+    "photo2": "0:PC8",
+    "places": [],
+    "dark": [
+      1,
+      1,
+      1
+    ]
+  },
+  "fans": [
+    {
+      "drive0": "0:PA9",
+      "drive1": null,
+      "tach": "0:PA8",
+      "drive_low": false
+    },
+    {
+      "drive0": "0:PA11",
+      "drive1": null,
+      "tach": "0:PB9",
+      "drive_low": true
+    }
+  ],
+  "accels": [
+    {
+      "type": "lis2dw",
+      "cs": "1:PA4",
+      "clk": "1:PA5",
+      "mosi": "1:PA7",
+      "miso": "1:PA6",
+      "map": [
+        -1,
+        2,
+        -3
+      ],
+      "feels": "y"
+    }
+  ]
+}

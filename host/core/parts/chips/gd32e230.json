@@ -1,0 +1,83 @@
+{
+ "schema": "chip",
+ "id": "gd32e230",
+ "name": "GigaDevice GD32E230",
+ "core": "cortex-m23",
+ "clock_hz": 72000000,
+ "ports": "A,B,C,F",
+ "pins_per_port": 16,
+ "adc": {
+  "PA0": 0,
+  "PA1": 1,
+  "PA2": 2,
+  "PA3": 3,
+  "PA4": 4,
+  "PA5": 5,
+  "PA6": 6,
+  "PA7": 7,
+  "PB0": 8,
+  "PB1": 9
+ },
+ "peripherals": {
+  "usart0": {
+   "tx": [
+    "PA9",
+    "PB6"
+   ],
+   "rx": [
+    "PA10",
+    "PB7"
+   ]
+  },
+  "usart1": {
+   "tx": [
+    "PA2",
+    "PA14"
+   ],
+   "rx": [
+    "PA3",
+    "PA15"
+   ]
+  },
+  "i2c0": {
+   "scl": [
+    "PB6",
+    "PB8"
+   ],
+   "sda": [
+    "PB7",
+    "PB9"
+   ]
+  },
+  "spi0": {
+   "sck": [
+    "PA5",
+    "PB3"
+   ],
+   "miso": [
+    "PA6",
+    "PB4"
+   ],
+   "mosi": [
+    "PA7",
+    "PB5"
+   ]
+  }
+ },
+ "emulator": {
+  "program": "qemu-system-arm",
+  "machine": "printer-boards",
+  "family": "gd32e230",
+  "model": "qemu/hw/arm/gd32f303.c, E230 variant"
+ },
+ "simulated": true,
+ "klipper_mcu": [
+  "gd32e23*"
+ ],
+ "about": "The K1 family's and the i7's bed boards (load cells).",
+ "sources": [
+  "GD32E230 datasheet (pin definitions, ADC_IN0-9 on PA0-7, PB0-1)",
+  "analogue inputs as the simulator numbers them: host/core/src/cfg.rs Printer::adc (PA0-7 = 0-7, PB0-1 = 8-9, PC0-5 = 10-15: the F1 ADC12_IN0-15 map)",
+  "qemu/hw/arm/gd32f303.h (GD32Family E230)"
+ ]
+}

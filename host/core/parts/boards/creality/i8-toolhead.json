@@ -1,0 +1,184 @@
+{
+ "schema": "board",
+ "id": "creality/i8-toolhead",
+ "name": "SPARKX i8 tool-head board",
+ "about": "The i8's tool-head board with its filament selector.",
+ "chips": [
+  {
+   "id": "nozzle",
+   "family": "gd32f303"
+  }
+ ],
+ "fits": [
+  {
+   "model": "sparkx-i8",
+   "chip": "nozzle"
+  },
+  {
+   "model": "sparkx-i8-own",
+   "chip": "nozzle"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA0": {
+   "uses": [
+    "hotend thermistor/analogue in (sparkx-i8, sparkx-i8-own)"
+   ]
+  },
+  "PA4": {
+   "uses": [
+    "accels[0].cs (sparkx-i8)"
+   ]
+  },
+  "PA5": {
+   "uses": [
+    "accels[0].clk (sparkx-i8)"
+   ]
+  },
+  "PA6": {
+   "uses": [
+    "accels[0].miso (sparkx-i8)"
+   ]
+  },
+  "PA7": {
+   "uses": [
+    "accels[0].mosi (sparkx-i8)"
+   ]
+  },
+  "PA8": {
+   "uses": [
+    "fans[0].tach (sparkx-i8, sparkx-i8-own)"
+   ]
+  },
+  "PA9": {
+   "uses": [
+    "fans[0].drive0 (sparkx-i8, sparkx-i8-own)"
+   ]
+  },
+  "PA11": {
+   "uses": [
+    "fans[1].drive0 (sparkx-i8, sparkx-i8-own)"
+   ]
+  },
+  "PA15": {
+   "uses": [
+    "wire.1 (sparkx-i8)"
+   ]
+  },
+  "PB0": {
+   "uses": [
+    "selector.motor1 (sparkx-i8)",
+    "selector.motor2 (sparkx-i8-own)"
+   ]
+  },
+  "PB1": {
+   "uses": [
+    "selector.motor2 (sparkx-i8)",
+    "selector.motor1 (sparkx-i8-own)"
+   ]
+  },
+  "PB3": {
+   "uses": [
+    "stepper_x stop (sparkx-i8)"
+   ]
+  },
+  "PB4": {
+   "uses": [
+    "extruder dir (sparkx-i8, sparkx-i8-own)"
+   ]
+  },
+  "PB5": {
+   "uses": [
+    "extruder step (sparkx-i8, sparkx-i8-own)"
+   ]
+  },
+  "PB8": {
+   "uses": [
+    "hotend.pin (sparkx-i8, sparkx-i8-own)"
+   ]
+  },
+  "PB9": {
+   "uses": [
+    "fans[1].tach (sparkx-i8, sparkx-i8-own)"
+   ]
+  },
+  "PB10": {
+   "uses": [
+    "drivers[3].tx (sparkx-i8)",
+    "drivers[0].tx (sparkx-i8-own)"
+   ]
+  },
+  "PB11": {
+   "uses": [
+    "drivers[3].rx (sparkx-i8)",
+    "drivers[0].rx (sparkx-i8-own)"
+   ]
+  },
+  "PB13": {
+   "uses": [
+    "gauges[0].clock (sparkx-i8, sparkx-i8-own)"
+   ]
+  },
+  "PB14": {
+   "uses": [
+    "gauges[0].data (sparkx-i8, sparkx-i8-own)"
+   ]
+  },
+  "PC0": {
+   "uses": [
+    "held_low.3 (sparkx-i8)",
+    "held_low.2 (sparkx-i8-own)"
+   ]
+  },
+  "PC1": {
+   "uses": [
+    "held_low.2 (sparkx-i8)",
+    "held_low.3 (sparkx-i8-own)"
+   ]
+  },
+  "PC2": {
+   "uses": [
+    "held_low.1 (sparkx-i8)",
+    "held_low.0 (sparkx-i8-own)"
+   ]
+  },
+  "PC3": {
+   "uses": [
+    "held_low.0 (sparkx-i8)",
+    "held_low.1 (sparkx-i8-own)"
+   ]
+  },
+  "PC6": {
+   "uses": [
+    "selector.photo0 (sparkx-i8, sparkx-i8-own)"
+   ]
+  },
+  "PC7": {
+   "uses": [
+    "selector.photo1 (sparkx-i8, sparkx-i8-own)"
+   ]
+  },
+  "PC8": {
+   "uses": [
+    "selector.photo2 (sparkx-i8, sparkx-i8-own)"
+   ]
+  }
+ },
+ "soldered": [
+  {
+   "part": "driver/tmc2208",
+   "for": "extruder",
+   "pins": {
+    "tx": "PB10",
+    "rx": "PB11"
+   }
+  }
+ ],
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Creality's printer.cfg F030_CR3CN250101C13_1",
+  "pins and what is on them: Creality's printer.cfg F030_CR3SUF030C10_i",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

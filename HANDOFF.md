@@ -1481,6 +1481,13 @@ Open items that have a cause to find or a piece to build; the sections above hav
     on the guest's clock.
   - A per-printer option, off by default, shown in the window ("fast-forward 6x") and in the
     tweaks panel below.
+  - The owner (2026-12-03): a checkbox in the printer window's menu and in the UI, and NOT on by
+    default - "it's another way we're not faithful to the real world". No preset or dial turns
+    it on by itself; while it is active the window says so. It must also be switchable from
+    the command line / a setting so test runs can use it "if appropriate to the test" (the
+    owner) - like fast heating: used and said where the test is not about timing or waits.
+  - Build it on the U1 performance work's idle vCPU sleep (a vCPU that knows its next timer):
+    when every emulator sleeps until some moment, time can jump to the earliest one.
 - **A tweaks engine** (added 2026-12-01, the owner's proposal): a panel in the printer window,
   enabled like the console, with settings the user changes there and that we apply.
   **Step 1 DONE (2026-12-02)**, see "The tweaks engine, step 1" at the end: the catalogue as data
@@ -1577,6 +1584,31 @@ Open items that have a cause to find or a piece to build; the sections above hav
     set is editable on its own - in the printer's profile in the launcher (create dialog and
     printer settings) and in the window's tweaks tab - and saved with the printer. A dial
     then shows "Custom" when its settings no longer match a preset.
+- **Snapmaker U1: a performance investigation** (the owner, 2026-12-03). An idle U1 costs
+  about 3 host cores - six emulators, none of them ever idle - and a print about 3.2; a K1C
+  idles at well under half of that. Measured so far (the chips, docks and print jobs' sections
+  below): the board (RK3562, four cores) 96-128 % of a core idle and 179 % in a print; the
+  main chip (AT32F403A) 22-27 % idle, 44 % printing; each of the four heads (AT32F415) 19-26 %
+  (45 % before parked coils were sampled rarely). Start by measuring, not guessing:
+  1. **Profile an idle U1** (perf on processes perf starts; see the rules) per emulator: where
+     the board's time goes inside the guest - Snapmaker's gui (about 25 % of a guest core),
+     Klipper's host talking to five chips (21 %), Moonraker (10 %), and the services that keep
+     retrying hardware we do not emulate (camera, NPU, the IOMMUs of rga/jpegd/rkvdec/rkvenc
+     that log "FORCE_RESET command timed out", thermal zones, PL330/SPI2) - and what a plain
+     "not present" answer to each would save.
+  2. **The chips:** whether the Artery models sleep between events as the GD32 ones do
+     (icount/sleep settings, the busy-loop limits), what the heads' remaining 20 % is (coil
+     captures, fan tachs polled every 0.5 ms, USB polling by the xHCI and the chip cable), and
+     the main chip's share from the mains signal and the dock sensors' ADC.
+  3. **The board under load:** bed leveling from the screen takes 25-29 min for 169 points
+     with the board near a full core, and the time factor reaches 2.7 in the start sequence
+     and 4.5 while probing; find what holds it (the coil's captures at contact, the display,
+     Klipper's host).
+  4. **What a multi-threaded TCG or pinning** would give the four-core board, and whether the
+     dynamic slow-down's signals are right with five chips.
+  5. Compare with the K3 (also many parts) and report per-emulator figures before and after
+     each change; no fixed slow-down defaults (the standing rule).
+  Related: fast-forward while idle (above) would not lower the cost, only shorten the wait.
 
 ## Creality's Allwinner printers (surveyed 2026-11-29)
 
@@ -6110,3 +6142,2599 @@ stand-alone C tests, the SV08.
 **Next:** the docks (latch by the sideways X move, sensors from the head's place - the K3's
 changer is the nearest code), then the calibration wizard, coil calibration with the plate's
 hole, a print; the accelerometer on SPI1; mains edges; the heads' load; the 3D view's look.
+
+## Creality's LAN service (port 9999) on the K1 family and on Creality OS (2026-12-03)
+
+`host/core/src/lan.rs` - the client for Creality's `web-server` (the WebSocket Creality Print
+uses) - was written against the Ender-3 V3 KE. Tried against emulated printers made from the
+golden snapshots k1c-stock (K1C 1.3.3.5), hi-cfs-stock (Hi 1.1.0.79) and k3-stock (K3
+4.0.3.3.17); no K2 was run. What was wrong, and is fixed:
+
+- **The status in two messages.** Creality OS sends the whole status and `{"connectionCount":
+  N}` separately - the count first on the Hi, **the status first on the K3** (not in the
+  study's notes) - and the count again whenever any client connects or leaves (the launcher
+  looks every few seconds). The client listened for a fixed 1.5 s and took all for status; now
+  the status is the first message with `state`, and connecting takes milliseconds
+  (`scribbler lan ID status` 0.03 s, was 1.5 s; the same for every poll of `status`/`wait` on a
+  stock K1).
+- **Status keys that appear later** (`nozzleState` on the K3, `objects`, `current_object`)
+  were taken for answers and left out of the status, with whatever else was in the message.
+  Answers are now known by their own keys (`ret...`, `historyList`).
+- **A `set` is acknowledged by the status it changes**, not by "ok" (no "ok" was ever seen on
+  the three): `lightSw` -> `{"lightSw": 0}`, `nozzleTempControl` -> `targetNozzleTemp`,
+  `bedTempControl` -> `targetBedTemp0` (1.3 s on the Hi - the old fixed wait of 1.5 s was
+  close), a job -> `state`. `Printer::set` waits for exactly those and returns
+  `{"acknowledged": true|false|null, "expected", "reported", "answers"}` - null when there is
+  nothing to wait for (a value the printer has already, `gcodeCmd`). `scribbler lan` prints it
+  as "ack". pause / resume / stop wait up to 2 minutes for the final `state`, as the Moonraker
+  path does.
+- **The list of files**: `retGcodeFileInfo` (one text) on the K1 family, `retGcodeFileInfo2`
+  (a list) on Creality OS; `lan::files_of` reads both. New: `scribbler lan ID files` (through
+  Moonraker too). The printers also send the list unasked after an upload.
+- **The G-code folder** was the K1's for all. It is `/mnt/UDISK/printer_data/gcodes/` on the
+  Hi and **`/mnt/SDCARD/cxsw/printer_data/gcodes/` on the K3** (not in the notes either). A
+  file is now printed by the path the printer lists it with; for one not listed, the folder of
+  the others, else the firmware's.
+- **States 6 to 9** on Creality OS (pausing, stopping, going on, starting), where the KE and
+  the K1 family say 0 on the way; `summary` names them, `from_creality` counts them as printing.
+- `tools/creality-lan.py` got the same three fixes.
+
+**Asking Creality's service on a printer that has both:** `scribbler lan ID --via creality ...`
+or `SCRIBBLER_LAN_VIA=creality` (`Machine::lan_via`). The default is unchanged: Moonraker first
+(`services::job_service`, with a test; SEEN on the Hi and the K3: "via": "moonraker").
+
+**Ports 443 and 9998** (Creality OS; looked at from inside the Hi): both are `web-server`'s,
+as 80 and 9999 (nginx has 4408 only - `docs/creality-services.md` said 80/443 too). 443 is
+the HTTP server with TLS (`/info` over TLS 1.3 answered as on 80). 9998 is the WebSocket with
+TLS (the program's own "start wss websocket port"): it answers a TLS greeting with an alert
+(handshake failure at TLS 1.2 with every cipher, protocol version at 1.3) and resets a plain
+request - nothing was got out of it; why is open. Neither is forwarded, and need not be: they
+carry what 80 and 9999 carry.
+
+**SEEN** (on printers of this job's own, started through the launcher, deleted afterwards;
+**fast heating on, nothing else**: the firmware's own preparation with its bed mesh ran in
+full; the test file is 60 small squares without extrusion at 150 C / 40 C):
+
+| | K1C (k1c-stock) | Hi (hi-cfs-stock), `--via creality` | K3 (k3-stock), `--via creality` |
+| --- | --- | --- | --- |
+| `lan status` | via creality, 0.01 s | via creality; default via moonraker | the same |
+| a file sent and listed | `send`, then `files` shows it in /usr/data/... | `send`, in /mnt/UDISK/... | `upload`, in /mnt/SDCARD/cxsw/... |
+| started | ack `state` 1 in 0.5 s; then 6 min of the K1C's own preparation (withSelfTest 2..5, the 5 x 5 mesh) before the file's lines ran | ack `state` 9 -> 1 in 6 s; about 11 min of preparation; Moonraker says standby until the file's lines run | `print`: ack 9 -> 1 in 0.9 s; the preparation's mesh has more than 190 points - not waited for |
+| paused | sent while it heated: 0 at once, 5 after 44 s - ack false at the limit of 40 s it had then, "reported" 0; `status` said paused | ack 6 -> 5 in 7 s | - |
+| gone on | ack 0 -> 1 in 17 s, layers 1..3 printed | ack 8 -> 1 in 18 s | - |
+| stopped | ack 0 -> 4 in 18 s | ack 7 -> 4 in 1.5 s | sent during the mesh: 7 at once, 4 only 5.5 min later when the mesh let go (ack false after 2 min, "reported" 7) |
+| `nozzle`, `bed` | ack true (targets); the same value again: null | ack true | ack true |
+| `gcode` | M106 S128 -> `modelFanPct` 50; M107 -> 0 | the same | the same |
+
+Checks: `cargo test` (152 passed) and `cargo check --target x86_64-pc-windows-gnu`, in a
+private target directory. Nothing was installed: the installed CLI and the launcher have the
+old client until the next install.
+
+**Mind / open:**
+- **The Hi paused itself 14 s after going on** (`state` 5 without a `pause`): right after the
+  job ran again `materialDetector1` and `materialStatus` went 0 for 2 s. Looks like the
+  filament sensor's model at a resume, not the client; not followed.
+- On the Hi the status showed `err {"errcode": 500, "key": 116}` ("rackMaterial blanking") from
+  the preparation on; the job ran. `summary`'s "error" passes it on - a stock Hi asked through
+  Creality's service only would look failed to `wait`. It is asked through Moonraker.
+- A started job says `state` 1 all through the firmware's preparation; Klipper's print_stats
+  (what `wait ID printing` reads) says standby until the file runs. Not changed.
+- A pause sent while a K1C heats took 44 s to `state` 5 (40 s was this job's first limit; now
+  2 min).
+- 9998: why TLS is refused. The K2 family: not run (no golden printer).
+- `get reqHistory` got no answer on a K1C and a Hi with no past jobs.
+
+## The Snapmaker U1: the docks - tool changing, the nozzle coils, the calibrations (2026-12-03)
+
+Follows "The Snapmaker U1: its five controller chips on their own firmware; Klipper ready". Commit
+35eb4c2 and this section's. Scratch: /tmp only (nothing kept). Read for it: the firmware's own
+Klipper host (the update's root file system, home/lava/klipper/klippy: kinematics/extruder.py,
+extras/park_detector.py, probe_inductance_coil.py, inductance_coil.py, lis2dw.py,
+homing_precise_corexy.py), printer.cfg and xyz_offset_calibration.cfg, and u1-klipper's
+src/stm32/inductance_coil.c and power_loss_check.c.
+
+**The docks (printer_boards.c, docks_update()).** Each head is in its dock, on the carriage, or
+taken away by hand. From the configuration: where the carriage stands in a dock
+(xy_park_position), the sideways travel that latches (horizontal_move_x; to the right for
+extruder_grab_dir True - head 0 - and to the left for the other three), retract_x_dist. The
+carriage "stands in" a dock once it has come in to within 0.5 mm of the dock's depth and was then
+within 1 mm of the X it should have (the dock's X when empty, the latched X when it brings that
+dock's head); standing in it, travel past (horizontal_move_x - retract/2) latches the head on
+and travel back to within retract/2 of the dock's X lets it go. A carriage that came in
+misaligned moves nothing (one line on the main chip's emulator's stderr). **Guesses:** the three
+tolerances (0.5, 1, and 3 mm for the dock's sensor), that travel alone latches, the sensors'
+levels (a Hall switch low 0.12 V, high 3.2 V; the contact pins close onto 10 kilohm).
+- Sensors, as [park_detector] reads them: the dock's (main chip's ADC) sees the head within 3 mm
+  of its dock; the head's "active" = its contact pins on the carriage's (on the carriage, or with
+  the carriage standing in its dock); "grab valid" = latched. Description: "analog" entries have
+  "sense" 1/2/3 (and 4: the head's filament sensor), "value" the level at the start, "carried"
+  the other.
+- Control words: tool=N|none (by hand, as before), headN=out|in, dockN=jam|ok, plate=off|on,
+  headN_offset=x/y/z, filamentN=out|in.
+- **The World has new fields at its end** (head_out, dock_jam, dock_in, plate_off, head_off,
+  epos) and the description new keys ("docks", "sense", an accelerometer's "bus" and "head", up
+  to 10 "fans"): **a printer's emulators and the launcher that describes it must be of one build.**
+- For a viewer: `status` -> printer.docks = {"at": ["dock"|"carriage"|"out" for each head],
+  "tool": the carried head or -1, "in": the dock the carriage stands in or -1, "jammed": [],
+  "plate": bool, "x": [the docks' X], "y": their Y, "offsets": [[x, y, z] for each nozzle]} - the
+  docks' places are the CARRIAGE's coordinates when it stands there. There is no "in transit": a
+  head is in its dock until the latch takes it and on the carriage (at the carriage's x/y) from
+  then. motion.log's lines are unchanged and do not say which head is carried; their E is the
+  filament of whichever head is on the carriage (a docked head's extruder counts into the World's
+  epos[], which nothing reports yet).
+- **Klipper's zero against the frame:** Snapmaker's precise homing left Klipper's coordinates
+  0.39 mm from the simulated machine's (the simulator said 129.61 where Klipper said 130), which
+  used up much of the docks' alignment. cfg.rs now puts the frame 0.2 mm inside the homing
+  position instead of 0.2 mm outside for a printer with [homing_precise_corexy]; after that
+  G1 X100 Y200 stood at 100.003 / 200.000. **A fitted figure**, not derived from the homing code.
+
+**The coils sense touching, not nearness** (the chips job's guess is replaced). Every probing
+move takes the frequency at its start as rest and stops at a change of 300 Hz either way, with
+z_offset -0.05 on head 0; the offsets between nozzles are measured with the build plate OFF, in a
+round hole of the bed at X 13 Y 234.5 - Z down in it, up 0.7 mm, then sideways along Y from
+points around its middle until the frequency changes, and a circle through the ten places;
+nozzles are cleaned and cooled first; plate detection compares the height over the hole with the
+height beside it. So: rest (the middle of min_freq..max_freq) + 6000 Hz per mm the nozzle is
+pressed against the plate, the bare bed, the hole's bottom or its wall (the configuration's
+300 Hz at 0.05 mm). **Modelled from the driver's expectations, not measured:** proportional and
+upwards, the same sideways as down; the hole's radius 7.5 mm (for the nozzle's middle) and depth
+2.1 mm, the plate 0.6 mm; no noise, no drift. Each nozzle sits at its own offset from the
+carriage's place (cfg.rs: head 1 0.12/-0.08/0.04, head 2 -0.15/0.10/-0.06, head 3 0.07/0.18/0.09
+mm; head 0 is the reference).
+
+**Also there:** head 0's LIS2DW on its chip's SPI1 (only [e0] has one in the configuration; it
+feels the carriage only while carried); every head's extruder motor (a docked head's steps do not
+reach the E axis), nozzle fan and model fan speed signals, the chamber fan's, the filament
+sensors (present; filamentN=out).
+
+**Host load (at32.c count_steady):** a coil whose frequency has been the same for 64
+measurements and cannot change for a while (a docked head: 20 ms; a carried one: the time its
+nozzle needs to the nearest surface at 40 mm/s, at most 5 ms; touching or in the hole: none) has
+the measurements in between left out - each delivered one is what it would have been. Heads:
+45 % of a core each before, 19-20 % after (20 s, head 0 on the carriage 2 mm over the bed); main
+chip 27 %. The board read 128 % in that same sample, taken seconds after a mesh - not a clean
+idle figure (the chips job had 96-113 %).
+
+**SEEN** (printer made by `create` from update 2.1.2.159; private emulator and launcher builds
+started with `scribbler start` and SCRIBBLER_QEMU, its window asked of the open launcher with
+--show; two printers of another session ran on the host; no speed-ups except where said):
+- a plain G28 from a cold start: the firmware fetches head 0 itself; 80, 107, 70 and 83 s;
+- T1, T2, T3, T0, T2, T1: 6.4-8.2 s each, the heads' places right after each; QUERY_PARK_STA
+  after the series: a parked head PARKED (True/False/False; 0.121 V, 3.300 V, 3.223 V), the
+  carried one ACTIVATE (False/True/True). Not queried between every single step;
+- dock2=jam, T2: the firmware's "extruder2 pickup failed" after its retries; dock2=ok: T2 works.
+  head3=out, T3: "Picking is not allowed for the extruder3, status: UNKNOWN [FFF]"; head3=in:
+  works. A pickup from a wrong X was not tried (the misaligned path has only been read);
+- plate detection (EXTRUDER_OFFSET_ACTION_DETECT_PLATE): plate on PRESENCE=1 ok; plate=off
+  PRESENCE=1 "The plate has been removed"; PRESENCE=0 ok (-0.651 beside, -2.751 over the hole);
+- XYZ_OFFSET_CALIBRATE_ALL by G-code, plate off: 898 s, all four heads; base_position
+  12.9969/234.4998/-2.7758, 12.8772/234.5800/-2.8153, 13.1474/234.3999/-2.7158,
+  12.9268/234.3200/-2.8653 = the simulated offsets to about 3 um; after a restart the extruders'
+  extruder_offset still differ by those amounts;
+- BED_MESH_CALIBRATE 13 x 13: 679 s, flat within 0.003 mm; with control bed_tilt_x=0.3: 649 s,
+  -0.293 at the left to +0.294 at the right;
+- SHAPER_CALIBRATE: see the open problem; with busy_slow=3 by hand 672 s, X mzv 53.6 Hz, Y mzv
+  44.2 Hz (the simulated head rings at 52 and 43 Hz).
+- The screen's first-start pages by taps (Language, Region Global, Terms, Network, Account "Set
+  Up Later") to "Device Calibration", which listed the offset calibration and the vibration
+  compensation with green dots and the bed leveling with a grey one (the first and third had
+  been run by G-code before). Start: "(1/3) Attaching Toolhead 1..4" - the step that ended in
+  "Toolhead Attaching and Returning Error" before the docks - passed (T0..T3 A0); plate
+  detection; "(2/3) Heated Bed Leveling": bed to 55 C and nozzle 0 to 130 C at real speed, then
+  169 points, "Mesh Bed Leveling Complete" about 21 min after Start; then "(1/3) Attaching
+  Toolhead" once more. **Not seen:** the offset calibration started from the screen (with its
+  cleaning and "remove the plate" pages), the wizard's vibration step, and the wizard's end -
+  the next picture showed the Control / Toolheads pages, which this job had not opened (the
+  owner was watching the window; whether the wizard ended by itself is not known). klippy.log
+  has no error and no SHAPER_CALIBRATE after the leveling.
+Checks: the four emulators build (private directory); the stand-alone printer_boards test (63
+checks); describe-all byte-identical (24 files); cargo check for x86_64-pc-windows-gnu; cargo
+test 145 passed, adblink's many_clients_on_one_line failed in the full run and passed alone (both
+with another session's then-uncommitted host changes in the tree). **Not run:** a K3 from
+k3-stock and its nozzle changer, a K1C from k1c-stock, chip-check, the SV08, any print.
+
+**Open problems / mind:**
+- **SHAPER_CALIBRATE without a slow-down shuts the main chip down: "Move queue overflow"** at the
+  end of the X sweep (about 60 s in, 100 Hz). Read in klippy.log: Klipper was sending queue_step
+  for both belt motors as soon as its slot accounting allowed (each message sent about 7 ms after
+  its min time and 0.56 s before its request time - the chip's 1024 moves in use); the main
+  chip's emulator was 1.5 to 6 ms behind in short episodes at that time (its stderr). With
+  busy_slow=3 set by hand the same run passes. **Not proven** that the lag is the cause; if it
+  is, the dynamic control worked as written (all five chips report; it starts slowing above
+  1.5 ms and lets several ms through) and that tolerance is more than one move's time at a full
+  queue. No fixed factor was made a default; busy_slow is off again in the printer's settings.
+- No print was tried. The main chip's power-loss watch (TMR4 times out without mains edges on
+  PB7 once a print is active: power_loss_check.c) is still unanswered and may stop the first one.
+- The feeders, the purifier, the current sensor: as before (read nothing).
+- A printer restarted with a head on the carriage starts with all heads in their docks (the
+  World is made anew); Klipper finds out at its next check.
+- The dock sensors' transient states while the carriage is in a dock (active with parked) were
+  only seen through the firmware's checks after the moves.
+
+**Next:** the offset calibration and the vibration step from the screen's wizard; a
+single-colour and a two-colour print (mains edges first if the watch fires); the move queue at
+saturation in the dynamic control; the regression with a K3 and a K1C; the 3D view (heads in
+docks, colours; `status`'s "docks" is what there is to read).
+
+## The Snapmaker U1 in the 3D view: whole heads in their docks, the carriage fetching them, colours (2026-12-03)
+
+Follows "The Snapmaker U1: the docks". Commits f0c6569 (the record), 181dbcd (the view), f525968
+(the look) and this section's. The look study: ~/scribbler-work/src/snapmaker-u1-look.md. Pictures:
+~/scribbler-work/src/snapmaker-u1-work/view-shots/; scratch, scripts (shot.sh, g.sh) and the test
+G-code: ~/scribbler-work/src/snapmaker-u1-work/view-job/.
+
+**What the U1 looks like now** (gui/looks.json "snapmaker-u1"): the white closed body with the
+dark rim round its open top, the front band with the screen at the right and the word mark's
+place at the left, the door as a black frame with its handle (no pane: the view has no glass),
+feet; two spools flat on each side wall (high at the back, low at the front) and a feeder box
+per side at the back; the gold plate, larger than the printable area, with its front tab; the
+bed on three screws; two round carbon X rods with their end blocks on round Y rods; the white
+carriage with the yellow-orange fan ring, always there; four black tool heads (yellow edge
+stripes, contact socket, three bright pads, latch slot, warning mark, the round motor at the
+back, the orange lever, the tube's fitting) in their docks on the rear bar, each with its long
+pin, side bracket, wiper arm, parking pad, brush and stub; one frosted tray under the four purge
+places; from the rim behind each dock a tube (in the head's filament's colour) and a black cable
+in a tall loop into the head, following it when it is carried. The corner view looks down more
+steeply than on other printers (the body is closed: the inside shows through the top); "See
+through" makes body, spools and screen faint and leaves docks, wipers and tray solid.
+
+**What the format gained** (looks.json's head describes it; every other look is drawn as before -
+the K3, a Hi and a K1C compared pixel for pixel between the installed launcher and this one):
+- `changer {kind: heads, y, x, latch_x, heads | head, colours, each, tube}`: whole tool heads,
+  each a set from `heads`, in its dock or on the carriage; `each` = parts every dock has, `tube`
+  = one or more loops from the frame to each head; in these DX, PX, SIDE, N. The look's `head` is
+  then the carriage (drawn at the nozzle's place whether or not it carries a head).
+- `col: filament` (the head's filament's colour), `{use: SET, shift: [x, y, z]}`, `plate {col,
+  lines}`, `camera {corner: [turned, down]}`, and `est {NAME: number}`: a look's own names for
+  its sums - **every figure judged from photos is in the U1's `est`**, to be corrected there.
+- The waste needed nothing new: four chutes with a pile each inside one tray part.
+- For pictures: `SCRIBBLER_VIEW_SIZE=WxH` (the 3D panel at least that large).
+
+**How tool changes are logged and replayed.** The simulator (printer_boards.c motion_report)
+writes on the motion stream `head <ms> <carried> <dock>` - the head on the carriage and the dock
+the carriage stands in, -1 for none - when either changes (docks_update's latch, not a guess from
+coordinates) and again every second for a listener that came late. The recorder (runner.rs
+HeadWatch) writes it to motion.log when it changes, with `tool <ms> <65 + head> <rrggbb|->` for
+the carried head's filament. motion.rs keeps the state (`Model::head`), ends the strand and a
+purge when the carried head changes, and the window asks it (`nvm_motion_head`): a head is drawn
+in its dock - at the dock's X plus latch_x, where the carriage held it when it let go - until the
+record says the carriage has it, then at the nozzle's place. Without head lines (an older
+emulator's record) the status's `docks` says it; heads taken away by hand (`out`) come from the
+status only. **No change to the World or the description.** The stream has a new kind of line: an
+older recorder copies it into motion.log as it comes (once a second) and an older launcher's
+model passes it over; the new launcher with older emulators falls back to the status. So nothing
+breaks across builds, but **the in-step pick-up needs emulators and launcher of this build**.
+
+**Colours.** A head's filament colour is the printer's own: Klipper's `print_task_config`
+(`filament_color_rgba`, set at the screen, by `SET_PRINT_FILAMENT_CONFIG CONFIG_EXTRUDER=n
+FILAMENT_COLOR_RGBA=RRGGBBAA`, or from a spool's tag), asked of Moonraker every 10 s beside the
+recording and written into the `tool` lines; all four at the factory's white counts as not set.
+Where the record gives no colour the look's `colours` are used (after Snapmaker's product
+picture: black, orange, white, yellow) - also for strands already drawn. The spools' colours in
+the look are those four and do not follow the printer. Purges: the firmware's own flush
+(MOVE_TO_DISCARD_FILAMENT_POSITION, INNER_FLUSH_FILAMENT) stands at park X +10 / -10, Y 300.5
+with the extruder running - the existing purge detection takes it as it is; the coil hangs from
+the nozzle and falls into the tray under that head's place.
+
+**SEEN** (a U1 made by `create` from update 2.1.2.159, fast heating on, started with `scribbler
+start` and SCRIBBLER_QEMU = a private qemu-system-arm with this change; pictures on a private
+Xvfb with the private launcher; the owner's launcher showed it by `--show`):
+- G28 (the firmware fetches head 0), T1, T0, T2, PARK_EXTRUDER1: the head lines at each latch
+  and release (e.g. `head 370252 -1 0`, `-1 -1`, `-1 1`, `1 1` + `tool 372456 66 -`, `1 -1`), the
+  view following: 3-tool-change-T0-to-T2-sequence.png (eight grabs during one change, not in
+  order of time: each is its own window), 1-docked-*.png, 2-head-on-carriage-over-bed.png.
+- Colours set on the printer for heads 0 and 1 (red, blue): `tool 404360 65 E53935`,
+  `tool 400692 66 1E88E5`; squares laid by G-code moves with head 0 then head 1 in those colours
+  (4-two-colours-on-the-bed.png), a purge of each by G-code and one by the firmware's own flush in
+  the tray under their places (4b-purges-in-the-tray.png); 5-see-through.png.
+- **A print was tried and stopped as the docks job expected:** the same moves as a file through
+  `run-test` - Klipper shut down with "mcu: Power loss triggered" (0003-0522-0000-0017) 100 s in,
+  while heating. Not looked into here (the main chip's power-loss watch; no mains edges).
+Checks: cargo test 154 passed (2 new in motion); the launcher builds; the stand-alone
+printer_boards test (63 checks); describe-all byte-identical (24 files); cargo check for
+x86_64-pc-windows-gnu. **Not seen:** the fallback to the status's docks with an older emulator
+(built only); a head taken away by hand; macOS and Windows builds of the launcher; the owner's
+GPU (llvmpipe only). gui/build and host/target were not rebuilt: the installed launcher draws
+the U1 as a plain box until its next build.
+
+**Estimated / open:**
+- **Head 0's body against its nozzle.** The firmware holds the carried heads at X 43.5, 94.2,
+  161.7, 229.2 in their docks (park X +8.5 for head 0, -8.5 for the others), so the nozzles are
+  50.7 mm apart between heads 0 and 1 - yet the photos show the four bodies evenly 67.5 mm apart.
+  The look keeps both: head 0 is the set "u1-first", its body 17 mm left of its nozzle
+  (`HEAD1_DX`), so it hangs off-centre behind the carriage when carried. Which part of that is
+  real (a nozzle off-centre in the "left slot" head, or the carriage mating it elsewhere) is not
+  known; no photo here settles it.
+- Everything in `est`: where the bed sits front to back (BED_BACK), the rim's height over the
+  nozzle (RIM_UP), head and carriage sizes, rod places, the tray's size and place (moved back so
+  that it clears the plate: TRAY_Y 308), wiper arms, spools' and feeders' places, the loops' height.
+- Not drawn: rounded corners, the door's glass, the camera, the LED strips, the top cover (an
+  extra), the plate's sparkle, tubes from the spools to the feeders and up the back.
+- A tube's loop keeps its height wherever the head is (a real tube has a fixed length).
+- A tiny strand shows at a purge place when the head leaves it (the extruder seen a moment late
+  against the axes: motion.rs's rule, as on other printers), at the bed's height.
+- A parked head whose colour the record never said (never carried since the start) shows the
+  look's usual colour even if the printer has one set.
+
+## The Snapmaker U1 prints: messages wait for a chip's time, mains, the feeders' wheels, the first start, recipe u1-stock (2026-12-03)
+
+Follows "The Snapmaker U1: the docks - tool changing, the nozzle coils, the calibrations". Commits
+74c2e3a (bytes wait for the chip's time; the move-queue trace), 0330b52 (mains), 701f13a (the
+read-timing follow-up - **74c2e3a must not be used without it** - and the state line), a360a1c
+(feeders' wheels), and this section's (recipe, texts). Scratch, traces and logs:
+~/scribbler-work/src/u1-print-job/ (run1-run3: the overflow and the fix; k1c1-k1c5, k3a: the
+regression printers; print1b, print2: the prints; shots/w01-w26: the wizard's pages; gcode/: the
+two test files; bin/: kwsum.py sums a queue trace, mkprint.py makes the test files from
+Snapmaker's sample file, cycle.sh / steps.sh / v drive a printer of the job's). Read for it:
+u1-klipper's klippy/chelper (stepcompress.c, serialqueue.c), clocksync.py, src/stepper.c,
+src/basecmd.c, src/stm32/power_loss_check.c, extras/power_loss_check.py, filament_feed.py,
+print_task_config.py, virtual_sdcard.py; the update's fluidd.cfg and its built-in sample
+Dragon_Textured_PLA.gcode (Snapmaker Orca's start, tool-change and end G-code). Nothing of
+Snapmaker's is in the repository.
+
+**The main chip's "Move queue overflow": proven cause.** Klipper keeps the chip's move queue
+full during a vibration measurement (it reckons steps two seconds ahead; the U1's 1024 places
+hold less). Its account (steppersync.c) has no spare place: a queue_step is sent no sooner than
+Klipper's reckoning of the chip's clock says the oldest waiting move has begun, and the only
+margin is the time on the line (about 1 ms plus the clock estimate's spread). A chip's emulator
+that is behind the host's time got the message at once - before its own clock had reached that
+moment - and had no place for it. The trace (`SCRIBBLER_KW_TRACE=PREFIX`, the chip's Klipper
+watcher counting waiting moves from the queue_step messages and the chip's "config" answer,
+with the emulator's lag at each arrival; `bin/kwsum.py`) on two failing runs:
+
+| | waiting moves (of 1024) at arrival, by how far the emulator was behind |
+| --- | --- |
+| run2, before (shutdown 97 s into the sweep; run1: 74 s in, at 65 Hz) | 0-4 ms: mean 993-997, max 1009; 8-12 ms: max 1014; 16-20 ms: max 1025; 20-24 ms: max 1039; shutdown with it 22.4 ms behind (run1: 26.2 ms) |
+| run3, after (passed: 310 s, X mzv 53.8 Hz, Y mzv 44.2 Hz) | 0-4 ms: mean 996, max 1003; 4-8 ms: max 1003; 8-12 ms: max 999; episodes up to 21 ms behind, none overfilled |
+
+(Run2's first second is left out: the trace then still counted a move reckoned from before a
+rest.) 99 % of the arrivals had the emulator under 5.4 ms behind and none of those overfilled: the
+AT32 model consumes steps as its clock says (chip-check 1.0000); it is the 10-30 ms stalls of the
+emulator (host load 6-16 in these runs) that did it. Such a stall cannot be slowed away - the lag
+control reacts once it sees it - so the fix is in the line, not in a factor:
+- **gd32f303.c, the USART all UART chips share (K1 family, K3's H737, the U1's main chip):**
+  every byte from the board is kept with the host's (slowed) time of its coming and reaches the
+  USART when the machine's time is there (`usart_hold_run()`); at once when the emulator is not
+  behind. Signal used: the chip's own lag (QEMU_CLOCK_VIRTUAL_RT - QEMU_CLOCK_VIRTUAL) at the
+  byte's arrival; no constant, no model setting. `SCRIBBLER_LINE_HOLD=0` hands bytes over as
+  they come. A get_clock asked of a chip that is behind is now also answered with the clock of
+  the right moment. The chips' USB lines (the U1's heads, the SV08) are not held: nothing asked
+  for it.
+- After a read of the data register the next waiting byte comes five bit times later, by a
+  timer (`usart_hold_soon()`), not within the read: the K1's bed chip's handler clears the flag
+  after reading and lost every other byte ("Lost communication with MCU 'leveling_mcu'" at the
+  first G28 on 74c2e3a alone).
+- The state line (`qom-get /machine state`) adds `moves=now/most/room` and `held=bytes/longest`.
+- The labels are as they were ("your computer is busy", "printer's computer busy", "keeping
+  chips in sync", "measuring vibrations"): nothing new slows time. A 5 x 5 mesh took 166 s with
+  the hold and 165 s without.
+
+**The K1C's overflow is another cause, and is still there.** Same sweep on a K1C from k1c-stock
+(k1c3, k1c4): "Move queue overflow" at 133 Hz, as in the table of 2026-12-01 - with the
+emulator NOT behind (0.2 ms; 3794 places, the count at 3560-3800 in ramps of 80 ms at the
+line's full rate, the fatal moves 0.2-2 ms before their place was free by the chip's own
+clock). Tried: the chips' clocks swing up to 3 ms against the board's (QEMU's icount align
+lets a guest run 3 ms ahead and then stops it; `icount_align_advance_ns` is 250 us for the K3
+only) - with 250 us for all chips the swing was gone and the overflow came at the same place,
+so that change was taken out again. Open; next to look at: how late a get_clock request reaches
+the chip when its emulator's main loop is kept waiting by the stepping (a late sample puts
+Klipper's reckoning ahead), i.e. reading the line in a thread of its own with the arrival's
+time. The K3's input shaping ("Timer too close", the board's factor letting go too early) was
+not run.
+
+**Mains (the power-loss watch).** power_loss_check.c: the main chip's TMR4 counts 0.1 ms, PB7 is
+its channel 2 capturing both edges, every edge sets the count to 0; no edge for
+power_loss_trigger_time (0.025 s) = overflow, and with a print on (enable_power_loss) the chip
+saves the steppers' places to its flash and Klipper shuts down ("mcu: Power loss triggered").
+From the two times between edges it tells 110 V from 230 V (high for more than
+duty_threshold 0.6 of the period) and switches the bed's PID profile. Each head looks at PB8
+every 2 ms: high twice = power lost. Modelled (printer_boards.c mains_tick(), gd32f303.c
+gd32_capture(): a whole chip's timer at 0x40000800 captures on PB6..PB9; description key
+"mains" from [power_loss_check]): 100 pulses a second, high 0.7 of the period - **assumed**
+(two pulses a cycle of 50 Hz mains; the circuit is not published) - and the heads' lines low.
+The firmware says: high_level_tick=69, low_level_tick=29, 220v, duty 70.41 %, "auto switching bed
+PID control based on voltage type: 220v". `control ID mains=off` stops the edges and raises the
+heads' lines; `=on`. SEEN: cut in the first layer
+of a print - "#output Power loss info saved" from the chips, report_power_loss_status
+power_loss_flag=1, Klipper "mcu: Power loss triggered" and shutdown; with the mains on, the two
+prints below ran to their end. The firmware's recovery at the next start was not tried.
+
+**The feeders' wheels.** The firmware's automatic feed at a print's start (FEED_AUTO LOAD=1
+PRINTING=1, filament_feed.py) runs when the feeder's port says "filament in" - our ports read
+0 V, which is that - and ends by extruding 20 mm and wanting 2 pulses from the channel's two
+wheels (or 1500 Hz of change on the nozzle's coil): with silent wheels the first print paused
+with "extruder[0]: state: load_extruding, error: move_extrude". Now each channel's two wheel
+pins pulse as that head's extruder moves (31.4159 mm a turn, 6 pulses; description key
+"feeders" from [filament_feed left/right], World.fpos). What a print needs to read: the port's
+ADC under 0.18 (filament in the feeder; above it the automatic feed is skipped, above 0.9 the
+feeder is "not there"), the head's filament sensor "present" (it is, unless control
+filamentN=out), the wheels turning with the extrusion. **Out:** the feeders' motors and their
+speed signal (the firmware's "hanging neutral" reads 0 and goes on), the ports' sensors
+following a spool, loading and unloading from the screen (the first start's "Filament" page was
+answered "Set Up Later"), the filament motion sensors' pulses (the entangle detection did not
+object in these prints), the purifier, the current sensor.
+**The World has two new fields at its end (mains_off, fpos) and the description two new keys:
+a printer's emulators and the launcher that describes it must be of one build.**
+
+**Prints** (SEEN; printer "U1 print job" made by `create` from update 2.1.2.159, private
+emulator and launcher builds via `scribbler start` + SCRIBBLER_QEMU, shown by the open launcher;
+**fast heating on**, nothing else; started with `run-test` after `SET_PRINT_USED_EXTRUDERS` -
+a start through Moonraker does not tell the firmware which heads the file uses, the screen and
+Snapmaker's app do; the files are a 30 mm square of three layers between the sample file's own
+start and end G-code, `bin/mkprint.py`):
+- **Single colour** (print1b): complete in 447 s (Klipper: 249 s printing, 334 s in all):
+  PRINT_START, heads checked, G28, the automatic feed (wheels 0 -> 7), nozzle cleaning at the
+  firmware's place, plate detection, Z, "print_task_config configuration does not do
+  auto-leveling" (the firmware's own choice without BED_LEVEL), the purge line, three layers,
+  the head parked. No error, no "Timer too close".
+- **Two colours** (print2, `SET_PRINT_PREFERENCES BED_LEVEL=1`, `EXTRUDERS=0,1`): complete in
+  920 s (502 s / 582 s): both heads fed, 7 x 7 leveling, layer 1 and an outer loop with head 0,
+  then the sample's tool-change sequence - unload move on a small tower, park head 0, pick head
+  1, `SM_PRINT_PREEXTRUDE_FILAMENT` (the firmware's pre-extrusion at its purge place), wipe on
+  the tower - and the rest with head 1. motion.log has the head lines (0 at 109.3 s ... 1 at
+  616.9 s, parked at 650.5 s). That run was on a build with the 250 us advance for all chips
+  (see the K1C above), since taken out; not run again on the committed code.
+- Host load during a print (30 s of the start sequence, /proc): the board 179 % of a core, the
+  main chip 44 %, each head 24-26 %: about 3.2 cores. The factor read 1.0-2.7 in the start
+  sequences ("printer's computer busy, keeping chips in sync") and up to 4.5 while probing.
+- Pictures: the screen's print page (shots/p1-a.png); none of the 3D view (that is on the
+  owner's desktop).
+
+**The first start from the screen** (SEEN on a fresh printer, fast heating on; 88 min from
+Start to the home screen with one or two other printers running; shots/w01-w26): Language
+(Next), Region (Global, Next), Terms (Agree, Next), Network ("scribbler" joined, Next), Account
+(Set Up Later), Device Calibration (Start): (1/3) homing; for each of the four nozzles heating,
+wiping and "Cleaning Nozzle n (n/4)" - Next; cooling to 140 C; **"Remove PEI sheet before
+calibration"** - `control ID plate=off`, Next; plate detection; the offsets of the four heads
+(about 10 min each here); "Place the PEI sheet back" - `plate=on`, Next; (2/3) heated bed
+leveling, 169 points, 25 min; (3/3) vibration compensation by itself, 5.5 min, X mzv 53.4 Hz,
+Y mzv 44.0 Hz, no overflow; "Calibration completed" (three green dots) - Next; Filament (Set Up
+Later); Printing Model (Set Up Later: "Guide Pass:1"); the home screen under three hints about
+the top cover (Next, Next - which opens the Control page, the page the docks job saw - Got it,
+back) and "we recommend recalibrating vibration compensation" (Remind Me Later). gui_config.json
+then has guide_pass, offset_pass, bedmesh_pass, shaper_pass = 1. gui.log names every page
+("Push TAG: >>> Guide Wifi", "View Cali Bed") and every calibration step ("calibration_step:
+extruder2_nozzle_clean"): the recipe waits on those.
+
+**Recipe u1-stock** (host/core/recipes/u1-stock.json, 61 steps; from a new printer with adb;
+fast heating while it runs): the pages and waits above, checked against gui.log.
+**SEEN:** `scribbler golden make u1-stock` (private builds, host load 4-9, one other U1 running, a
+print on a second U1 of mine during its first ten minutes): all 61 steps, no tap repeated, 1 h 30 m
+(nozzle cleaning 19 min, offsets 36 min, leveling 29 min, vibration 6 min; the queue at most 1003
+of 1024 with the emulator up to 14 ms behind); snapshot **u1-stock** (firmware 2.1.2.159).
+`create "..." from=u1-stock`, start, `wait ready`: 61 s, the home screen, gui_config.json with
+the four passes. A hand-made copy of the same state was deleted again. Run log in
+`<work>/recipe-logs/`.
+
+**Checks:** four emulators build (private directory); cargo test 154 passed at the end (the
+first run, with two printers busy, had 153 and adblink's the_host_starts_anew failing; its 7
+tests passed alone - timing-dependent, as the docks job met); cargo check for x86_64-pc-windows-gnu; stand-alone printer_boards 66 checks (3
+new: the move queue); describe-all byte-identical (24 files; the U1 is not among them - its
+description gained "mains" and "feeders"); chip-check basics PASS on the K1C's GD32F303
+(1.0003) and the U1's AT32F403A (1.0000). K1C from k1c-stock: G28 (load cells), a two-layer
+print complete in 698 s with Creality's own preparation, no new "Timer too close"; its input
+shaping as above. K3 from k3-stock: knock homing and the same file complete by
+SDCARD_PRINT_FILE (through `run-test` the stock K3 stayed at standby: Moonraker's start is not
+its way), no new "Timer too close". **Not run:** the SV08 (USB chips: not touched by the hold),
+the Hi / K2 / i7 / i8, the CFS units on their own firmware (their UART is the same code:
+whole-chip path, as the U1's main chip), a second pass of the two-colour print, the K3's and
+K1C's self-checks, mains=off on a head alone.
+
+**Open problems / mind:**
+- **Nothing is installed.** Emulators and launcher together (World layout, description keys).
+- The K1C's input shaping (above). The lag control's own thresholds are untouched.
+- Bed leveling from the screen took 25 min for 169 points (the board near 100 % of a core,
+  factor up to 4.5); by G-code a 5 x 5 took 166 s.
+- The model's "state" in models.json is still "untested" (the owner's to change).
+- Filament loading from the screen (feeder motors, ports), the purifier, DFU, camera, tag
+  readers: not simulated.
+- A start through Moonraker alone uses whatever heads the last task named: say
+  `SET_PRINT_USED_EXTRUDERS EXTRUDERS=0,1` first (or start from the screen).
+
+## Developer access for someone who downloads a release: the packages carry the adb daemon (2026-12-03)
+
+**What it is.** adb and the root shell without building anything: the release packages carry
+nocry-adbd for each of the printers' processors, `create ... adb=on` takes the one for the
+model, and the New printer dialog has a "Developer access (adb and a root shell)" box.
+Recipes and `golden make` use the same search, so they work for a user without `--adbd`.
+
+**What ships, and where.** Three daemons - `nocry-adbd-arm` (Allwinner T113), `nocry-adbd-mipsel`
+(Ingenic X2000E; one file - build-adbd.sh --mips makes the little-endian one only, and the
+"-mips" name in older work folders is the same file) and `nocry-adbd-aarch64` (SV08, U1) - with
+`nocry-adbd.txt` (the nocry commit, the zig, the three checksums), `nocry-adbd-LICENSE.txt`
+(nocry's tools/adbd is MIT, its own LICENSE file; the rest of nocry is under another licence,
+not touched here) and `musl-COPYRIGHT.txt` (musl is linked into each; MIT, from zig's lib):
+- Linux AppImage: `usr/bin/tools/`; Windows folder: `tools\`; macOS: `Contents/Resources/tools/`.
+- Pinned in `.github/workflows/release.yml` (env at the top): `NOCRY_COMMIT`
+  9ecca0f96419c5f6fdd3d11a4d5982323a5fc6b0 (nocry's main today; nocry-adbd 0.2.0 with --tty, the
+  16 KiB serial limit and "the parent may keep the line open"), `ZIG_VERSION` 0.17.1 with
+  `ZIG_SHA256` of ziglang.org's x86_64-linux download.
+- Built ONCE, in a job of its own (`adbd`, Linux) by `tools/package-adbd.sh COMMIT OUT [SRC]`
+  (fetches that one commit, runs tools/hi/build-adbd.sh three times, checks each daemon has
+  what `create` looks for, writes the note and licences), uploaded as the artifact `adbd`;
+  the three package jobs `needs: adbd` and download it. The publish job copies only
+  dl/linux, dl/windows, dl/macos, so the artifact is not a release file.
+- The build is reproducible so far: built here from the fetched commit with zig 0.17.1, the three
+  files are byte for byte those in the owner's `<work>/tools` (sha256 in the workflow; a
+  difference there is a warning, not a failure).
+
+**The lookup** (`host/core/src/developer.rs`, new; `recipe::find_adbd` now calls it):
+`adb=FILE`, else `$SCRIBBLER_ADBD`, else `nocry-adbd-<arch>` in `tools/` beside the program,
+`../Resources/tools`, then `<work>/tools` (a build from source: unchanged for the owner). Not
+through `paths::tool()`: that adds `.exe` on Windows and falls back to /usr/sbin and the PATH.
+`adb=on|true|yes|1` is the bundled one; `adb=off` none. None found: the message says where it
+looked and how to build one. `scribbler where --tools` lists the emulators, debugfs and the
+daemons with the package's note (plain `where` still prints the work folder alone - scripts
+use it). `machine::models_listed` gained "developer" per model: {can, adb, shell, copy, why, note}.
+
+**The dialog** (gui/main.cpp): the box sits below the presets; off by default; the last choice
+is kept as `preferences/new-printer-developer` and has a box in Preferences, "New printers".
+It sends adb=on and shell=on as the board has them (the K3 and U1 have no shell UART: adb
+only). Greyed with the reason: a model that cannot be made; no debugfs (every model but the
+NAND ones - so on Windows, whose package has no debugfs, only the K3 can have it); no daemon and
+no shell; a copy of an image (except NAND and the SV08). With no daemon but a shell UART it
+reads "Developer access (a root shell)". Notes: the U1 - "Turns on Snapmaker's debug mode: an
+IP address and a status line on the screen, and changes to the system persist."; a printer
+whose adb goes over its own Wi-Fi - "adb comes over the serial line at once, and over the
+network once Wi-Fi is joined." No model is marked no_development in models.json: every board in
+boards.json has an "adb" entry, so today nothing is greyed for the model's own sake except
+the "not yet" ones. `--selftest-new` knows `developer on|off`.
+
+**SEEN** (no speed-ups; a scratch folder laid out like the AppImage's usr/bin - scribbler,
+scribbler-gui, tools/ with the daemons and debugfs, qemu/ - with SCRIBBLER_WORK an empty
+scratch folder, no `<work>/tools`):
+- `create "adbship k1c" k1c adb=on shell=on` from the CLI; started; `scribbler adb ID 'uname -a'`
+  answered at 7 s of uptime over the serial line (Linux K1C-... 4.4.94 mips, uid 0).
+- A U1 made by the dialog on a private Xvfb with the box ticked (the log: "Snapmaker's debug
+  switch is on ... nocry-adbd on port 5555 ... and on its spare UART (ttyS1)"); started; adb
+  answered at 33 s (Linux lava 6.1.99 aarch64; /oem/.debug and /usr/bin/nocry-adbd there).
+- `golden make k1c-stock --model k1c` with no --adbd: the printer made with the bundled daemon,
+  all 27 steps of the recipe (first-start pages, self-check; its adb steps included) in
+  11m 30s on a busy computer, the snapshot taken, the printer deleted (the snapshot then
+  deleted too).
+- Without a daemon anywhere: `create ... adb=on` ends with the message and leaves no printer.
+- linuxdeploy on a toy AppDir with the daemons in usr/bin/tools: it leaves them byte for byte
+  alone, but **appimagetool refuses an AppDir with several architectures** until ARCH=x86_64
+  is set - the workflow sets it now.
+- The Linux smoke-test lines (where --tools greps, the checksum check) run against that folder.
+All test printers deleted.
+
+**Checks:** cargo test 158 passed (with the Extended Firmware job's uncommitted edits in the
+tree); cargo check for x86_64-pc-windows-gnu; the GUI builds (private directory); describe-all
+byte-identical (24 files) against the installed program; the workflow parses as YAML.
+**Not run:** the workflow itself. Nothing is installed.
+
+**The trial run (workflow_dispatch) must show:**
+1. Job `adbd`: zig's download passes its checksum; package-adbd.sh prints the note with the
+   commit; the three `sha256sum -c` lines OK (a "::warning::" there means ubuntu's build
+   differs from the owner's - look, do not panic).
+2. All three package jobs start after it and their "download-artifact adbd" step finds 6 files.
+3. Linux: linuxdeploy ends in "Success" with "Using architecture x86_64"; the smoke test's
+   `where --tools` shows three daemons under squashfs-root/usr/bin/tools, the commit line, and
+   three "OK" checksum lines (linuxdeploy did not strip or patch them).
+4. Windows: `where --tools` shows them under `tools\` (no `.exe` asked for); the Get-FileHash
+   loop passes. Mind: debugfs reads "debugfs.exe" (not found) there - expected.
+5. macOS: the codesign loop (now `tools/debugfs` alone, not `tools/*`) and `codesign --force
+   --deep` / `--verify --deep` accept ELF files among the bundle's resources - the one step
+   that could not be tried here; then `where --tools` under `/Resources/tools/` and three
+   `shasum -c` OK lines (signing left them alone).
+6. The QEMU caches are keyed on release.yml: this change rebuilds the emulators once in each job.
+
+**Open questions / mind:**
+- Windows has no debugfs, so there developer access is the K3's only. A debugfs for Windows
+  (or writing the services with our own ext4 code) would open the rest.
+- The dialog's "Firmware" row reads "Creality's" for the U1 and the SV08 (older than this job).
+- The README's adb passage still says the CFS-C K1C has no place for the daemon (it has, since
+  the kernel repack): left for whoever owns that text.
+- $SCRIBBLER_ADBD is one file for every processor (as before); `create` refuses a wrong one.
+- Bumping the daemon: change NOCRY_COMMIT (and the three expected sums in the adbd job, or
+  live with the warning).
+
+## The Snapmaker U1 on firmware built by others: SnapmakerU1-Extended-Firmware tried (2026-12-03)
+
+Follows "The Snapmaker U1 prints". Commit 9b2e0b0 (the launcher), and this section's. The project:
+github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware (GPL-3.0-or-later; read for facts,
+nothing of it is in the repository) - Snapmaker's update unpacked, overlays applied to its root
+file system, packed again as an update file a printer installs from a USB stick. Study notes:
+~/scribbler-work/src/snapmaker-u1.md section 15. Scratch: ~/scribbler-work/src/u1-extended-job/
+(bin/hdr.py prints an update's headers; bin/myhunks.py filters a diff's hunks by keyword;
+shots/, print1/); the files: ~/scribbler-work/firmware/snapmaker-u1/extended/.
+
+**The releases tried** (profile "extended"; there are also extended-afc and extended-multiace
+on the rolling build):
+
+| | v2.0.0-paxx12-24 ("Latest", 2026-10-25) | rolling, 2.1.2-paxx12-develop-2fa1cb2 (pre-release, rebuilt at every push) |
+| --- | --- | --- |
+| file | U1_extended_2.0.0-paxx12-24_upgrade.bin | U1_extended_2.1.2-paxx12-develop-2fa1cb2_upgrade.bin |
+| bytes, SHA-256 | 253893376, 42dcf59e06ef0f6fab20745883322f24ddd3c1a09da07449b356dd9dab943070 | 256363050, 2050af66cd246d4145f1f4a7422af44da9c2d4a22decae7614e92fcf97b7ad49 |
+| Snapmaker base | 2.0.0.205 (20260914173503) | 2.1.2.159 (20261110113009) |
+| wrapper's version text | 2.0.0.2050de1a77 (base + their commit, run together) | 2.1.2.1592fa1cb2 |
+| chip files | at32f403a, at32f415, MCU_DESC 20260914170131-3ebf909a39; no gd32h757.bin | the three of 2.1.2.159, byte-identical, MCU_DESC 20261110105617-27a6d37c18 |
+| kernel, device tree | Snapmaker's of 2.0.0.205 | Snapmaker's of 2.1.2.159, byte-identical |
+| root file system | squashfs zstd, 204 MiB (stock 2.1.2: 170 MiB; the partition is 300 MiB) | 207 MiB |
+
+**What the launcher needed** (host/core/src/snapmaker.rs, machine.rs, cli):
+- *The Rockchip header.* Their packer (rk2918_tools' img_maker) writes 0x50 where Rockchip's
+  writes the chip's digits ("3562"); `new_printer` said "for another board (Rockchip "P")".
+  `Rockchip::for_rk3562()`: the outer header where it names a chip (four digits), else the
+  archive's board name (RKAF "RK3562"). Everything else read as it was: the SNMK wrapper (with
+  and without the extension entry), parameter.txt (unchanged), the FIT, LZ4, the squashfs.
+- *`create NAME snapmaker-u1 FILE`:* IMAGE was only ever a copy of an eMMC image; a file that
+  begins with Snapmaker's mark is now taken as the update the printer is made from.
+- *`install-update ID FILE`* (`snapmaker::install_update`, `machine::install_update`): see below
+  why. Both slots' uboot/boot/system written (zeros too: `copy_span`'s holes are for new images
+  only), misc/oem/userdata kept (`KEPT`), the layout checked against the printer's own table
+  before anything is written, kernel.img / board.dtb / fw / cfg replaced, /oem/overlay emptied
+  and /oem/.debug removed (`remove_tree`: debugfs rm/rmdir bottom-up; e2fsck clean in the unit
+  test), adb's three things put back when the printer had them (`put_adb`), the Wi-Fi network
+  stored again for an adb printer, machine.json's firmware fields, `prepare`.
+- *Port 22* forwarded as one of MORE_GUEST_PORTS (status: net_more "22"; every model, from a
+  printer's next start by a launcher of this build) and left out of the web-page probe.
+- A stock U1 made by the changed launcher against one made by v0.1.4: kernel.img, board.dtb, fw,
+  cfg, machine.json equal; disk.img equal but 29 bytes inside oem (debugfs's time stamps of the
+  Wi-Fi store, as before).
+
+**A printer made straight from their file does not work, and it is their firmware's doing.**
+SEEN (v2.0.0-paxx12-24, `create ... FILE adb=...`): boots, screen, touch, Wi-Fi joined, the chip
+check "All passed" (the five chips on the update's own 2.0.0 files), then Klipper "Internal
+error during connect: [Errno 111] Connection refused", coded 0003-0522-0000-0007, from
+klippy/extras/mqtt.py: the MQTT broker is not running. mosquitto.log: "Unable to load CA
+certificates ... certs/mqtt_ca.crt". S49mqtt-broker makes the certificates at a first start
+with a date cut out of /etc/FULLVERSION ("2.1.2.159_20261110113009" on stock); their build
+rewrites that file to "2.0.0-paxx12-24" and keeps Snapmaker's in /etc/BASE_VERSION, so the
+console has "ca_tool.py generate: error: argument not_before: invalid value '2.0.0-pa'" three
+times. The screen's first start then reaches Device Calibration and shows **"Toolhead 1
+Malfunction"** (its head check, with Klipper in error; no head is at fault). A real printer has
+the certificates from its stock firmware; ours, made empty, has none. Hence install-update: a
+printer that has run Snapmaker's firmware once, then their update over it - which is also how
+it gets onto a real printer.
+
+**Why the overlay must go at an update.** A printer made with adb has /oem/.debug, which keeps
+/oem/overlay. With a new root file system under it the kernel refuses the mount ("overlayfs:
+failed to verify origin (/, ino=13290, err=-116)", "failed to verify upper root origin"), init
+goes on with a read-only root (nginx, mosquitto's chown, our adb script: all fail). Snapmaker's
+updater removes the switch for this reason. SEEN by hand before install-update existed.
+
+**SEEN on "U1 extended"** = from=u1-stock + `install-update` of the rolling build; started by the
+owner's launcher and by a private CLI build (`start` + `--show`); installed emulators; fast
+heating on, nothing else:
+
+| | stock 2.1.2.159 (from u1-stock) | extended rolling 2fa1cb2 over it |
+| --- | --- | --- |
+| start to Klipper ready | 52 s | 64 s |
+| chips | accepted, none re-flashed | the same ("Check MCU version and restore... All passed") |
+| screen, touch | home screen | home screen, same program (/usr/bin/gui); calibration passes kept |
+| Wi-Fi | scribbler, 10.0.2.15 | the same; their watchdog `iw ... power_save off` runs |
+| G28 | 74 s | 77 s |
+| tool changes | T1 T3 T0 T2: 7-9 s each | T1, T3, T0, T2, T0 passed; before that one "extruder3 pickup failed" with "MCU 'mcu' shutdown: Timer too close" (Klippy 74 ms late, host load 8), not seen again |
+| four-colour test print (run-test, SET_PRINT_USED_EXTRUDERS 0,1,2,3) | complete, 929 s printing / 1060 s (the print job's run, no speed-up) | complete, 700 s / 800 s (fast heating), no error |
+| listening | 80, 7125, 1884, 8883, 5555 (ours) | plus 22 once SSH is on, 9091 (firmware-config, local), 8080 (local) |
+| web | Fluidd | Fluidd or Mainsail (switched through firmware-config and back: titles "Mainsail", "fluidd") |
+| Moonraker components | - | plus timelapse, pushraker |
+| Klipper objects | 197 | 206: plus fan_generic circulation_fan / exhaust_fan, PAUSE / RESUME, their _NTFY hook macros |
+
+v2.0.0-paxx12-24 installed over u1-stock (a base downgrade, 2.1.2 -> 2.0.0; printer deleted
+again): Klipper ready in 64 s, "All passed" with the 2.0.0 chip files, the firmware's "restore
+changed config file" for printer.cfg / fluidd.cfg / moonraker.conf, G28 89 s, T2, T0. No print.
+
+**Its extras in the emulator** (rolling build):
+- *SSH:* off by default (extended2.cfg `[remote_access] ssh: false`; S50dropbear is Snapmaker's
+  with its "debug builds only" test commented out). Switched on through firmware-config: dropbear
+  on 22; through the forwarded port the banner "SSH-2.0-dropbear_2022.83". Not logged in (the
+  owner's rule). The kept printer has it on.
+- *firmware-config* (python, 127.0.0.1:9091 behind nginx at /firmware-config/): starts only with
+  /oem/printer_data/.fluidd, which is the screen's Settings > Maintenance > Advanced Mode - set
+  here by `touch` over adb, not by the screen. Then the page (40 kB) and its API answer through
+  net_port: api/status (Base 2.1.2.159_20261110113009, Version, Profile extended; it says
+  "Active Firmware: B" while the command line says _a), api/settings (web frontend, camera,
+  SSH, VPN, cloud, RFID, upgrade channel, AFC, Spoolman, chamber heater, GUI, tweaks,
+  per-toolhead bypass), POST api/settings/NAME/VALUE (used for SSH and the frontend).
+- *Camera / timelapse:* their v4l2-mpp services start (capture, WebRTC, HTTP, control) because
+  /dev/video11 exists; with no sensor the capture is retried every 3 s for good
+  ("rkisp_isp_sd_s_power on:1 failed:-22" in the kernel log: 187 lines in ten minutes, stock
+  has 7). /webcam/ serves its page, snapshot.jpg is empty. Moonraker lists the webcam "case".
+  Timelapse: the component loads; no pictures to take. `camera internal: none` would quiet it.
+- *Klipper:* five upstream commits and theirs in klippy; extras AFC*.py, panda_breath.py,
+  dragonbreath.py, spoollink.py, filament_protocol_ndef.py, off until configured. The "toolhead
+  MCU simulator" (S59toolhead-sim) starts only for a head marked faulty in firmware-config.
+- *Remote screen* (/screen/, fb-http), HelixScreen, Tailscale, OctoEverywhere, OpenRFID, the
+  Prometheus exporter: all off by default; not tried.
+- *Its own update mechanism:* firmware-config's upload / URL and the channel check end in
+  Snapmaker's /home/lava/bin/systemUpgrade.sh (update_engine: the other slot, then a restart).
+  **Not tried, and it cannot work here:** the emulator starts the kernel from the printer's
+  folder with root= system_a every time (no U-Boot, no slots), and the chips' re-flashing is not
+  played. `install-update` is its stand-in. The Snapmaker update check is off by default
+  ("lmd with firmware-upgrade check disabled").
+- *adb:* /oem/.debug works as on stock (S01aoverlayfs and S48sm-adbd are Snapmaker's,
+  unchanged); adb over the serial line and the network. Their SSH is a second way in, with a
+  password login - not a replacement for a launcher that must not log in anywhere.
+
+**Seen once, not explained:** on the first start of the installed printer (the owner's launcher
+running it), 138 s in, "the emulator of chip "mcu" ended (exit status: 0) while the printer ran:
+the printer is stopped" - seconds after firmware-config was started by hand over adb. Status 0
+is what the emulator gives on a terminate signal as well as on a reset. Not seen in the next
+run of 25 min (two homings, ten tool changes, the print) nor on the two other printers.
+
+**Offering it in the launcher - options, nothing decided:**
+1. As now: documented in `help` (`create NAME snapmaker-u1 FILE`, `install-update ID FILE`).
+   The user downloads the file. `install-update` is a provisional name.
+2. A recipe "u1-extended" from the golden printer u1-stock (as k1c-simpleaf from k1c-stock): a
+   step that fetches the release file by a pinned SHA-256 and installs it, start, wait ready,
+   snapshot. Needs a recipe step for install-update and a fetch entry; fits what is there.
+3. A firmware line in models.json ("line_of": "snapmaker-u1", fetch {file, url, sha256} at
+   github.com/.../releases/download/v2.0.0-paxx12-24/...): `create` from it gives the printer
+   that does not work (no certificates) unless create first makes and runs a stock printer -
+   which create does not do for any model. Not recommended without option 2's route.
+   For the owner to choose: the name; which build (the tagged v2.0.0-paxx12-24 on base 2.0.0.205
+   can be pinned; the rolling one on 2.1.2.159 is replaced at every push and cannot); whether
+   `create ... FILE` should warn when the file is not Snapmaker's own (BUILD_PROFILE in the
+   root file system tells); whether port 22 should be forwarded for every model (it is now).
+
+**Checks:** cargo test 158 passed with the other session's uncommitted work in the tree, 156 on
+the staged tree alone (exported with checkout-index); cargo check x86_64-pc-windows-gnu both;
+the ignored real-file test (SCRIBBLER_U1_UPDATE=...) on Snapmaker's 2.1.2.159 and both of
+theirs. **Not run:** the emulators' builds, the stand-alone C tests, chip-check, describe-all
+(no emulator or description code touched); the GUI (no change; its New-printer dialog has no
+field for an update file).
+
+**Open / mind:**
+- **"U1 extended" is kept, switched off** (rolling build over u1-stock; Advanced Mode's marker
+  and SSH on, adb, fast heating on). The comparison printers are deleted.
+- `scribbler logs` on a switched-off U1 does not find klippy.log (2.1.2 keeps it in
+  /oem/klippylogs behind two links) - met, not fixed.
+- After install-update the chips simply run the new files; a real printer re-flashes them over
+  USB at the next start. A version whose chip protocol changed would show here as it would
+  there only if the chip models lack something.
+- A printer whose overlay holds a file name with a space is refused by install-update (debugfs).
+
+## Slow on Windows: coarse waits, Nagle on the chips' lines; `scribbler timing` (2026-12-03)
+
+A Windows user reports the printer's screen drawing 2-5 times slower than the same PC under WSL
+or Linux. **Nothing here was run on Windows** (there is none): the causes are read from the
+code, the Windows code is compiled (MinGW) and tried under Wine for its calls only, and the
+numbers are to come from the release workflow's Windows runner (the new "Timing" step) and from
+the user (`scribbler timing --emulators`). Scratch: ~/scribbler-work/wintime/ (build/: the four
+emulators; wincheck/: the Windows parts of the QEMU changes compiled outside QEMU and run under
+Wine; myhunks.py: this job's hunks out of the shared tree).
+
+**What was found (static).**
+- QEMU already asks for the finest clock tick itself (os-win32.c: timeBeginPeriod(wPeriodMin),
+  1 ms), in every emulator. What it does not do: decline Windows 11's rule that a program
+  without a visible window (every emulator: -display none) may have that request ignored and
+  be run at "efficiency" speed. With the tick back at 15.6 ms every wait of the main loop ends
+  up to 15.6 ms late: the panel's 60 Hz refresh timer (x2000_dpu.c and the other boards', on
+  the guest's clock) comes every 31 ms, a 1-5 ms sleep of the guest's takes 15.6, and the
+  chips' 1 ms sign of life (stall_beat, g_usleep(1000) = Sleep(1)) comes every 15.6 ms, which
+  the stall watch (8 ms) takes for a stall and answers with the most (20, "keeping chips in
+  sync"). That fits "2-5 times slower".
+- Even with the 1 ms tick, QEMU's main loop on Windows waits in whole milliseconds, to a tick
+  (util/qemu-timer.c qemu_poll_ns(): g_poll(ms, rounded up); Linux: ppoll, nanoseconds). A
+  chip's emulator (-icount sleep=on) sleeps between timers 1 ms and less apart (lag_tick and
+  kw_tick 1 ms, Klipper's own): each wake-up 1-2 ms late. icount_idle_catch_up makes that up,
+  but the lag control slows time while a chip is over 1.5 ms behind (lag_tick, LAG_FREE_US).
+- accel/tcg/cpu-exec.c align_clocks(), Windows branch: Sleep(diff / 1 ms) - whole milliseconds,
+  none at all for the K3's 250 us (which is why printer_boards.c sets that under #ifndef
+  _WIN32 only), and not stretched by the slow-down factor as the POSIX branch is.
+- The emulators' sockets are TCP on 127.0.0.1 on Windows, and QEMU's side of each had Nagle's
+  algorithm on (no `nodelay`): a write after the first is held until the other end
+  acknowledges - tens of milliseconds - on Klipper's line to every chip (the run process's
+  taps, the board's "pad-" lines). Linux and macOS use Unix sockets, which have no such thing.
+  `scribbler timing` on this Linux computer: 16 bytes there and back in two writes, 13 a second
+  (78 ms each) with the delay allowed, 59,888 with no delay.
+- The Rust host's waits are 10 ms and up, none on a deadline (Rust's sleep is a high-resolution
+  timer on Windows already); the window's QTimers (screen 33 ms, 3D view 40 ms) are coarse
+  ones, by the tick there: every 47 ms.
+
+**Changed** (Windows only; Linux and macOS take the same paths as before):
+- patches/qemu-11.1.3.patch (five hunks: os-win32.c, util/qemu-timer.c, include/qemu/timer.h,
+  accel/tcg/cpu-exec.c, system/cpu-timers.c): throttling declined (SetProcessInformation
+  ProcessPowerThrottling, execution speed and timer resolution; Windows 10 takes the first
+  only); the main loop's wait as a high-resolution waitable timer among its handles
+  (CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, Windows 10 1803+; else as before;
+  `SCRIBBLER_HIRES_WAIT=0` gives the old wait back); `qemu_sleep_ns_precise()` - g_usleep()
+  but on Windows - for the align sleep (now in the host's time), board-watch's tick and
+  printer_boards.c stall_beat.
+- host/core/src/qmp.rs: every TCP endpoint handed to QEMU has `nodelay=on`.
+- host/core/src/timing.rs `fine_timers()` (1 ms tick + throttling declined while held): the run
+  process (runner.rs run()); gui/widgets.h `FineTimers` (while a printer's screen exists) and
+  exact QTimers for the screen and the 3D view under Q_OS_WIN.
+- Not changed: the 250 us align advance for the K3 stays off on Windows (try it once the
+  timer's real precision there is known); LAG_FREE_US and the other thresholds.
+
+**`scribbler timing [--emulators] [--seconds N] [--guest FILE]`** (timing.rs; for users'
+reports too): sleeps of 0.25/1/2/5/8 ms asked and taken (Windows: Sleep() with the tick as
+found, with 1 ms asked for, the high-resolution timer; the tick itself from
+NtQueryTimerResolution); a thread marking the time every millisecond (mean, longest, gaps over
+8 ms); 16-byte messages there and back over Unix sockets and TCP (no delay; delay allowed,
+written in two pieces). `--emulators`: two chips' emulators started as a printer's (one
+description of two chips, world and clock file, -icount) with **a guest of our own**
+(tools/bench/guest.c, 560 bytes, built by tools/bench/build.sh with zig and kept built as
+bench-guest.bin, included in the program: no maker's firmware, no compiler needed): it sleeps
+between SysTick one-shots 0.5 ms apart and answers a byte with its cycle counter and tick
+count. Reported: each chip's clock against the computer's, timers counted / due, how far
+behind the emulators say they are (mean, max), the factor (mean, max, share of samples
+slowed), messages a second through the chip's line. On Windows the emulators run twice: old
+wait, new wait. The release workflow runs it after each package's smoke test (step "Timing",
+artifacts timing-linux / timing-windows / timing-macos); the adbd job builds the guest again
+and warns if it differs.
+- Here (Linux, load 2-6): chips 0.9998-0.9999, behind 0.01-0.04 ms mean, factor 1.00, about
+  10,000-12,000 messages a second.
+- What the guest is not: Klipper. No stepping, no Klipper deadlines, so no "Klipper late" and
+  no stall watch (that needs Klipper's dictionary seen on a line). An open Klipper build for
+  the chip as a second guest (arm-none-eabi-gcc in the Linux job, handed to the others) is the
+  next step if the idle numbers do not explain the report.
+
+**Verified here:** the four emulators build (private directory); cargo test (161 + the ext4
+crate's) and `cargo check --target x86_64-pc-windows-gnu` on the last commit plus this job's
+hunks alone; the window builds (Linux); the Windows parts of the QEMU changes compile with
+MinGW outside QEMU (no MinGW glib here) and work under Wine (timer made, waits end, an event
+still wakes the poll); `scribbler.exe timing` (MinGW build) runs under Wine; the workflow file
+parses; SEEN: a K1C from k1c-stock (no speed-ups) on these emulators, Klipper ready in 81 s,
+printer deleted. **Not verified:** everything on Windows itself - the QEMU files in the MSYS2
+build, the MSVC build of timing.rs and widgets.h, whether Windows 11 really throttles the
+emulators, the timer's precision, and whether any of it makes the user's printer faster.
+
+**Other suspects, ranked** (static): 1. MinGW's emulated thread-local storage in TCG's helpers
+(UCRT64 gcc; a CLANG64 build has native TLS) - a constant cost on the board's emulator, to be
+measured with a busy guest; 2. the image file: cache=writeback through QEMU's Windows file
+driver, every guest flush a FlushFileBuffers, plus the antivirus on <work>/machines (README
+note); 3. hybrid processors: without the declined throttling the emulators may sit on the
+small cores (covered by the same call, not seen); 4. Qt: a QOpenGLWidget makes the whole
+printer window composite through OpenGL - slow only with a poor driver (remote desktop, a
+VM); 5. the VNC path: same code as on Linux, nothing found; 6. the chips' wake-ups by UDP
+instead of a pipe: per pin change across chips only.
+**Ask the user for:** `scribbler timing --emulators`, the status bar's reason while slow
+(`scribbler status ID`: slow, slow_for), Windows version and processor.
+
+## The Snapmaker U1's Extended Firmware as a recipe; a file that is not the maker's build is said so (2026-12-03)
+
+Follows "The Snapmaker U1 on firmware built by others". The owner's decisions: a recipe from
+u1-stock; the command stays `install-update`; a file that is not Snapmaker's is warned about and
+gone on with; port 22 stays forwarded for every model. Commits 8175864 (the note), 9aca7aa (the
+recipe and its steps), 41d214d (logs), cf0bdf5 (README), and this section's. Scratch:
+~/scribbler-work/src/u1-recipe-job/ (bin/pick.py takes hunks of a diff by number; golden2.out,
+probe/, proof/, desc-*). Nothing of the firmware project is in the repository; facts only.
+
+**Whose build an update file is** (`snapmaker::Origin`, `origin()`; `unpack` says the line
+before anything is written, so `create ... FILE`, `install-update` and the recipe step all have
+it). Signs, any one of which makes the file "not built by Snapmaker":
+1. the wrapper's version is not four numbers (theirs: "2.0.0.2050de1a77");
+2. the Rockchip image's header names no chip (not Rockchip's packer);
+3. the root file system's /etc/FULLVERSION is not `N.N.N.N_<14 digits>` (theirs:
+   "2.0.0-paxx12-24"), or is missing;
+4. /etc/BASE_VERSION is there (theirs keeps Snapmaker's version in it);
+5. /etc/BUILD_PROFILE is there ("extended").
+The line: `note: this update file says it is "2.0.0-paxx12-24" (variant "extended"), built from
+Snapmaker's 2.0.0.205_20260914173503. It was not built by Snapmaker; scribbler goes on with it as
+it is.` No refusal, no question. The printer's record and `status` get `firmware_says` (taken
+away again by a later install of Snapmaker's own; kept through snapshots). The first line of the
+unpacking reads "update VERSION (DATE)" instead of "Snapmaker's update ..." for such a version.
+- **Chosen against:** a list of known hashes of Snapmaker's releases (only 2.1.2.159's is known
+  here; every release Snapmaker makes later would be "unknown" until a new scribbler) and the
+  header's packer mark alone (one fact about a tool).
+- **Limits (also in the README and help):** an update file carries MD5 sums and no signature this
+  program could check, so this is recognition by what the file says, not proof. A rebuild that
+  kept all five marks would pass as Snapmaker's; a Snapmaker build numbered another way would
+  get the note. Snapmaker's 2.0.0.205 itself was not at hand: its FULLVERSION form is taken from
+  their BASE_VERSION ("2.0.0.205_20260914173503").
+- SEEN on the three files at hand (the ignored test `a_real_updates_origin`,
+  SCRIBBLER_U1_UPDATE=FILE): Snapmaker's 2.1.2.159 no sign; both of theirs all five; 20 ms a
+  file. Unit tests: `whose_build_an_update_is` (each sign alone, the line's text, control
+  characters and length of what a file says), `a_file_that_is_no_update`.
+- **For a dialog** (not built into the GUI: gui/ is others'): `nvm_update_file_json(model,
+  file)` -> {update, maker, says, base, variant, maker_built, signs, warning} - "warning" is the
+  same line; `nvm_install_update_json(id, file, cb, user)` (there was no ffi for install-update).
+  Both compiled, neither called by anything yet.
+
+**Recipe steps added** (recipe.rs; general, not U1 wording):
+- `{"fetch": "https://...", "file": NAME, "sha256": 64 hex, "size": BYTES, "capture": VAR,
+  "local": "${param}"}` - `firmware::fetch_checked` into `recipe::fetch_dir()` =
+  `<data>/firmware/recipes/` (**a folder of its own on purpose**: in `<data>/firmware/` the U1's
+  own pattern `U1_*_upgrade.bin` would find "U1_extended_..." and `create NAME snapmaker-u1`
+  would take it as the stock firmware). A copy there with the hash is used as it is. Validation
+  refuses a fetch without https, file, sha256, size or capture. "local" non-empty: that file of
+  this computer, as it is, nothing fetched.
+- `{"install_update": "${update}"}` - `machine::install_update`; its lines go to the run's log,
+  the "note: ..." line to the terminal too.
+
+**Recipe u1-extended** (host/core/recipes/u1-extended.json; 16 steps; from recipe u1-stock):
+fetch v2.0.0-paxx12-24 (253893376 bytes, SHA-256 42dcf59e...3070, from the project's GitHub
+release; `update_file=FILE` for another build, e.g. the rolling one with `--as
+u1-extended-rolling`), install_update, start, wait ready, /etc/FULLVERSION, /etc/BUILD_PROFILE,
+/etc/BASE_VERSION, Mainsail's files, extended2.cfg's `frontend:` and `ssh:` (captured for the
+note, not changed), the web page's title and Moonraker's component list (timelapse) by curl on
+the printer, gui_config.json's passes, G28, wait idle, stop. No speed-ups (nothing heats).
+- **SEEN: `golden make u1-extended` 3m 02s** (fetch 3 s for 254 MB on this line - the real
+  download, checked; install 1 s; start to Klipper ready 1m 38s; G28 1m 19s), host load 10-19,
+  the printer shown through the launcher's request file. Snapshot **u1-extended** kept (took
+  "1h 33m" with its base). Its note says what is on: web page fluidd (Mainsail on it, chosen on
+  the firmware's settings page), SSH false, firmware-config behind the screen's Advanced Mode
+  (off: no /oem/printer_data/.fluidd, nothing listening on 9091 or 22), adb ours with
+  /oem/.debug, Wi-Fi scribbler.
+- The first run failed at the Moonraker check: `/server/info` still said klippy_state "startup"
+  in the second after `wait ready` (which asks printer/info); one Klipper start in the log, no
+  restart. The check now looks at the component list only.
+
+**The older base over the newer stock printer (2.1.2.159 -> 2.0.0.205): sound as far as seen.**
+SEEN on a printer from=u1-stock + install-update (fast heating on, nothing else): Klipper ready
+59 s after the start with the 2.0.0 chip files; the firmware "restore changed config file" for
+fluidd.cfg, moonraker.conf, printer.cfg, printer_v2.cfg (the old printer.cfg kept beside as
+printer-DATE.cfg); gui_config.json still guide_pass 1 and the three calibration passes 1;
+config/snapmaker/ (bed_mesh_default.json, extruder_base_position.json, input_shaper.json) and
+config/persistent/ kept; no Klipper error or shutdown in that start's klippy.log (it logs a
+missing persistent/purifier.json); G28 148 s (host load 25), T1, T0; **the two-colour test print (u1-square-2.gcode of the U1 print job, bed leveling on,
+extruders 0 and 1) complete: 540 s printing / 628 s / 1185 s on the clock, no error.**
+Not looked at: Moonraker's database written by the newer Moonraker (no failed component), the
+screen's pages one by one.
+
+**SEEN on a printer made from the snapshot** ("u1x proof" = `create from=u1-extended
+fast_heat=on`, started through the owner's launcher; fast heating on, no other speed-up):
+start to Klipper ready 79 s; /etc/FULLVERSION 2.0.0-paxx12-24, BASE_VERSION
+2.0.0.205_20260914173503; `status` has firmware_says; Fluidd's page and Moonraker's
+/server/info through the forwarded port from this computer; nothing listening on 22, no Advanced
+Mode marker; G28 81 s; T2 and T0 (7 s the second); **the two-colour test print
+(u1-square-2.gcode, `run-test` with SET_PRINT_PREFERENCES BED_LEVEL=1 and SET_PRINT_USED_EXTRUDERS
+EXTRUDERS=0,1: leveling, T0, the change to T1 with the firmware's pre-extrusion) complete: 543 s
+printing / 630 s / 925 s on the clock, no error, no "Timer too close"**; host load 8-19, the
+dynamic slow-down at 1.2 when looked at. Also SEEN: `create NAME snapmaker-u1 FILE` with the
+rolling build prints the note and makes the printer (firmware_says in status); with Snapmaker's
+own file no note and "Snapmaker's update 2.1.2.159" as before (both printers deleted unstarted).
+
+**Small fix:** `scribbler logs` on a switched-off U1 finds klippy.log (`Machine::log`: also
+`/klippylogs/klippy.log` of the data partition; on the U1 printer_data/logs links into userdata
+and klippy.log there back into oem). SEEN on the kept printer of the failed first run.
+moonraker.log (on userdata) is still "missing" from a switched-off U1.
+
+**Checks:** cargo test 156 + 15 + 7 + 2 passed on the tree at commit time (others' work in it);
+cargo check x86_64-pc-windows-gnu; describe-all (24 files) byte-identical between the installed
+CLI and this build. **Not run:** the emulators' builds, the stand-alone C tests, chip-check (no
+emulator code touched); the GUI (not changed, not rebuilt); the ffi functions at run time;
+macOS and Windows runs (the new code is file reading and ureq, as the U1's own fetch).
+
+**Open / mind:**
+- `create ... FILE` with a non-Snapmaker file is done under one's own steam: the printer made
+  that way still does not work with v2.0.0-paxx12-24 (no certificates; the earlier section).
+  The note does not say that; the help and README send the reader to the recipe.
+- A `create` whose output is cut off (piped into `head`) dies of the closed pipe and leaves a
+  half-made folder without machine.json in `<work>/machines` (met here with two of mine,
+  removed by hand). Not new, not fixed.
+- The GUI has no place yet for an update file, the note or `golden make`; the ffi is there.
+- The tagged release is the project's "Latest" of 2026-10-25; when it tags a newer one the
+  recipe's four values (address, file, size, sha256) and the texts' "2.0.0.205" change.
+- My printers are deleted; the owner's "U1" and "U1 extended" were not touched.
+
+## Our own ext4 reader and writer: the `ext4fs` crate; no debugfs anywhere (2026-12-03)
+
+**What it is.** `host/ext4fs` - a crate of its own in the host workspace (std only, no
+dependencies, GPL-2.0-or-later, nothing of scribbler's in it; its README is written for the
+nocry project to take it) that reads and writes ext2/ext3/ext4 in a file or a partition of
+an image. `disk::Fs` goes through it for everything; e2fsprogs' `debugfs` is no longer
+needed by the program on any platform, so on Windows mods, uploads, the Files tab of a
+switched-off printer and developer access work as elsewhere. The formatter (`ext4.rs`) and
+the journal replay (`jbd2.rs`) moved into the crate (`ext4fs::mkfs`, `ext4fs::jbd2`;
+scribbler-core re-exports them under their old names).
+
+**The file systems that occur** (read from the snapshots' and work images; the crate's
+README has the table with all flags): the K1 family's rootfs_data, the Hi's rootfs_data and
+UDISK, a K3's SD card - plain ext4 (journal, extents, 4 KiB, 256-byte inodes, no checksums).
+The K1 family's **userdata is ext2** as the printer's own mke2fs makes it - no journal, no
+extents (block maps), dir_index; an older K1 image has rootfs_data the same way with 1 KiB
+blocks and 128-byte inodes. The CFS-C line's userdata and the U1's oem/userdata:
+metadata_csum + 64bit + flex_bg + huge_file + dir_index + dir_nlink (the U1's userdata also
+meta_bg, made by the kernel's online resize at its first start). The SV08's root (Armbian):
+journal, extents, flex_bg, huge_file, dir_index, dir_nlink, no checksums, no 64bit; 97,000
+files, 68 hashed directories (/usr/bin, klipper/config ...), 162 hard-linked files. Hashed
+directories also on a K1 with SimpleAF (klipper/klippy/extras, klipper/config, fluidd's and
+mainsail's assets). No inline_data, no encrypt, anywhere.
+
+**What the crate does** (details and the refusals by feature name: `host/ext4fs/README.md`):
+reads superblock/descriptors (32/64-bit, meta_bg), inodes, extent trees and block maps,
+directories, links, nodes, sparse files; writes files (holes for zero blocks, extent trees of
+any depth, block maps of all three levels), directories, links, nodes, removals of files and
+trees, modes and owners - with bitmaps, counts and every checksum the file system has
+(metadata_csum: superblock, descriptors, bitmaps, inodes, extent and directory block tails;
+uninit_bg: CRC16), never-written bitmaps made as Linux makes them, lazy inode tables zeroed
+where used. A name added to a hashed directory goes into its hash's block and the index
+stays (half MD4/TEA/legacy, signed and unsigned); only when that block is full is the index
+dropped (the directory is a plain one from then on; Linux and e2fsck accept it - both seen).
+Unknown incompat features refuse the open, unknown ro_compat ones the open to write; a
+journal with changes is replayed first or the open fails.
+
+**The order of writes** (ops.rs's head): data into free blocks, then bitmaps/descriptors/
+superblock, then the map's blocks, then the inode, last the name; a replacement switches the
+name's inode number in place and only then gives the old file back; a removal takes the name
+first. Cut short, that leaves blocks or an inode taken that nothing uses, not a wrong
+reference. Not closed: with metadata_csum a bitmap and the descriptor holding its checksum
+are two writes (so is dropping a hashed directory's index: blocks, then inode); and nothing
+is fsynced between the steps (one sync when a `disk::Fs` call is done), so the order holds
+against the program being killed, not against the host losing power. Writing our changes
+through the journal would close both - not done.
+
+**A third corruption of the debugfs way, found on the way: stale bitmaps on the K1's ext2
+userdata.** After a hard stop of a K1C (stock firmware, nothing synced) e2fsck said "Block
+bitmap differences: +33752 +394287": the kernel had given those blocks to two log files it
+was appending to (display-server.log, master-server.log) and the bitmaps on the disk still
+had them free. There is no journal there to replay. Anything taking free blocks from those
+bitmaps - every `upload` did, through debugfs - can give a second file the same blocks. The
+crate now completes the bitmaps from the inodes before the first write into a journal-less
+file system that is not marked clean (`ext4fs/src/unclean.rs`: every inode in use read, what
+it holds marked taken, counts made the bitmaps'; nothing freed; an inode that cannot be
+followed refuses the write). 0.07 s on the K1C's 6.6 GB userdata; e2fsck clean afterwards.
+(The printer's own Linux mounts that file system as it is at its next start, with or
+without us; whether its firmware runs e2fsck first was not looked at.)
+Also found: debugfs's `unlink` (the SV08's `set_screen knob`) leaves the link's inode behind
+("Unattached inode" in e2fsck); `script()`'s "unlink" now removes the file whole.
+
+**`disk::Fs`.** Same API; `script()` still takes debugfs's lines (sif mode/uid/gid, rm,
+unlink, rmdir, mkdir, symlink, cd, mknod) and interprets them itself, so no caller changed
+but for `fs.check()?` in place of the four "needs debugfs" messages (ingenic.rs twice,
+allwinner.rs, nand.rs). A missing file for rm/rmdir, an existing one for mkdir/symlink/mknod
+is passed over as debugfs did; anything else is an error now (debugfs's were never seen).
+`list` follows a link to a directory. **SCRIBBLER_EXT4=debugfs** switches every call back to
+the old way, for one release, to compare. `developer.rs`: the "Needs debugfs" greying is
+gone (it was the only debugfs greying; the GUI has none of its own).
+
+**Tests.**
+- `cargo test -p ext4fs`: 7 unit tests (mkfs and journal, moved with the code; their
+  debugfs writes replaced by the crate's own), `tests/selfcheck.rs` (2; no outside program -
+  also passes as a Windows build under wine), `tests/differential.rs` (15; skip themselves
+  without e2fsprogs): 14 kinds of file system from mke2fs 1.47.4 and our mkfs x seeded
+  random changes, after every batch `e2fsck -fn` exit 0 + read back by the crate + read back
+  by debugfs (rdump, ls -p), debugfs writing in between. 400 changes each in `cargo test`
+  (about 6,000); by hand at 2,500 each with five other seeds (EXT4FS_TEST_SEED, _OPS): about
+  175,000 changes, all clean. Hashed directories from `e2fsck -D` in 8 variants (a wrong hash
+  was seen to fail e2fsck, so it does check). Stale bitmaps (the K1 case, made with debugfs
+  freeb/freei): with the completion off e2fsck finds multiply-claimed blocks, with it none.
+- Real images (reflink copies; `disk::tests::on_a_copy_of_a_real_image`, ignored, run once
+  as it is and once with SCRIBBLER_EXT4=debugfs, results compared with the crate's
+  `examples/ext4.rs tree` and e2fsck): K1C (overlay + userdata), Hi (overlay + UDISK), SV08
+  (root: the real add_shell/add_adb/set_screen, an upload, files into two hashed
+  directories), U1 (oem + userdata: the real add_adb/join_wifi, journals replayed first) -
+  **trees identical file by file** (mode, owner, links, contents) and e2fsck saying of both
+  what it says of the original, except the debugfs way's "Unattached inode" on the SV08.
+- cargo test (workspace): 161 + 7 + 15 + 2 + 2 passed with other jobs' uncommitted work in
+  the tree; `cargo check --target x86_64-pc-windows-gnu`; the GUI builds (private directory);
+  describe-all byte-identical (24 files) against the installed program; strace of a
+  `create ... adb=on shell=on` and a `files`: no program started but scribbler itself.
+
+**SEEN on printers** (2026-12-03; all made, started and changed by a private build of the
+CLI, shown in the owner's launcher with `scribbler-gui --show`; no speed-ups - nothing was
+heated or printed; all deleted afterwards):
+- **K1C** from firmware 1.3.3.5 with adb=on shell=on: Klipper ready at 75 s, adb answers
+  (Linux 4.4.94 mips, uid 0), dmesg: both file systems mounted, no ext4 error. Hard stop;
+  offline `upload` (twice) and `mod runout pin=PA8`; e2fsck of both clean; started again:
+  no ext4 error, both G-codes there with the right md5, the mod's section in printer.cfg,
+  Klipper ready. After a further hard stop both file systems e2fsck-clean.
+- **Hi** from firmware 1.1.0.79 with adb=on shell=on: Klipper ready at 151 s, adb answers
+  (Linux 5.4.61 armv7l), no ext4 error. Hard stop, two offline uploads (UDISK's journal
+  replayed by us first), e2fsck clean, started again: files there (md5), no ext4 error.
+- **SV08** with adb=on: before its first start, files written offline into /usr/bin and
+  klipper/config (hashed: index kept) and 150 long names into /usr/include/linux (index
+  dropped), an upload. Klipper ready, adb answers (Linux 5.16.17 aarch64); the files are
+  found by name through the kernel's own hash lookup, the guest makes and removes files in
+  all three directories, no ext4 error; the first start's online resize went through. Hard
+  stop, offline writes (journal replayed first), e2fsck clean, second start clean.
+- **U1** (firmware 2.1.2.159) with adb=on: the services went into Snapmaker's own 8 MiB
+  metadata_csum image of oem; first start: the kernel (6.1.99) mounted and grew both file
+  systems (userdata converted to meta_bg), Klipper ready over Moonraker, adb answers, no
+  ext4 error or checksum complaint. Hard stop, offline writes into oem and userdata (both
+  journals replayed first), e2fsck clean, second start clean, the guest writes there.
+
+**Not done / mind:**
+- **debugfs is still in the Linux and macOS packages** (release.yml lines "cp ... debugfs",
+  the macOS codesign loop) and `where --tools` still prints it: to be removed together with
+  SCRIBBLER_EXT4=debugfs after one release. Nothing requires it.
+- **Windows itself was not run** - the Windows build compiles, and the crate's self-check
+  passes as a Windows program under wine; the launcher's own paths (create with adb=on, a
+  mod, an upload, the Files tab) on a real Windows are the trial release's to show.
+- **`upload` to a switched-off U1 fails** (as it did with debugfs): its printer_data/gcodes
+  is a link to /userdata/gcodes, another partition. The message now says so. A fix belongs
+  in `Machine::upload` (follow the link into the userdata partition).
+- The launcher's own `prepare`/`upload` run in ITS process: a launcher built before this
+  still uses debugfs (and has none of the fixes above) until it is rebuilt and restarted.
+- Replacing a file makes a new inode owned by root with the mode of the source file, as
+  debugfs's rm + write did (seen: the U1's wpa_supplicant.conf goes from 1000:1000 to 0:0 at
+  every `join_wifi`). Kept as it was; the crate could keep the old owner if wanted.
+- Not in the crate: rename, hard links, appending, extended attributes (left untouched on
+  inodes changed in place; a replaced file loses its own), quotas, a full check.
+- tools/hi-image.py and tools/checks/klog*.py still call debugfs (developer scripts).
+- Emulators, stand-alone C tests, chip-check: not run (no emulator code touched).
+- Work files (not in the repo): `~/scribbler-work/src/ext4-work/scripts` - survey.py (the
+  superblock flags of every partition of an image), real.sh (the two-way comparison on
+  copies of real images), hunks.py.
+
+## Attachments: a USB-RS485 adapter and a CFS on any printer - `scribbler attach` (2026-12-03)
+
+The owner's aim: reconfigure an emulated printer's hardware in ways its maker never shipped -
+an adapter in any printer's USB socket, a filament unit on that bus - for people who write the
+printer-side software (the first: a Creality CFS on a Snapmaker U1). scribbler gives the
+hardware only. Design: ~/scribbler-work/src/attachments.md. Scratch (private QEMU build
+qbuild/, private launcher target/, scripts/kdrivers.py, scripts/whoisthere.py):
+~/scribbler-work/src/attach-work/.
+
+- **Model**: port -> adapter -> bus -> unit, as data in `host/core/src/attachments.json`
+  (adapters, chips with USB identity and Linux driver, units, each board's kernel drivers, the
+  full-speed bus of each board's user socket). Kept in machine.json `"attachments":
+  {"adapters": [{name, type, chip, port, baud}], "units": [{name, type, to, kind, slots}]}`,
+  beside the USB job's `"usb": {"sticks"}`; snapshots copy machine.json, so they carry them.
+- **Commands** (`host/core/src/attach.rs`, `host/cli/src/attach.rs`): `attach ID` (the tree,
+  with the device node read through adb), `attach ID usb-rs485 [chip=] [name=] [baud=] [force]`,
+  `attach ID cfs [to=] [kind=model|firmware] [slots=] [name=]`, `detach ID NAME`,
+  `attach --list`. The owner chose attach/detach; `usb plug` stays for sticks (and later real
+  PC devices). `simulated`/`emulated` are taken as model/firmware.
+- **Emulator**: `qemu/hw/arm/usb_adapter.c`, device `scribbler-usb-serial`: chip=ch340 |
+  ft232r | cp2102 | cdc-acm (descriptors at full and high speed; each driver's probe/open
+  requests; the rate each sets is worked out, and bytes pass only at the line's 230400 within
+  2 %, line-baud=0: any). It makes the line of t113_rs485.c behind itself under the name
+  "<id>-bus" (`t113_rs485_new_named`; QOM /chardevs/<id>-bus has cfs-control / cfs-status) with
+  boxes=FILE (model boxes, creality_cfs.c), store=FILE, units=ID:ID (sockets to unit emulators),
+  or takes chardev=ID (anything; not used by the launcher yet). tap=FILE. Properties `status`
+  (JSON, with the USB address the launcher matches against sysfs's devnum) and `control`
+  cable=off|on. Built into the arm/aarch64 and mipsel emulators (two build-list lines in the
+  patch).
+- **Where it is plugged**: the board's user socket (`boards.json` usb.stick.bus), but on its
+  full-speed side where the board has an EHCI/OHCI pair (attachments.json "full_speed_bus":
+  t113 usb-bus.3, rk3562 usb-bus.2, h616 usb-bus.1), as a full-speed device lands on a real
+  port. QEMU chains its own hub when a bus's last port would be taken.
+- **Runner** (one block before the board's start): `attach::start_units` (firmware units:
+  description, loader, program - of the printer's own package, else of any package unpacked in
+  the cache that has cfs0_050_G30, i.e. a Hi's or K2's; emulators `abox1..4`, clock index after
+  the printer's own boxes) and `attach::start_args` (-chardev for each, -device for each
+  adapter). Running printer: `device_add` / `device_del` through pad-qmp; a model unit added or
+  removed pulls the adapter and puts it back; a firmware unit comes with the next start.
+- **Numbering**: attached boxes come after the printer's own (`cfs=N`); `Machine::control`
+  hands `cfsN...` words to `attach::control` first (model: the bus's cfs-control with the box's
+  number on that bus; firmware: the unit's emulator), `status` gets them in "cfs" boxes
+  (`attach::status`, each with "attached": NAME) and the tree in "attachments".
+- **Kernel drivers** (the drivers' strings in each kernel image, scripts/kdrivers.py; the
+  SV08's by the .ko files in its image): K1 stock 4.4.94 ch341 + cdc_acm; K1 CFS-C 5.10.186
+  cdc_acm, gs_usb, slcan (no ch341); T113 5.4.61 ch341 only (no cdc_acm, no CAN); SV08 5.16.17
+  and U1 6.1.99 all of ch341, cdc_acm, ftdi_sio, cp210x, gs_usb, slcan. The Nebula Pad's was
+  not looked at (taken as the K1's line).
+- **SEEN** (printer "attach U1" from golden u1-stock, 2.1.2.159; this job's emulators and
+  launcher; no speed tweaks, nothing printed):
+  - `attach ID usb-rs485`: dmesg "ch341 2-2:1.0: ch341-uart converter detected", "now attached
+    to ttyUSB0"; /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0; a frame sent on the printer
+    is in run/rs485a.tap; with no unit nothing answers.
+  - `attach ID cfs` on the running printer (model): the adapter re-enumerates; the README's
+    snippet over adb sends f7fe0500a1fefef8 and reads f7fe1100a1010043465341000000000000000a11;
+    `control ID cfs1a=out` takes the spool out (status "cfs").
+  - two boxes kind=firmware on the one bus (Creality's cfs0 152 in two emulators, after a
+    restart): both answer "who is there" (uids ..41..0a and ..42..0b, 11 ms apart); their
+    RT-Thread consoles in run/abox1-console.log, run/abox2-console.log; the first answer after
+    a start can take 0.8 s (the box is busy pre-loading its spools).
+  - Refusal: on a stock K1C `attach ID usb-rs485 chip=ft232r` -> "this printer's kernel (Linux
+    4.4.94 ...) has no driver for ft232r (ftdi_sio); it has ch340, cdc-acm".
+- **Not modelled**: the filament path from an attached box on a printer whose description has
+  no "box" (all but the Hi, K2s, the K1 kit): the box runs electrically; `attach` says so. A
+  setting naming which head each slot feeds is a later step.
+- Regression: cargo test (164 in core) passes; `cargo check --target x86_64-pc-windows-gnu`
+  clean; describe-all byte-identical; the patch applies to a pristine QEMU 11.1.3 tree; the
+  arm, aarch64 and mipsel emulators built from the shared tree in a private build directory.
+  The stand-alone C tests and chip-check were not run (only a constructor's name changed in
+  t113_rs485.c). Nothing installed into ~/scribbler-work/vm/build.
+- **Left** (this job goes on): the same on a K1C without the kit, a T113 printer and the SV08
+  as SEEN; ft232r / cp2102 / cdc-acm seen on a kernel that has them; USB-CAN (gs_usb); the
+  window's section (gui/attach.h, in the USB page under the sticks); twenty attach/detach;
+  a snapshot with attachments; the K1 kit and the built-in boxes shown in the tree as fitted;
+  native ports (the U1's CAN connector); the tap in `scribbler logs`.
+
+## Slow on macOS: waits put off by the tier a process was started with; `scribbler timing` on macOS (2026-12-03)
+
+The release workflow's timing table for macOS (GitHub's runner, Apple silicon, a virtual machine)
+showed two idle chip emulators at 0.07 of real time, factor 14, slowed all the time.
+**Nothing here was run on a person's Mac** (there is none): the cause was read from that table
+and the code, the macOS code compiled and linked here against zig's macOS headers and library
+list, and then measured by the workflow's macOS job (run 47203383703, commit 65a3774: built,
+green on all three systems; the tables below). The owner's Mac is still to come.
+Scratch: ~/scribbler-work/mactime/ (build/: the four emulators; chk/: timing_macos.rs built and
+linked alone for aarch64-apple-darwin with zig as the linker; hc.c: the emulators' header the
+same way; sections.py: replaces or inserts sections of the QEMU patch by file name; myhunks.py:
+this job's hunks out of the shared tree).
+
+**The cause, as far as the table proves it.**
+- The runner's sleeps end late by 8 times the time asked: longest 45.6 ms for 5 asked, 71.2 for
+  8, about 2.3 for 0.25, about 9 for 1. That is the kernel's timer coalescing (leeway = the
+  interval times a factor that goes by the thread's timer tier), not a virtual machine's noise.
+  The tier comes with the process from whoever started it: launchd gives its jobs tier 3
+  (mach/task_policy.h: LATENCY_QOS_LAUNCH_DEFAULT_TIER) and their children keep it; the
+  runner's agent is such a job. An application in front has tier 0 (an eighth of the interval,
+  at most 1 ms). An application behind others, or napped (App Nap), falls to slow tiers.
+- QEMU's main loop on macOS waits in whole milliseconds (no ppoll there: g_poll), as it did on
+  Windows; the wait is then put off by the tier's share on top.
+- **In the benchmark the factor is the lag control's, not the stall watch's** (the watch is off
+  until Klipper's dictionary is seen; the bench guest has none): a chip's main loop wakes 2-9 ms
+  late for a 0.5 ms timer, lag_tick() sees it over 1.5 ms behind and slows time; a late wake-up
+  shrinks in the chip's time as the factor rises, so the factor settles near lateness / 1 ms -
+  14 - and "behind" then reads 0.4 ms. With Klipper the stall watch adds to it: the 1 ms beat
+  came 5.75 ms apart, 110 gaps over 8 ms in 2 s, each one "a stall" asking for 20.
+- Not known: what a real Mac gives the emulators when the window is behind another
+  application or napped. That is what the owner's tables are for (below).
+
+**Measured** (GitHub's runner: macOS 26.7.2, VirtualMac2,1, 5 processors; two chips at rest 6 s;
+chip s / real s, mean factor, share of samples slowed, stalls seen with the stall watch on):
+| emulators started with | from the runner's shell | by the application (`open`) |
+|---|---|---|
+| as before (0) | 0.0930, 11.20, 100 % | 0.8404, 1.18, 89 % |
+| i / q / t / a alone | 0.08-0.09, 11-13, 100 % | 0.78-0.91, 1.10-1.26, 74-100 % |
+| w | 0.9860, 1.04, 5 % | 1.0006, 1.00, 0 % |
+| all (itawr) | 1.0005, 1.00, 0 % | 1.0003, 1.00, 3 % |
+| stall watch on, as before | 0.0888, 13.10 (lag 9.32, watch 8.87), 55 stalls | 0.7798, 1.30, 91 %, 0 stalls |
+| stall watch on, w | 1.0005, 1.00, 0 stalls | 1.0004, 1.00, 0 stalls |
+| stall watch on, w + r (the default now) | 1.0006, 1.00, 0 stalls | 1.0005, 1.00, 0 stalls |
+
+Sleeps, 1 ms asked (mean ms), shell / application: as found 5.50 / 1.62; user-interactive
+thread 6.15 / 1.94; task's tiers 9.93 / 2.27; activity 9.65 / 2.29; fixed priority 1.99 / 1.90;
+real-time thread 1.02-1.51 / 1.5; strict dispatch timer 1.05 / 1.21; the kqueue timer 1.46 /
+1.55; poll() in whole ms 1.28 / 1.90 - and 1.29 / 1.91 for 0.25 asked, where poll() with the
+timer takes 0.28 / 0.42. The 1 ms beat, gaps over 8 ms in 2 s (shell): as found 183, kqueue
+timer 2, the same in a real-time thread 0, real-time with plain sleep 0; from the application
+none in any row. The timer among poll()'s descriptors always ended the wait.
+
+**What that says.**
+- The runner's shell is the worst case and why: `taskinfo` reads apptype DAEMON_STANDARD, class
+  of service clamped to "utility", effective timer tier 3 (this macOS: tier 3 = the interval
+  times 4, at most 75 ms). The clamp is why asking for a class of service, the task's tiers or
+  an activity changes nothing there: the answers are "taken", the sleeps stay late. Only waits
+  the tier does not govern help: the critical kqueue timer, a strict dispatch timer, a
+  real-time thread.
+- **Started by the application the emulators were slowed too before the fix: 0.84 of real
+  time, slowed 89 % of the time** (factor 1.18 mean, 1.46 at most; the window not in front at
+  the start, in front at the end). There a sleep is only about 0.6 ms late; the cost is the
+  main loop's whole milliseconds (1.9 ms for a 0.25 ms wait), exactly Windows' case. So a
+  person's Mac very likely ran every printer some 15-25 % slow at rest, more under Klipper's
+  load - milder than the runner's 11-14 times, and the same remedy cures both.
+- The default is now **"wr"** (was "itawr" in the trial). w is the part that does it, in both
+  places. r is kept: on the strict timer alone a 1 ms sleeper still came over 8 ms apart 2-4
+  times in 2 s on the runner (never from the application), under the real-time policy never -
+  each such gap is a "stall" at the most to the watch; its cost is a thread that runs some
+  microseconds a millisecond. i, q, t and a are out of the default: none changed anything
+  alone in either place, "all" is no better than "w" within the noise, and i/q would put a
+  board emulator's busy processor threads above the user's other programs for nothing shown.
+  They stay as letters. The run process asks for nothing by default now (it waits for bytes,
+  not times). The window keeps its activity while a printer is shown (App Nap is the
+  application's; not measurable on the runner, harmless: idle sleep stays allowed).
+- The rows "w" and "stall watch on: w + r" are the new default measured already; the next
+  trial's rows "as started (wr)" and "stall watch on: as started" should repeat them: chips
+  1.000, factor 1.00, slowed about 0 %, stalls 0, from the shell and from the application, and
+  no "(the new wait did not work)".
+
+**The stall watch's signal.** stall_beat is a thread that sleeps 1 ms and writes the host's
+time; the others take 8 ms without a beat for "that emulator did not run". What it measures is
+whether the host woke a 1 ms sleeper in time - on a host that puts sleeps off (macOS tiers,
+Windows' 15.6 ms tick) every beat is late while the chip's processor thread runs unhindered.
+The threshold is not the weak point; the signal is. Right would be a beat that cannot be late
+unless the process really did not run: made by a thread whose wake-ups the host does not put
+off (what the fix does: a strict timer and the real-time policy on macOS, the high-resolution
+timer on Windows), or taken from the emulated processor's own progress (its thread stamping
+the host's time as it executes, read together with "halted": a halted chip is not stalled).
+The second is not built: it is the one to build if a host turns up where the first cannot be
+had.
+
+**Changed** (macOS only; Linux and Windows take the paths they took):
+- `qemu/hw/misc/scribbler_darwin.h` (new; all of the emulators' part) and four small hunks in
+  the patch (util/qemu-timer.c: qemu_poll_ns and qemu_sleep_ns_precise; util/qemu-thread-posix.c:
+  every thread's start; system/cpu-timers.c: once at the start; accel/tcg/cpu-exec.c: the align
+  sleep), plus stall_beat in printer_boards.c. Parts, each a letter in `SCRIBBLER_MAC_TIMING`
+  (not set: "wr" - see above; "0": none, as before): **q** / **i** every thread at the user-interactive /
+  user-initiated class of service; **t** the task's timer and throughput tiers at their best
+  (task_policy_set); **a** an NSProcessInfo activity (user initiated, latency critical; idle
+  sleep still allowed), reached through dlopen/dlsym - nothing new is linked; **w** waits that
+  end when asked: a kqueue EVFILT_TIMER with NOTE_CRITICAL and no leeway, as the main loop's
+  time to wait among its descriptors and as threads' sleeps (if such a timer ever fails to end
+  the wait, the emulator says so once and goes back to whole milliseconds); **r** the
+  real-time policy (THREAD_TIME_CONSTRAINT_POLICY) for the sign-of-life thread.
+- `host/core/src/timing_macos.rs` (new): `fine()` behind `timing::fine_timers()` for the run
+  process (nothing by default; t, i, q, a by the same letters); what `scribbler timing` prints on macOS - what the process was given (who
+  started it, role, tiers, classes of service, the kernel's coalescing scale per tier), each way
+  of waiting in both tables (as found; user-initiated, user-interactive, fixed-priority and
+  real-time threads; mach_wait_until; a strict dispatch timer; the kqueue timer alone and under
+  poll(); poll() in whole ms; spin; the task's tiers; the activity), a loop that never waits
+  (is it the waits or the processor?), and the emulators once per part and for all, then with
+  the stall watch on (`SCRIBBLER_STALL_WATCH=2`: on without Klipper, new) - columns "by lag",
+  "watch", "stalls" say who asked for the factor.
+- The window: `gui/macos_activity.h` (the activity while a printer's screen exists, in
+  FineTimers), `gui/timing.h` (Help > "Measure this computer's timing…": runs the tool as the
+  window starts a printer, shows the table, Copy / Save; `scribbler-gui --timing FILE` does only
+  that and writes FILE - on macOS `open -W -n scribbler.app --args --timing FILE`).
+- release.yml, macOS Timing step: `sudo taskinfo $$` (the kernel's account of what the runner
+  gives), the table from the command line, the table from the application opened with `open`.
+  Artifact timing-macos: taskinfo-macos.txt, timing-macos.txt, timing-macos-app.txt.
+- Not done: Info.plist keys (NSAppSleepDisabled: the activity does it while a printer is shown);
+  starting children at a class of service (posix_spawnattr_set_qos_class_np can only lower);
+  the board watch thread is not real-time.
+
+**Verified here:** qemu-system-arm builds on Linux with the hunks (private directory; the other
+three not rebuilt - the owner's computer was loaded) and `scribbler timing --emulators` with it:
+chips 1.0000, factor 1.00, 13,600 messages a second; cargo test (170 + the others); `cargo check
+--target x86_64-pc-windows-gnu`; stand-alone printer_boards 66 checks; timing_macos.rs and
+scribbler_darwin.h compile and link for aarch64-apple-darwin (zig), macos_activity.h compiles
+(zig c++), widgets.h + timing.h compile against Qt on Linux; the patch applies to the untouched
+QEMU release; the workflow file parses. **Not verified:** a person's Mac; the default "wr" as
+a default (its parts were measured as rows; one trial run to repeat them); the window's Help
+action and its activity seen by a person. Not done: all four
+emulators rebuilt, a K1C to Klipper ready on them, the window built whole (other jobs' work in
+main.cpp), chip-check, describe-all.
+
+**Reading a trial run** (job "macOS dmg", step Timing, or the artifact; written before the first
+run - the rows are named "as started (wr)" and "all (itawr)" now):
+1. taskinfo and the first block: the role and tiers the runner gives, and the scale per tier
+   (which tier is "times 8").
+2. Sleeps table: a row is good when 1 ms asked takes under about 1.3 mean and the 0.25 column
+   under 0.5. Expected good: real-time thread, kqueue timer, dispatch strict; telling: whether
+   "user-interactive thread", "task's tiers" or "activity" alone do it.
+3. Beat table: "over 8" must be 0 for "... in a real-time thread" (what the beat thread is now).
+4. Emulators: "as before (0)" should repeat factor ~14; "all (itawr)" should read chips ~1.000
+   and factor 1.00, and with the stall watch on, stalls 0. The single-letter rows say which part
+   is needed; if "w" alone does it, the default can drop q/i/t/a/r.
+5. "started by the application": the same tables for a process started by the window.
+If "(the new wait did not work: whole ms)" shows, the kqueue timer does not wake poll() there:
+the main loop needs another wait (the dispatch or real-time rows say which).
+
+**For the owner's Mac** (the runner is a virtual machine, and its shell a launchd job's child;
+its application run had the window in front by the end): Help > "Measure this computer's
+timing…" in the window, once with the window in front throughout and once with the window
+minimised or behind another application for the whole measurement (what App Nap does to the
+emulators is the open question); `scribbler-cli timing --emulators` from Terminal; and for a
+running printer `sudo taskinfo PID` of one qemu-system-arm (eff latency qos, qos clamp). Send
+the three tables. In each the row "as before (0)" is what his Mac did until now and "as started
+(wr)" what it does now. `SCRIBBLER_MAC_TIMING=0` in the window's environment gives the old
+behaviour back for a whole printer.
+
+## Attachments, second part: the other printers, the other chips, the window; what is left (2026-12-03)
+
+Continues "Attachments: a USB-RS485 adapter and a CFS on any printer". All runs with this job's
+own emulators (the shared QEMU tree built in ~/scribbler-work/src/attach-work/qbuild) and
+launcher; no speed tweaks; nothing printed; the printers were deleted afterwards.
+
+- **SEEN, K1C without the CFS kit** ("attach K1C" from golden k1c-stock, 1.3.3.5): CH340 adapter
+  and a model box attached before the start: "ch341 1-1.1:1.0 ... attached to ttyUSB0" (behind
+  QEMU's hub on the DWC2), the README's snippet reads f7fe1100a101004346534100...0a11. A second
+  adapter chip=cdc-acm plugged into the running printer -> ttyACM0 a few seconds later, its
+  own box answers. chip=ft232r is refused ("has no driver for ft232r (ftdi_sio); it has
+  ch340, cdc-acm"). Once, the box's boot loader answered 0.5 ms after the question (it had
+  just been powered) and the snippet read nothing though the tap shows the answer going to the
+  printer; the two runs after it read the answer. Not looked into.
+- **Twenty attach / detach** of an adapter on that running K1C, as fast as the commands go: 20
+  of 20 done, no hang; the K1's kernel needs seconds to enumerate, so most rounds were over
+  before it saw the device (dmesg: 4 attached, 3 disconnected over 26 rounds); an adapter
+  plugged in afterwards enumerated (ttyACM1). A loop that waits for the kernel each round was
+  not run to twenty.
+- **SEEN, Hi** (T113; "attach Hi" from golden hi-cfs-stock, which has its own box): chip=cdc-acm
+  refused ("it has ch340"); CH340 -> ttyUSB0 (sunxi-ohci, usb 2-2); the attached box is box 2,
+  answers the snippet; `control ID cfs2c=out cfs1b=out` took a spool from each of the right
+  boxes; Klipper came to ready as before. An adapter added while it ran -> ttyUSB1 behind
+  QEMU's hub ("hub 2-3:1.0: 8 ports detected").
+- **SEEN, SV08** (a fresh "attach SV08", image 2.3.3, adb=on): ch341 is a module there and
+  udev loads it: ttyUSB0, /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0, the box answers.
+- **SEEN, the other chips on the U1**: ft232r, cp2102 and cdc-acm each plugged into the running
+  U1 with a model box: "FTDI USB Serial Device converter now attached to ttyUSB1", "cp210x
+  converter now attached to ttyUSB2", "cdc_acm 1-3.6:1.0: ttyACM4", by-id names for each;
+  each box answers the snippet - four adapters and four boxes (one of them firmware) at once.
+- **Snapshot**: `snapshot` of that U1 and `create NAME from=` it: the new printer's tree has
+  the four adapters and boxes. It was not started.
+- **Window** (`gui/attach.h`, a group box in the USB page under the sticks, `UsbPage::
+  addSection`): tree of adapters with their units, "Add adapter…" (kind, chip - the kernel's
+  first; a chip without a driver is marked and wants the tick "although the kernel has no
+  driver"), "Plug in a unit…" (kind, slots), "Remove"; the device node per adapter, asked
+  through adb at the start, after each action and every fifth refresh. Self-test words
+  `attach usb-rs485 name=x`, `attach cfs to=x`, `detach x`. Seen on a virtual display with
+  the Hi: an adapter added through the section while the printer ran
+  (~/scribbler-work/src/attach-work/shots/usb-page-hi-end.png, taken before the "What it is"
+  column got its tips and the shorter "no device" text). The two dialogs were not driven or
+  looked at.
+- **Known**:
+  - A printer with a remembered adapter does not start on emulators built before d44a650
+    (the board's emulator ends on the unknown `-device`); `attach` on such a running printer
+    says so. The launcher does not check for the device before a start.
+  - Every bus numbers its boxes from one, so the first box of each bus has the same chip
+    number and serial (43465341...0a, NOCRYVMCFS000000001) - also the same as a printer's own
+    first box. Software that tells boxes apart by serial across buses would be confused.
+  - A firmware unit's emulator stays up when its adapter is detached from a running printer.
+  - `scribbler logs` does not collect run/NAME.tap or the units' consoles yet.
+- **Not done**:
+  - **USB-CAN** (step 4): no gs_usb device model, no CAN bus between attachments, no
+    `usb-can` in the catalogue. The kernels: gs_usb and slcan are in the U1's, the SV08's and
+    the K1 CFS-C line's; none in the stock K1's or the T113s'. A plan: a `scribbler-gs-usb`
+    USB device speaking candleLight's protocol (1d50:606f: host format, bit timing, mode,
+    bulk frames of 20 bytes with the echo id), on a bus object that the units' CAN far ends
+    (bxcan records, as t113_rs485.c's `can` far units use) and a test peer join.
+  - Native ports (the U1's CAN connector on its main chip's bridge, a spare UART with a
+    transceiver) as places for a unit; the K1 kit and the built-in boxes shown in the tree
+    as fitted attachments and composed from attachments.json; other units (lite, mini, nano,
+    the CFS-C box); `chardev=` (a developer's own far end on a socket) in the launcher;
+    which head each slot feeds; a CH340 cable-pull control (the device has `control
+    cable=off`, no command uses it).
+  - A full build.sh from a clean clone and the macOS / Windows builds of usb_adapter.c were
+    not run by this job.
+- Regression for the later commits: cargo test (core 164 + attach's 3) and the Windows check
+  before the window's commit; the window built from exactly the committed files in a clean
+  copy. describe-all not run again (cfg.rs untouched since it was identical).
+
+## USB: sticks from a file or a folder, and this computer's own USB devices - `scribbler usb` (2026-12-03)
+
+Work files (not in the repo): `~/scribbler-work/usb-job/` - shots/ (screenshots), logs/
+(cycle logs, the K1C console with the oops), cycle.sh / tap.sh / shot.sh, qemu-build/ (an
+emulator build of its own with the DWC2 fixes and libusb; only qemu-system-mipsel built).
+
+**Part A - sticks** (`host/core/src/usb.rs`, `fat.rs`; `cli/src/usb.rs`; `ffi/src/usb.rs`; `gui/usb.h`)
+- `scribbler usb ID` / `plug FILE|FOLDER [ro] [name=] [size=]` / `new SIZE` / `unplug WHAT`.
+  machine.json "usb": {"sticks": [{slot usb1..usb8, kind file|folder, path, ro, name, size}]}.
+  QEMU ids: drive `usbN`, device `usbNdev`, serial `SCRIBBLERUSBN` (how the guest's disk is
+  found again for unmounting). Hot-plug: HMP `drive_add` (so `snapshot=on` can be had for a
+  read-only FILE) + QMP `device_add usb-storage,removable=on` on the board's "usb.stick.bus",
+  NO port= (QEMU chains a hub where the bus has one port: the DWC2). At a start: the same as
+  -drive/-device, from `runner::start` (not `board_args`: the runner's command-line tests are
+  untouched), with the board's "usb.option" (usb=on for nebula/k1).
+- fat.rs: FAT32 writer (MBR + one 0x0C partition at sector 2048, 2 FATs, LFN, UTC times) and
+  reader/checker (any FAT32 volume; chains walked against the table with each cluster owned
+  once; dirty flags read). `fsck.fat -n` and mtools agree with what it writes (checked by hand,
+  not a cargo test). A file >= 4 GiB, a name FAT cannot hold, a second name differing only in
+  case, a link to a folder: left out and said (`Built::left_out`). exFAT: not made (said).
+- Copy-back rule: at the top of usb.rs, and in README "USB sticks". Unplug asks the guest to
+  unmount through our adb (`let_go`: finds the disk by the USB serial in /sys, sync, umount of
+  every mount of it); `Machine::stop` does the same first (`before_stop`), the runner copies
+  back after the emulators ended (`stopped`). A folder stick's image and list live in
+  `<printer>/usb/usbN.img|.json`; the list (manifest: path, size, mtime, sha256) is what
+  "changed" is judged by; a list left by a run that died is copied back at the next start
+  before the stick is made anew. An inconsistent image is kept as `usb/usbN-kept.img`.
+- **QEMU's DWC2 model had two faults** (patch section hw/usb/hcd-dwc2.c; README "Changes to
+  QEMU itself"): remote wake-up of a suspended port, and packets of disabled channels /
+  removed devices carried out later (DMA into freed kernel memory). **A source build with an
+  existing QEMU tree does not get them from build.sh** (it applies patches/ only to an
+  untouched tree): `build.sh --clean`, or apply that section by hand. The shared tree
+  ~/scribbler-work/vm/qemu has them edited in place; the installed build (v0.1.5) has NOT.
+  Could a released version have met them? Fault 1 needs a hub with nothing active behind it
+  (a stick unplugged again): no released version plugged anything into a K1 at run time, and
+  the CFS kit's adapter is never idle-suspended while Klipper holds it - not met. Fault 2
+  needs a channel disabled with a transfer pending and the buffer freed: possible in principle
+  with the kit's adapter at a Klipper restart (ttyUSB closed), never seen or reported.
+  adb_via=stick is the K3 (EHCI/OHCI, not the DWC2): not affected.
+- usb=on on every K1-family and Nebula start: idle cost not measurable (board emulator 55.6 %
+  of a core without, 46-62 % with, four samples, host load 10-19); the guest's interrupt count
+  for the controller stays 0 with nothing plugged in; kernel log: "hub 1-0:1.0: USB hub found",
+  usb1 autosuspended; no change on the screen. One "IRQ Error, cpu: N Cause:..." line at 1.6 s
+  of boot and one during a write to a stick were seen with usb=on; whether the first is there
+  without usb=on was not checked (harmless message of Ingenic's irq dispatch).
+- On the K1 family every device behind QEMU's hub runs at full speed (12 Mb/s): QEMU's
+  usb-hub is a USB 1.1 hub. Fine for G-code; a 130 MB update file takes its time.
+- The K1's sd letters go up at each plug-in (sda, sdb, ...): its automount script tries the
+  whole disk as exFAT first, and Creality's exFAT driver keeps a reference when that fails.
+  The firmware mounts whichever letter; nothing of ours.
+
+**SEEN (all from golden snapshots; fast heating on for the prints; host load 10-40 throughout, so
+the seconds below are upper bounds)**
+- **K1C** (k1c-stock, own emulator build with the DWC2 fixes): hot-plug -> /tmp/udisk/sda1, the
+  screen's Files > "USB drive" tab lists the stick (shots/k1c-05, k1c-06); the file opened and
+  printed from the screen: "Starting SD card print" ... "Finished SD card print" (k1c-07);
+  files the printer wrote (cp over adb, a new folder, an appended file) back in the folder on
+  unplug; 20 of 20 plug/unplug cycles (seen mounted after 3-4 s, gone after), no oops,
+  Klipper ready; an update file on the stick FOUND: "New version is found ... 1.3.3.46 ...
+  Upgrade" (k1c-10; cancelled, not installed). Before the fixes: the second plug-in hung the
+  board in interrupts; one oops in ubusd (logs/k1c-oops-console.log).
+- **Hi** (hi-cfs-stock, the installed emulator): a folder plugged while off is in at the start
+  (/mnt/exUDISK, on usb-bus.2; the adb adapter on bus 3); "USB drive" tab (hi-03); the screen
+  copies the file to its storage and starts it (work_handler start print; it then paused for
+  filament - "Enable CFS" had been switched off on a printer whose filament is in the CFS;
+  cancelled); printer-written files back in the folder; 20 of 20 cycles (7 s at first, 21 s
+  at the end, under load 30-40). An update file on the stick was NOT offered by the Hi's
+  screen (same version, and renamed to 1.1.0.99): its trigger is unknown.
+- **U1** (u1-stock, the installed emulator): hot-plug -> usb 3-1 (the EHCI socket, usb-bus.1;
+  the four heads stay on 1-1.1..4), /mnt/udisk, Moonraker lists ".udisk/usb u1 square.gcode";
+  printer-written files back in the folder; 20 of 20 cycles. NOT done: a print from the stick
+  and a picture of its screen's file page (Klipper had shut down with "Timer too close" at
+  that start, before any stick, host load 27; then the owner asked for a lighter load).
+- The window: gui-usb-page-hi.png (a folder plugged in from the page), gui-usb-page-pc.png.
+- NOT run: SV08 (usb-bus.0 is a guess from the code), Nebula/KE, K2, K3, i7/i8; Windows and
+  macOS (the HMP quoting of a Windows path in drive_add is written from the documentation).
+
+**Part B - this computer's devices** (`host/core/src/usbhost.rs`; the same CLI/FFI/page)
+- `usb ID pc` (list), `usb ID plug pc:VID:PID|pc:BUS.PORT [keep] [--force]`, `usb ID unplug pcN`
+  ("attach" is the attachments job's word). QMP `device_add usb-host,hostbus=,hostport=` on
+  the same socket bus; machine.json "usb": {"pc": [...]}; an entry without keep counts only
+  while its device is in the running emulator; kept ones are given at each start
+  (`usbhost::start`, one that is not there or not permitted is left out, said).
+- Linux: everything from /sys, nothing opened: classes, drivers, disks and their mounts,
+  network adapters and whether up; permission by access() on /dev/bus/usb/BBB/DDD; the udev
+  rule printed for a device without it. Windows: QEMU's `info usbhost` (an emulator started
+  with -M none for the question) + `reg query ...Enum\USB\VID_&PID_ /v Service` for the
+  driver (WinUSB or not; Zadig named). macOS: `info usbhost` + the truth about root.
+- release.yml: --enable-libusb, the libusb packages for Windows (msys2) and macOS (brew),
+  packaging/licences/libusb-LGPL-2.1.txt into each package, libusb-1.0.so copied into the
+  AppDir by hand (it is on the AppImage exclude list), checks in each Smoke test.
+- **SEEN (Linux, the one device the owner named, a USB 3 stick; K1C on the own build)**: listed
+  as "can be plugged in" (the others: refused or "no permission" with their udev rule - read
+  from /sys only); plugged in: the host's driver goes from usb-storage to usbfs, the K1C
+  enumerates it (full speed behind QEMU's hub, "invalid maxpacket 1024, setting to 64"),
+  usb-storage binds, SCSI inquiry answers; given back: usb-storage has it again, same device
+  number. keep: released when the printer stopped, taken again at the next start, seen by the
+  guest. **The stick's medium was not there** (it had been ejected on the host: size 0, "No
+  medium found"), so no file was listed, read or written - nothing was written to it at all.
+- NOT proven: reading/writing a real stick's files; whether a SuperSpeed stick's 1024-byte
+  endpoints work at full speed behind the K1's hub (the kernel clamps them to 64); any device
+  on the Hi/U1 (EHCI: high speed); the refusal paths by running them (unit tests and the
+  listing only - plugging a refused device in was not tried); Windows, macOS.
+- **What the next trial workflow run must show**: (1) all three jobs configure QEMU with libusb
+  ("libusb" in configure's summary; the emulators' cache is built anew since release.yml
+  changed); (2) each Smoke test's new lines pass: `-device help` has "usb-host" (Linux: the
+  three emulators), libusb is in the package (squashfs-root .../libusb-1.0.so*, and `ldd`
+  resolves it INSIDE squashfs-root; Windows qemu\libusb-1.0.dll; macOS Contents/libs/
+  libusb-1.0*.dylib) with libusb-LGPL-2.1.txt beside; `info usbhost` runs on Windows and
+  macOS without an error; (3) the AppImage's size change (libusb is ~100 KB); (4) macOS:
+  dylibbundler and the codesign loop take the new dylib (the signing step may need it named);
+  (5) Windows: the pwsh line piping "info usbhost" into qemu is untested syntax-wise.
+  libudev.so.1 is libusb's own dependency on Linux and is left to the system.
+
+**Left / mind**
+- `scribbler usb ID pc` on Windows/macOS needs a libusb emulator; with an older one it says so.
+- The GUI offers no --force; the State column is narrow (its tooltip has the whole reason).
+- A stick's label is not checked against what the firmware shows; `new` makes FAT32 only.
+- Copy-back of a very large folder runs inside `stop`'s tidy-up: a start right after may wait.
+- `Machine::stop` now asks the guest to unmount rw sticks first (up to 30 s if adb hangs).
+
+## The Snapmaker U1's hand actions in the window: "Tool heads and build plate" (2026-12-03)
+
+Follows "The Snapmaker U1: the docks" and "The Snapmaker U1 in the 3D view". Commits 51b0ab2,
+1cac391, fba1023 (three small fixes), ad60594 (status), 0fdeec1 (the firmware's asks), ad0b3b4
+(the window), e5a1d9b (the 3D view's plate) and this section's. Pictures:
+~/scribbler-work/src/u1-hands-job/shots/ (s00-s16); logs beside them.
+
+**What it is.** What `scribbler control ID plate=off` and its fellows do had no place in the
+window; the firmware's Device Calibration asks "Remove the PEI sheet" and one had to go to a
+terminal. The printer window's "At the printer" panel now begins, on a printer whose status has
+`docks`, with a section "Tool heads and build plate" (gui/u1hands.h, class U1Hands; main.cpp
+only makes it in buildHands(), calls its sync() in display() and its asked() in lan()):
+- **Build plate taken off the bed** (also in the "At the printer" menu): `plate=off|on`;
+- for each head 1-4 (T0-T3) **Where it is**: In its dock / On the carriage / Taken away
+  (`headN=in`, `tool=N`, `headN=out`); **Dock jammed** (`dockN=jam|ok`); **Filament out**
+  (`filamentN=out|in`);
+- **Mains cut** (also in the menu): `mains=off|on`;
+- folded away, **Nozzle offsets (advanced)**: X, Y, Z of each head (`headN_offset=x/y/z`).
+Every control is the same `control` word (PrinterWindow::control) and shows what status
+reports twice a second, so a change from the command line and a head the firmware's own tool
+change fetched show too. Heads are named as the screen names them (1-4) with the G-code's T0-T3.
+
+**Nothing is switched off for a reason, on purpose.** The simulator takes every one of these
+words at any time (printer_boards.c boards_set_control): `tool=N` with another head carried puts
+that one into its dock, the plate comes off during a print, a head goes onto the carriage while
+it stands in a dock. The window mirrors that and says in tooltips what a word does beyond the
+obvious; a rule of the window's own would be invented. Mains and Filament out are greyed, with
+the reason, only when the printer's emulator does not report them (an emulator older than
+ad60594: **the installed emulators until the next install**).
+
+**Status gained two things** (printer_boards.c, no World or description change): `printer.mains`
+(true: on; only on a printer that watches the mains) and `printer.docks.filament` ([true for a
+head with filament in it]) - `control mains=off` and `filamentN=out` were not reported back.
+
+**The hint** (a framed line above the controls, the control's label bold). The core asks the
+printer's Klipper (moonraker.rs `asks`, `asks_of`; `lan status` gains "asks" on a U1 - one more
+Moonraker query every 3 s on this model only):
+- `extruder_offset_calibration.calibration_step` = `plate_detection_error`: the check found the
+  plate - "The printer is asking for the build plate to be taken off";
+- `save_result_completed`: the offsets are saved - "... to be put back";
+- `..._wait_cooled` that has lasted 6 s: the step after which the screen shows "Remove the PEI
+  sheet" (between two nozzles it lasts a moment; the screen's page itself is the firmware's GUI
+  program's and is not readable through Moonraker - gui.log has it, which needs adb);
+- `exception_manager` with error 523 / 40 (code 0002-0523-000N-0040, "Toolhead N+1 detached"):
+  "... asking for tool head N+1 to be put back into its dock".
+Each only while the simulated machine is not already so (the firmware's list keeps an error
+after its cause is gone).
+
+**The 3D view** shows the plate taken off: looks.json parts with `"plate": true` (the U1's rim,
+tab and text) and the plate with its lines are left out, a darker bed 0.7 mm lower is drawn
+(view3d.h setPlate; a reshape when it changes). Not drawn: the bed's calibration hole. Printed
+plastic stays where it was.
+
+**Small fixes on the way.**
+- `upload` / `files` on a switched-off U1: printer_data is on the oem partition and its gcodes a
+  link to /userdata/gcodes - `Machine::data_place` goes to the partition the link's first part
+  names (51b0ab2). SEEN: uploaded off, listed by `files` and by Moonraker after the start.
+- `scribbler logs` on a switched-off printer takes moonraker.log from its storage
+  (`Machine::stored_log`, through the same link; 1cac391). SEEN on the U1.
+- `create NAME snapmaker-u1 FILE` with a file not built by Snapmaker: the note ends with "A
+  printer made straight from such a file may not start: make one from Snapmaker's own update
+  first and put this file on it with install-update, or use a recipe that does" (fba1023;
+  install-update's note is as it was). SEEN with the Extended Firmware's tagged release.
+
+**SEEN** ("U1 hands job" = `create from=u1-stock fast_heat=on`; **fast heating on**, nothing
+else; a private qemu-system-arm with the status change by SCRIBBLER_QEMU and a private launcher;
+shown in the owner's launcher by --show; the controls clicked with xdotool in one --view window
+on a private Xvfb; host load 20-40 for most of it, time up to 10 times slower):
+- **Plate.** `EXTRUDER_OFFSET_ACTION_DETECT_PLATE PRESENCE=0` (the command behind the page's
+  Next) with the plate on: "The plate has not been removed", the screen "Heated Bed Detection
+  Anomaly ... PEI sheet detected as not removed", step plate_detection_error, the hint (s01,
+  s15). The checkbox ticked: status plate false; the same command passes, plate_detected, -0.650
+  beside and -2.750 over the hole (s02, s03); the view with the bare bed (s04, s16). The screen's
+  own wizard was not driven to that page (the recipe u1-stock does that with `control`).
+- **A head taken away.** Head 4 "Taken away", T3: "Extruder extruder3 is not allowed to switch,
+  detected that extruder3 is detached", extruder3 UNKNOWN, the screen "Toolhead 4 detached.
+  Manually reinstall the toolhead into its dock" (s05, s06); the hint for it (s14).
+- **A head on the carriage by hand.** Head 3 "On the carriage": status at [dock, dock, carriage,
+  dock], tool 2; the firmware extruder2 ACTIVATE (active and grab-valid pins), extruder PARKED;
+  the view with head 3 on the carriage and its dock empty (s07-s09).
+- **A dock jammed.** Dock 2 ticked, T1: "extruder1 pickup failed" (error 523 / 23), as from the
+  command line (s10, s11).
+- **Mains cut during a print** (u1-square-1.gcode by run-test, cut after the first 20 mm of
+  filament): "mcu: Power loss triggered" (0003-0522-0000-0017), Klipper shut down,
+  power_loss_flag 1 (s12, s13). Mains on, FIRMWARE_RESTART: ready again, and the screen asks
+  "recovery printing - The printer was powered off during printing, do you want to resume
+  printing?" (s14) - not answered; the recovery itself is still untried.
+- Filament 2 "out": filament_motion_sensor e1_filament filament_detected false (s14, with the
+  offsets folded out showing 0.12/-0.08/0.04 and the others).
+**Built, not seen:** the "put the plate back" hint (save_result_completed) and the lasting
+`_wait_cooled` one - both need the screen's offset calibration (40 min and more); changing an
+offset from the window; the two menu entries; the greyed controls with an older emulator; macOS
+and Windows (the code is plain Qt widgets; no variable named near/far/small/interface).
+**Checks:** cargo test 168 + 15 + 7 + 2 + 2 passed; cargo check x86_64-pc-windows-gnu;
+describe-all byte-identical (24 files); the GUI builds (private directory); qemu-system-arm
+builds (private directory; the other three emulators not rebuilt - the change is in
+printer_boards.c's status only). Not run: the stand-alone C tests, chip-check.
+
+**Mind / open:**
+- **Nothing is installed.** The window with the installed emulators shows the section with
+  Mains and Filament greyed.
+- **A --view window of a U1 took 116 % of a core** on the job's Xvfb - that is software OpenGL
+  (llvmpipe), with the "At the printer" tab in front of the 3D view. Not profiled: whether the
+  3D view repaints while hidden (it polls the motion record every 40 ms and repaints on a
+  change), the screen's picture, or software GL alone is for the performance investigation,
+  on the real display's GPU.
+- The firmware's error list is not cleared by putting things right: the hint looks at the
+  machine, not at the list alone.
+- The hint for the plate is the calibration's only; a print started with the plate off (the
+  firmware's "The plate has been removed") gets none.
+- A commit of this job once took files another job had staged; from that came agent-rules'
+  line on private indexes.
+- The printer "U1 hands job" is deleted; the owner's "U1" and "U1 extended" were not touched.
+
+## Simulated controller chips: our own model of a chip's Klipper firmware in place of the firmware (2026-12-03; K1C)
+
+The owner's wish (to-do "Simulation or emulation, a choice for every part"): a printer's Klipper
+chips as models of our own, chosen per printer and per chip, changeable later, for when the
+chips' firmware is not what is being tested. Built for the K1C's three chips; design, the whole
+command table, the per-printer estimate and the working notes: `~/scribbler-work/src/simulated-chips.md`.
+
+**Use.** `scribbler set ID chips=simulated` (all chips) or `chip.NAME=simulated|emulated` (one:
+mcu, nozzle, bed as `status` lists them; Klipper's names nozzle_mcu, leveling_mcu are taken too);
+also at create (`create NAME from=k1c-stock chips=simulated`). Read at each start; emulated
+unless set. `status` has "chips": each with kind, running_as, and for a simulated one its state
+(waiting / configured / shutdown), commands, steps, late commands and the error it stopped
+with. The Hardware dial's Simulated sets chips=simulated on the K1C (`simchips::PROVEN`),
+Emulated chips=emulated, Mixed leaves it unset; the create dialog lists "Controller chips" among
+the hardware settings (through `tweaks::model_view`, no GUI code), and the Tweaks tab's note
+names each chip's kind (`simchips::note`, in place of the old "do not exist yet" text). A list
+with a switch per chip in the window is NOT made (GUI work).
+
+**Where it lives and why.** In the chip's own emulator process: the same
+`qemu-system-arm -M printer-boards,desc=...,chip=N,world=...` with `sim=<firmware file>` and no
+`-kernel` (runner.rs `chip_args_with`). The processor is never started (`start_powered_off`);
+`klipper_sim_board.c.inc` gives the protocol engine the chip's line (gd32f303.c "a chip without
+a program": the boot loader's handshake, the hold queue and the deadline watch stay in front of
+it) and its pins. So everything the simulator has - axes, frame stalls, heaters, fans, drivers,
+gauges, accelerometer, the World between emulators, the shared slowed clock, lag reports, the
+stall beat, taps, QMP - is used as it is, and any mix of simulated and emulated chips is just
+"three emulators on one World". The chip's clock is QEMU_CLOCK_VIRTUAL (the printer's one
+shared time) at the dictionary's CLOCK_FREQ; -icount is kept on the command line so that
+cpu-timers.c's board watch does not take the process for the board's. Everything the firmware
+would do at a clock is a timer in one heap run in clock order; the model is woken at most every
+50 us.
+
+**Files.** qemu/hw/arm: `klipper_sim.c.inc` (the engine: no QEMU in it), `klipper_sim_prtouch.c.inc`
+(Creality's probe), `klipper_sim_board.c.inc` (the glue; printer_boards.c includes it and gains
+the machine properties `sim` and `sim-state`), `klipper_sim_test.c.inc` (stand-alone test, a
+made-up dictionary: `cc -DKLIPPER_SIM_TEST -x c -o t klipper_sim.c.inc -lm && ./t`),
+`klipper_sim_replay.c.inc` (the replay comparison). host/core/src/simchips.rs (settings,
+status, the dial's part, tests). tools/simchip-replay.py. No QEMU-core file changed: the patch
+file is as it was; the .c.inc files are linked into the tree by tools/link-qemu-tree.sh like
+the others.
+
+**The protocol** is written from Klipper's documentation and from the emulated chips' tap logs;
+no Klipper code is copied (the repo is GPL-2.0-or-later, Klipper GPL-3.0). Creality's probe was
+learnt from their compiled object (the trigger rule) and from taps.
+- The dictionary is the user's firmware file's own (the zlib stream in it, found at start).
+  For each command the engine has no model of, one static string is added ("<command>: no model
+  in the simulated chip - set chip.NAME=emulated") and the dictionary compressed again - that is
+  how the error reaches Klipper's log and the screen. The K1C's dictionaries have 11 such
+  commands (thermocouple x2, config_spi_shutdown, debug_read/write, Creality's older hx711s x3
+  and dirzctl x3), so a K1C never gets the dictionary byte for byte. No firmware file: the
+  emulator refuses to start the chip, saying so.
+- Modelled: identify, clock, config and its CRC, shutdown / is_shutdown / emergency_stop / reset
+  ("starting", clock 0, pins let go), stats; steppers (both-edge), trsync, endstops, analogue
+  inputs with the range check, digital outputs with slow PWM and max_duration, tmcuart (datagrams
+  given whole to the driver model), SPI + ADXL345 streaming, buttons, counters, neopixel;
+  Creality's fan check and both halves of prtouch_v2.
+- "Timer too close": a command that schedules for a clock already past when it arrived. What
+  then happens is what the dictionary says the firmware does: stock Klipper has it as a
+  shutdown string; Creality's has it as a printed line and runs the thing late - the model does
+  the same, and writes `late: "<command>" came N ms after what it schedules` to <chip>.err.
+  "Move queue overflow" is kept (move_count is the firmware's own: 3794 / 1790 / 1193 on the
+  K1C by a table in the glue, else 1024).
+- Found on the way, each a line of comment where it is: after a homing Klipper sends
+  `reset_step_clock clock=0` and counts the next interval from there in 32 bits; Creality's
+  `deal_avgs_prtouch` does not return until it has its readings, so its block is acknowledged
+  only then (`ks_hold`) or Klipper asks again every 10-160 ms and gives up; a step of the
+  probe's own Z stepping is a whole pulse (two edges, two microsteps with the drivers' double
+  edge); the probe steps the same motor as Klipper's stepper, so a stepper sets its direction
+  pin by the pin's real level.
+
+**What a simulated chip is not** (`simchips::LIMITS`, in the help and the create dialog): no
+firmware faults, no new program (the loader's version handshake is answered; a program written
+through it is kept in chip-flash and its dictionary served at the next start, nothing of it
+runs - NOT tried), no processor to overload. The probe's spike filter (tri_hftr_cut) is not
+modelled. A simulated E230 keeps its stated 72 MHz where the emulated one runs at half of it.
+
+**Seen** (K1C from the golden printer k1c-stock, firmware 1.3.3.5; host load 1-8; printers
+"simchip sim" and, emulated, "simchip ref"):
+
+| Test | chips | Result |
+|---|---|---|
+| Klipper ready | all simulated | yes, each start (12 starts; one "mcu: Timeout on connect" at a start under load 44, not seen again) |
+| G28 | all simulated | X, Y against the frame (sensorless), Z by prtouch across the bed's and the mainboard's chips; ends at z 5.82 (emulated: 5.83); no speed-ups |
+| BED_MESH_CALIBRATE, real probing | all simulated | 25 points, 0.180..0.204 mm on the flat bed (spread 0.025); no speed-ups |
+| heating + a short print (three layers of a 30 mm square) | all simulated | complete, no errors; fast_heat=on; 516 s wall, 59.3 s printing |
+| the same print | all emulated (same build) | complete; 529 s wall, 59.1 s printing |
+| the same print with a pause and a resume from Creality's LAN service | all simulated | paused (head parked at X 219, lifted 50 mm, steady), resumed, complete |
+| FIRMWARE_RESTART | all simulated | "reset" -> "starting" -> configured again, ready |
+| M112, then FIRMWARE_RESTART | all simulated | all three "shutdown: Command request"; ready again |
+| SHAPER_CALIBRATE AXIS=X | all simulated | the accelerometer path works (30105 adxl345_data blocks, the sweep ran 5..133 Hz) but it ENDED in "MCU 'mcu' shutdown: Move queue overflow" - the failure the emulated K1C is known for at this step (the golden printer's note); whether the model is any stricter than the firmware there was not looked into. FIRMWARE_RESTART right after did not bring Klipper back (a whole restart did): not looked into |
+| the same print | mainboard emulated, nozzle + bed simulated | complete, no errors |
+| G28 | bed simulated alone | complete (probes 0.140 / 0.135) |
+| a command without a model | nozzle simulated; a `[hx711s]` section put into printer.cfg | Klipper: "MCU 'nozzle_mcu' error during config: config_hx711s: no model in the simulated chip - set chip.nozzle=emulated" (klippy.log, `scribbler wait`'s error, status's chip error); after `set chip.nozzle=emulated` and a restart: ready. The printer's screen was not looked at |
+
+Print compared, simulated against emulated (motion.log of each run): extruded 49.67 mm both;
+three layers, 15.97 / 15.96 / 15.15 mm against 15.97 / 15.98 / 15.16; end of the last line the
+same but for where the log was cut. **One difference: the layers lie at 0.1 / 0.3 / 0.5 mm with a
+simulated bed chip and at 0.2 / 0.4 / 0.6 with the emulated one** (also in the mix with the
+mainboard emulated). Creality's probe module times the gauges' record by the bed chip's ticks:
+the emulated E230's clock runs at half its stated rate, so its three readings before the
+trigger look 19 ms long where they are 38; the simulated chip says 39. With the true time the
+module puts the bed 0.055 mm lower, and takes its `noz_ex_com: 0.06` off besides. So the
+emulated chain lands on the commanded height by its clock's fault (or the simulated bed's
+stiffness was set by it); the simulated one shows what the module computes from true times on
+a machine whose nozzle does not grow when hot. OPEN: either the E230's emulated clock is put
+right and `gauge_per_mm` looked at again, or the difference is accepted and said.
+
+**Replay comparison** (tools/simchip-replay.py, ignored cargo test
+`replay_of_recorded_chips_is_equivalent` with SCRIBBLER_SIMCHIP_RECORDINGS): an emulated K1C's
+tap logs through start + G28 and through start + heating + the print, replayed into the
+engine: "equivalent" on all three chips both times (mainboard: 10330 and 15481 commands).
+What it compares and what it plays from the recording is at the top of
+klipper_sim_replay.c.inc; the gauges, fans, buttons and accelerometer are counted only. It
+found a real fault (moves after a trigger). Recordings: ~/scribbler-work/src/simchip-work/rec.
+
+**Processor time** (per cent of one core, /proc over 15-30 s, host load 1-3, one printer):
+
+| | mcu | nozzle | bed | chips together | board |
+|---|---|---|---|---|---|
+| idle, emulated | 26 | 51 | 21 | 98 | 40 |
+| idle, simulated | 4.3 | 5.0 | 3.7 | 13 | 52 (still settling after its start) |
+| printing (first layer), emulated | 48 | 53 | 22 | 123 | 86 |
+| printing (first layer), simulated | 29 | 5.9 | 3.6 | 39 | 81 |
+
+Each chip's emulator holds 56 MiB either way. The simulated chips' 4 % at rest is the
+emulator's own millisecond timers (lag report, deadline watch, stall beat), not the model: it
+could go lower. The board's emulator is the larger cost in both cases, and Klipper's own
+lateness there is what the slow-down answers - so the slow-down is much the same either way
+("Klipper late ... a trsync deadline was down to 146 ms away; time passed at down to 1/1.66"
+at every homing, both kinds). Lag: a simulated chip reports 0.0 ms behind nearly always; a few
+"mcu was up to 3 ms behind; time passed at down to 1/1.09 for 0.01 s" lines came during the
+resonance sweep - the host stalling the process, reported as for an emulated chip. No fixed
+slow-down was set anywhere.
+
+**Regression.** Engine test 122 checks; cargo test (all crates) green; `cargo check --target
+x86_64-pc-windows-gnu` clean; PRINTER_BOARDS_TEST 66 checks; describe-all byte-identical (24
+files, against the installed build); the emulated printer on the same emulator build printed
+as before (gd32f303.c's serial path is shared). chip-check basics on a SIMULATED chip: clock
+1.0000, reset, configuration - it says FAIL only for the dictionary's added strings. Not run:
+chip-check on an emulated chip, the RS-485 / unit_bus / bxcan stand-alone tests (not touched),
+macOS and Windows runs.
+
+**A fresh K1C on simulated chips through its first start** (made from firmware 1.3.3.5 with
+`hardware=simulated`, then recipe k1c-stock, 7 m 11 s; an emulated one takes 7 m 47 s): the
+boot loader's version handshake (mcu_util) answered by all three chips, the first-start pages,
+then the factory self-check: nozzle heating completed, bed heating completed, the fans passed,
+input shaping FAILED - "MCU 'mcu' shutdown: Move queue overflow" in the sweep, the screen's
+key:2000 box as on an emulated K1C - Restart, "Self-check completed", home screen, Klipper
+ready. So it gets exactly as far as an emulated K1C does; the one failing step needs the
+sweep's overflow understood (Klipper sends each move to arrive just as a place frees, by its
+reckoning of the chip's clock; a chip's count is exact to the tick, here as in the firmware -
+the board's side of that reckoning is the suspect, as it was for the emulated chips).
+
+**Left.** hx711s / dirzctl (Creality's older probe;
+unmodelled, clear error). A switch per chip in the window. `create NAME MODEL chips=...` from
+firmware (only from=SNAPSHOT takes it; `hardware=simulated` at create is the way - fixed here
+so that a printer just made takes it, seen with `set`, not yet at create itself). The sweep's
+"Move queue overflow". move_count is the stock configuration's (the firmware's depends on what is
+configured: 4086 with nothing, 3794 with the K1C's; a changed printer.cfg gets the table's number). Lower idle cost. Other printers: the table in simulated-chips.md.
+
+## The window's USB page: rows that say what is being done, columns, reasons, "Allow access…" (2026-12-03)
+
+Commits 9be7fdd (steps from core/CLI/FFI), 5f8bec0 (the page's rows and columns, widgets.h
+Columns/Busy), then Allow access (core/CLI/FFI) and the window's part. Pictures:
+~/scribbler-work/usbrows-job/shots/ (the first job: before-*, c1-c6, p1-*) and shots2/ (this
+part: sheet-plug.png / sheet-unplug.png - the stick's row every half second, t2-7.png the
+dialog, t3c.png cancelled, t4c.png no agent, d3c.png a grey button's tip, col-default/-narrow).
+All on K1C "USB rows" (installed emulator), no speed tweaks (nothing printed).
+
+**Rows.** A row is there the moment a stick is asked for; its State follows the work (off the
+window's thread): reading the folder… N files / making the stick… N % of SIZE / writing the
+stick out… / plugging in… / waiting for the printer to see it… / the printer is mounting it…
+(sda) / "in the printer - mounted at /tmp/udisk/sda1" (asked through adb). Not mounted in 20 s:
+"the printer has not mounted it yet - its kernel saw the stick: yes (sda)/no". Unplugging:
+asking the printer to let go… / pulling it out… / checking the stick… / looking for what the
+printer wrote… N % (n files copied back) / "taken out - copied back: N new, M changed".
+SEEN, 1 GiB folder (302 files): made in 4.7-5.2 s, mounted 2-3 s after plugging in (plug
+asked -> mounted 8.3 s in the window); unplug 4.7-5.5 s, almost all of it the comparison.
+Main's 3.1 GB: 13 s + 4 s - the same rate. Small folder: mounted after 2.0-2.8 s (10 cycles).
+
+**K1C oops (the emulator's, not the page's; traced to QEMU's usb-storage padding a packet past
+the transfer length, fixed by the Ingenic USB job):** in 14 plug-ins of mine, 2 oopses in the
+guest's epoll (udevd: that stick and every later one never mounted until a restart; Creality's
+web-server: the stick mounted, the web server was gone). The 20 s message is what the page says
+then.
+
+**Columns** (all three lists): the describing column takes what is left, the short ones fit
+their contents, every divider drags, a double click fits, widths are remembered, every cell's
+whole text is its tip. Known: at the narrowest window with the Machine panel open the page's
+button rows are wider than the page (~760 px), so the page scrolls sideways.
+
+**A grey button says why** - in its tip, and for this computer's devices in a line under the
+list with what to do (sticks' buttons, Plug into the printer, Allow access…, the adapters'
+Add adapter / Plug in a unit / Remove, the dialogs' buttons).
+
+**Allow access…** (host/core/src/usbaccess.rs; `scribbler usb ID allow pc:VID:PID|pc:B.P
+[always]`, `usb ID allowed`, `usb ID forget VID:PID`; FFI nvm_usb_access_json; the dialog in
+gui/usb.h AllowDialog / AllowedDialog). Linux only; macOS and Windows say what is needed.
+- This time: `pkexec --disable-internal-agent /usr/bin/setfacl -m u:UID:rw /dev/bus/usb/BBB/DDD`.
+- Always: `pkexec ... /usr/bin/tee -a /etc/udev/rules.d/70-scribbler-usb.rules` (stdin: the
+  line "# added by scribbler (Allow access, always) for VVVV:PPPP" and the rule
+  `SUBSYSTEM=="usb", ATTR{idVendor}=="VVVV", ATTR{idProduct}=="PPPP", MODE="0660",
+  TAG+="uaccess"`; not written again if ours is there), `udevadm control --reload`, `udevadm
+  trigger --action=change --subsystem-match=usb --sysname-match=B-P.P`; then up to 3 s for the
+  node to open to us. Forget: `tee FILE` with the file minus our two lines (others untouched).
+- No .policy: each command is polkit's org.freedesktop.policykit.exec (auth_admin, nothing
+  kept), so the dialog says "Authentication is required to run a program as another user" with
+  the command line in its details, and "Always" may ask three times. A distribution package
+  could install a policy for these three programs with auth_admin_keep (one question) - not
+  done, not needed. One question without a policy would need one root program doing all three
+  (a fixed `sh -c` script with arguments): not done, the brief asked for argument vectors only.
+- Safety: argv only, programs from /usr/bin,/bin,/usr/sbin,/sbin (never PATH); node built
+  from bus 1-999 and address 1-127 and checked just before (under /dev/bus/usb, no link, char
+  device, major 189) and the device in /sys still that bus/address/vendor/product; vendor and
+  product numbers (text: exactly 4 hex digits); the place digits/dashes/dots; uid from getuid;
+  refused devices (keyboards, mice, hubs, the system's/mounted disks, network adapters up)
+  refused before anything is asked. pkexec exit 126 = "The password dialog was closed: nothing
+  was changed"; 127 = no agent or not allowed (pkexec cannot tell which): said, with the
+  commands by hand; no pkexec: the commands by hand.
+- Tests: unit tests of every refusal (bad hex, odd places, paths outside /dev/bus/usb, a file
+  that is no device, injected characters, a device whose name is shell code, another device at
+  the same place), the rule text and Forget, and the whole way through a stub in place of pkexec
+  (`SCRIBBLER_ELEVATE_FOR_TESTS=PROGRAM`, tests only). The window and the CLI driven with that
+  stub (cancelled, no agent, ran-but-no-access). **The real password dialog was NOT exercised**:
+  nothing was run as root and no rule was written. The owner should try "This time" on a
+  device of his, then "Always" and "Always allowed…" > Forget.
+
+**Left**
+- Skipping the rebuild of an unchanged folder: not done. The image is deleted after a clean
+  copy-back, and after the printer wrote to it it no longer equals a fresh build; doing it safely
+  means keeping a pristine image (twice the disk) or making the image from the manifest when
+  nothing changed on either side. The comparison on unplug (5 s per GiB) could likewise skip
+  files whose FAT entries and clusters did not change.
+- The "Always allowed…" dialog was not pictured (no rule of ours exists here).
+- The page's sideways scroll at the narrowest window (above).
+
+## Attachments, third part: CAN - a USB-CAN adapter, the U1's CAN connector, a Klipper toolhead board (2026-12-03)
+
+Continues the two "Attachments" sections. Design: ~/scribbler-work/src/attachments.md section 8.
+Scratch: ~/scribbler-work/src/usbcan-work/ (qbuild/: the three emulators from the shared tree,
+target/: launcher, gbuild/: window, klipper-src/, t1/: a toolhead on a bus alone, shots/).
+
+- **Device** `scribbler-usb-can` (qemu/hw/arm/usb_can.c, new; arm, aarch64 and mipsel builds):
+  a candleLight (1d50:606f, "bytewerk"/"candleLight USB to CAN adapter", serial
+  SCRIBBLERCAN-<id>), written from the gs_usb protocol (HOST_FORMAT, BITTIMING -> the rate the
+  printer set from 48 MHz/brp/quanta, MODE start/reset with listen-only and loop-back,
+  BERR, BT_CONST, DEVICE_CONFIG, TIMESTAMP, IDENTIFY; the rest stalls). Classic CAN only, no
+  hardware timestamps (20-byte frames), FD not advertised. A plain-C core with a stand-alone
+  test: `cc -DUSB_CAN_TEST -o t usb_can.c && ./t` (60 checks).
+- **Bus** (in the same file): one per adapter; nodes are the adapter, the **test peer** (always
+  there, acknowledges every frame; QOM `send` "123#DEADBEEF"), and `units=ID:ID` character
+  devices carrying bxcan.h's 16-byte records (what unit_frame.c already speaks). Frames one at a
+  time, a frame's time apart at the bus's rate. A **bit-rate mismatch** (the printer's set rate
+  vs the bus's, 1 %) holds the printer's frames (no echo), answers each with an error frame (ACK,
+  counters; warning at 96, passive at 128) and receives nothing; released when the rates agree.
+  `control` "bitrate=N" changes the bus's rate live. tap=FILE: "TIME FROM ID#DATA" (FROM:
+  printer, peer, a unit's chardev id), "x" lines (not passed, why), "#" notes. `status` JSON.
+  **`-device scribbler-can-bus,id=,units=,bitrate=,tap=`**: the same bus without an adapter (a
+  bus-less device: QEMU's -object takes only QAPI-listed types) - for a native port.
+- **printer_boards.c** (two machine options, nothing else): `can=CHARDEV` joins the chip's
+  bxCAN (gd32f303.c's CAN0; the AT32F403A's CAN2, the U1 bridge's) to a socket as bxcan.h
+  records; `uid=N` makes byte 10 of the chip's 96-bit number N (so two boards differ, e.g. CAN
+  nodes Klipper tells apart). `-machine can=..` merges with `-M printer-boards,...`.
+- **Launcher** (attach.rs, attachments.json): adapter `usb-can` (chip `gs_usb`, `bitrate=`;
+  refused on the stock K1 and T113 kernels: "has a driver for none of the chips ... (gs_usb):
+  ... no CAN interface of it"); native **ports** (`"ports"`: `can-connector` on rk3562, chip
+  mcu, 500000), kept in "adapters" with "port": "native" (in use from the next start; a unit
+  `to=can-connector` takes it into use); unit **`klipper-toolhead`** (kind firmware, up to four,
+  "uid" kept per unit, `canbus_uuid` worked out as Klipper does: fasthash64 of the chip's number
+  - checked against the board's own answer). Start: `attach::chip_args` (the port's chip gets
+  `-chardev socket,server,id=can -machine can=can`), `attach::start_chips` (each toolhead:
+  qemu-system-arm printer-boards with run/NAME.json - one mcu stm32f103, hotend on PA1/PA0, fan
+  PA8 - its own world, `can=bus`, `uid=`; **SCRIBBLER_CLOCK_FILE = the printer's clock**: without
+  it Klipper saw the board at 90.7 MHz against the slowed board and shut down "Timer too
+  close"), `start_args` (chardevs to the boards, `scribbler-usb-can,...,units=`, or the port's
+  `scribbler-can-bus,units=mcu-can:toolhead1`). Runner: two hooks (chip args; the toolheads'
+  emulators before the board). Tree: the interface by the adapter's serial through adb (canN),
+  up/down and rate set, counters, NOTHING PASSES + why, the printer's own CAN interfaces, the
+  boards with uuid, heater temperature and the printer.cfg lines.
+  `scribbler can ID BUS send|dump [--all] [--seconds N]|bitrate N|status` (cli/src/can.rs).
+- **Toolhead firmware**: tools/build-klipper-can.sh RATE: upstream Klipper **v0.13.0
+  (61c0c8d2ef40340781835dd53fb04cc7a454e37a)**, STM32F103, 8 MHz, no boot loader, CAN PB8/PB9,
+  into $SCRIBBLER_WORK/cache/klipper-can/klipper-can-f103-RATE.bin (built here with the already
+  downloaded gcc-arm-none-eabi 9-2019-q4 via CROSS_PREFIX; nothing installed; the same commit
+  builds byte-identical twice). v0.14 (2026-02 query_analog_in change) is too new for
+  Creality's host.
+- **Window** (gui/attach.h): "Add adapter…" lists usb-can (chip greyed with the reason where the
+  kernel lacks gs_usb) and this printer's built-in ports, with a "Bit rate" field for CAN; "Plug
+  in a unit…" offers the toolhead (no kind/slots shown); rows for CAN adapters (canN, up at
+  N bit/s, frames, NOTHING PASSES: why), the connector (its main chip's can0), the boards
+  (uuid, heater, tip with the printer.cfg lines). Seen on a virtual display with the stopped U1
+  (shots/u1-attach-crop.png); the dialogs were not driven.
+- **SEEN, K1 Max on the CFS-C firmware** ("can K1Max" from golden k1max-cfsc-stock; no speed-ups;
+  nothing printed): gs_usb binds, can0 (no kit on that golden). Creality's startup sets can0
+  to 1 Mbit/s: with the bus at 500k the guest went ERROR-WARNING, `attach` said NOTHING PASSES;
+  at 500k cansend 321#C0FFEE shows in dump/tap, the peer's 7E8#0102030405060708 and
+  1ABCDEF0#R arrive in the guest's candump. canbus_query.py (pushed; the image has python-can
+  3.3.1) "Found canbus_uuid=ef7fc2b7df54, Application: Klipper"; with [creality_quick_control]
+  commented out (it sends Creality's quick_ctl_set to every MCU: "Unknown command") and the bus
+  and board at 1 Mbit/s, [mcu toolhead1] connects, heater_generic to 60 C (Klipper 58-61),
+  fan_generic 0.5, mcu freq 71999995. **Hot-plug**: a second usb-can attached/detached on the
+  running printer 20 times, each round waiting for the kernel: can1 20 of 20 ("Configuring for
+  1 interfaces" 20 times), printer ready after. **Snapshot**: a copy made from a snapshot of it
+  had the adapter and the board (copy and snapshot deleted). Restarted whole with them: both come.
+- **SEEN, U1** ("can U1" from golden u1-stock, ~35 min): the toolhead on `can-connector`:
+  canbus_query.py on the U1's **own can0** (Snapmaker's main-chip bridge) found ef7fc2b7df54;
+  Snapmaker's Klipper connects to [mcu toolhead1] unchanged, heater 61 C, fan 0.5, freq
+  71999719. The tree: can0 = the main chip's bridge (usb 2-1), can1 = our adapter. Adapter
+  frames both ways on can1; a second board on cana (uuid 416ca9139e4b) answered the README
+  snippet (3F1#20416CA9139E4B01). The bridge passes what its firmware's filter takes: the
+  peer's 3F1#20... reached can0, 123#11 did not. A FIRMWARE_RESTART re-enumerates the main
+  chip and leaves can0 down: Klipper then "Unable to connect" until can0 is up and RESTART.
+- **Not done / left**: CAN FD and hardware timestamps; slcan (no printer has slcan without
+  gs_usb); a running printer gets a toolhead or the connector only at the next start (sockets
+  are made at a start); the toolhead's Klipper rate is fixed by its build (a live `bitrate`
+  change leaves it at the old one, said; records carry no rate, so a node at another rate is
+  not detected - only the adapter's mismatch is modelled); the toolhead's trsync slow-down
+  request shares chip index 0 of the clock with the printer's mcu (only matters if it homed);
+  the SV08 not run with usb-can (its gs_usb is a module); the i7's native CAN and the units'
+  emulators (lite/mini/nano) are not offered as attachable to these buses yet (they speak the
+  same records: a `units=` entry would do); the toolhead board's fan has no tachometer, no
+  stepper or probe on it; `scribbler logs` does not collect run/BUS.tap; the dialogs not
+  driven in a test. chip-check: KE GD32F303 PASS with these emulators (the K1 Max's mcu image
+  fails in klipper-proto.py's decoding with the installed emulators too: not this change).
+- Regression: cargo test (core 180 with the other jobs' uncommitted work), Windows check clean,
+  describe-all identical (24 files), printer_boards stand-alone 66 checks, bxcan test, the patch
+  applies to pristine 11.1.3. Nothing installed into ~/scribbler-work/vm/build.
+
+## USB on the K1 family and the Nebula Pad at the boards' speed: a USB 2.0 hub, the DWC2's faults, usb-storage's overrun (2026-12-03)
+
+Work files (not in the repo): `~/scribbler-work/usbspeed-job/` - qemu-build/ (an emulator build of the
+shared tree, mipsel only), qemu-bin*/ (wrappers: the build, the installed one, a build without the
+usb-storage fix; each adds `-D` for trace events switched on at run time), trace/ (the traces quoted
+below), scripts/ (cycle.sh plug/read/unplug soak, combo.sh several devices at once, realstick.sh,
+readtest.sh, cpu.sh, hmp.py), logs/, sticks/ (two FAT32 images with a 200 MB random file, its sha256).
+
+**What the real boards do.** The X2000's OTG is a DWC2 high-speed core. Creality's own kernels (the
+K1 line's 2.3.6.66, the 1.2.3.28 of the Nebula/KE line, the CR-10 SE's; the dtb taken out of each
+uImage) have `otg_new@13500000` "ingenic,x2000-dwc2-hsotg" with no `force-full-speed` or
+`maximum-speed`; Ingenic's driver sets a UTMI PHY - high speed. Their udev rule
+`60-persistent-v4l.rules` names cameras at `.../13500000.otg_new/usb1/1-1/1-1.N`: a hub on the board
+at 1-1 and the devices behind it. Which hub chip, and how many ports, was not found (no real lsusb at
+hand); a USB 2.0 hub is inferred (480 Mb/s board, cameras). "All Ingenics have slow USB" was our
+emulation, not the boards: QEMU's DWC2 model said its core had no high-speed PHY (the guest then set
+itself up for full speed only: HCFG.FSLSSupp=1, GUSBCFG.PHYSel=1), and QEMU's auto hub in front of the
+port is a USB 1.1 hub (12 Mb/s).
+
+**What was wrong (traced).**
+1. *A real USB 3 stick at full speed* (`trace/old-1285229.log`, the installed emulator, the owner's
+   PNY behind QEMU's auto hub): MODE SENSE asks 192 bytes; hcd-dwc2's "small transfer" rule (a
+   transfer of up to 1536 bytes is done one max-packet at a time) handed usb-host a 64-byte bulk IN;
+   the stick, really at SuperSpeed, answered with one bigger packet; libusb: OVERFLOW ->
+   USB_RET_BABBLE -> the guest's BBLERR -> "reset full-speed USB device" three times a second, every
+   read of 1536 bytes or less failing (ext4's 1 KiB superblock read: "sector 2"). EHCI (the U1) gives
+   whole qTDs: not met there. Not a timeout, not the slow-down, not fault 2.
+2. *Kernel heap overrun by QEMU's usb-storage* (`trace/qemu-1122943.log`): REQUEST SENSE, CBW
+   data length 96, SCSI gives 18: dev-storage.c padded the WHOLE packet the controller offered
+   (`usb_packet_skip(p, iov.size - actual)` before clamping to the CBW's length). Linux's dwc2 rounds
+   an IN up to whole packets - 512 bytes at high speed - so 512 bytes went by DMA into a 96-byte
+   kmalloc buffer: oops in ubusd/udevd epoll (rb_insert_color, ep_send_events_proc) ~1 s after a stick
+   was plugged in; an oops register held an address inside that very DMA write. At full speed the same
+   overrun is 128 bytes into the 96-byte buffer (32 bytes past it): the USB tab job's udevd oops on the
+   installed emulator, and very likely the ubusd oops the previous USB job put down to "fault 2". This
+   is QEMU's bug, every controller that rounds INs up meets it.
+3. *No split transactions* in hcd-dwc2: a full-speed device behind a high-speed hub could not work.
+4. Seen, not changed: after the only device on the EMPTY root port is taken out while the root hub
+   is autosuspended, the next device on that port is not seen by the guest (no resume). With the
+   board's hub always on the root port (below) the root port never empties: scribbler never takes the
+   hub out (it is the machine's, not a plugged device; `usb unplug` names only sticks/pc devices).
+
+**The fix, and why this shape.**
+- `hw/usb/hcd-dwc2.c` (patch section, replaced): the core reports a UTMI+ high-speed PHY (GHWCFG2,
+  GHWCFG4 16-bit) when usb_version=2 (QEMU's default) - the guest now configures high speed as on the
+  real chip (HCFG 0x200, PHYSel 0). The small-transfer rule never cuts below the device's own max
+  packet (USBEndpoint.max_packet_size: usb-host keeps the real device's 1024); an IN the guest asks
+  in smaller pieces than the device's packets is asked of the device in whole device packets
+  (rounded up) and the rest kept per endpoint for its next INs ("surplus"), as the bytes would have
+  come at full speed. Split transactions: a start split is ACKed at once (an OUT's or SETUP's data
+  taken with it), the transaction is done with the device at the complete split; bulk/control NAKs
+  retried by the model as for unsplit ones, an interrupt endpoint's NAK halts the channel (the guest
+  reschedules), isochronous splits: transaction error (not done). FSLSSupp is still not honoured (a
+  high-speed device on the root port stays high speed if the guest asks full-speed-only; no board's
+  device tree does).
+- `hw/usb/dev-storage.c` (new patch section): pad only up to the CBW's data length, in both places.
+- `qemu/hw/misc/scribbler_usb2_hub.c` (new, its meson line in the hw/misc section): see the design
+  note below.
+- `qemu/hw/mips/x2000.c`: the board's hub on the root port, port 1, always (the CFS adapters and
+  everything else behind it): `usb-hub=usb2` (default) | `usb1` (QEMU's usb-hub) | `none`;
+  `usb-hub-ports` (default 7).
+- Host: boards.json nebula/k1 "usb": {"hub": "usb2"}; `set ID usb_hub=usb1|usb2` (machine.rs);
+  runner passes `usb-hub=usb1` only when chosen (an older emulator never sees an option it lacks;
+  the default needs none). Help text in cli.
+
+**Design note: scribbler-usb2-hub** (offer it to other boards: `-device scribbler-usb2-hub,ports=N`
+on any USB bus)
+- Models: a USB 2.0 hub with one transaction translator. Device descriptor bcdUSB 0x0200, class 9,
+  bDeviceProtocol 1 at high speed (0 at full), bMaxPacketSize0 64; device qualifier and other-speed
+  configuration from QEMU's descriptor code (both speeds described); interrupt endpoint bInterval 12
+  (HS) / 255 (FS). Hub descriptor (USB 2.0 11.23.2.1): wHubCharacteristics 0x0009 (individual power
+  switching and over-current, TT think time 8 FS bit times), bPwrOn2PwrGood 100 ms, DeviceRemovable
+  and PortPwrCtrlMask of (N+1)/8 bytes each. Ports: power, connection, enable, suspend/resume
+  (C_PORT_SUSPEND when the resume is over), reset (C_PORT_RESET), speed bits (HIGH_SPEED bit 10,
+  LOW_SPEED bit 9); a hub reset leaves ports unpowered until the guest powers them. TT requests
+  (CLEAR_TT_BUFFER, RESET_TT, GET_TT_STATE, STOP_TT) are taken. Up to 15 ports, default 4 (the K1's
+  is made with 7).
+- Simplifies: the splits are carried out by the host controller model (QEMU hands packets straight
+  to a device by address, so the controller acts as hub and translator at once) - hcd-dwc2 has them;
+  another controller would need its own (EHCI/xHCI do not issue splits to an emulated hub: QEMU
+  attaches FS devices to EHCI's companion instead). Power switching and reset are instant, no
+  over-current, no port indicators or test modes, the TT keeps no buffers. On a full-speed port it is
+  a full-speed hub and its ports take only low and full speed (decided when it is plugged in).
+- Stand-alone test of the descriptor and the port state machine:
+  `cc -DSCRIBBLER_USB2_HUB_TEST -o /tmp/u2hub qemu/hw/misc/scribbler_usb2_hub.c && /tmp/u2hub`.
+
+**SEEN** (K1C from golden k1c-stock and k1c-simpleaf-cfs-afc; a KE made fresh; my emulator build by
+SCRIBBLER_QEMU; fast heating on the CFS printer only, no print run; host load 3-10; nothing else)
+
+| hub on the socket | device | its speed there | result |
+|---|---|---|---|
+| usb2 (default) | emulated stick | 480 | works: 200 MB sha256 OK (K1C, KE); 100 plug/read/unplug cycles 0 oopses (K1C), 20 (KE) |
+| usb2 | two sticks + CH340 + CDC-ACM attachment at once | 480 (the attachments' model offers HS, see Left) | works: both sticks 8 MB md5 OK, ttyUSB0/ttyACM0 written, Klipper ready (K1C, KE) |
+| usb2 | the CFS kit's CH340 (FS only) + stick | 12 via the TT / 480 | works: AFC_CFS_STATUS reads the box (version, uid, four slots, link no new timeouts); stick 200 MB OK; Klipper ready |
+| usb2 | QEMU usb-hub (FS) behind it + emulated stick behind that | 12 via the TT | works: 200 MB sha256 OK (0.7 MB/s wall: one 64-byte split at a time, the slow-down at work; ~14 MB/s guest time) |
+| usb2 | the owner's PNY USB 3 stick (usb-host) | 480 | works: ro mount, ls, 64 MB in 0.85 s guest, 0 resets |
+| usb2 | the PNY behind QEMU's usb-hub behind it | 12 via the TT + device packets | works: 64 MB in 4.5 s guest, 0 resets |
+| usb1 | emulated stick, two sticks + CH340 + CDC-ACM | 12 | works: md5/sha256 OK, Klipper ready (K1C, KE); 20 cycles (KE); 100 cycles before the DWC2 change with the storage fix (K1C) |
+| usb1 | the CFS kit's CH340 | 12 | works: AFC reads the box |
+| usb1 | the PNY | 12 | works: 64 MB in 4.1 s guest, 0 resets (before: reset loop, traced) |
+| usb1 | a scribbler-usb2-hub behind QEMU's hub | 12 | not tried; by design it is then a full-speed hub with full-speed ports |
+| any | isochronous device behind the TT (a full-speed camera/audio) | - | not done: transaction error, LOG_UNIMP said once |
+| any | low-speed device | - | not tried (out of scope) |
+
+- The real stick: automount stopped by a no-op script bind-mounted over /etc/auto_mount_udisk.sh
+  (gone at the next boot); `mount -o ro -t vfat /dev/sda1`; root lists `nocry-backups`; 64 MB of
+  nocry-backups/nebula-pad-20261127-2346-full.img.001 to /dev/null; umount; given back each time
+  (host: usb-storage bound, lsblk sda1 vfat NOCRY). The old-emulator trace held it ~7 s (resets).
+  Nothing was written to it.
+- usb-storage overrun, before/after: at high speed without the fix 2 of 3 first plug-ins oopsed
+  (root port), and behind the new hub 13 cycles then oopses, "Kernel panic - not syncing", a reboot,
+  and the stick being in at boot panicked it again (logs/nofix-console.log). With the fix: 100/100
+  (HS), 100/100 (FS), 0 oopses.
+- Speeds, emulated stick, 200 MB read (wall; the guest's own clock in brackets, the slow-down makes
+  them differ): before - full speed behind QEMU's hub 32 MB in 2.2 s (~15 MB/s), high speed alone on
+  the root port ~3 s (oopsing); after - usb2 5.2-6.2 s (~35 MB/s), usb1 32 MB 3.4 s. QEMU does not
+  throttle to the bus's bit rate: "full speed" changes packet sizes and splits, not throughput,
+  except through the TT (one packet per split, ~0.7 MB/s wall - about what a real full-speed device
+  does).
+- Cost: idle with nothing plugged in (port suspended) the board emulator took 54 % of a core, 0 USB
+  interrupts (as before). With the CFS kit's CH340 open: usb2 121 % of a core and 13 200 USB
+  interrupts/s in the guest (SOF every 125 us while a periodic transfer is queued, plus the splits
+  of its interrupt endpoint), usb1 91 % and 4 000/s. Real hardware does the same work; Klipper stayed
+  ready. Not profiled further.
+- Snapshots made before: k1c-stock and k1c-simpleaf-cfs-afc started with the hub. Paths: the kit's
+  adapter is at 1-1.1 as before (QEMU's auto hub put it there before, the board hub now), sticks at
+  1-1.2..; nothing stored depends on the port (the kit's serial is by-id; adb_via=stick is the K3's).
+- Regression: cargo test (180 + 15 + 7 + 2 + 2) passed; the hub's stand-alone test; describe-all
+  byte-identical (24 files); `scribbler timing --emulators` ran normally (the chips' emulators are
+  not touched by this); the patch applies to pristine 11.1.3 (`git apply --check` on an archive).
+  Only qemu-system-mipsel was built (the hub's meson line builds it into all four; the others not
+  built here). Nothing installed.
+
+**Left / mind**
+- **Nothing is installed.** Until main installs, the installed emulator has none of this (the
+  launcher passes nothing new unless usb_hub=usb1 is set, which an old emulator would refuse).
+- The attachments' emulated adapters (usb_adapter.c: CH340, CH343 CDC, FT232R, CP2102) describe a
+  high-speed configuration too, so behind the new hub they come up at 480 Mb/s; the real chips are
+  full speed only. Not changed here (not this job's file): dropping `.high` would put them behind
+  the TT like the kit's cable.
+- FSLSSupp (a guest asking full speed only) is still not honoured by the DWC2 model; no board's
+  device tree asks it.
+- Writes to a device of this computer that is faster than the port behind the TT go as 64-byte
+  packets (short packets to the device); reads are whole device packets. Not tried (writes to the
+  owner's stick were not allowed).
+- The empty-root-port re-connect issue (finding 4) remains with usb-hub=none only.
+- The previous job's "fault 2" fix stays (it is right in itself), but the oops it was put down to
+  was most likely the usb-storage overrun.
+- Mixed and isochronous: see the table. Windows/macOS: QEMU C only, nothing host-specific.
+- The pkill rule: one kill in this job named my own test script in a pattern (it killed only that
+  script); PIDs from then on.
+
+Commits: 63331dc (usb-storage), 11559a0 (hub, DWC2, x2000), 5a823c3 (setting), and this section.
+
+## Attachments: the USB adapters are full-speed devices, as the real chips are (2026-12-03)
+
+`usb_adapter.c` (`scribbler-usb-serial`) and `usb_can.c` (`scribbler-usb-can`) no longer describe
+a high-speed configuration (`USBDesc.high` gone; QEMU then gives the device a full-speed-only
+speed mask, no device qualifier - the request stalls, as on a full-speed device - and no
+other-speed configuration). Everything else as before: VID:PID, strings, serials, interfaces.
+Packet sizes are the full-speed ones they already had, the chips' own: CH340 bulk 32 (the real
+CH340's; not 64), FT232R 64, CP2102 64, cdc-acm 64 with a 16-byte notification endpoint,
+candleLight 32. bcdUSB as before (1.10 CH340, CP2102, cdc-acm; 2.00 FT232R, candleLight - a
+full-speed device may say either). There is no separate `ch343` chip option: `cdc-acm` has the
+CH343's identity (1a86:55d3), and the CH343 is a full-speed part (QinHeng's high-speed
+USB-serial chips are others, the CH347 for one); a generic CDC-ACM adapter is full speed too, as
+almost every USB-serial bridge is. Behind the K1's USB 2.0 hub they now run at 12 Mb/s through
+its transaction translator, like the CFS kit's cable; every board's adapter bus takes full speed
+(the K1/Nebula hub's ports, the T113/H616/RK3562 OHCI companions of `full_speed_bus`).
+
+SEEN (own emulator build of the shared tree, mipsel + arm, by SCRIBBLER_QEMU; own CLI; printers
+from golden snapshots, shown in the owner's launcher by --show, deleted afterwards; no speed-ups -
+nothing heated or printed; host shared with the U1 performance job):
+- K1C (k1c-stock), usb_hub=usb2: CH340 + cdc-acm attached to the running printer, a model box on
+  each: "usb 1-1.2: new full-speed USB device ... using dwc2" (1a86:7523) and 1-1.4 (1a86:55d3),
+  sysfs speed 12, version 1.10; ttyUSB0 and ttyACM0; the README snippet answered on both
+  (f7fe1100a101004346534100...0a11), both taps show > and <. A stick (folder, 50 MB random file)
+  plugged alongside: "new high-speed USB device" 1-1.5, speed 480, sha256 OK (1.6 s guest). Ten
+  attach/detach cycles of a third adapter (CH340), each waiting for ttyUSB1 to appear and go:
+  10/10, no oops or enumeration error; both boxes and the stick (sha256) still right afterwards.
+- Same printer restarted with usb_hub=usb1: hub, stick, CH340, cdc-acm all at 12; both boxes
+  answer. The kernel says "not running at top speed" for the stick only.
+- Hi (hi-cfs-stock): CH340 attached while running -> "usb 2-3: new full-speed USB device ... using
+  sunxi-ohci", ttyUSB0, its box (box 2) answers (the first question, a second after the box was
+  powered, got its boot loader's answer, mode 01, as the attachments job saw once; then the
+  program's, mode 00). Klipper ready throughout.
+- K1 Max CFS-C (k1max-cfsc-stock): `attach usb-can` -> "usb 1-1.1: new full-speed USB device ...
+  using dwc2", gs_usb, can0 (speed 12 behind the usb2 hub). The firmware itself brings can0 up at
+  1 Mbit/s: at the adapter's default 500000 nothing passes (said by `can dump`); with
+  `can ID cana bitrate 1000000` the peer's 123#DEADBEEF reached candump on the printer and the
+  printer's `cansend can0 321#CAFEF00D` showed in `can dump` as "(printer)".
+- Not run on this change: SV08, U1 (another job measuring one), K3, the KE/Nebula; ft232r and
+  cp2102 enumerate only on kernels that have their drivers (the U1, the SV08) - not seen at full
+  speed behind a hub here, but they never are behind one (those boards use their OHCI).
+- Regression: cargo test (180 + 15 + 7 + 2 + 2) passed; describe-all byte-identical (24 files);
+  no QEMU-core file touched, the patch file unchanged. Nothing installed.
+
+## Bed probes you can fit: BLTouch, CR-Touch, inductive, Tap built; the eddy probes designed (2026-12-03)
+
+The owner: "let's do bltouch, btt Eddy, Eddy duo and cartographer and please recommend any others you
+strongly support". My recommendations on top: a generic inductive sensor and Voron Tap / OptoTap.
+Klicky-style docked probes: a design note at the end. Beacon: not done, because its firmware is
+proprietary. Work files, not in the repo: ~/scribbler-work/src/probe-work/ (qbuild/ = this job's
+emulators, target/ = launcher, gbuild/ = window, scripts/kg.py = G-code to Klipper's socket over
+adb on a printer with no network, the logs, describe/).
+
+**The model** (qemu/hw/arm/probe_attached.c.inc, included by printer_boards.c; the description's
+"probes", up to 2):
+- Every probe sits beside the nozzle (`off`) and reads the bed under itself: height_beside(),
+  tilt, bow and a four-motor gantry included. `z` is the nozzle's height when it triggers.
+- Scatter is normal with sd `spread`, drawn again for each approach from a sequence that depends
+  only on the probe's seed and its approach count. It is the same in every emulator, so no
+  shared random state is needed.
+- **servo** (BLTouch 3.x / CR-Touch): Klipper's pulse widths (650 deploy, 1165 touch mode,
+  1475 stow, 1780 self-test, 1884 store, 1988 5 V, 2091 open drain, 2190 reset, +-45 us).
+  - It acts when the command changes and forgets it after 60 ms without pulses.
+  - The 10 ms trigger pulse then pulls the pin up.
+  - In touch switch mode the signal follows the pin; stowed, it reads triggered.
+  - Deploying with the bed within reach gives the alarm: pin up, signal high ("BLTouch failed to
+    deploy"), until a reset or an alarm release.
+  - Self-test makes 20 strokes in 5 s.
+  - A mode set right after "store" counts as stored, but only until power-off.
+- **switch** (inductive: `low` = pulls its line low; Tap: `z` < 0): trips at the drawn height
+  plus `drift` x (bed C - 25), and lets go `hyst` higher.
+- **State** lives in the World: `ap_state`, `ap_trip`, `ap_count`, appended at the END of World,
+  so no older field moves. The run's world file is made anew at each start, and every emulator of
+  a printer comes from one install: INSTALL ARM/AARCH64/MIPSEL AND THE LAUNCHER TOGETHER. An
+  older emulator ignores "probes".
+- **Several chips**: the probe's pins may be on another chip than Z (the K1: nozzle_mcu vs mcu).
+  Z/XY steps check it where Z steps, and the signal's chip sets the pin from the World (ap_look in
+  board_look). A servo probe whose pin is out, or a switch probe being approached, asks
+  SLOW_PROBE just as the CR-Touch and the SV08's probe do.
+- **Status**: `status` "printer" -> "probes" gives each probe's height over the bed under it,
+  the height its next trigger comes at, the approach count, pin, mode, alarm and output.
+- `SCRIBBLER_PROBE_TRACE=1` prints every servo pulse the probe decodes.
+- The built-in CR-Touch (KE, CR-10 SE) still runs on its old code, which reads at the nozzle,
+  not at its offset. It could be moved onto this model as kind servo; describe-all would then
+  change for ke/cr10se.
+
+**The launcher** (host/core/src/probes.rs, the "probes" section of attachments.json, one hook in
+runner.rs that puts "probes" into run/printer.json at each start):
+- `attach ID bltouch|crtouch|inductive|tap [on=PORT|CONTROL,SIGNAL|PIN] [x_offset y_offset z spread drift name] [replace|also]`.
+- Pins are given as printer.cfg names them and refused when the description uses them.
+- Ports: `crtouch-port` (KE PC13/PC14, unplugs its CR-Touch), `cr10se-crtouch-port` (nozzle
+  PA10/PA9, the same), `nozzle-probe` (K1 family nozzle PA8/PA9, SimpleAF's bltouch.cfg pins;
+  refused with cfs_kit, whose cutter switch is PA8).
+- The owner's rule: an attached probe refuses another (naming it, `detach`, `replace`, `also`).
+  Built-in probes are never taken off.
+- `attach ID` shows the built-in probes, the attached ones, their printer.cfg lines and whether
+  each is on the head in the running printer.
+- Kept in machine.json attachments.probes; store() in attach.rs keeps them now.
+- Window (gui/attach.h): "Fit a probe…" (type, port or free pins, offsets, trigger height; asks
+  "Replace it / Fit both" when one is attached); rows for built-in and attached probes, with the
+  printer.cfg lines in the tip.
+
+**SEEN** (this job's emulators and launcher; no speed-ups: nothing heated; printers shown in
+the owner's launcher with --show):
+| printer, probe | wiring | G28 Z with it | PROBE vs the simulated nozzle | PROBE_ACCURACY x10 | 5x5 mesh vs bed (tilt_x 0.4, tilt_y -0.2, bow 0.15) |
+|---|---|---|---|---|---|
+| KE ("probe-ke", made fresh, Creality's Klipper), BLTouch | crtouch-port (CR-Touch unplugged); printer.cfg [bltouch] z_offset 0 -> 2.0 by hand | yes | 0.0025 mm (one Z step) | range 0.0075, sd 0.0026 | max abs err 0.0096, mean 0.0020 |
+| K1C (from k1c-simpleaf, Kalico), BLTouch | nozzle-probe; SimpleAF `--reinstall bltouch --mount Default` | yes (probe on the nozzle chip, Z on the main chip) | 0.001 mm (M114 1.980 vs 1.979) | range 0.0086, sd 0.0027 | max 0.0066, mean -0.0013, rms 0.0025 |
+| K1C, inductive (x_offset -33) | nozzle_mcu:PA9; SimpleAF `--reinstall microprobe --mount Default` (^!PA9, which is an NPN sensor's wiring) | yes | - | range 0.0094, sd 0.0028 | shape rms 0.0034 about a constant -0.014 offset (below) |
+| K1C, Tap (z -0.3) | nozzle_mcu:PA9; microprobe.cfg pin made ^PA9, x_offset 0, z_offset -0.3 by hand | yes | 0.001 mm (M114 -0.305 vs -0.306) | range 0.0055, sd 0.0014 | not run |
+
+- **The KE's BLTouch**:
+  - BLTOUCH_DEBUG COMMAND=self_test ran; the pin read "self-test", then "in".
+  - BLTOUCH_STORE MODE=OD: the trace shows Klipper's 650/2090/1883/2090/1474 us sequence and
+    the output became open drain. ("stored" was wrongly cleared then; fixed after, not re-run.)
+  - PROBE_ACCURACY started at the trigger height: "BLTouch failed to deploy" (the alarm),
+    cleared by Klipper's reset; started from Z 10 it ran.
+- **SimpleAF's switch from load cells**: it left `#*# [load_cell_probe]` in the SAVE_CONFIG block,
+  and Kalico stopped with "Option 'sensor_type' in section 'load_cell_probe' must be
+  specified" until those three lines were deleted. A SimpleAF issue, in the README.
+- **Inductive mesh offset, found**: every point read 0.014 mm low, which is the trigger arriving
+  late. The probe is on another chip than Z, and the crossing seen in Z's emulator reaches the
+  probe pin's emulator only when that emulator next looks (board_notify).
+  - Homing (Klipper's second approach at 2.5 mm/s) and probing (5 mm/s) overshoot by different
+    amounts. 0.014 mm is ~5.6 ms of the chips' time, at host slow-down 6 (the owner's computer
+    was busy).
+  - The BLTouch run on the same printer at slow-down ~1 showed -0.0013. The SV08's built-in
+    probe on its tool-head chip has the same exposure.
+  - The shape itself is right. A remedy would be the probe pin's emulator computing the crossing
+    from the World's positions as it runs, instead of being told.
+- Speed-ups: none (nothing heated). Host load was high at times (slow-down factor 3-6 shown by
+  status).
+
+**Which printers can take them**
+- **BLTouch / CR-Touch**: any printer with two free GPIOs, since Klipper drives control_pin as
+  software PWM, and with [bltouch] in its Klipper. Creality's Klipper (KE, CR-10 SE, the K1
+  stock line), Kalico (SimpleAF) and mainline all have it.
+  - Ports: KE and CR-10 SE (their CR-Touch socket); the K1/K1C/K1 Max/K1 SE nozzle board PA8/PA9
+    (SimpleAF's own bltouch.cfg).
+  - Elsewhere: `on=PIN,PIN` from `scribbler mods ID`'s free pins.
+  - On stock K1-family firmware Creality's macros call prtouch by name (mods.rs's old note),
+    so SimpleAF is the practical way.
+- **Inductive**: any printer with one free input and [probe]. It wants a steel bed or a steel
+  sheet, and a level shifter for its 6-36 V output. SimpleAF's microprobe.cfg on the K1 is the
+  same wiring: ^!nozzle_mcu:PA9.
+- **Tap**: electrically any printer with a free input. Mechanically none of these printers'
+  heads is a Tap carriage, so it is a thought experiment on them.
+
+**Eddy probes: designed, the sensor model built, not wired**
+- **LDC1612 model built**: qemu/hw/misc/scribbler_ldc1612.h. Plain C from TI's datasheet:
+  registers, conversion timing from RCOUNT/SETTLECOUNT/dividers, DATA = f*2^28/fref, DRDY/INTB,
+  STATUS read clears, RESET_DEV, the ids Klipper checks, INIT_IDRIVE for
+  LDC_CALIBRATE_DRIVE_CURRENT, over-range.
+  - Coil physics: f = f_far / sqrt(1 - k0 exp(-d/d0)); defaults 3.0 MHz, 0.12, 2.5 mm give 15 mm
+    of coil 2 mm over steel at ~3.08 MHz, 35 kHz/mm. Seeded normal noise 20 Hz (~0.6 um); a
+    temperature coefficient (off).
+  - Stand-alone test: `cc -DLDC1612_TEST -x c -o t qemu/hw/misc/scribbler_ldc1612.h -lm && ./t`,
+    14 checks.
+  - It is not included by any emulator yet.
+- **Chips**: BTT Eddy (USB) and Eddy Duo = RP2040 (BTT wiki; SimpleAF's btteddy.cfg: i2c0f =
+  gpio20/21, thermistor gpio26). The Duo also does CAN (gpio4/5, 1 Mbit). Eddy Coil = the coil
+  and LDC1612 alone on a 4-pin I2C lead.
+- **Which host Klipper can run it**: no stock firmware here has probe_eddy_current.py; Kalico
+  under SimpleAF has it. The K1's own chips under SimpleAF (pellcorp's Kalico builds) have no i2c
+  or ldc1612 commands, and the stock K1 kernel has no gs_usb. So on a K1C the eddy path is a
+  Klipper board on USB (cdc_acm, which the K1 kernel has).
+- **Path planned, the cheapest**: "Eddy Coil / Duo in I2C mode on a USB Klipper board" on the
+  k1c-simpleaf printer.
+  1. A USB toolhead unit: our STM32F103 (stm32_usbfs.c) linked to the K1's USB by usb_chip_link,
+     the SV08's mechanism. usb_chip_link.c must be added to the mips meson line (a patch hunk).
+     The firmware comes from tools/build-klipper-usb.sh: Kalico at the host's commit (the K1's
+     Kalico is v2026.08.00-14-g95698ac7), or upstream v0.13.0 (61c0c8d2), which already has
+     ldc1612 + hardware/software i2c (dictionary checked).
+  2. The LDC1612 on its I2C pins, as a bit-banged slave like the PCF8574's i2c_pin(), with
+     Klipper's `i2c_software_scl_pin/sda_pin`. Or model the F103's hardware I2C1 (SR1/SR2 state
+     machine, ~200 lines) for `i2c_bus: i2c1`; the hardware one is what an EBB-style board has.
+  3. The coil's distance: the toolhead emulator has its own world, so the printer's emulators
+     must publish the height at the eddy probe's place (a new World field per probe, written in
+     ap_check), and the toolhead maps the printer's world file read-only (`host-world=`).
+  4. `attach ID btt-eddy-duo to=BOARD x_offset= y_offset= z=COIL_HEIGHT`. Then SimpleAF
+     `--reinstall btteddy`, its btteddy.cfg pointed at the board, LDC_CALIBRATE_DRIVE_CURRENT,
+     PROBE_EDDY_CURRENT_CALIBRATE, a rapid-scan BED_MESH_CALIBRATE METHOD=rapid_scan against a
+     tilted/bowed bed, and G28 Z with the eddy probe.
+  - Estimate: 2-4 days.
+- **BTT Eddy USB / Eddy Duo USB (RP2040)**: designed only.
+  - An RP2040 model needs: two Cortex-M0+ (QEMU has M0; the second core can stay parked, as
+    Klipper uses one); the boot ROM (Raspberry Pi's pico-bootrom, BSD-3; Klipper calls its
+    flash/reset functions through rom_func_lookup); XIP flash with boot2; resets, clocks,
+    XOSC/PLL; SIO GPIO and IO_BANK0/PADS; the 64-bit microsecond TIMER and its alarms; the
+    RP2040's own USB device controller (DPRAM buffer control, nothing like STM32's) linked by
+    usb_chip_link; DW_apb_i2c; the ADC for the thermistor; the watchdog. Then the LDC1612 above
+    on gpio20/21.
+  - **Estimate: 2-3 weeks.** Owner's decision.
+- **Cartographer**: designed only.
+  - Firmware: Cartographer3D/MCU-Firmware---Based-on-Klipper (GPL-3.0), head dae17c2509,
+    2026-05-09 "Updated for 6.2.0".
+  - Configs: V3 = STM32F042 (Cortex-M0, 48 MHz, 32K flash at 0x8002000 behind a boot loader, 6K
+    RAM, USB on PA11/PA12, "CARTOGRAPHER 6.1.0", K1 "Lite" variants with CONFIG_FOR_K1); V4 =
+    STM32G431 (Cortex-M4F, 170 MHz, FDCAN, "6.2.0").
+  - The probe code is src/stm32/cartograpgher.c: LDC1612 at 0x2A on hardware I2C0 at 400 kHz,
+    with trigger/untrigger thresholds and "cartographer_data" messages.
+  - The prebuilt repo (Cartographer3D/cartographer_firmware) has a 2026-05-09 release and was
+    pushed on 2026-12-03. Whether its binaries equal this source was not checked (none downloaded).
+  - Host: cartographer3d-plugin (GPL-3.0) is what SimpleAF's cartographer.conf installs; the
+    older `[scanner]` of cartographer-klipper is SimpleAF's cartotouch.
+  - An F042 model needs: an M0 core, STM32F0 RCC/flash, F0-style GPIO (MODER etc., unlike the
+    F103's CRL/CRH), TIM, the USB FS device (close to stm32_usbfs.c, with the F0's 1 KB PMA and
+    16-bit access, BCDR), I2C v2 (TIMINGR/ISR), the ADC.
+  - **Estimate: 1.5-2 weeks for V3/USB**; V4 (G4: RCC, FDCAN, ADC) another 1-2 weeks.
+  - Owner's decision. The LDC1612 model is reused.
+- **Klicky-style docked probes** (note only): a switch probe that is on the head only between a
+  dock pick-up and a drop. Model a dock place (x, y, the move that latches it, as the U1's docks
+  in docks_update()) and an "attached" flag in the World; the probe's signal is "open" while it
+  is not on the head. Klipper's side is macros. The switch model is ready; the dock is the work
+  (~1 day).
+
+**Not done / left**: the eddy wiring above; a live check of drift (the bed would have to be
+heated); the CFS kit combined with `nozzle-probe` is refused, not tested on a running printer;
+the CR-10 SE port not run; the built-in CR-Touch not moved onto the new model; the window's
+dialog was built, not driven (no virtual display run).
+
+**Regression**: cargo test (core 182 + 15 + 7 + 2 + 2) passed; `cargo check --target
+x86_64-pc-windows-gnu` clean; stand-alone printer_boards 66 checks; LDC1612 14 checks;
+describe-all byte-identical (24 files); the window builds (private directory). Only
+qemu-system-arm was rebuilt (printer_boards.c is in the arm build alone); no QEMU-core file, no
+patch change. Nothing installed. Printers "probe-ke" and "probe-k1c" (from k1c-simpleaf, now with
+SimpleAF's microprobe config and a Tap attached) are kept, stopped.
+
+Commits: 9c3b35f (the probes, launcher, window, README), 294a23b (LDC1612 model), and this section.
+
+## Printers from parts, phase 1: the parts library, the machine file, import, compile, the switch (2026-12-03)
+
+The foundation of `hw-config-design.md` (work folder, section 8, phase 1). No visible change: the
+machine file is made from what describes a printer today and gives back today's printer.json byte
+for byte. Nothing in C changed.
+
+**What exists**
+- `host/core/parts/` - the parts library, compiled in (`src/hw/library_files.rs` lists the files;
+  a test fails when one is missing). `parts/README.md` has the schemas of the three library
+  kinds and of the machine file.
+  - 7 chip families: gd32f303, gd32e230, gd32h737, stm32f103, at32f403a, at32f415, sun8iw20p1
+    (the T113's RISC-V core). Ports, the analogue inputs as the simulator numbers them (the
+    F1 rule; the H737's table), the F1 peripherals' pin options, the emulator, simulated or not.
+  - 34 boards: 11 host (SoC) boards tied to boards.json entries/variants; 22 MCU boards
+    (each model's mainboard chip, tool-head and bed boards, Sovol's two, Snapmaker's main and
+    tool head) with the pins each model's stock printer.cfg uses and their soldered drivers;
+    the attachable Klipper CAN tool head with connector labels. **Printed connector labels are
+    not known for the Creality/Sovol/Snapmaker boards** (`labels_known: false`): parts are wired
+    by the chip's pin names. Labels are a phase-3/5 job (vendor diagrams).
+  - 49 devices by kind: steppers with the three drives (motor/stepper = driver,
+    motor/mclib-stepper = hbridge, motor/closed-loop), TMC2208/2209/2240, heaters, thermistors
+    (NTC 100K curve, 3-point tables), fans (with tach), WS2812, fixed levels, PCF8574, UC1701,
+    buzzer, ADXL345/LIS2DW/LSM6DSO, the probes (built-in CR-Touch, switch, SV08 pad, the four
+    attachable ones, K3 eddy, U1 nozzle coils), load cells (HX711, CS1237, analogue), the prtouch
+    trace, and each per-printer block as a part kind with its parameters: cutter lever and switch,
+    wiper, Hi Z limits, i8 selector, K3 changer/x-stop/eddy, U1 docks/coils/mains/feeders/park
+    sensors, the K1 CFS kit, the box coupling; filament units (from the settings).
+- `host/core/src/hw/` - `import` (description + model + settings + attachments -> machine file),
+  `compile` (machine file -> printer.json; -> the emulators' topology as a structure), `check`
+  (validation: errors / warnings / info), `show` (the tree), `library`, `tests`.
+- **The machine file is `machines/ID/hardware.json`** (machine.json is the printer's record and
+  stays). Boards with chips (run: emulated / simulated / absent; the SoC's core on the host
+  board), links (each chip's line to the SoC as Klipper names it; RS-485 boards behind a chip),
+  parts with `kind`, `part` (library device), `use`, `joint`, `mount` (frame/head/bed, shared by
+  probes, accelerometers, cameras) + `pose`, and `sim`: the simulator's fields of today, with
+  pins as `"chip:PIN"` (or `"chip:LABEL"`), analogue inputs as their pin (`adc`, `analog_in`),
+  drivers by part id. Tool heads by coordinates, units, attachments (adapters, units, probes,
+  cameras), firmware_config (`printer.cfg: manual`, hardware_from), notes (cfg.rs's guesses).
+  The order of printer.json's keys follows cfg.rs's insertions and the stages (config, kit,
+  start, run); a printer.json in an order compile would not make keeps it in `sim_order` (seen
+  only on a run/printer.json written by an older build).
+- **The switch:** `SCRIBBLER_MACHINE_FILE=1` (environment) or `scribbler set ID machine_file=on`
+  (`=off` wins over the environment). In `Machine::prepare`, after cfg.rs's description and the
+  boards behind its chips, `hw::at_start`: switch off - unchanged; switch on - printer.json from
+  hardware.json (imported once if missing; its settings/attachments refreshed each start), then
+  the kit, boxes, guesses, fast heat as before; a note in the run's log when printer.cfg now says
+  something else (the machine file counts). **A printer never started yet** (a new one, or one
+  made from a snapshot - `fresh_meta` drops "started" - including older snapshots without the
+  file) gets hardware.json at its first prepare whatever the switch; with the switch off a
+  failure to write it is only a warning. Snapshots carry it (they copy the printer's files).
+- **Commands (read only):** `scribbler hw ID` (tree), `hw ID check` (exit 1 on an error),
+  `hw ID json`, `hw ID topology`; a printer without a machine file shows one made from its
+  printer.json, not saved. `scribbler parts [chips|boards|devices|KIND] [ID]`.
+  `scribbler describe CFG FW model=M --machine-file OUT` writes the machine file; with
+  `SCRIBBLER_MACHINE_FILE=1` describe prints the description made back from it (written and read).
+- serde_json now has `float_roundtrip` (be01f13): numbers read back exactly. Side effect, a
+  correction: run/printer.json (read and rewritten by the runner at each start) keeps values such
+  as 106.66666666666667 exact where it drifted by one unit in the last place before; a byte change
+  in run/printer.json of existing printers, invisible to the emulators in practice.
+
+**Gates (all held)**
+- `cargo test` (all), with 14 new: every fixture of `src/testdata/hw/` (19 descriptions, 6 golden
+  printers' printer.json with kit/box/guesses/heat, a run's with an attached probe) through a
+  machine file written and read back comes out byte for byte; machine files check without errors
+  and keep no description numbers; the config stage is cfg.rs's; every model has a machine file
+  (with a board: its boards in the library; without one - Ender-3 V3 Mega, K2 Plus, mbox:
+  kinematics and bed only); library complete and valid; validation finds mistakes; topology =
+  runner.rs's chips and each chip's `-M` options (emulated and simulated).
+- **describe-all byte-identical through both paths**, on 19 configurations: describe-all.sh's 12
+  plus the SV08, U1, i8 own board, K1 SE, K1 Max CFS-C, K3 and Hi golden configs
+  (`~/scribbler-work/src/parts-work/describe-more.sh`; `SCRIBBLER_MACHINE_FILE=1` for the new path).
+- **Golden printers started through the new path, SEEN reaching Klipper ready, without speed-ups**
+  (my binary, CPUs 0-7, one at a time, view window on the desktop): parts-k1c (from k1c-stock),
+  parts-hi (hi-cfs-stock), parts-u1 (u1-stock), parts-k3 (k3-stock) - each with machine_file=on,
+  hardware.json imported at its first prepare and printer.json compiled from it. printer.json
+  compared with the old path's for the same printer and settings (prepare with the switch off,
+  a scratch tool in parts-work/oldpath): **byte-identical on all four**. (The Hi's differs from its
+  snapshot's printer.json only in "heat": the snapshot was taken with fast heating on, which its
+  saved settings no longer have.)
+- A printer made from k1c-stock with the switch off: hardware.json written at its first prepare,
+  printer.json unchanged, `hw ID check` clean (then deleted).
+- `cargo check --target x86_64-pc-windows-gnu`: clean.
+
+**What phase 2 must change (World v2, part instances, pin table, bus objects, motor interface)**
+- `qemu/hw/arm/printer_boards.c`:
+  - **BoardDesc** (2178-2440) and **desc_load** (6946, family strings 6976, pins `desc_pin` 6869):
+    read part instances (a list of {kind, id, pins, params}) instead of the fixed blocks; the
+    machine file's `parts` with their `sim` are what a v2 description carries, `compile` emits it.
+    Fixed counts NMCU 5, NDRIVER 8, NFAN 10, NACCEL 2, NHOTEND_MORE 3, ... (2085-2098), NAXIS
+    X/Y/Z/E (2102) become sizes from the description.
+  - **World** (2633-2683): a versioned header and per-part slots laid out by the launcher from
+    the machine file (bitmasks capped at 32 go); every emulator refuses a mismatched version.
+    CAN tool heads (attach.rs 490-523) join the printer's World instead of their own.
+  - **Pin dispatch**: `board_pin_out` (5931-6091) and `board_adc_read` (3027-3085) become a
+    pin -> handler table built at load from the parts' wiring; ADC channels come from the chip
+    family files' `adc` (`library::adc_channel`), not the F1 rule in cfg.rs/mods.rs.
+  - **Bus objects** for I2C/SPI/UART/CAN/RS-485 with devices by address/chip select: the
+    PCF8574 (bit-banged, 2701-2711), the SPI accelerometers (2524-2631, 4514-4870), TMC UART
+    (3091-3300) and TMC2240 (3300-3348) as devices on buses.
+  - **Motor interface**: one motor part with three drives - `axis_step` (5629-5706) for
+    step/dir into a driver; `board_motor_sense` (5863-5903) with qemu/hw/arm/gd32h737.c 442-475
+    for the H-bridge; the closed-loop boards' two halves (step counting here, the RS-485 protocol
+    in qemu/hw/arm/t113_rs485.c from rs485-*.txt) joined through World state. `coordinate()`
+    (2918) becomes a kinematics module.
+  - Per-printer blocks (cutter, kit, changer, docks, coils, mains, feeders, selector, pad, lcd,
+    eddy, z_limits, wiper, x_stop) are already part kinds in the machine file: each becomes a
+    part class like probe_attached.c.inc's (the UnitBoard vtable, unit_frame.h 28-60, is the
+    pattern for a registry).
+- `host/core/src/hw/compile.rs` then emits the v2 description from the parts (and `sim` goes);
+  `runner.rs` starts the emulators from `compile::topology` instead of `runner::chips(desc)`;
+  `cfg.rs` stays only as the importer.
+- Open in phase 1's model: connector labels of the real boards; `toolheads` informative only;
+  units are settings records (not yet parts with links); the machine file does not follow later
+  printer.cfg edits (by design: printer.cfg regeneration is phase 3, design 2.5).
+
+Printers of this job: parts-k1c, parts-hi, parts-u1, parts-k3 (from the golden snapshots, switch
+on), stopped and kept for the next phase's comparisons. Work files in
+`~/scribbler-work/src/parts-work/` (describe-more.sh, gen-boards.py which made the board files,
+the oldpath tool, the KE's machine file ke-hardware.json).
+
+Commits: be01f13 (float_roundtrip), 8cc89cf (library, machine file, import, compile, tests),
+bb40638 (the switch at a start, `hw` and `parts`), and this section.
+
+## A virtual USB webcam that shows the printer - `scribbler attach ID webcam` (2026-12-03)
+
+The owner's aim (hw-config-design.md 2.7): a UVC camera on an emulated printer's USB socket that
+streams scribbler's own picture of the printer, placed in it like a real camera, so timelapse,
+failure detection, print-farm monitoring and the firmware's own camera features can be tested
+without a printer - and **no frame rendered unless something consumes it**. Design and the
+measured choice of stream: ~/scribbler-work/src/webcam-design.md. Work files:
+~/scribbler-work/src/webcam-work/ (qemu/ a private copy of the QEMU tree, qbuild/ gbuild/ target/
+private builds, shots/, logs/, re/ the firmware read for identity=creality, notes-measure.md).
+
+**How it works**
+- `qemu/hw/misc/scribbler_uvc.c` (`scribbler-uvc`): UVC 1.1, high speed, MJPEG + YUYV,
+  640x480/1280x720/1920x1080 (+res=), fps= and the usual lower rates (never above fps=: a
+  streamer taking the highest listed gets fps=), default 1280x720 at 15;
+  `transfer=bulk` (default; an IN with nothing due is held - USB_RET_ASYNC - so nothing polls)
+  or `iso`; `identity=generic|creality`; id 1d6b:0102. It asks the run process for a picture
+  once a frame interval only while the guest reads (bulk: INs come/one is held; iso: alt > 0),
+  says "stop" at CLEAR_FEATURE(halt)/alt 0/reset/no IN for 3 intervals. QOM `status`.
+  Stand-alone test: `cc -DSCRIBBLER_UVC_TEST -o /tmp/uvc qemu/hw/misc/scribbler_uvc.c && /tmp/uvc`.
+  Built by one line in the patch's hw/misc/meson.build section (CONFIG_USB).
+- `host/core/src/webcam.rs`: machine.json `"attachments": {"cameras": [{name, type: "webcam",
+  pos, look, fov, res, fps, transfer, on, render, identity}]}` (frame coordinates: X, Y from the
+  bed's front left corner, Z up from the bed's surface with the printer at Z 0; on=head from the
+  nozzle, on=bed from the bed's corner); defaults and each model's camera
+  place, the kernels' uvcvideo, in attachments.json "cameras". The run process serves ONE socket
+  "camera" (the device says "hello ID"), starts the renderer at a camera's first request
+  (`scribbler-gui --camera ID NAME`, found beside the CLI / macOS bundle / gui/build, or
+  $SCRIBBLER_CAMERA_RENDERER), passes requests and pictures over its pipes, ends it 2 s after the
+  last request (at once on "stop"). run/NAME-camera.json says what it draws with;
+  run/NAME-camera.log its stderr. Hot-plug: chardev-add + device_add; detach: device_del +
+  chardev-remove. A change of res/fps/transfer/identity replugs; pos/look/fov/on follow live.
+- `gui/scene3d.h` (the 3D view's scene without widget or GL, a Painter interface, setMount),
+  `gui/scene3d_gl.h` (the view's shaders), `gui/view3d.h` (the widget, now Scene3D + SceneGl:
+  view3d-test pictures 0 pixels different from before on a stopped printer, 4 views),
+  `gui/softraster.h` (software painter, 4 threads), `gui/camera.h` (the headless renderer:
+  GPU through the session's platform - Wayland/X11/Windows/macOS - with an offscreen FBO, else
+  software; "same" when nothing moved; JPEG by Qt q80, YUYV BT.601; `--bench N fmt WxH`),
+  main.cpp's 2-line hook, gui/attach.h ("Add a camera…" / "Change the camera…", the camera rows).
+
+**identity=creality** (what the K1 family's stock service checks, read from the firmware, nothing
+copied): auto_uvc.sh runs `cam_util -g`, which asks extension unit 3 control 12 (else unit 6
+control 15) for 60 bytes over UVCIOC_CTRL_QUERY; the maker is characters 15..23 -> /tmp/.cam_version;
+cam_app streams only for STsmart_-, STJC-000I, JHTG-66K1, CCX2F3299, CCX2F3298 (no VID:PID check).
+The camera answers "SCRIBBLER_UVC__CCX2F3299_000100" (an accepted maker never offered a firmware
+update; the rest names the emulator - a real module's string is unknown), product "CREALITY CAM
+(scribbler)". The Hi's scripts use the same scheme (not run).
+
+**SEEN** (my emulator build of the shared tree's copy, my CLI and window builds; printers shown in
+the owner's launcher; all mine deleted afterwards)
+- **K1C SimpleAF** (from golden k1c-simpleaf, fast heating on, no heat soak - a plain G-code file:
+  G28, heat, 8 layers of a 30 mm square; SimpleAF's START_PRINT hung twice in its load-cell
+  probing, with and without the camera streaming, not looked into): uvcvideo binds the camera at
+  high speed at 1-1.1 behind the board's hub; SimpleAF's ustreamer streams it; Fluidd's webcam URL
+  (http://PRINTER/webcam/?action=snapshot through the printer's nginx) shows the empty bed, then
+  the square growing layer by layer with the head moving - ~/scribbler-work/src/webcam-work/
+  shots/print3/*.jpg (montage shots/print3-montage.jpg). Moving the camera with `attach ID webcam
+  name=cam pos=...` changed the picture live. GPU path (NVIDIA, Wayland session).
+- **No waste** (board emulator, % of one core, 20-30 s, idle printer): attached and unopened
+  80.2-80.5, no camera at all 80.5, hot-plugged and unopened 79.1, no renderer process; streaming
+  MJPEG bulk 95.6-108 (+15-28) with the renderer at 1.4 % (a still printer: 1972 of 2041 frames
+  "unchanged", sent again); stopped -> the renderer gone 2.4 s after the stop command (now ended at
+  the guest's "stop" at once), board back to 74. Run process 1.0 % throughout.
+- **Cheapest stream** (webcam-design.md section 3): MJPEG bulk (board +15..28 %, ustreamer 0-4 % in
+  the guest) beats YUYV (board 118.8, ustreamer encoding in the guest 10 %, 50x the USB bytes) and
+  isochronous MJPEG (board 128.1, guest sys 16 %). Renderer per 1280x720 picture: GPU 1.5-3.5 ms +
+  JPEG 2.7-3.7 ms; software 4 threads 7-11 ms (1 thread 24); llvmpipe 15 ms; H.264 (x264
+  reference) 8-21 ms - not offered.
+- **Stock K1C**, generic identity: uvcvideo binds, /dev/v4l/by-id/main-video-4, auto_uvc.sh runs,
+  cam_app ends ("open file /tmp/.cam_version failed") - as with a real generic webcam; Creality's
+  mjpg_streamer input_uvc.so is broken on 1.3.3.5 (undefined symbol). v4l2-ctl took 20 MJPEG
+  frames. **identity=creality**: cam_util prints the FwVersion, /tmp/.cam_version has maker
+  CCX2F3299 version 000100 can_update false, cam_app takes the camera (1280x720, 15 fps), opens
+  the JPEG decoder and the H.264 encoder, receives frames (6 drawn, 65 unchanged) - and then ends:
+  the emulated X2000 VPU has no H.264 encoder ("helix-venc: wait vpu run timeout!", "Unable to
+  encode frame"; x2000_vpu.c models the JPEG decoder only), so its mjpg_streamer on :8080, the
+  timelapse and the cloud view get nothing. Also seen once: "readframe fail!" 1 s after stream on.
+- Hot-plug into a running printer (device_add, `/dev/video4` seconds later), detach (device_del),
+  a replug for transfer=iso and back; iso works on the DWC2 too. A printer saved with a camera
+  starts with it; `snapshot` + `create from=` carries it (the tree shows it).
+- The window: the USB page's "Adapters and units" shows the camera row and "Add a camera…"
+  (screenshot ~/scribbler-work/src/webcam-work/shots/gui-attach-section.png); the dialog itself
+  was not driven. The 3D view after the split: same pictures (view3d-test, 0 pixels differ in four
+  views of a stopped printer).
+
+| printer | kernel | uvcvideo | its camera service | result |
+|---|---|---|---|---|
+| K1C stock 1.3.3.5 | 4.4.94 | built in | auto_uvc.sh, cam_app, mjpg_streamer :8080 (Creality cameras only) | SEEN: binds; generic refused by cam_app; creality accepted, ends at the VPU's missing H.264 encoder |
+| K1C SimpleAF | 4.4.94 | built in | ustreamer -> nginx /webcam/ (Fluidd) | SEEN streaming, moving print |
+| K1, K1 Max, K1 SE | 4.4.94 | built in (same image) | as the K1C | not run |
+| K1 CFS-C line, Nebula Pad | 5.10.186 / 4.4.94 | not looked at | Creality's | not run |
+| Hi | 5.4.61 | y (kernel.config) | auto_uvc.sh: cam_app 1920x1080@15 (same identity scheme) | not run |
+| SV08 | 5.16.17 | not looked at | crowsnest + ustreamer 1280x720 | not run |
+| U1 | 6.1.99 | y (kernel strings) | stock: its MIPI camera only; USB only with the Extended Firmware (/webcam2/) | not run; `attach` says so |
+
+**Regression**: cargo test (198 + 15 + 7 + 2 + 2) passed; `cargo check --target
+x86_64-pc-windows-gnu` clean; describe-all byte-identical (24 files); the camera's stand-alone
+test; the window built (private build dir); the patch's meson section applies to the release's
+hw/misc/meson.build. Only qemu-system-mipsel was built and run here (the camera is in
+system_ss: the arm/aarch64 emulators build it too - not built by this job). Nothing installed.
+
+**Left / mind**
+- **Install**: the shared QEMU tree needs the meson line (the patch) and link-qemu-tree.sh (the
+  scribbler_uvc.c link) before its next build.
+- The X2000 VPU's H.264 encoder (x2000_vpu.c) for Creality's cam_app (timelapse, Creality Print /
+  cloud view, AI frames): without it identity=creality stops at cam_app. A stub that completes
+  jobs might already let mjpg_streamer :8080 serve; a real encoder for the timelapse files.
+- The Hi, the SV08, the U1 (Extended Firmware's /webcam2/), the K1 Max's AI detection not run.
+- Where the K1C's own camera really is: only a K1 Max review ("top-right corner") was found;
+  the K1 family's default is the front right corner below the gantry - correct it in
+  attachments.json "places" with a photo.
+- A headless Linux server with a GPU draws in software (Qt's offscreen platform needs GLX): an
+  EGL device/surfaceless context would give it the GPU.
+- The first picture after a renderer start takes ~0.25 s (GPU) / 0.05 s (software) on the host.
+- `SCRIBBLER_CAMERA_PLACE="X,Y,Z X,Y,Z FOV [on]"` with `scribbler-gui --camera ID NAME --bench 1
+  mjpeg WxH` and SCRIBBLER_CAMERA_BENCH_SAVE=FILE renders a place to try without moving the camera.
+
+Commits: 2089ae9 (device + patch line), 8261d66 (host), a2d4711 (scene split, renderer, window),
+335a429 (identity, README), aef7052 (rates, coordinates, places), and this section.

@@ -62,6 +62,11 @@
 //!   loader takes a new program (Creality's mcu_util -u; SimpleAF's S13mcu_update flashes its
 //!   Kalico builds so), kept in the printer's directory (`runner::CHIP_FLASH`) and run from then on.
 //! - "options": machine options naming a file in the printer's directory.
+//! - "usb": {"stick": {"bus"}} - the host controller's bus a user's USB stick is plugged into
+//!   (`usb`: the printer's socket for one); "option": the machine option that makes the
+//!   board's USB controller, where it is not there without; "hub": the hub on the board in
+//!   front of the controller's one port (usb2 high speed; the setting usb_hub=usb1 chooses QEMU's
+//!   full-speed hub instead).
 //! - "shell", "adb": what the development services need of the emulator (settings of a
 //!   printer, off unless chosen when it is made).
 //!   "adb" with a "stick": the daemon is not put into the printer's storage but onto a USB
@@ -357,6 +362,27 @@ impl Board {
     pub fn usb_also(&self) -> Vec<(&str, &str, &str)> {
         self.v["chips"]["usb_also"].as_object().into_iter().flatten()
             .filter_map(|(chip, u)| Some((chip.as_str(), u["bus"].as_str()?, u["port"].as_str()?))).collect()
+    }
+
+    /// The bus of the socket a user's USB stick goes into ("usb": {"stick": {"bus": ...}}); the
+    /// chips on USB and the development stick name their own places (`usb`).
+    pub fn usb_stick(&self) -> Option<&str> {
+        self.v["usb"]["stick"]["bus"].as_str()
+    }
+
+    /// The machine option without which the board has no USB controller at all ("usb":
+    /// {"option": "usb=on"}: the X2000E boards, whose controller the firmware lines before the
+    /// CFS kit never used).
+    pub fn usb_option(&self) -> Option<&str> {
+        self.v["usb"]["option"].as_str()
+    }
+
+    /// The hub on the board in front of its one USB port ("usb": {"hub": "usb2"}: the X2000E
+    /// boards - Creality's udev rules name their devices 1-1.N): the kind the emulator puts there
+    /// unless the printer's setting usb_hub says otherwise. usb2: a USB 2.0 high-speed hub
+    /// (scribbler-usb2-hub), as the board has; usb1: QEMU's USB 1.1 full-speed one.
+    pub fn usb_hub(&self) -> Option<&str> {
+        self.v["usb"]["hub"].as_str()
     }
 
     /// Machine options that name a file in the printer's directory: (option, file).

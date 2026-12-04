@@ -20,8 +20,12 @@ pub const GUEST_PORTS: [u16; 4] = [80, 9999, 4408, 7125];
 
 /// The printer's ports added since GUEST_PORTS, each at a port of this computer of its own
 /// (the machine's "net_more": {"4409": port}), so that the ports printers already had stay as
-/// they were: Mainsail beside Fluidd, as SimpleAF puts it.
-pub const MORE_GUEST_PORTS: [u16; 1] = [4409];
+/// they were: Mainsail beside Fluidd, as SimpleAF puts it; and the printer's SSH server, where
+/// its firmware runs one (`ssh -p PORT root@127.0.0.1`, the port in status's net_more under "22").
+pub const MORE_GUEST_PORTS: [u16; 2] = [4409, SSH_GUEST_PORT];
+
+/// The SSH server's port on a printer: forwarded, and no web page.
+pub const SSH_GUEST_PORT: u16 = 22;
 
 /// Where the ports of MORE_GUEST_PORTS are given from (below them: net_port's, from 8401 up)
 const MORE_PORTS_FROM: u64 = 8701;
@@ -52,6 +56,8 @@ pub fn models_listed() -> Value {
         }
         // the boot loaders a new one can be given, the usual one first (none where the firmware brings its own)
         m["boot_loaders"] = json!(firmware::boot_loaders(m));
+        // the window's "Developer access" for it (`developer::access`)
+        m["developer"] = crate::developer::access(m);
     }
     // A printer with several firmware lines (each a model of its own here, as its files and
     // settings differ): every model of it lists them all, the printer's first line first.
@@ -250,6 +256,32 @@ impl Machine {
 
     fn data_partition(&self) -> String {
         self.board().map(|b| b.data_partition().to_string()).unwrap_or_else(|_| "userdata".into())
+    }
+
+    /// A directory of printer_data, where it really is: the data file system and the path
+    /// there, or - where it is a link into another partition of the image, named by the place
+    /// that partition is mounted at (the Snapmaker U1: printer_data is on "oem", its gcodes and
+    /// logs are links to /userdata/gcodes and /userdata/logs) - that partition's file system
+    /// and the path in it.
+    fn data_place<'a>(&self, image: &'a Path, dir: &str) -> Option<(disk::Fs<'a>, String)> {
+        let fs = self.data_fs(image)?;
+        let path = format!("{}/printer_data/{dir}", self.data_dir());
+        if let Some(target) = fs.link_target(&path) {
+            if let Some((part, rest)) = target.strip_prefix('/').and_then(|t| t.split_once('/')) {
+                if let Some(other) = disk::Fs::open(image, part) {
+                    return Some((other, format!("/{rest}")));
+                }
+            }
+        }
+        Some((fs, path))
+    }
+
+    /// A log the printer keeps in printer_data/logs ("moonraker.log"), as its storage has it;
+    /// empty: not there. While the printer runs, what it has not yet written out is missing.
+    pub fn stored_log(&self, name: &str) -> Vec<u8> {
+        let image = self.data_image();
+        let Some((fs, dir)) = self.data_place(&image, "logs") else { return Vec::new() };
+        fs.read(&format!("{dir}/{name}"))
     }
 
     /// Before anything is written into, or read for writing back from, one of the image's file
@@ -599,6 +631,9 @@ impl Machine {
                 }
             }
         }
+        // the printer's machine file (hw.rs, printers from parts): made for a new printer; with the switch
+        // on (SCRIBBLER_MACHINE_FILE=1, or machine_file=on) the description is made from it instead
+        let (mut d, guesses) = crate::hw::at_start(self, d, guesses)?;
         // fitted hardware the configuration does not know (the K1 CFS kit's head: hardware_mods.rs)
         let mut guesses = guesses;
         guesses.extend(crate::hardware_mods::describe(&mut d, &self.model(), &self.meta["settings"]));
@@ -752,6 +787,8 @@ impl Machine {
 
     /// Pulls the plug.
     pub fn stop(&self) -> Result<()> {
+        // USB sticks the printer may have written to: its Linux is asked to let go of them first
+        crate::usb::before_stop(self);
         self.quit_emulators();
         for _ in 0..50 {
             if !self.running() {
@@ -798,6 +835,20 @@ impl Machine {
                            "adb_paths": crate::adb::paths(self), "dir": self.dir.display().to_string(),
                            "board": self.board().map(|b| b.summary()).unwrap_or(Value::Null),
                            "disk_bytes": disk_usage(&self.image())});
+        // the controller chips, each simulated or emulated (`simchips`)
+        s["chips"] = crate::simchips::status(self);
+        // USB sticks plugged in by the user (`usb`), and this computer's devices given to the printer (`usbhost`)
+        if ["sticks", "pc"].iter().any(|k| self.meta["usb"][*k].as_array().is_some_and(|s| !s.is_empty())) {
+            s["usb"] = crate::usb::list(self);
+        }
+        // adapters and units the user attached (`attach`)
+        if self.meta["attachments"].is_object() {
+            s["attachments"] = crate::attach::tree(self, false);
+        }
+        // firmware that was not built by the printer's maker: what it says it is
+        if let Some(f) = self.meta["firmware_says"].as_str() {
+            s["firmware_says"] = json!(f);
+        }
         // a small screen of the printer's own with a knob to turn and press (the description has one: the SV08's LCD)
         let lcd = &self.desc()["lcd"];
         let sovol = self.board().map(|b| b.image_kind() == crate::sovol::KIND).unwrap_or(false);
@@ -898,6 +949,8 @@ impl Machine {
                     s["cfs"]["at_toolhead"] = json!(st["at_toolhead"].as_i64().unwrap_or(0) + 4 * at as i64);
                 }
             }
+            // boxes the user attached (`attach`): after the printer's own
+            crate::attach::status(self, &mut s);
             if nano::firmware(&model, &self.meta["settings"]) {
                 // the unit runs its own program in an emulator of its own: the same words from there
                 s["feed_unit"] = self.endpoints().find("unit-qmp")
@@ -934,6 +987,8 @@ impl Machine {
             }
             words = rest;
         }
+        // ... and for the boxes the user attached (`attach`): to their bus or their emulator
+        let words = crate::attach::control(self, &words)?;
         if words.trim().is_empty() {
             return Ok(());
         }
@@ -1051,6 +1106,20 @@ impl Machine {
                 }
             } else if v.is_null() {
                 self.meta["settings"].as_object_mut().unwrap().remove(k);
+            } else if crate::simchips::is_setting(k) {
+                // a controller chip as our model of it, or as its firmware in emulation; from the next start
+                // (a printer just made has no description yet: it is made now, as a start would)
+                if !self.desc()["mcus"].is_array() {
+                    let _ = self.prepare();
+                }
+                let set = crate::simchips::check_setting(&self.desc(), &self.meta["settings"], k, v).map_err(|e| anyhow!(e))?;
+                for (key, value) in set.as_object().into_iter().flatten() {
+                    if value.is_null() {
+                        self.meta["settings"].as_object_mut().unwrap().remove(key);
+                    } else {
+                        self.meta["settings"][key] = value.clone();
+                    }
+                }
             } else if crate::hardware_mods::is_setting(k) {
                 // a part fitted to the printer that its firmware does not know (the K1 CFS kit)
                 crate::hardware_mods::check_setting(&self.base_model(), k, v).map_err(|e| anyhow!(e))?;
@@ -1141,6 +1210,15 @@ impl Machine {
                     bail!("{k}: {}", if k == "eth_fault" { "off or pb28_phy_wedge" } else { "on or off" });
                 }
                 self.meta["settings"][k] = v.clone();
+            } else if k == "usb_hub" {
+                // the hub on the board in front of its USB port (boards.json "usb": {"hub"}); from the next start
+                if self.board().map(|b| b.usb_hub().is_none()).unwrap_or(true) {
+                    bail!("usb_hub: only on the boards whose one USB port has a hub on the board (the K1 family, the Nebula Pad)");
+                }
+                if !matches!(v.as_str(), Some("usb2" | "usb1")) {
+                    bail!("usb_hub: usb2 (a USB 2.0 hub: high speed, as on the board; the default) or usb1 (a USB 1.1 hub: everything on the socket at full speed, 12 Mb/s, as with a slow hub in between)");
+                }
+                self.meta["settings"][k] = v.clone();
             } else if k == "sound" {
                 // the printer's buzzer on this computer's sound card (`sound`): the launcher's window plays it, at once
                 if !matches!(v.as_str(), Some("on" | "off")) {
@@ -1174,6 +1252,10 @@ impl Machine {
             } else {
                 self.meta["settings"][k] = v.clone();
             }
+        }
+        // (the machine file says how each chip runs: in step with the settings at once)
+        if update.as_object().into_iter().flatten().any(|(k, _)| crate::simchips::is_setting(k) || k == "hardware") {
+            crate::simchips::keep_machine_file(self);
         }
         self.save()
     }
@@ -1240,7 +1322,12 @@ impl Machine {
                 // read from the image: while the printer runs, what it has not yet written out is missing
                 let image = self.data_image();
                 let Some(fs) = self.data_fs(&image) else { return String::new() };
-                let data = fs.read(&format!("{}/printer_data/logs/klippy.log", self.data_dir()));
+                let mut data = fs.read(&format!("{}/printer_data/logs/klippy.log", self.data_dir()));
+                if data.is_empty() {
+                    // (the Snapmaker U1: printer_data/logs is a link into another partition, and
+                    // klippy.log there one back to this place)
+                    data = fs.read(&format!("{}/klippylogs/klippy.log", self.data_dir()));
+                }
                 let text = String::from_utf8_lossy(&data[data.len().saturating_sub(400_000)..]).to_string();
                 let keep: Vec<&str> = text.lines().filter(|l| !l.starts_with("Stats ") && !l.starts_with("Receive: ") && !l.starts_with("Sent ") && !l.get(..90).unwrap_or(l).contains("Stats ") && !l.contains("Resetting prediction variance")).collect();
                 return keep[keep.len().saturating_sub(lines)..].join("\n");
@@ -1286,7 +1373,7 @@ impl Machine {
         let network = self.meta["settings"]["network"].as_str().unwrap_or("none");
         let p = self.meta["net_port"].as_u64().filter(|_| network != "none")? as u16;
         let mut web = vec![(p, 80)];
-        web.extend(self.net_more().into_iter().map(|(g, h)| (h as u16, g)));
+        web.extend(self.net_more().into_iter().filter(|(g, _)| *g != SSH_GUEST_PORT).map(|(g, h)| (h as u16, g)));
         web.push((p + 2, 4408));
         Some(crate::services::Ports { web, moonraker: p + 3, creality: p + 1 })
     }
@@ -1323,21 +1410,33 @@ impl Machine {
 
     /// Something asked of the running printer over its network, as Mainsail or Creality Print
     /// would: through Moonraker where it has it, else through Creality's LAN service
-    /// (`services`). "status"; "send" (arg: a G-code file of this computer; it is put on the
-    /// printer and printed); "upload" (the same without printing); "print" (arg: a file on the
-    /// printer); "pause", "resume", "stop"; "gcode" (arg: a command); "nozzle", "bed" (arg:
-    /// degrees, 0: off). Always answers with the job's state after it ("job") and which
-    /// service it went through ("via": "moonraker" | "creality").
+    /// (`services`). "status"; "files" (the G-code files on it: "files"); "send" (arg: a G-code
+    /// file of this computer; it is put on the printer and printed); "upload" (the same without
+    /// printing); "print" (arg: a file on the printer); "pause", "resume", "stop"; "gcode" (arg:
+    /// a command); "nozzle", "bed" (arg: degrees, 0: off). Always answers with the job's state
+    /// after it ("job") and which service it went through ("via": "moonraker" | "creality");
+    /// through Creality's, what was changed has "ack": whether the printer reported it done
+    /// (`lan::Printer::set_within`). $SCRIBBLER_LAN_VIA (creality | moonraker) asks that service
+    /// whatever else the printer has: the Hi, the K2 family and the K3 have both.
     pub fn lan(&self, action: &str, arg: &str) -> Result<Value> {
+        self.lan_via(action, arg, &std::env::var("SCRIBBLER_LAN_VIA").unwrap_or_default())
+    }
+
+    /// `lan` through the service `via` ("creality" | "moonraker"), or the one chosen as ever ("").
+    pub fn lan_via(&self, action: &str, arg: &str, via: &str) -> Result<Value> {
         let network = self.meta["settings"]["network"].as_str().unwrap_or("none");
         let Some(port) = self.meta["net_port"].as_u64().filter(|_| network != "none") else {
             bail!("This printer has no network (Settings), so nothing can be sent to it while it runs.");
         };
+        let via = via.trim().to_lowercase();
+        if !["", "creality", "moonraker"].contains(&via.as_str()) {
+            bail!("no service \"{via}\" to ask (creality, moonraker)");
+        }
         let mut found = self.services(false).unwrap_or(Value::Null);
         if found["job"].is_null() && action != "status" {
             found = self.services(true).unwrap_or(Value::Null);
         }
-        if found["job"] == "moonraker" {
+        if via == "moonraker" || (via.is_empty() && found["job"] == "moonraker") {
             let r = self.moonraker_lan(port as u16 + 3, action, arg);
             if r.is_err() && action == "status" {
                 // gone since it was found (a restart, SimpleAF taken off): asked again next time
@@ -1345,27 +1444,34 @@ impl Machine {
             }
             return r;
         }
-        if found["job"].is_null() {
+        if via.is_empty() && found["job"].is_null() {
             bail!("Neither Moonraker (the printer's port 7125, here {}) nor Creality's service (its 9999, here {}) answers on the printer's network yet.", port + 3, port + 1);
         }
         let mut p = crate::lan::Printer::connect(port as u16 + 1, port as u16)?;
         let mut out = json!({"via": "creality"});
+        let degrees = || arg.trim().parse::<f64>().map(|v| v.max(0.0).round() as i64).unwrap_or(0);
         match action {
             "status" => {}
+            "files" => out["files"] = json!(p.files()?),
             "send" | "upload" => {
                 let name = p.upload(Path::new(arg))?;
                 if action == "send" {
-                    p.print(&name)?;
+                    out["ack"] = p.print(&name)?;
                 }
                 out["name"] = json!(name);
             }
-            "print" => p.print(arg)?,
-            "pause" => drop(p.set(json!({"pause": 1}))?),
-            "resume" => drop(p.set(json!({"pause": 0}))?),
-            "stop" => drop(p.set(json!({"stop": 1}))?),
-            "gcode" => out["answers"] = json!(p.set(json!({"gcodeCmd": arg}))?),
-            "nozzle" => drop(p.set(json!({"nozzleTempControl": arg.trim().parse::<i64>().unwrap_or(0)}))?),
-            "bed" => drop(p.set(json!({"bedTempControl": {"num": 0, "val": arg.trim().parse::<i64>().unwrap_or(0)}}))?),
+            "print" => out["ack"] = p.print(arg)?,
+            // as through Moonraker: until the printer says it has (it parks the head, heats again;
+            // 44 s for a pause while a K1C was heating), 2 minutes at most
+            "pause" => out["ack"] = p.set_within(json!({"pause": 1}), Duration::from_secs(120))?,
+            "resume" => out["ack"] = p.set_within(json!({"pause": 0}), Duration::from_secs(120))?,
+            "stop" => out["ack"] = p.set_within(json!({"stop": 1}), Duration::from_secs(120))?,
+            "gcode" => {
+                out["ack"] = p.set(json!({"gcodeCmd": arg}))?;
+                out["answers"] = out["ack"]["answers"].clone();
+            }
+            "nozzle" => out["ack"] = p.set(json!({"nozzleTempControl": degrees()}))?,
+            "bed" => out["ack"] = p.set(json!({"bedTempControl": {"num": 0, "val": degrees()}}))?,
             _ => bail!("unknown request: {action}"),
         }
         out["job"] = p.summary();
@@ -1379,6 +1485,7 @@ impl Machine {
         let degrees = || arg.trim().parse::<f64>().map(|v| v.max(0.0)).unwrap_or(0.0);
         match action {
             "status" => {}
+            "files" => out["files"] = m.files()?,
             "send" | "upload" => out["name"] = json!(m.upload(Path::new(arg), action == "send")?),
             "print" => m.start(arg)?,
             "pause" => m.pause()?,
@@ -1393,6 +1500,12 @@ impl Machine {
             _ => bail!("unknown request: {action}"),
         }
         out["job"] = m.job()?;
+        // (the Snapmaker U1: a calibration step that waits for a hand, for the window to point at its control)
+        if action == "status" && self.board().map(|b| b.image_kind() == crate::snapmaker::KIND).unwrap_or(false) {
+            if let Some(asks) = m.asks() {
+                out["asks"] = asks;
+            }
+        }
         Ok(out)
     }
 
@@ -1440,8 +1553,8 @@ impl Machine {
     /// The G-code files on the printer.
     pub fn files(&self) -> Value {
         let image = self.data_image();
-        let Some(fs) = self.data_fs(&image) else { return json!([]) };
-        fs.list(&format!("{}/printer_data/gcodes", self.data_dir()))
+        let Some((fs, dir)) = self.data_place(&image, "gcodes") else { return json!([]) };
+        fs.list(&dir)
             .into_iter()
             .filter(|e| !e.dir && (e.name.to_lowercase().ends_with(".gcode") || e.name.to_lowercase().ends_with(".g")))
             .map(|e| json!({"name": e.name, "bytes": e.bytes}))
@@ -1456,12 +1569,14 @@ impl Machine {
         let name: String = file.file_name().unwrap_or_default().to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
         let image = self.data_image();
         let fs = self.data_fs(&image).ok_or_else(|| anyhow!("the printer's storage has no data partition"))?;
-        self.may_write(&fs)?;
         if fs.list(&format!("{}/printer_data", self.data_dir())).is_empty() {
             bail!("This printer has not been started yet: its storage is still empty. Start it once first.");
         }
-        fs.mkdirs(&format!("{}/printer_data/gcodes", self.data_dir()))?;
-        fs.write(&format!("{}/printer_data/gcodes/{name}", self.data_dir()), file)?;
+        // (the Snapmaker U1's gcodes is a link to another partition: written there)
+        let (fs, dir) = self.data_place(&image, "gcodes").ok_or_else(|| anyhow!("the printer's storage has no data partition"))?;
+        self.may_write(&fs)?;
+        fs.mkdirs(&dir)?;
+        fs.write(&format!("{dir}/{name}"), file)?;
         Ok(name)
     }
 }
@@ -1578,7 +1693,7 @@ fn chosen(v: &Value) -> bool {
 
 /// The same, with what can only be chosen now (`options`), for development on boards that
 /// have it: "shell" (on: a shell on the board's spare UART), "adb" (the adb daemon to put on
-/// the printer, a file of this computer), "without" (start-up links of the firmware to switch
+/// the printer: "on" - the one that comes with this program, `developer` - or a file of this computer), "without" (start-up links of the firmware to switch
 /// off: "S99app,S55klipper"). And for all: "boot" (the boot loader of a new image, one of
 /// `firmware::boot_loaders`: "factory", "nocryboot").
 pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &Value, say: &dyn Fn(&str)) -> Result<String> {
@@ -1599,6 +1714,12 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     let whole = board.image_kind() == crate::sovol::KIND;
     // Snapmaker's update file, unpacked into an eMMC image, the kernel and the chips' firmware (`snapmaker`)
     let snapmaker = board.image_kind() == crate::snapmaker::KIND;
+    // an update file given in the image's place (Snapmaker's own of another version, or one built
+    // from it by someone else): the printer is made from it as from the model's own firmware
+    let (update, source) = match source {
+        Some(file) if snapmaker && crate::snapmaker::is_update(file) => (Some(file), None),
+        other => (None, other),
+    };
     let without: Vec<String> = match &options["without"] {
         Value::String(s) => s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect(),
         Value::Array(a) => a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect(),
@@ -1608,7 +1729,7 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         model: m["identity"]["model"].as_str().unwrap_or("").to_string(),
         board: m["identity"]["board"].as_str().unwrap_or("").to_string(),
         shell: chosen(&options["shell"]),
-        adb: options["adb"].as_str().filter(|a| !a.is_empty()).map(PathBuf::from),
+        adb: crate::developer::adb_option(&options["adb"], &m, &board)?,
         adb_uart: None,
         adb_keep: false,
         adb_uart_node: None,
@@ -1636,7 +1757,7 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     }
     for k in options.as_object().into_iter().flatten().map(|(k, _)| k) {
         if !matches!(k.as_str(), "shell" | "adb" | "without" | "adb_via" | "boot") {
-            bail!("unknown option \"{k}\" (shell=on, adb=FILE, without=LINK,LINK..., adb_via=overlay|stick, boot=factory|nocryboot)");
+            bail!("unknown option \"{k}\" (shell=on, adb=on|FILE, without=LINK,LINK..., adb_via=overlay|stick, boot=factory|nocryboot)");
         }
     }
     // the boot loader: chosen for a new image of a board that has a choice
@@ -1675,7 +1796,10 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     let dir = paths::machines().join(&id);
     std::fs::create_dir_all(&dir)?;
     let made = (|| -> Result<()> {
-        let os = firmware::for_model(&m, say)?;
+        let os = match update {
+            Some(file) => file.to_path_buf(),
+            None => firmware::for_model(&m, say)?,
+        };
         say(&format!("firmware: {}", os.file_name().unwrap_or_default().to_string_lossy()));
         let image = dir.join("disk.img");
         // the U1: the kernel, its device tree, the chips' firmware and the configuration come out of
@@ -1786,6 +1910,10 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
         if let Some(made) = &snapmaker_made {
             meta["firmware_version"] = json!(made.version);
             meta["chip_firmware_version"] = json!(made.chip_version);
+            if !made.origin.makers() {
+                // (a file that is not the maker's own build: what it says it is, for status and the window)
+                meta["firmware_says"] = json!(made.origin.says);
+            }
         }
         if let (Some(b), None) = (&boot_loader, source) {
             // (what the image was made with: nothing reads it back from the image)
@@ -1820,9 +1948,91 @@ pub fn create_with(name: &str, model_id: &str, source: Option<&Path>, options: &
     Ok(id)
 }
 
+/// Installs a firmware update file on a printer that exists and is switched off, keeping the
+/// printer's own data (its settings, calibrations, files), as an update on the printer does:
+/// for printers made from an update file (the Snapmaker U1: `snapmaker::install_update`) - an
+/// update of another version, or one built from the maker's by someone else.
+pub fn install_update(m: &mut Machine, update: &Path, say: &dyn Fn(&str)) -> Result<()> {
+    let model = model(m.meta["model"].as_str().unwrap_or("")).ok_or_else(|| anyhow!("unknown model"))?;
+    let board = Board::of_model(&model).ok_or_else(|| anyhow!("the model's board is not known"))?;
+    if board.image_kind() != crate::snapmaker::KIND {
+        bail!("the {} is not made from an update file that could be installed this way; it updates itself as the real printer does", model["name"].as_str().unwrap_or("printer"));
+    }
+    if !crate::snapmaker::is_update(update) {
+        bail!("{} is not a Snapmaker update file", update.display());
+    }
+    if m.running() {
+        bail!("Switch the printer off first (scribbler stop {}).", m.id);
+    }
+    if !crate::runner::wait_gone(&m.dir, std::time::Duration::from_secs(10)) {
+        bail!("The printer's run has not ended yet; try again in a moment.");
+    }
+    say(&format!("firmware: {}", update.file_name().unwrap_or_default().to_string_lossy()));
+    let made = crate::snapmaker::install_update(update, &m.dir, say)?;
+    let adb = m.meta["settings"]["adb"] == true;
+    if adb && m.meta["settings"]["network"] == "wifi" {
+        // (with the debug switch the screen keeps its networks in the overlay, which is new)
+        crate::snapmaker::join_wifi(&m.image(), &m.dir, true)?;
+        say(&format!("Wi-Fi: the network \"{}\" stored again", crate::snapmaker::WIFI_SSID));
+    }
+    m.meta["firmware"] = json!(update.file_name().unwrap_or_default().to_string_lossy());
+    m.meta["firmware_version"] = json!(made.version);
+    m.meta["chip_firmware_version"] = json!(made.chip_version);
+    // (what a file that is not the maker's own build says it is; gone with the maker's own)
+    if made.origin.makers() {
+        if let Some(o) = m.meta.as_object_mut() {
+            o.remove("firmware_says");
+        }
+    } else {
+        m.meta["firmware_says"] = json!(made.origin.says);
+    }
+    m.save()?;
+    m.prepare()?;
+    say("installed");
+    Ok(())
+}
+
+/// What a firmware update file given for a model is, before anything is done with it - for a
+/// dialog that takes such a file (`create ... FILE`, `install-update`): {"update": whether the
+/// model is made from update files and this is one, "maker", "says" (what the firmware calls
+/// itself), "base", "variant", "maker_built", "signs" (what in it is not as the maker's builds
+/// have it), "warning": the line `create` and `install-update` say for a file that is not the
+/// maker's own build (absent for the maker's)}. Recognition by what the file says, not a proof:
+/// `snapmaker::Origin`.
+pub fn update_file_info(model_id: &str, file: &Path) -> Result<Value> {
+    let model = model(model_id).ok_or_else(|| anyhow!("unknown model {model_id}"))?;
+    let board = Board::of_model(&model).ok_or_else(|| anyhow!("the model's board is not known"))?;
+    if board.image_kind() != crate::snapmaker::KIND || !crate::snapmaker::is_update(file) {
+        return Ok(json!({"update": false}));
+    }
+    let o = crate::snapmaker::origin(file)?;
+    let mut v = json!({"update": true, "maker": crate::snapmaker::MAKER, "says": o.says, "base": o.base, "variant": o.profile,
+                       "maker_built": o.makers(), "signs": o.signs});
+    if let Some(w) = o.warning() {
+        v["warning"] = json!(w);
+    }
+    Ok(v)
+}
+
 /// Whole eMMC images in the work directory's "images", to make printers from.
 pub fn images() -> Vec<PathBuf> {
     cfg::matching(&paths::images(), "*.img")
+}
+
+#[cfg(test)]
+mod update_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_is_no_update() {
+        let f = std::env::temp_dir().join(format!("scribbler-no-update-{}", std::process::id()));
+        std::fs::write(&f, b"not an update at all").unwrap();
+        // a model that is made from update files, a file that is none; a model that is not
+        assert_eq!(update_file_info("snapmaker-u1", &f).unwrap(), json!({"update": false}));
+        assert_eq!(update_file_info("k1c", &f).unwrap(), json!({"update": false}));
+        assert!(update_file_info("no-such-model", &f).is_err());
+        let _ = std::fs::remove_file(f);
+    }
 }
 
 #[cfg(test)]

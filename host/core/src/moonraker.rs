@@ -67,6 +67,15 @@ impl Moonraker {
         Ok(self.get(&format!("/printer/objects/query?{}", names.join("&")), Duration::from_secs(5))?["status"].clone())
     }
 
+    /// What the firmware waits for a hand to do, where its Klipper says so - the Snapmaker U1's
+    /// offset calibration (`extruder_offset_calibration`'s calibration_step, the steps of its
+    /// probe_inductance_coil.py) and its list of errors (`exception_manager`); see `asks_of`.
+    /// None: nothing, or a Klipper without them.
+    pub fn asks(&self) -> Option<Value> {
+        let o = self.objects(&["extruder_offset_calibration", "exception_manager"]).ok()?;
+        asks_of(o["extruder_offset_calibration"]["calibration_step"].as_str().unwrap_or(""), &o["exception_manager"]["exceptions"])
+    }
+
     /// What the job is doing, in the same words as Creality's service (`lan::Printer::summary`):
     /// {"state": idle|printing|paused|finished|stopped|failed|unknown, "file", "progress" (%),
     /// "layer", "layers", "nozzle_target", "bed_target", "seconds", "seconds_left", "error",
@@ -136,9 +145,19 @@ impl Moonraker {
         Ok(v["item"]["path"].as_str().map(str::to_string).unwrap_or(name))
     }
 
+    /// The G-code files on the printer, as `lan::files_of` gives Creality's: each {"name" (its
+    /// path in the gcodes folder), "path", "size", "modified" (Unix time)}.
+    pub fn files(&self) -> Result<Value> {
+        let list = self.get("/server/files/list?root=gcodes", Duration::from_secs(30))?;
+        Ok(list.as_array().into_iter().flatten().filter_map(|f| {
+            let path = f["path"].as_str()?;
+            Some(json!({"name": path, "path": path, "size": f["size"].as_u64().unwrap_or(0), "modified": f["modified"].as_f64().unwrap_or(0.0) as u64}))
+        }).collect())
+    }
+
     /// Starts printing a file that is in the printer's gcodes folder.
     pub fn start(&self, name: &str) -> Result<()> {
-        let name = name.trim_start_matches("/usr/data/printer_data/gcodes/").trim_start_matches('/');
+        let name = name.trim_start_matches("/usr/data/printer_data/gcodes/").trim_start_matches("/mnt/UDISK/printer_data/gcodes/").trim_start_matches('/');
         self.post(&format!("/printer/print/start?filename={}", query(name)), None, Duration::from_secs(30)).map(drop)
     }
 
@@ -169,8 +188,64 @@ fn query(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~/".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
+/// What the Snapmaker U1's firmware waits for a hand to do: {"step", "plate": "off" | "on",
+/// "soon", "heads": [n ...]} - a step of its offset calibration that waits for the build plate,
+/// and the tool heads it says are detached.
+/// - "plate_detection_error": its check for the plate (EXTRUDER_OFFSET_ACTION_DETECT_PLATE) did
+///   not find what it wanted - in the calibration, the plate gone: it wants it off (the screen:
+///   "PEI sheet detected as not removed. Remove PEI sheet and retry calibration.");
+/// - "save_result_completed": the offsets are measured and saved, the last step before the
+///   calibration is left: the screen asks for the plate back;
+/// - "..._wait_cooled": a nozzle has been cleaned and has cooled. After the last one the screen
+///   asks for the plate to be taken off; after the others it goes straight on to the next
+///   nozzle, so this one counts only once it has lasted ("soon": the asker waits a few seconds);
+/// - an error 523 / 40 in the firmware's list (its code 0002-0523-000N-0040, the screen:
+///   "Toolhead N+1 detached. Manually reinstall the toolhead into its dock"): "heads" has N.
+///   The list keeps an error after its cause is gone.
+/// The plate and the heads themselves are the simulated machine's (status's docks): whoever
+/// shows this leaves out what is already as asked.
+pub fn asks_of(step: &str, exceptions: &Value) -> Option<Value> {
+    let plate = match step {
+        "plate_detection_error" => Some(("off", false)),
+        "save_result_completed" => Some(("on", false)),
+        s if s.ends_with("_wait_cooled") => Some(("off", true)),
+        _ => None,
+    };
+    let mut heads: Vec<u64> = exceptions.as_array().into_iter().flatten()
+        .filter(|e| e["id"] == 523 && e["code"] == 40).filter_map(|e| e["index"].as_u64()).collect();
+    heads.sort();
+    heads.dedup();
+    if plate.is_none() && heads.is_empty() {
+        return None;
+    }
+    let mut v = json!({"step": step, "heads": heads});
+    if let Some((plate, soon)) = plate {
+        v["plate"] = json!(plate);
+        v["soon"] = json!(soon);
+    }
+    Some(v)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_the_u1_waits_for_a_hand_to_do() {
+        use super::asks_of;
+        use serde_json::json;
+        let none = json!([]);
+        assert_eq!(asks_of("extruder3_wait_cooled", &none).unwrap(), json!({"step": "extruder3_wait_cooled", "plate": "off", "soon": true, "heads": []}));
+        assert_eq!(asks_of("plate_detection_error", &none).unwrap()["plate"], "off");
+        assert_eq!(asks_of("save_result_completed", &none).unwrap(), json!({"step": "save_result_completed", "plate": "on", "soon": false, "heads": []}));
+        for step in ["", "idle", "plate_detecting", "plate_detected", "extruder_wait_cooling", "extruder1_nozzle_clean", "extruder_calibrating"] {
+            assert!(asks_of(step, &none).is_none(), "{step}");
+        }
+        // the firmware's list as seen: a head taken away, then a pickup from a jammed dock
+        let list = json!([{"id": 523, "index": 3, "code": 40, "level": 2, "message": "Extruder extruder3 is not allowed to switch, detected that extruder3 is detached. err-sta: ['3-(FFF)']"},
+                          {"id": 523, "index": 1, "code": 23, "level": 2, "message": "extruder1 pickup failed"}]);
+        assert_eq!(asks_of("idle", &list).unwrap(), json!({"step": "idle", "heads": [3]}));
+        assert!(asks_of("idle", &json!([{"id": 523, "index": 1, "code": 23}])).is_none());
+    }
+
     #[test]
     fn query_escapes() {
         assert_eq!(super::query("a b+c/ü.gcode"), "a%20b%2Bc/%C3%BC.gcode");

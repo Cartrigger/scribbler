@@ -1,0 +1,13 @@
+{
+ "schema": "device",
+ "id": "filament/u1-feeder",
+ "kind": "filament",
+ "name": "Snapmaker U1 feeder wheels",
+ "machine_kinds": [
+  "feeder-wheels"
+ ],
+ "about": "Two tach wheels a channel turning as filament moves.",
+ "sources": [
+  "host/core/src/cfg.rs [filament_feed]"
+ ]
+}

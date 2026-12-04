@@ -4,7 +4,7 @@
 //! no longer needs recovery. A printer here is switched off, never shut down, so its file
 //! systems are always left needing it; whatever is written into one from outside before this is
 //! undone by the printer's Linux at its next start, and the file system damaged
-//! (`disk::Fs::settle`).
+//! (so `Fs::open_rw` does this first).
 //!
 //! e2fsprogs does the same (e2fsck, debugfs's journal_run), but not in a partition of an image:
 //! after the replay both open the file system anew by its file name without the "?offset=", and
@@ -17,11 +17,17 @@
 //! first: where a checksum of a committed transaction is wrong nothing is written (Linux then does
 //! not mount the file system).
 
-use anyhow::{bail, Context, Result};
+use crate::bytes::{be16, be32, be64, le16, le32};
+use crate::crc::{crc32_be, crc32c};
+use crate::{Error, ErrorKind, Result, Storage};
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+
+macro_rules! bail {
+    ($($arg:tt)*) => {
+        return Err(Error::new(ErrorKind::Journal, format!($($arg)*)))
+    };
+}
 
 const MAGIC: u32 = 0xc03b_3998;
 const DESCRIPTOR: u32 = 1;
@@ -50,97 +56,38 @@ const FS_INCOMPAT_64BIT: u32 = 0x80;
 const FS_RO_METADATA_CSUM: u32 = 0x400;
 const EXTENTS_FL: u32 = 0x80000;
 
-fn le16(b: &[u8], at: usize) -> u16 {
-    u16::from_le_bytes([b[at], b[at + 1]])
-}
-fn le32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
-}
-fn be16(b: &[u8], at: usize) -> u16 {
-    u16::from_be_bytes([b[at], b[at + 1]])
-}
-fn be32(b: &[u8], at: usize) -> u32 {
-    u32::from_be_bytes(b[at..at + 4].try_into().unwrap())
-}
-fn be64(b: &[u8], at: usize) -> u64 {
-    u64::from_be_bytes(b[at..at + 8].try_into().unwrap())
-}
-
-/// CRC32C as Linux computes it for ext4 and jbd2: from `crc`, without the final inversion.
-pub fn crc32c(mut crc: u32, data: &[u8]) -> u32 {
-    static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
-    let t = TABLE.get_or_init(|| {
-        let mut t = [0u32; 256];
-        for (i, v) in t.iter_mut().enumerate() {
-            let mut c = i as u32;
-            for _ in 0..8 {
-                c = if c & 1 != 0 { (c >> 1) ^ 0x82f6_3b78 } else { c >> 1 };
-            }
-            *v = c;
-        }
-        t
-    });
-    for &b in data {
-        crc = t[((crc ^ b as u32) & 0xff) as usize] ^ (crc >> 8);
-    }
-    crc
-}
-
-/// The first version's checksum of a whole transaction (a CRC32 as Linux's crc32_be, from `crc`).
-fn crc32_be(mut crc: u32, data: &[u8]) -> u32 {
-    static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
-    let t = TABLE.get_or_init(|| {
-        let mut t = [0u32; 256];
-        for (i, v) in t.iter_mut().enumerate() {
-            let mut c = (i as u32) << 24;
-            for _ in 0..8 {
-                c = if c & 0x8000_0000 != 0 { (c << 1) ^ 0x04c1_1db7 } else { c << 1 };
-            }
-            *v = c;
-        }
-        t
-    });
-    for &b in data {
-        crc = (crc << 8) ^ t[((crc >> 24) ^ b as u32) as usize & 0xff];
-    }
-    crc
-}
-
 /// Transaction numbers wrap around: whether `a` is after `b`.
 fn tid_gt(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) > 0
 }
 
-/// The file system in a partition of an image, block by block.
-struct Part {
-    f: File,
-    offset: u64,
+/// The file system, block by block.
+struct Part<'a> {
+    f: &'a mut dyn Storage,
     bs: u64,
 }
 
-impl Part {
+impl Part<'_> {
     fn read_at(&mut self, at: u64, buf: &mut [u8]) -> Result<()> {
-        self.f.seek(SeekFrom::Start(self.offset + at))?;
-        self.f.read_exact(buf)?;
-        Ok(())
+        Ok(self.f.read_at(at, buf)?)
     }
     fn block(&mut self, n: u64) -> Result<Vec<u8>> {
         let mut b = vec![0u8; self.bs as usize];
-        self.read_at(n * self.bs, &mut b).with_context(|| format!("reading block {n}"))?;
+        if let Err(e) = self.f.read_at(n * self.bs, &mut b) {
+            bail!("reading block {n}: {e}");
+        }
         Ok(b)
     }
     fn write_block(&mut self, n: u64, data: &[u8]) -> Result<()> {
-        self.f.seek(SeekFrom::Start(self.offset + n * self.bs))?;
-        self.f.write_all(data)?;
-        Ok(())
+        Ok(self.f.write_at(n * self.bs, data)?)
     }
 }
 
 /// Where each block of a file is, from its inode: an extent tree, or (ext3) the block map.
-fn file_blocks(p: &mut Part, inode: &[u8], count: u64) -> Result<Vec<u64>> {
+fn file_blocks(p: &mut Part<'_>, inode: &[u8], count: u64) -> Result<Vec<u64>> {
     let mut map = vec![0u64; count as usize];
     if le32(inode, 32) & EXTENTS_FL != 0 {
-        fn walk(p: &mut Part, node: &[u8], map: &mut [u64], depth: u32) -> Result<()> {
+        fn walk(p: &mut Part<'_>, node: &[u8], map: &mut [u64], depth: u32) -> Result<()> {
             if le16(node, 0) != 0xf30a || depth > 5 {
                 bail!("the journal's extent tree is damaged");
             }
@@ -168,7 +115,7 @@ fn file_blocks(p: &mut Part, inode: &[u8], count: u64) -> Result<Vec<u64>> {
         walk(p, &inode[40..100], &mut map, 0)?;
     } else {
         // twelve blocks, then one, two and three levels of blocks of block numbers
-        fn level(p: &mut Part, at: u64, depth: u32, map: &mut Vec<u64>, n: &mut usize) -> Result<()> {
+        fn level(p: &mut Part<'_>, at: u64, depth: u32, map: &mut Vec<u64>, n: &mut usize) -> Result<()> {
             if at == 0 || *n >= map.len() {
                 return Ok(());
             }
@@ -212,11 +159,10 @@ struct Transaction {
     bad_blocks: usize,
 }
 
-/// Puts the journal of the ext4 file system at `offset` in its place, when the file system
-/// needs that (`ext4::needs_recovery`). True: it did.
-pub fn replay(image: &Path, offset: u64) -> Result<bool> {
-    let f = std::fs::OpenOptions::new().read(true).write(true).open(image).with_context(|| format!("opening {}", image.display()))?;
-    let mut p = Part { f, offset, bs: 1024 };
+/// Puts the journal of an ext4 file system in its place, when the file system needs that
+/// (`needs_recovery`). True: it did.
+pub fn replay(dev: &mut dyn Storage) -> Result<bool> {
+    let mut p = Part { f: dev, bs: 1024 };
     let mut sb = vec![0u8; 1024];
     p.read_at(1024, &mut sb)?;
     if le16(&sb, 56) != 0xef53 {
@@ -251,7 +197,8 @@ pub fn replay(image: &Path, offset: u64) -> Result<bool> {
     let size = le32(&inode, 4) as u64 | (le32(&inode, 108) as u64) << 32;
     let map = file_blocks(&mut p, &inode, size / bs)?;
 
-    let mut jsb = p.block(*map.first().context("the journal is empty")?)?;
+    let Some(&jfirst) = map.first() else { bail!("the journal is empty") };
+    let mut jsb = p.block(jfirst)?;
     let kind = be32(&jsb, 4);
     if be32(&jsb, 0) != MAGIC || !(kind == SUPERBLOCK_V1 || kind == SUPERBLOCK_V2) {
         bail!("the file system's journal has no superblock");
@@ -282,7 +229,7 @@ pub fn replay(image: &Path, offset: u64) -> Result<bool> {
     let tag_bytes: usize = if v3 { 16 } else { 8 + if csum { 2 } else { 0 } + if wide { 4 } else { 0 } };
     let tail = if csum { 4 } else { 0 };
     let wrap = |n: u64| if n >= maxlen { n - (maxlen - first) } else { n };
-    let jblock = |p: &mut Part, n: u64| p.block(map[n as usize]);
+    let jblock = |p: &mut Part<'_>, n: u64| p.block(map[n as usize]);
     // a block's checksum in its last four bytes, over the block with those zero
     let tail_ok = |b: &[u8]| {
         let mut c = b.to_vec();
@@ -417,7 +364,7 @@ pub fn replay(image: &Path, offset: u64) -> Result<bool> {
             p.write_block(g.block, &data)?;
         }
     }
-    p.f.sync_data()?;
+    p.f.sync()?;
 
     // the journal empty, its next transaction after the last one found (as Linux and e2fsck)
     if start != 0 {
@@ -429,7 +376,7 @@ pub fn replay(image: &Path, offset: u64) -> Result<bool> {
             jsb[0xfc..0x100].copy_from_slice(&c.to_be_bytes());
         }
         p.write_block(map[0], &jsb)?;
-        p.f.sync_data()?;
+        p.f.sync()?;
     }
 
     // and the file system no longer in need of it (its superblock may have been in the journal)
@@ -440,21 +387,36 @@ pub fn replay(image: &Path, offset: u64) -> Result<bool> {
         let c = crc32c(!0, &sb[..1020]);
         sb[1020..1024].copy_from_slice(&c.to_le_bytes());
     }
-    p.f.seek(SeekFrom::Start(offset + 1024))?;
-    p.f.write_all(&sb)?;
-    p.f.sync_data()?;
+    p.f.write_at(1024, &sb)?;
+    p.f.sync()?;
     Ok(true)
+}
+
+/// The same for the file system at byte `offset` of the image file `image`.
+pub fn replay_path(image: &Path, offset: u64) -> Result<bool> {
+    let mut part = match crate::Part::open(image, offset, None, true) {
+        Ok(p) => p,
+        Err(e) => bail!("opening {}: {e}", image.display()),
+    };
+    replay(&mut part)
+}
+
+/// Whether the file system at `offset` was in use when it was last let go of (a machine that
+/// was switched off, not shut down): what its journal holds has not been written to its place,
+/// and writing into it from outside would be undone or mixed up at its next start.
+pub fn needs_recovery(image: &Path, offset: u64) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut sb = [0u8; 128];
+    let Ok(mut f) = std::fs::File::open(image) else { return false };
+    if f.seek(SeekFrom::Start(offset + 1024)).is_err() || f.read_exact(&mut sb).is_err() {
+        return false;
+    }
+    le16(&sb, 56) == 0xef53 && le32(&sb, 96) & FS_INCOMPAT_RECOVER != 0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn crc32c_as_everyone_has_it() {
-        assert_eq!(!crc32c(!0, b"123456789"), 0xe306_9283);
-        assert_eq!(crc32_be(!0, b"123456789"), 0x0376_e6e7); // CRC-32/MPEG-2
-    }
 
     fn tool(name: &str) -> Option<std::path::PathBuf> {
         ["/usr/sbin", "/sbin", "/usr/bin"].iter().map(|d| Path::new(d).join(name)).find(|p| p.is_file())
@@ -505,15 +467,15 @@ mod tests {
                 );
                 std::fs::write(dir.join("script"), script).unwrap();
                 run(std::process::Command::new(&debugfs).arg("-w").arg("-f").arg(dir.join("script")).arg(&img));
-                assert!(crate::ext4::needs_recovery(&img, 0), "{bs} {features} {open}: nothing to replay");
+                assert!(needs_recovery(&img, 0), "{bs} {features} {open}: nothing to replay");
                 let theirs = dir.join("theirs.img");
                 std::fs::copy(&img, &theirs).unwrap();
                 let said = std::process::Command::new(&fsck).args(["-E", "journal_only", "-y"]).arg(&theirs).output().unwrap();
                 // (debugfs gives a transaction of revoke records alone a first-version checksum that is
                 // wrong: there e2fsck - and Linux, and this - end the log)
                 let whole = !String::from_utf8_lossy(&said.stdout).contains("corrupt");
-                assert!(replay(&img, 0).unwrap());
-                assert!(!crate::ext4::needs_recovery(&img, 0) && !crate::ext4::needs_recovery(&theirs, 0));
+                assert!(replay_path(&img, 0).unwrap());
+                assert!(!needs_recovery(&img, 0) && !needs_recovery(&theirs, 0));
                 let (mine, theirs_now) = (std::fs::read(&img).unwrap(), std::fs::read(&theirs).unwrap());
                 let at = |k: u64| &mine[((free + k) * bs as u64) as usize..((free + k + 1) * bs as u64) as usize];
                 let what = format!("{bs}-byte blocks, {features}, {open}");
@@ -547,7 +509,7 @@ mod tests {
     #[ignore]
     fn replay_a_file() {
         let path = std::env::var("SCRIBBLER_JBD2_IMAGE").expect("SCRIBBLER_JBD2_IMAGE");
-        println!("replayed: {}", replay(Path::new(&path), 0).unwrap());
+        println!("replayed: {}", replay_path(Path::new(&path), 0).unwrap());
     }
 
     #[test]

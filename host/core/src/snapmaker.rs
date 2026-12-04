@@ -206,12 +206,28 @@ pub struct Content {
 /// oem ...), each a stretch of the update file, and parameter.txt.
 #[derive(Clone, Debug)]
 pub struct Rockchip {
+    /// The chip as the outer image's header names it ("3562"). Rockchip's own packer puts the
+    /// chip's digits there; other packers (rk2918_tools' img_maker, which firmware built by
+    /// others from Snapmaker's is packed with) leave a code that names no chip.
     pub chip: String,
+    /// The board as the archive names it ("RK3562").
+    pub model: String,
     pub contents: Vec<Content>,
     pub parameter: String,
 }
 
 impl Rockchip {
+    /// Whether the image is for the U1's chip: by the outer header where it names a chip, else
+    /// by the archive's board name.
+    pub fn for_rk3562(&self) -> bool {
+        if self.names_a_chip() { self.chip == "3562" } else { self.model.eq_ignore_ascii_case("RK3562") }
+    }
+
+    /// Whether the outer header names a chip by its four digits, as Rockchip's packer writes it.
+    pub fn names_a_chip(&self) -> bool {
+        self.chip.len() == 4 && self.chip.bytes().all(|c| c.is_ascii_digit())
+    }
+
     pub fn content(&self, name: &str) -> Option<&Span> {
         self.contents.iter().find(|c| c.name == name).map(|c| &c.span)
     }
@@ -238,6 +254,7 @@ pub fn rockchip<R: Read + Seek>(r: &mut R, span: &Span) -> Result<Rockchip> {
     if &a[..4] != b"RKAF" {
         return Err(bad());
     }
+    let model = text(&a[8..42]);
     let count = le32(&a, 0x88) as usize;
     if count > 64 || (0x8c + count * 112) as u64 > image_len {
         return Err(bad());
@@ -267,7 +284,7 @@ pub fn rockchip<R: Read + Seek>(r: &mut R, span: &Span) -> Result<Rockchip> {
     if parameter.is_empty() {
         bail!("the update's image for the Linux board has no parameter.txt (its partition table)");
     }
-    Ok(Rockchip { chip, contents, parameter })
+    Ok(Rockchip { chip, model, contents, parameter })
 }
 
 /// A partition of parameter.txt: where it begins and how long it is, in 512-byte sectors
@@ -712,9 +729,146 @@ pub fn squashfs_dir(file: &Path, at: u64, dir: &str) -> Result<Vec<(String, Vec<
     Ok(out)
 }
 
+/// Regular files of a squashfs that lies at `at` in the file, by their paths ("etc/FULLVERSION",
+/// no leading slash): (path, contents) of those that are there, at most 64 KiB of each.
+pub fn squashfs_files(file: &Path, at: u64, paths: &[&str]) -> Result<Vec<(String, Vec<u8>)>> {
+    use backhand::{kind::Kind, FilesystemReader, InnerNode};
+    let reader = std::io::BufReader::new(File::open(file)?);
+    let fs = FilesystemReader::from_reader_with_offset_and_kind(reader, at, Kind::new_v4(&ZSTD))
+        .map_err(|e| anyhow!("the update's root file system is not a system image this program can read: {e}"))?;
+    let mut out = Vec::new();
+    for node in fs.files() {
+        let rel = node.fullpath.strip_prefix("/").unwrap_or(&node.fullpath);
+        let Some(path) = paths.iter().find(|p| rel == Path::new(p)) else { continue };
+        if let InnerNode::File(f) = &node.inner {
+            let mut data = Vec::new();
+            fs.file(f).reader().take(64 << 10).read_to_end(&mut data).map_err(|e| anyhow!("reading {path} out of the update's root file system: {e}"))?;
+            out.push((path.to_string(), data));
+        }
+    }
+    Ok(out)
+}
+
+// ---- whose build an update file is
+
+/// The printer's maker, as the messages name it.
+pub const MAKER: &str = "Snapmaker";
+
+/// The files of the root file system that say what a firmware is. Snapmaker's has the first
+/// alone ("2.1.2.159_20261110113009": the version and the build's date, which the firmware
+/// itself reads - the MQTT broker's certificates are dated from it); firmware built by others
+/// from Snapmaker's puts its own name there and has been seen to keep Snapmaker's in the second
+/// and to name its variant in the third.
+const VERSION_FILES: [&str; 3] = ["etc/FULLVERSION", "etc/BASE_VERSION", "etc/BUILD_PROFILE"];
+
+/// What an update file says about itself, and whether that is what Snapmaker's own builds say.
+///
+/// There is nothing in an update file that proves who built it: the wrapper carries MD5 sums,
+/// no signature this program could check. So this is recognition by what the file says, not a
+/// proof either way: a file that is told apart here says itself that it is something else; a
+/// file that passes has the marks of Snapmaker's builds, which a careful rebuild could keep.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Origin {
+    /// what the firmware calls itself (/etc/FULLVERSION; the wrapper's version where there is none)
+    pub says: String,
+    /// the maker's firmware it says it was built from (/etc/BASE_VERSION), or empty
+    pub base: String,
+    /// its variant, where it names one (/etc/BUILD_PROFILE), or empty
+    pub profile: String,
+    /// what in the file is not as the maker's builds have it; empty: nothing
+    pub signs: Vec<String>,
+}
+
+/// "2.1.2.159": four numbers with dots between them, as Snapmaker numbers its builds.
+fn maker_version(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// "2.1.2.159_20261110113009": the version and the date of the build (14 digits).
+fn maker_full_version(s: &str) -> bool {
+    s.split_once('_').is_some_and(|(v, d)| maker_version(v) && d.len() == 14 && d.bytes().all(|c| c.is_ascii_digit()))
+}
+
+impl Origin {
+    /// From what was read out of the file: the wrapper's version, whether the Rockchip image's
+    /// header names its chip, and the root file system's version files (None: not there).
+    pub fn from_parts(wrapper_version: &str, header_names_chip: bool, full: Option<&str>, base: Option<&str>, profile: Option<&str>) -> Origin {
+        let clean = |s: &str| s.trim().chars().filter(|c| !c.is_control()).take(80).collect::<String>();
+        let mut signs = Vec::new();
+        if !maker_version(wrapper_version) {
+            signs.push(format!("the version in the file's header (\"{}\") is not numbered as {MAKER}'s are", clean(wrapper_version)));
+        }
+        if !header_names_chip {
+            signs.push("the image for the Linux board was not packed with Rockchip's packer (its header names no chip)".to_string());
+        }
+        match full {
+            Some(f) if !maker_full_version(f.trim()) => signs.push(format!("the firmware calls itself \"{}\", which is not a {MAKER} version", clean(f))),
+            Some(_) => {}
+            None => signs.push("the firmware has no version file (/etc/FULLVERSION)".to_string()),
+        }
+        if let Some(b) = base {
+            signs.push(format!("it names the {MAKER} firmware it was built from ({})", clean(b)));
+        }
+        if let Some(p) = profile {
+            signs.push(format!("it names a build variant (\"{}\")", clean(p)));
+        }
+        Origin {
+            says: full.map(clean).filter(|f| !f.is_empty()).unwrap_or_else(|| clean(wrapper_version)),
+            base: base.map(clean).unwrap_or_default(),
+            profile: profile.map(clean).unwrap_or_default(),
+            signs,
+        }
+    }
+
+    /// Added to `warning` when a new printer is made straight from such a file (`create NAME
+    /// MODEL FILE`), not when it is installed over a printer that has run the maker's firmware.
+    pub const NEW_PRINTER_NOTE: &'static str = "A printer made straight from such a file may not start: make one from Snapmaker's own update first and put this file on it with install-update, or use a recipe that does (`scribbler recipe list`).";
+
+    /// Whether the file has the marks of the maker's own builds and none of another's.
+    pub fn makers(&self) -> bool {
+        self.signs.is_empty()
+    }
+
+    /// The one line for the user when the file is not the maker's own build; None when it is.
+    /// Said and gone on with: nothing is refused.
+    pub fn warning(&self) -> Option<String> {
+        if self.makers() {
+            return None;
+        }
+        let mut what = format!("this update file says it is \"{}\"", self.says);
+        if !self.profile.is_empty() {
+            what += &format!(" (variant \"{}\")", self.profile);
+        }
+        if !self.base.is_empty() {
+            what += &format!(", built from {MAKER}'s {}", self.base);
+        }
+        Some(format!("note: {what}. It was not built by {MAKER}; scribbler goes on with it as it is."))
+    }
+}
+
+/// Whose build the update file is, read out of it (`Origin`).
+pub fn origin(update: &Path) -> Result<Origin> {
+    let mut f = File::open(update).with_context(|| format!("opening {}", update.display()))?;
+    let len = f.metadata()?.len();
+    let w = wrapper(&mut f, len)?;
+    let soc = w.part("update.img").ok_or_else(|| anyhow!("the update has no image for the Linux board"))?;
+    let rk = rockchip(&mut f, &soc.span)?;
+    origin_of(update, &w, &rk)
+}
+
+fn origin_of(update: &Path, w: &Wrapper, rk: &Rockchip) -> Result<Origin> {
+    let rootfs = rk.content("system_a").or(rk.content("system_b")).ok_or_else(|| anyhow!("the update has no root file system"))?;
+    let files = squashfs_files(update, rootfs.at, &VERSION_FILES)?;
+    let of = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, d)| String::from_utf8_lossy(d).to_string());
+    let (full, base, profile) = (of(VERSION_FILES[0]), of(VERSION_FILES[1]), of(VERSION_FILES[2]));
+    Ok(Origin::from_parts(&w.version, rk.names_a_chip(), full.as_deref(), base.as_deref(), profile.as_deref()))
+}
+
 // ---- a printer from the update
 
-fn copy_span<R: Read + Seek, W: Write + Seek>(from: &mut R, span: &Span, to: &mut W, at: u64) -> Result<()> {
+/// `holes`: a stretch of zeros is left unwritten (a new image, which reads as zeros there).
+fn copy_span<R: Read + Seek, W: Write + Seek>(from: &mut R, span: &Span, to: &mut W, at: u64, holes: bool) -> Result<()> {
     from.seek(SeekFrom::Start(span.at))?;
     to.seek(SeekFrom::Start(at))?;
     let mut left = span.len;
@@ -723,7 +877,7 @@ fn copy_span<R: Read + Seek, W: Write + Seek>(from: &mut R, span: &Span, to: &mu
         let n = left.min(buf.len() as u64) as usize;
         from.read_exact(&mut buf[..n])?;
         // (a stretch of zeros stays a hole of the image)
-        if buf[..n].iter().any(|&b| b != 0) {
+        if !holes || buf[..n].iter().any(|&b| b != 0) {
             to.write_all(&buf[..n])?;
         } else {
             to.seek(SeekFrom::Current(n as i64))?;
@@ -737,15 +891,97 @@ fn copy_span<R: Read + Seek, W: Write + Seek>(from: &mut R, span: &Span, to: &mu
 pub struct Made {
     pub version: String,
     pub chip_version: String,
+    /// whose build the update is, as far as it tells
+    pub origin: Origin,
 }
+
+/// The partitions an update installed on a printer leaves as they are: the printer's own data
+/// (`oem`: its settings, calibrations, Wi-Fi; `userdata`: its files) and the boot control block.
+pub const KEPT: [&str; 3] = ["misc", "oem", "userdata"];
 
 /// Makes a printer's files from the update file: `dir`/disk.img (the eMMC), the kernel and its
 /// device tree, `dir`/fw (the chips' firmware) and `dir`/cfg (the stock Klipper configuration).
 pub fn new_printer(update: &Path, dir: &Path, say: &dyn Fn(&str)) -> Result<Made> {
+    unpack(update, dir, true, say)
+}
+
+/// Installs the update file on a printer that exists (switched off), as the printer's own
+/// updater does: the boot and system partitions of both slots are written anew, the printer's
+/// data (`KEPT`) stays; the kernel, its device tree, the chips' firmware and the stock
+/// configuration in the printer's directory are the update's from then on (the chips are
+/// emulated with the update's files: their re-flashing is not played). The root file system's
+/// kept overlay goes, with Snapmaker's debug switch, as on the printer - an overlay made over
+/// another root file system is refused by the kernel ("failed to verify upper root origin") and
+/// the firmware then runs on a read-only root. A printer made with adb gets the switch, the
+/// daemon and its script back in a new overlay.
+///
+/// This is how firmware built by others from Snapmaker's gets onto a printer: over one that has
+/// run Snapmaker's. (One such firmware cannot make the MQTT broker's certificates on a printer
+/// that has none - it has changed the version file their date is taken from - and Klipper then
+/// stops at "Connection refused"; a printer that has run Snapmaker's firmware has them.)
+pub fn install_update(update: &Path, dir: &Path, say: &dyn Fn(&str)) -> Result<Made> {
+    let image = dir.join("disk.img");
+    let fs = disk::Fs::open(&image, "oem").ok_or_else(|| anyhow!("the printer's storage has no oem partition"))?;
+    fs.settle()?;
+    // what a printer made with adb has in its overlay (`add_adb`)
+    let (daemon, script) = (format!("{UPPER}{ADBD}"), format!("{UPPER}{ADB_SCRIPT}"));
+    let switch = fs.list("/").iter().any(|e| e.name == DEBUG_SWITCH.trim_start_matches('/'));
+    let (adbd, service) = (fs.read(&daemon), fs.read(&script));
+    let adb = switch && !adbd.is_empty() && service.starts_with(b"#!/bin/sh\n") && String::from_utf8_lossy(&service).contains(ADBD);
+    let made = unpack(update, dir, false, say)?;
+    remove_tree(&fs, OVERLAY)?;
+    fs.script(&[format!("rm {DEBUG_SWITCH}")])?;
+    if !fs.list(OVERLAY).is_empty() || fs.list("/").iter().any(|e| e.name == DEBUG_SWITCH.trim_start_matches('/')) {
+        bail!("could not clear the root file system's overlay in the printer's storage");
+    }
+    say("the root file system's overlay cleared, as an update on the printer clears it");
+    if adb {
+        let tmp = dir.join("adbd.tmp");
+        std::fs::write(&tmp, &adbd)?;
+        let r = put_adb(&fs, dir, &tmp, &String::from_utf8_lossy(&service));
+        let _ = std::fs::remove_file(tmp);
+        r?;
+        say("adb: the debug switch, the daemon and its script put back");
+    }
+    Ok(made)
+}
+
+/// Removes all that is in a directory of the file system (as `rm -rf DIR/*`).
+fn remove_tree(fs: &disk::Fs, dir: &str) -> Result<()> {
+    fn walk(fs: &disk::Fs, dir: &str, depth: usize, commands: &mut Vec<String>) -> Result<()> {
+        if depth > 64 {
+            bail!("the printer's storage has directories nested too deep under {dir}");
+        }
+        for e in fs.list(dir) {
+            let path = format!("{dir}/{}", e.name);
+            if e.name.contains(char::is_whitespace) || e.name.contains('"') {
+                bail!("a file name with spaces cannot be removed yet: {path}");
+            }
+            if e.dir {
+                walk(fs, &path, depth + 1, commands)?;
+                commands.push(format!("rmdir {path}"));
+            } else {
+                commands.push(format!("rm {path}"));
+            }
+        }
+        Ok(())
+    }
+    let mut commands = Vec::new();
+    walk(fs, dir.trim_end_matches('/'), 0, &mut commands)?;
+    if commands.is_empty() {
+        return Ok(());
+    }
+    fs.script(&commands)
+}
+
+/// `fresh`: a new eMMC image with the update's partition table and all its partitions; else the
+/// image that is there, the update's partitions but `KEPT` written where its table has them.
+fn unpack(update: &Path, dir: &Path, fresh: bool, say: &dyn Fn(&str)) -> Result<Made> {
     let mut f = File::open(update).with_context(|| format!("opening {}", update.display()))?;
     let len = f.metadata()?.len();
     let w = wrapper(&mut f, len)?;
-    say(&format!("Snapmaker's update {} ({})", w.version, w.date));
+    // (a version not numbered as Snapmaker's: not called Snapmaker's; what it is is said below)
+    say(&format!("{} {} ({})", if maker_version(&w.version) { "Snapmaker's update" } else { "update" }, w.version, w.date));
     say("checking the update's parts");
     for p in &w.parts {
         if md5_of(&mut f, &p.span)? != p.md5 {
@@ -754,8 +990,18 @@ pub fn new_printer(update: &Path, dir: &Path, say: &dyn Fn(&str)) -> Result<Made
     }
     let soc = w.part("update.img").ok_or_else(|| anyhow!("the update has no image for the Linux board"))?;
     let rk = rockchip(&mut f, &soc.span)?;
-    if rk.chip != "3562" {
-        bail!("the update's image is for another board (Rockchip \"{}\", not the U1's RK3562)", rk.chip);
+    if !rk.for_rk3562() {
+        bail!("the update's image is for another board (Rockchip \"{}\", not the U1's RK3562)", if rk.model.is_empty() { &rk.chip } else { &rk.model });
+    }
+    // said before anything is written: a file that is not the maker's own build (gone on with)
+    let origin = origin_of(update, &w, &rk)?;
+    if let Some(warning) = origin.warning() {
+        if fresh {
+            // (a new printer straight from it: firmware built by others expects one that has run the maker's)
+            say(&format!("{warning} {}", Origin::NEW_PRINTER_NOTE));
+        } else {
+            say(&warning);
+        }
     }
     let (parts, root) = parameter(&rk.parameter)?;
     let total = EMMC_BYTES / 512;
@@ -763,18 +1009,35 @@ pub fn new_printer(update: &Path, dir: &Path, say: &dyn Fn(&str)) -> Result<Made
 
     // the eMMC: both slots filled, as the update fills them on a printer
     let image = dir.join("disk.img");
-    let mut out = File::create(&image)?;
-    disk::make_sparse(&out);
-    out.set_len(EMMC_BYTES)?;
-    out.write_all(&head)?;
-    out.seek(SeekFrom::Start((total - 33) * 512))?;
-    out.write_all(&tail)?;
+    let mut out = if fresh {
+        let mut out = File::create(&image)?;
+        disk::make_sparse(&out);
+        out.set_len(EMMC_BYTES)?;
+        out.write_all(&head)?;
+        out.seek(SeekFrom::Start((total - 33) * 512))?;
+        out.write_all(&tail)?;
+        out
+    } else {
+        // (all looked at before anything is written)
+        for (name, first, sectors) in table.iter().filter(|(n, _, _)| !KEPT.contains(&n.as_str()) && rk.content(n).is_some()) {
+            if disk::partition_range(&image, name) != Some((first * 512, sectors * 512)) {
+                bail!("the printer's storage is not laid out as this update expects (its partition {name}); nothing was changed");
+            }
+            if rk.content(name).is_some_and(|span| span.len > sectors * 512) {
+                bail!("the update's {name} does not fit its partition; nothing was changed");
+            }
+        }
+        std::fs::OpenOptions::new().write(true).open(&image).with_context(|| format!("opening {}", image.display()))?
+    };
     for (name, first, sectors) in &table {
+        if !fresh && KEPT.contains(&name.as_str()) {
+            continue;
+        }
         let Some(span) = rk.content(name) else { continue };
         if span.len > sectors * 512 {
             bail!("the update's {name} ({} bytes) does not fit its partition", span.len);
         }
-        copy_span(&mut f, span, &mut out, first * 512)?;
+        copy_span(&mut f, span, &mut out, first * 512, fresh)?;
         say(&format!("{name}: {:.1} MiB at {} MiB", span.len as f64 / 1048576.0, first >> 11));
     }
     out.flush()?;
@@ -814,7 +1077,11 @@ pub fn new_printer(update: &Path, dir: &Path, say: &dyn Fn(&str)) -> Result<Made
     std::fs::create_dir_all(dir.join("fw"))?;
     let mut chip_version = String::new();
     for name in CHIP_FILES {
-        let Some(p) = w.part(name) else { continue };
+        let Some(p) = w.part(name) else {
+            // (an update without it: not the file of the firmware that was there before)
+            let _ = std::fs::remove_file(dir.join("fw").join(name));
+            continue;
+        };
         if p.span.len > 16 << 20 {
             bail!("the update's {name} is too large to be a chip's firmware");
         }
@@ -836,7 +1103,7 @@ pub fn new_printer(update: &Path, dir: &Path, say: &dyn Fn(&str)) -> Result<Made
     for (name, data) in cfg.iter().filter(|(n, _)| n.ends_with(".cfg") && !n.contains(['/', '\\'])) {
         std::fs::write(dir.join("cfg").join(name), data)?;
     }
-    Ok(Made { version: w.version, chip_version })
+    Ok(Made { version: w.version, chip_version, origin })
 }
 
 /// wpa_supplicant's file with one network in it, as the printer's screen leaves it after
@@ -873,7 +1140,8 @@ pub fn join_wifi(image: &Path, scratch: &Path, debug: bool) -> Result<()> {
 /// the overlay at every start (/etc/init.d/S01aoverlayfs). A firmware update and a factory
 /// reset on the printer remove the file again.
 pub const DEBUG_SWITCH: &str = "/.debug";
-/// The overlay's upper directory there: what lies over the read-only root.
+/// The root file system's overlay there, and its upper directory: what lies over the read-only root.
+const OVERLAY: &str = "/overlay";
 const UPPER: &str = "/overlay/upper";
 /// Where the screen program keeps the networks it has joined while the debug switch is on.
 const DEBUG_WIFI_STORE: &str = "/etc/wpa_supplicant.conf";
@@ -913,11 +1181,15 @@ exit 0
 /// must be off.
 pub fn add_adb(image: &Path, scratch: &Path, adbd: &Path, uart: Option<u32>, keep: bool) -> Result<()> {
     let fs = disk::Fs::open(image, "oem").ok_or_else(|| anyhow!("the image has no oem partition"))?;
+    put_adb(&fs, scratch, adbd, &adb_service(uart, keep))
+}
+
+/// The debug switch, the daemon (the file `adbd`) and its start-up script `service` into `oem`.
+fn put_adb(fs: &disk::Fs, scratch: &Path, adbd: &Path, service: &str) -> Result<()> {
     let (daemon, script) = (format!("{UPPER}{ADBD}"), format!("{UPPER}{ADB_SCRIPT}"));
-    let service = adb_service(uart, keep);
     let tmp = scratch.join("adb-service.tmp");
     let empty = scratch.join("adb-switch.tmp");
-    std::fs::write(&tmp, &service)?;
+    std::fs::write(&tmp, service)?;
     std::fs::write(&empty, b"")?;
     let r = fs.mkdirs(&format!("{UPPER}/usr/bin"))
         .and_then(|_| fs.mkdirs(&format!("{UPPER}/etc/init.d")))
@@ -1084,8 +1356,24 @@ mod tests {
         file.extend(&image);
         let span = Span { at: 192, len: image.len() as u64 };
         let rk = rockchip(&mut Cursor::new(&file), &span).unwrap();
-        assert_eq!(rk.chip, "3562");
+        assert_eq!((rk.chip.as_str(), rk.model.as_str()), ("3562", "RK3562"));
+        assert!(rk.for_rk3562());
         assert_eq!(rk.parameter, PARAMETER);
+        // packed by rk2918_tools' img_maker (firmware others build from Snapmaker's): the outer
+        // header's chip word is 0x50, which names none; the archive's board name decides
+        let read = |chip: &[u8; 4], model: &[u8; 6]| {
+            let mut other = file.clone();
+            other[192 + 21..192 + 25].copy_from_slice(chip);
+            other[192 + 0x66 + 100 + 8..192 + 0x66 + 100 + 14].copy_from_slice(model);
+            rockchip(&mut Cursor::new(&other), &span).unwrap()
+        };
+        let rk2918 = read(&[0x50, 0, 0, 0], b"RK3562");
+        assert_eq!(rk2918.chip, "P");
+        assert!(rk2918.for_rk3562());
+        assert!(!read(&[0x50, 0, 0, 0], b"RK3588").for_rk3562());
+        assert!(!read(&[0x50, 0, 0, 0], b"\0\0\0\0\0\0").for_rk3562());
+        // a header that names another chip is believed
+        assert!(!read(b"8853", b"RK3562").for_rk3562());
         let oem = rk.content("oem").unwrap();
         assert_eq!(&file[oem.at as usize..(oem.at + oem.len) as usize], &[9u8; 100][..]);
         assert_eq!(rk.content("uboot_b").unwrap().len, 5000);
@@ -1280,6 +1568,112 @@ mod tests {
         assert!(t.contains("\tssid=\"scribbler\"\n") && t.contains("\tpsk=\"scribbler\"\n") && t.ends_with("}\n"));
     }
 
+    #[test]
+    fn a_partition_written_over_what_was_there() {
+        // into a new image a stretch of zeros stays a hole; over an old partition it is written
+        let mut src = vec![7u8; 100];
+        src.extend(vec![0u8; 2 << 20]);
+        src.extend(vec![9u8; 50]);
+        let span = Span { at: 0, len: src.len() as u64 };
+        let mut old = Cursor::new(vec![0xeeu8; (3 << 20) + 1000]);
+        copy_span(&mut Cursor::new(&src), &span, &mut old, 500, false).unwrap();
+        let old = old.into_inner();
+        assert_eq!(&old[500..500 + src.len()], &src[..]);
+        assert!(old[..500].iter().all(|&b| b == 0xee) && old[500 + src.len()..].iter().all(|&b| b == 0xee));
+        let mut new = Cursor::new(vec![0xeeu8; (3 << 20) + 1000]);
+        copy_span(&mut Cursor::new(&src), &span, &mut new, 0, true).unwrap();
+        let new = new.into_inner();
+        assert_eq!((&new[..100], &new[src.len() - 50..src.len()]), (&src[..100], &src[src.len() - 50..]));
+        assert!(new[1 << 20..2 << 20].iter().all(|&b| b == 0xee));
+    }
+
+    /// The overlay cleared and adb put back, as `install_update` does it, in a file system made
+    /// here: nothing else is touched and the file system stays whole.
+    #[test]
+    fn the_overlay_cleared_as_an_update_clears_it() {
+        use std::process::Command;
+        let tool = |name: &str| Some(crate::paths::tool(name)).filter(|t| Command::new(t).arg("-V").output().is_ok());
+        let (Some(mkfs), Some(fsck), Some(_)) = (tool("mke2fs"), tool("e2fsck"), tool("debugfs")) else {
+            eprintln!("no e2fsprogs here: not tried");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("scribbler-u1-overlay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("oem.img");
+        assert!(Command::new(mkfs).args(["-q", "-F", "-t", "ext4"]).arg(&path).arg("16M").output().unwrap().status.success());
+        let fs = disk::Fs { image: &path, offset: 0 };
+        let adbd = dir.join("adbd");
+        std::fs::write(&adbd, vec![0x7fu8; 70_000]).unwrap();
+        put_adb(&fs, &dir, &adbd, &adb_service(Some(1), true)).unwrap();
+        let some = dir.join("some");
+        std::fs::write(&some, b"kept\n").unwrap();
+        for d in ["/overlay/upper/etc/nginx/sites-enabled", "/overlay/upper/home/lava/a/b/c", "/overlay/work/work", "/printer_data/gui"] {
+            fs.mkdirs(d).unwrap();
+        }
+        for f in ["/overlay/upper/etc/nginx/nginx.conf", "/overlay/upper/home/lava/a/b/c/x", "/overlay/upper/home/lava/a/y", "/printer_data/gui/wpa_supplicant.conf"] {
+            fs.write(f, &some).unwrap();
+        }
+        // a link and a whiteout, as an overlay's upper directory has them
+        fs.script(&["symlink /overlay/upper/etc/nginx/sites-enabled/fluidd /etc/nginx/sites-available/fluidd".to_string(), "cd /overlay/upper/etc".to_string(), "mknod gone c 0 0".to_string()]).unwrap();
+        assert_eq!(fs.list("/overlay/upper/etc").len(), 3);
+        remove_tree(&fs, OVERLAY).unwrap();
+        fs.script(&[format!("rm {DEBUG_SWITCH}")]).unwrap();
+        assert!(fs.list(OVERLAY).is_empty());
+        assert_eq!(fs.list("/").iter().map(|e| e.name.as_str()).filter(|n| *n != "lost+found").collect::<Vec<_>>(), ["overlay", "printer_data"]);
+        assert_eq!(fs.read("/printer_data/gui/wpa_supplicant.conf"), b"kept\n");
+        let cleared = Command::new(&fsck).arg("-fn").arg(&path).output().unwrap();
+        // an empty directory is left alone
+        remove_tree(&fs, OVERLAY).unwrap();
+        put_adb(&fs, &dir, &adbd, &adb_service(Some(1), true)).unwrap();
+        assert_eq!(fs.read(&format!("{UPPER}{ADBD}")).len(), 70_000);
+        let again = Command::new(&fsck).arg("-fn").arg(&path).output().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        for out in [cleared, again] {
+            assert!(out.status.success(), "e2fsck: {}", String::from_utf8_lossy(&out.stdout));
+        }
+    }
+
+    #[test]
+    fn whose_build_an_update_is() {
+        // Snapmaker's own: the header's version in four numbers, Rockchip's packer, the version with the build's date
+        let own = Origin::from_parts("2.1.2.159", true, Some("2.1.2.159_20261110113009\n"), None, None);
+        assert!(own.makers() && own.warning().is_none());
+        assert_eq!(own.says, "2.1.2.159_20261110113009");
+        // built by others from it, as two such files were seen: every sign
+        let theirs = Origin::from_parts("2.0.0.2050de1a77", false, Some("2.0.0-paxx12-24\n"), Some("2.0.0.205_20260914173503\n"), Some("extended\n"));
+        assert!(!theirs.makers());
+        assert_eq!(theirs.signs.len(), 5);
+        assert_eq!(theirs.warning().unwrap(),
+            "note: this update file says it is \"2.0.0-paxx12-24\" (variant \"extended\"), built from Snapmaker's 2.0.0.205_20260914173503. It was not built by Snapmaker; scribbler goes on with it as it is.");
+        // one sign is enough, each by itself
+        assert!(!Origin::from_parts("2.1.2.159abc", true, Some("2.1.2.159_20261110113009"), None, None).makers());
+        assert!(!Origin::from_parts("2.1.2.159", false, Some("2.1.2.159_20261110113009"), None, None).makers());
+        assert!(!Origin::from_parts("2.1.2.159", true, Some("2.1.2.159"), None, None).makers());
+        assert!(!Origin::from_parts("2.1.2.159", true, Some("2.1.2.159_20261110113009"), Some("2.1.2.159_20261110113009"), None).makers());
+        assert!(!Origin::from_parts("2.1.2.159", true, Some("2.1.2.159_20261110113009"), None, Some("x")).makers());
+        let none = Origin::from_parts("2.1.2.159", true, None, None, None);
+        assert_eq!((none.makers(), none.says.as_str()), (false, "2.1.2.159"));
+        assert_eq!(none.warning().unwrap(), "note: this update file says it is \"2.1.2.159\". It was not built by Snapmaker; scribbler goes on with it as it is.");
+        // what a file says is shown without its control characters, and not at any length
+        let odd = Origin::from_parts("1", true, Some(&format!("a\x1b[31mb\n{}", "x".repeat(500))), None, None);
+        assert!(odd.says.starts_with("a[31mb") && odd.says.chars().count() == 80);
+        assert!(maker_version("10.0.12.3") && !maker_version("2.1.2") && !maker_version("2.1.2.") && !maker_version("2.1.2.x"));
+        assert!(maker_full_version("2.0.0.205_20260914173503") && !maker_full_version("2.0.0.205_2026") && !maker_full_version("2.0.0-paxx12-24"));
+    }
+
+    /// Whose build a real update file is: SCRIBBLER_U1_UPDATE=<the file> cargo test --release -- --ignored --nocapture a_real_updates_origin
+    #[test]
+    #[ignore]
+    fn a_real_updates_origin() {
+        let Some(path) = std::env::var_os("SCRIBBLER_U1_UPDATE").map(std::path::PathBuf::from) else { return };
+        let t = std::time::Instant::now();
+        let o = origin(&path).unwrap();
+        println!("{o:#?}\n{:?}\n{:?}", o.warning(), t.elapsed());
+        if let Ok(want) = std::env::var("SCRIBBLER_U1_MAKERS") {
+            assert_eq!(o.makers(), want == "yes");
+        }
+    }
+
     /// Snapmaker's own update file, where one is at hand: SCRIBBLER_U1_UPDATE=<the file> cargo test --release -- --ignored a_real_update
     #[test]
     #[ignore]
@@ -1293,9 +1687,29 @@ mod tests {
         assert!(dir.join(KERNEL).metadata().unwrap().len() > 8 << 20);
         assert_eq!(&std::fs::read(dir.join(DTB)).unwrap()[..4], &[0xd0, 0x0d, 0xfe, 0xed]);
         assert!(std::fs::read_to_string(dir.join("cfg/printer.cfg")).unwrap().contains("[mcu"));
-        for f in CHIP_FILES {
+        // (an update built by others from one before 2.0.0's last builds has no gd32h757.bin)
+        for f in CHIP_FILES.iter().filter(|f| **f != "gd32h757.bin") {
             assert!(dir.join("fw").join(f).is_file(), "{f}");
         }
+        // installed again over the printer it made: the printer's data stays, the system is the update's
+        let image = dir.join("disk.img");
+        let mark = dir.join("mark");
+        std::fs::write(&mark, b"mine\n").unwrap();
+        let oem = disk::Fs::open(&image, "oem").unwrap();
+        oem.mkdirs("/printer_data/config").unwrap();
+        oem.mkdirs("/overlay/upper/etc").unwrap();
+        oem.write("/printer_data/config/printer.cfg", &mark).unwrap();
+        oem.write("/overlay/upper/etc/stale", &mark).unwrap();
+        let (at, _) = disk::partition_range(&image, "system_a").unwrap();
+        let mut f = std::fs::OpenOptions::new().write(true).read(true).open(&image).unwrap();
+        let before = read_at(&mut f, at, 4096).unwrap();
+        f.seek(SeekFrom::Start(at)).unwrap();
+        f.write_all(&[0x55u8; 4096]).unwrap();
+        drop(f);
+        install_update(&path, &dir, &|l| println!("{l}")).unwrap();
+        assert_eq!(read_at(&mut File::open(&image).unwrap(), at, 4096).unwrap(), before);
+        assert_eq!(oem.read("/printer_data/config/printer.cfg"), b"mine\n");
+        assert!(oem.list("/overlay").is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

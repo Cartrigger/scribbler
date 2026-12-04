@@ -10,12 +10,15 @@ mod files;
 mod jobs;
 mod recipes;
 mod tweaks;
+mod usb;
+mod attach;
+mod can;
 
 const USAGE: &str = "usage: scribbler <command>
   list                               the printers
   models [--all]                     the printers that can be made and have been seen to work; --all: also the
                                      untested ones, and those the emulator cannot run yet, with the reason
-  create NAME MODEL [IMAGE] [boot=factory|nocryboot] [shell=on] [adb=ADBD] [without=LINK,LINK...] [print=P] [hardware=H]
+  create NAME MODEL [IMAGE] [boot=factory|nocryboot] [shell=on] [adb=on|ADBD] [without=LINK,LINK...] [print=P] [hardware=H]
                                      make a printer (from MODEL's firmware, or a copy of the eMMC image IMAGE).
                                      A printer with several firmware lines has a MODEL for each (see models).
                                      boot: the boot loader of a new Ingenic printer (the Nebula Pad's and the K1's
@@ -24,22 +27,36 @@ const USAGE: &str = "usage: scribbler <command>
                                      Creality); nocryboot: the nocry project's open loader, fetched from its releases.
                                      For development, on boards that have it (the Hi, K2, i7, K3; the Ingenic printers):
                                      a shell on the spare UART (the socket \"shell\" of the running printer), the adb
-                                     daemon ADBD put on it (adb connect 127.0.0.1:PORT, see status; ADBD: nocry-adbd,
-                                     built by tools/hi/build-adbd.sh - with --mips for the Ingenic printers - from the
-                                     nocry repository's tools/adbd, with zig; no password or key), start-up links switched
-                                     off. A printer that starts from NAND (the K3) gets them in its UBIFS overlay;
+                                     daemon put on it (adb connect 127.0.0.1:PORT, see status; no password or key),
+                                     start-up links switched off. adb=on: the daemon that comes with this program for
+                                     the model's processor (nocry-adbd, in the packages' tools folder; `where --tools`
+                                     lists them); adb=ADBD: a build of one's own (tools/hi/build-adbd.sh - with --mips
+                                     for the Ingenic printers, --aarch64 for the SV08 and U1 - from the nocry
+                                     repository's tools/adbd, with zig). The window's \"Developer access\" is adb=on shell=on. A printer that starts from NAND (the K3) gets them in its UBIFS overlay;
                                      adb_via=stick: on the firmware's USB-stick door. On the Ingenic printers adb goes
-                                     over the printer's own network: Ethernet at once, Wi-Fi once joined on its screen.
-                                     On the Snapmaker U1 (ADBD built with --aarch64) adb= also sets Snapmaker's debug
-                                     switch /oem/.debug, which makes the firmware keep what is written to its root file
-                                     system: the daemon lives there; a U1 made without adb= is as the update makes it
+                                     over the serial line at once, and over the printer's own network: Ethernet at once,
+                                     Wi-Fi once joined on its screen.
+                                     On the Snapmaker U1 adb= also turns on Snapmaker's debug mode (/oem/.debug): an IP
+                                     address and a status line on the screen, and changes to the system persist (the
+                                     daemon lives there); a U1 made without adb= is as the update makes it
+  where [--tools]                    the folder the printers are kept in; --tools: also the emulators, debugfs and the
+                                     adb daemons this program would use, and where it looks for them
+  timing [--emulators] [--seconds N]  how exact this computer's waits are and what a message between emulators costs;
+                                     --emulators: also two chips' emulators with a small program of ours (no
+                                     firmware needed): their clocks against this computer's, how far behind they
+                                     run, the slow-down that makes, messages a second. For reports of a slow printer
   start ID | stop ID                 switch a printer on (it goes on running by itself) or off
   status ID                          what it is and what the simulated machine is doing
   control ID WORDS                   do something to the machine by hand: filament0=out, fan0=blocked,
                                      hotend_sensor=open, bed_heater=dead, bed_tilt_x=0.3, bed_bow=-0.2,
                                      bed_weight=6000 (grams put on the middle of a bed with load cells; 0 takes it off) ...
-                                     tool=0 (a Snapmaker U1: that tool head, 0 to 3, is on the carriage and not in its dock;
-                                     tool=none: all in their docks, as at the start - the docks' latches are not simulated yet)
+                                     and to a Snapmaker U1's tool heads and docks (the carriage fetches and returns them by itself):
+                                     tool=0 (that head, 0 to 3, put onto the carriage by hand; tool=none: all in their docks, as at
+                                     the start), head2=out (taken away, from its dock or off the carriage; =in: back in its dock),
+                                     dock2=jam (its latch neither takes hold nor lets go: a pickup fails; =ok), plate=off (the build
+                                     plate taken off the bed, as the offset calibration asks; =on), head2_offset=0.1/-0.05/0.02
+                                     (where that head's nozzle sits against the carriage's place, mm in X/Y/Z), filament2=out (=in),
+                                     mains=off (the mains cut: during a print the firmware's power-loss watch saves and stops; =on)
                                      and to its filament boxes: cfs1a=out (box 1, slot A: the spool taken out), =in,
                                      =empty (it runs out), =jam, =ok; cfs1=off (the box's cable pulled), =on
                                      and to a feed unit (CFS nano): nano_a=out (inlet A: the filament pulled out), =in, =empty,
@@ -69,6 +86,10 @@ const USAGE: &str = "usage: scribbler <command>
                                      power pin PB28 also feeds the RTL8201F, which comes back with its reset line PC05 high
                                      and answers 0 on MDIO, link down for good, until PC05 is pulsed or the driver rebound).
                                      From the next start
+                                     usb_hub (the K1 family and the Nebula Pad: the hub on the board in front of the USB
+                                     socket - usb2: a USB 2.0 hub, high speed (480 Mb/s), as the board has, the default;
+                                     usb1: a USB 1.1 hub, everything on the socket at full speed (12 Mb/s), to reproduce a
+                                     slow set-up). From the next start
                                      hardware (stock: the machine is described from the stock configuration the printer
                                      was made with and its mods, for another firmware that writes its own printer.cfg
                                      such as SimpleAF; config: from the printer's own printer.cfg, the default)
@@ -96,6 +117,15 @@ const USAGE: &str = "usage: scribbler <command>
                                      engine; touch over USB); both - the knob LCD and the touch screen)
                                      heat_soak (on|off: SimpleAF's heat soak in START_PRINT; live), skip_bed_mesh (on|off:
                                      a saved flat mesh at the print start; needs the printer agent, step 2): see tweak.
+                                     chips (simulated|emulated: every controller chip of the printer as our own model of
+                                     its Klipper firmware - no emulated processor, far less of this computer - or as its
+                                     real firmware in emulation, the default), chip.NAME (the same for one chip: mcu,
+                                     nozzle, bed as status lists them; any mix runs). The Creality GD32 chips on the
+                                     board's serial ports; seen through a print on the K1C. A simulated chip gives out
+                                     the dictionary of the printer's own firmware file; it has none of the firmware's
+                                     faults, takes no new program, has no processor to overload, and stops with an
+                                     error naming the command when Klipper sends one it has no model of (set that chip
+                                     back to emulated). From the next start
                                      print=accurate|balanced|fast, hardware=emulated|mixed|simulated: the presets (below)
   tweaks ID [--json]                 the printer's tweaks: each with its state (read from Klipper or the settings), whether
                                      it can be changed now and why not, what it needs afterwards; a staged Klipper restart
@@ -113,8 +143,8 @@ const USAGE: &str = "usage: scribbler <command>
                                      heating, soak, meshing), balanced (fast_heat on only), fast (fast_heat on, heat_soak
                                      off, skip_bed_mesh on); hardware=emulated (filament units on their own firmware
                                      where the printer has one that can: cfs_emulation / feed_unit_emulation=firmware),
-                                     mixed (the model's default), simulated (=model). Simulated controller chips do not
-                                     exist yet. A dial reads \"custom\" once its settings are changed one by one
+                                     mixed (the model's default), simulated (=model, and on the K1C chips=simulated).
+                                     A dial reads \"custom\" once its settings are changed one by one
   log ID [WHICH [LINES]]             klippy, console, launch, pad, a chip's name, wire-<chip>; unit-console (the feed
                                      unit's own program's log) and unit, where it runs its own program
   console ID [shell]                 a terminal on the running printer's serial console - or, with \"shell\", on our root shell
@@ -142,6 +172,117 @@ const USAGE: &str = "usage: scribbler <command>
   pull ID [-n] REMOTE... FOLDER      files and folders of the printer into a folder of this computer. Folders go with all in
   rm ID PATH... | mkdir ID PATH...   them; a file that is there is replaced (-n: left as it is); a link to a file goes as that
   mv ID FROM TO                      file, links to folders are not followed. rm removes folders with all in them, without asking
+  usb ID                             the USB sticks plugged into the printer's USB socket (remembered with the printer
+                                     until unplugged; in `status` too)
+  usb ID plug FILE|FOLDER [ro] [name=LABEL] [size=SIZE] [wait]
+                                     plug a stick in: into a running printer now (its firmware sees a stick being put
+                                     in), into one that is off at its next start. FILE: a stick's image, used as it is
+                                     (ro: the file stays untouched, what the printer writes is forgotten at unplug);
+                                     refused while another printer has it. FOLDER: its files on a FAT32 stick made here
+                                     (long names; a file of 4 GiB or more cannot be on FAT32 and is left out, said;
+                                     size=: the stick's size, else the folder's plus 1 GiB), made anew at each start
+                                     wait: until the running printer's Linux has mounted it (asked through adb, 20 s at
+                                     most; status 1 if it has not). What plug, new and unplug are at is said as they
+                                     go, a line a step, on the standard error
+  usb ID new SIZE [fat32] [name=LABEL]
+                                     a new blank FAT32 stick (64M or more), kept in the printer's folder, plugged in
+  usb ID unplug SLOT|NAME|PATH       take it out: the printer's Linux is asked to unmount it first (through our adb,
+                                     where the printer has it), then the stick is pulled. A FOLDER's stick is then
+                                     copied back, as it is when the printer is switched off (not with ro): the stick's
+                                     file system is checked first (FAT has no journal to replay) and nothing is copied
+                                     from one that is not consistent (exit status 2; its image is kept); files new on
+                                     the stick are copied into the folder, files the printer changed replace the
+                                     folder's if those are as they were; where both changed, the printer's is put
+                                     beside as \"NAME (from the printer).EXT\"; nothing in the folder is ever deleted
+  usb ID pc                          this computer's own USB devices: vendor:product, name, bus and port, speed, what each
+                                     is, and whether it can be given to the printer - if not, why (nothing is opened to
+                                     find out)
+  usb ID plug pc:VENDOR:PRODUCT|pc:BUS.PORT [keep] [--force]
+  usb ID unplug pc:...|pcN           give a device of this computer to the running printer (the emulator takes it over;
+                                     this computer does not have it meanwhile), and take it back. Given back by itself
+                                     when the printer stops; plugged in again at the next start only with keep. Refused
+                                     unless --force: keyboards and mice, hubs, a disk with something mounted (which
+                                     mount is said) or that the system runs from, a network adapter that is up.
+                                     Linux: you need permission on the device's node; for a device you have none on,
+                                     the udev rule that gives it is printed, or `usb ID allow` gives it. Windows: only a
+                                     device with the WinUSB driver on it (put there with Zadig, for that one device)
+                                     can be taken; the list says which driver each has. macOS: storage, keyboards, mice
+                                     and some cameras are not let go of without root. A real device answers in real
+                                     time, a printer running slowed does not: devices with tight timing may misbehave
+                                     while the status bar says \"x slower\"
+  usb ID allow pc:VENDOR:PRODUCT|pc:BUS.PORT [always]
+                                     Linux: a device you have no permission on given to you, the password asked by
+                                     the desktop's own dialog (polkit's pkexec) or on this terminal: once - an ACL
+                                     for you on its node until it is unplugged (setfacl); always - a udev rule for
+                                     its vendor:product in /etc/udev/rules.d/70-scribbler-usb.rules (tee -a, then
+                                     udevadm control --reload and udevadm trigger for it: up to three questions).
+                                     Refused before anything is asked: what `plug` refuses. Without pkexec the
+                                     commands to run as root are printed
+  usb ID allowed                     the devices `allow ... always` has allowed
+  usb ID forget VENDOR:PRODUCT       its rule taken out again (only the lines it added)
+  attach ID                          what is plugged into the printer: its USB socket's sticks and adapters, each adapter's
+                                     bus and the units on it, and what the printer's Linux made of each (/dev/ttyUSB0 ...)
+  attach ID usb-rs485 [chip=ch340|cdc-acm|ft232r|cp2102] [name=NAME] [baud=230400] [force]
+                                     plug a USB-to-RS-485 adapter into the printer's USB socket - any printer: into a
+                                     running one now (its Linux sees the cable), else at its next start. Without chip=
+                                     the first chip this printer's kernel has a driver for; a chip it has none for is
+                                     refused with what it has (force: plugged in all the same). The printer gets the
+                                     hardware only: the program on it that speaks to the bus is yours. Every byte on the
+                                     line is written to run/NAME.tap (time, > from the printer, < to it, hex)
+  attach ID cfs [to=NAME] [kind=model|firmware] [slots=A=pla/FF0000/80,B=none,...] [name=NAME]
+                                     a Creality CFS box on that adapter's bus (up to four): kind=model is our model of
+                                     the box (now, the adapter is pulled and put back), kind=firmware Creality's own
+                                     program in an emulated chip (from the next start; the program comes from a Hi's or
+                                     K2's firmware package unpacked on this computer). Boxes are numbered after the
+                                     printer's own: `control ID cfs1a=out|in|empty|jam|ok`, `cfs1=off|on` and the
+                                     status's \"cfs\" are theirs too. An attached box runs electrically only: it is not
+                                     joined to the simulated machine, what it feeds reaches no tool head
+  attach ID usb-can [name=NAME] [bitrate=500000] [force]
+                                     plug a USB-to-CAN adapter (a candleLight: gs_usb, 1d50:606f) into the printer's USB
+                                     socket: the printer's Linux makes a CAN interface of it (canN; the U1, the SV08 and
+                                     the K1 CFS-C line have gs_usb; the stock K1 and the T113 printers have no CAN: refused).
+                                     Behind it a CAN bus at bitrate= with scribbler's test peer on it (it acknowledges
+                                     every frame). Classic CAN; nothing passes while the printer's interface is at
+                                     another bit rate than the bus (error frames, said in `attach ID`)
+  attach ID can-connector [bitrate=500000]
+                                     the U1's CAN connector (its main chip's CAN, which the chip bridges to the printer's
+                                     own can0) as a bus with the test peer, from the next start
+  attach ID klipper-toolhead [to=BUS] [name=NAME]
+                                     a Klipper toolhead board on a CAN bus (an adapter's or can-connector): an emulated
+                                     STM32F103 running upstream Klipper built for CAN (tools/build-klipper-can.sh RATE
+                                     builds it once), with a heater on PA1, a 100k thermistor on PA0 and a fan on PA8;
+                                     its canbus_uuid is in `attach ID`. From the next start
+  attach ID bltouch|crtouch|inductive|tap [on=PORT|CONTROL,SIGNAL|PIN] [x_offset=MM] [y_offset=MM] [z=MM]
+            [spread=MM] [drift=MM_PER_C] [name=NAME] [replace|also]
+                                     a bed probe on the tool head, beside the nozzle by x_offset/y_offset, wired to the
+                                     printer's pins: BLTouch / CR-Touch (servo: control and signal pin), an inductive
+                                     sensor (NPN, pulls its pin low over the metal bed), Voron Tap (the nozzle is the
+                                     probe: z below 0, its pre-travel). z: the nozzle's height over the bed under the
+                                     probe when it triggers (Klipper's z_offset); spread: its scatter (one standard
+                                     deviation); drift: an inductive sensor's mm per degree of the bed over 25 C. on=:
+                                     a named port (the KE's crtouch-port, the K1 family's nozzle-probe) or free pins as
+                                     printer.cfg names them. A printer that has a probe attached refuses another unless
+                                     replace (it comes off) or also (a second one); built-in probes stay. From the next
+                                     start; `attach ID` shows the printer.cfg lines. Not built yet (said when asked):
+                                     btt-eddy-duo, btt-eddy, cartographer
+  attach ID webcam [name=NAME] [pos=X,Y,Z] [look=X,Y,Z] [fov=DEG] [res=WxH] [fps=N] [transfer=bulk|iso]
+            [on=frame|head|bed] [render=auto|software] [identity=generic|creality] [force]
+                                     a USB webcam (UVC; MJPEG and YUYV, 640x480 to 1920x1080, fps= and the usual lower
+                                     rates; default 1280x720 at 15) that shows scribbler's picture of the printer from
+                                     where it is placed: pos and look in mm (X, Y from the bed's front left corner, Z up
+                                     from the bed at Z 0; on=head: from the nozzle, on=bed: from the bed's corner), fov: degrees top
+                                     to bottom; defaults where the model's own camera is. Pictures are drawn only while
+                                     the printer reads the stream (on the GPU where there is one, else in software),
+                                     nothing for a camera nobody reads. identity=creality: the K1 family's stock camera
+                                     service takes it as Creality's camera. name= of an attached camera changes it (moved
+                                     at once); plugged in at once on a running printer
+  can ID BUS send ID#DATA            the test peer sends a frame (cansend's words: 123#DEADBEEF, 12345678#00, 123#R)
+  can ID BUS dump [--all] [--seconds N]
+                                     the bus's frames as candump prints them, as they come (--all: from the start);
+                                     who sent each (printer, peer, a unit or chip by name), and what did not pass and why
+  can ID BUS bitrate N               the bus's rate, now and at later starts
+  detach ID NAME                     take an adapter (with its units), a port, or one unit away
+  attach --list                      what can be attached: adapters, their chips, units; each printer family's kernel drivers
   files ID | upload ID FILE          G-code files on the printer (upload: while it is off)
   gcode ID COMMAND                   a G-code command to the running printer's Klipper (over its network), and its answer
   messages ID [--follow]             what Klipper said and was told lately, as a console shows it (through Moonraker);
@@ -193,17 +334,56 @@ Recipes (scripted setup steps, shipped with this program; a user's own in <work>
                                      make a golden printer from your own firmware: a new printer (or one from the golden
                                      printer the recipe starts from; --with-base makes that first), the recipe run on it,
                                      a snapshot taken, the printer deleted (--keep: kept). A failed run keeps the printer,
-                                     switched off. --adbd: the adb daemon for a new printer (nocry-adbd; else
-                                     $SCRIBBLER_ADBD or <work>/tools/nocry-adbd-ARCH). Each run's log in <work>/recipe-logs
+                                     switched off. --adbd: an adb daemon of one's own for a new printer (else the one
+                                     that comes with this program, as create's adb=on). Each run's log in <work>/recipe-logs
+                                     Recipes for firmware built by others fetch it themselves: only a release that stays
+                                     as it is, named in the recipe by its SHA-256 and size (u1-extended: the project's
+                                     tagged release; update_file=FILE installs a file of yours in its place, as it is)
   golden list                        each recipe's golden printer and whether it has been made
-  lan ID status | send FILE | print NAME | pause | resume | stop | gcode CMD | nozzle N | bed N
+  lan ID [--via creality|moonraker] status | files | send FILE | upload FILE | print NAME | pause | resume | stop |
+         gcode CMD | nozzle N | bed N
                                      ask the running printer over its network: through Moonraker where it has it
                                      (as Mainsail would), else Creality's service (as Creality Print would); which
-                                     answers is in status's services, with its web page (Mainsail, Fluidd, Creality's)
+                                     answers is in status's services, with its web page (Mainsail, Fluidd, Creality's).
+                                     --via (or $SCRIBBLER_LAN_VIA): that service on a printer with both (the Hi, the K2
+                                     family, the K3). Through Creality's a change says in ack whether the printer
+                                     reported it done
   describe PRINTER.CFG [FW-DIR] [model=MODEL] [CHIP=DONOR ...]
                                      the simulator's description of a Klipper configuration; model=: a model of
                                      models.json or a file with one (FILE.json); bed_mcu=nozzle_mcu:
-                                     a chip without firmware of its own runs another's (as the Hi's does)
+                                     a chip without firmware of its own runs another's (as the Hi's does);
+                                     --machine-file OUT: also the machine file made of it (SCRIBBLER_MACHINE_FILE=1:
+                                     the description printed is the one made back from that machine file)
+  hw ID [check|json|topology]        the printer's hardware as parts (its machine file, hardware.json): boards, chips,
+                                     links and the parts on each chip's pins, as a tree; check: validated against the
+                                     parts library (errors, warnings, info; exit 1 on an error); json: the file;
+                                     topology: the emulators it makes. Read only. A printer made before machine files
+                                     shows one made from its printer.json (not saved). At a start printer.json is made
+                                     from the machine file instead of printer.cfg with SCRIBBLER_MACHINE_FILE=1 or
+                                     `set ID machine_file=on` (otherwise as before)
+  parts [chips|boards|devices|KIND] [ID]
+                                     the parts library: chip families, boards, devices (KIND: driver, accel, probe ...);
+                                     with an ID, that part's file
+  install-update ID FILE            on a Snapmaker U1 that is switched off: install the update file FILE as an update on
+                                     the printer does - both slots' boot and system partitions anew, the printer's own
+                                     data (settings, calibrations, Wi-Fi, files) kept, the root file system's kept overlay
+                                     cleared (adb, on a printer made with it, is put back). For Snapmaker's own updates of
+                                     another version and for firmware built from them by others, which expects a printer
+                                     that has run Snapmaker's: make the printer (or take one from=u1-stock), then install.
+                                     `create NAME snapmaker-u1 FILE` makes a new, empty printer from such a file instead.
+                                     It stands in for the firmware's own updater (the screen's, Fluidd's, or another
+                                     firmware's update page), which cannot work here: that writes the other boot slot and
+                                     restarts into it, and the emulator starts every printer from the first slot.
+                                     A FILE that was not built by Snapmaker is said so in one line (\"note: this update
+                                     file says it is ... It was not built by Snapmaker; scribbler goes on with it as it
+                                     is.\") and installed all the same - by create too, which adds that a printer made
+                                     straight from such a file may not start; status then has firmware_says.
+                                     It is told by what the file says of itself (the version in its header, its packer,
+                                     the version files in its root file system): no proof either way - an update file
+                                     carries nothing that could prove who built it.
+                                     Where the firmware runs an SSH server, its port 22 is at status's net_more \"22\".
+                                     The recipe u1-extended does all this for the community's Extended Firmware
+                                     (`golden make u1-extended`, from the golden printer u1-stock)
   delete ID
   run ID                             be the printer: start its emulators and stay until it is switched off
 Printers are kept in $SCRIBBLER_WORK (see `scribbler where`).";
@@ -269,12 +449,30 @@ fn go(args: &[String]) -> Result<()> {
                     if m["firmware_at_hand"] == true { "at hand" } else if m["can_fetch"] == true { "can be fetched" } else { "missing" });
             }
         }
+        "timing" => {
+            let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
+            let secs = value("--seconds").and_then(|s| s.parse().ok()).unwrap_or(10);
+            let guest = value("--guest").map(std::path::PathBuf::from);
+            scribbler_core::timing::report(args.iter().any(|a| a == "--emulators"), secs, guest.as_deref(), &mut std::io::stdout())?;
+        }
         "where" => {
             println!("{}", scribbler_core::paths::work().display());
+            if args.iter().any(|a| a == "--tools") {
+                for name in ["qemu-system-mipsel", "qemu-system-arm", "qemu-system-aarch64", "qemu-system-riscv64"] {
+                    match scribbler_core::paths::emulator(name) {
+                        Ok(p) => println!("emulator {name}: {}", p.display()),
+                        Err(e) => println!("emulator {name}: not found ({e})"),
+                    }
+                }
+                println!("debugfs: {}", scribbler_core::paths::tool("debugfs").display());
+                for l in scribbler_core::developer::report() {
+                    println!("{l}");
+                }
+            }
         }
         "create" if args.iter().skip(2).any(|a| a.starts_with("from=")) => jobs::create_from(args, pairs)?,
         "create" => {
-            let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE] [boot=factory|nocryboot] [shell=on] [adb=ADBD] [without=LINK,LINK...]") };
+            let (Some(name), Some(model)) = (args.get(1), args.get(2)) else { bail!("create NAME MODEL [IMAGE] [boot=factory|nocryboot] [shell=on] [adb=on|ADBD] [without=LINK,LINK...]") };
             let (options, image): (Vec<String>, Vec<String>) = args[3..].iter().cloned().partition(|a| a.contains('=') && !Path::new(a).exists());
             let mut chosen = serde_json::json!({});
             // the two dials (print=accurate|balanced|fast, hardware=emulated|mixed|simulated): set once it is made
@@ -292,6 +490,10 @@ fn go(args: &[String]) -> Result<()> {
                 Machine::open(&id)?.set_settings(&dials)?;
             }
             println!("made: {id}");
+        }
+        "install-update" => {
+            let Some(file) = args.get(2) else { bail!("install-update ID FILE") };
+            machine::install_update(&mut id()?, Path::new(file), &|l| println!("{l}"))?;
         }
         "start" => {
             if let Some(note) = id()?.start()? {
@@ -334,14 +536,31 @@ fn go(args: &[String]) -> Result<()> {
         }
         "messages" => jobs::messages(&id()?.id, args.iter().any(|a| a == "--follow"))?,
         "lan" => {
-            let Some(action) = args.get(2) else { bail!("lan ID status|send FILE|upload FILE|print NAME|pause|resume|stop|gcode CMD|nozzle N|bed N") };
-            show(&id()?.lan(action, &args[3.min(args.len())..].join(" "))?);
+            // --via creality|moonraker: that service, whatever else the printer has (as $SCRIBBLER_LAN_VIA)
+            let mut rest: Vec<String> = args[2.min(args.len())..].to_vec();
+            let mut via = std::env::var("SCRIBBLER_LAN_VIA").unwrap_or_default();
+            if let Some(i) = rest.iter().position(|a| a == "--via") {
+                let Some(v) = rest.get(i + 1) else { bail!("lan ID --via creality|moonraker ...") };
+                via = v.clone();
+                rest.drain(i..i + 2);
+            }
+            let Some(action) = rest.first() else { bail!("lan ID [--via creality|moonraker] status|files|send FILE|upload FILE|print NAME|pause|resume|stop|gcode CMD|nozzle N|bed N") };
+            show(&id()?.lan_via(action, &rest[1..].join(" "), &via)?);
         }
         "describe" => {
             let Some(cfg) = args.get(1) else { bail!("describe PRINTER.CFG [FW-DIR]") };
             let mut hints = scribbler_core::cfg::Hints::default();
             let mut fw = None;
-            for a in &args[2..] {
+            // the machine file (hw.rs): --machine-file OUT writes it; with SCRIBBLER_MACHINE_FILE=1 the description
+            // printed is the one made from it (written out and read back), for comparing the two paths
+            let mut model_v = serde_json::Value::Null;
+            let mut machine_file: Option<&str> = None;
+            let mut rest = args[2..].iter();
+            while let Some(a) = rest.next() {
+                if a == "--machine-file" {
+                    machine_file = rest.next().map(String::as_str);
+                    continue;
+                }
                 match a.split_once('=') {
                     // what a model knows besides (its chips' firmware files and families, fan signals ...)
                     Some(("model", id)) if !Path::new(a).exists() => {
@@ -355,16 +574,84 @@ fn go(args: &[String]) -> Result<()> {
                         let stand_in = std::mem::take(&mut hints.stand_in);
                         hints = scribbler_core::cfg::Hints::of_model(&model);
                         hints.stand_in.extend(stand_in);
+                        model_v = model;
                     }
                     Some((chip, donor)) if !Path::new(a).exists() => drop(hints.stand_in.insert(chip.to_string(), donor.to_string())),
                     _ => fw = Some(Path::new(a)),
                 }
             }
             let (d, guesses) = scribbler_core::cfg::describe_with(Path::new(cfg), fw, &hints)?;
+            let through = scribbler_core::hw::switched_on(&serde_json::Value::Null);
+            if machine_file.is_some() || through {
+                use scribbler_core::hw;
+                let mut m = hw::import::from_description(&d, &hw::import::Context::of_model(&model_v))?;
+                m["notes"] = serde_json::json!(guesses);
+                let text = serde_json::to_string_pretty(&m)?;
+                if let Some(f) = machine_file {
+                    std::fs::write(f, format!("{text}\n"))?;
+                }
+                if through {
+                    let back: serde_json::Value = serde_json::from_str(&text)?;
+                    for g in &guesses {
+                        eprintln!("guess: {g}");
+                    }
+                    show(&hw::compile::printer_json_upto(&back, hw::Stage::Config)?);
+                    return Ok(());
+                }
+            }
             for g in guesses {
                 eprintln!("guess: {g}");
             }
             show(&d);
+        }
+        "hw" => {
+            use scribbler_core::hw;
+            let m = id()?;
+            let (file, own) = hw::of_printer(&m)?;
+            match args.get(2).map(String::as_str) {
+                None => {
+                    if !own {
+                        println!("(no machine file yet: this one is made from the printer's printer.json, not saved)");
+                    }
+                    for l in hw::show::tree(&file) {
+                        println!("{l}");
+                    }
+                }
+                Some("check") => {
+                    let issues = hw::check::check(&file);
+                    for i in &issues {
+                        println!("{:7} {}: {}", i.level, i.at, i.what);
+                    }
+                    let errors = issues.iter().filter(|i| i.level == "error").count();
+                    println!("{} error(s), {} warning(s){}", errors, issues.iter().filter(|i| i.level == "warning").count(),
+                             if own { "" } else { " (a machine file made from printer.json, not the printer's own)" });
+                    if errors > 0 {
+                        std::process::exit(1);
+                    }
+                }
+                Some("json") => show(&file),
+                Some("topology") => show(&hw::compile::topology(&file)?),
+                Some(other) => bail!("hw ID [check|json|topology]: not \"{other}\""),
+            }
+        }
+        "parts" => {
+            use scribbler_core::hw::library;
+            let kind = args.get(1).map(String::as_str).unwrap_or("");
+            if let Some(one) = args.get(2) {
+                let folder = if library::KINDS.contains(&kind) { kind.to_string() } else { "devices".to_string() };
+                let id = if folder == "devices" && !library::KINDS.contains(&kind) { format!("{kind}/{one}") } else { one.clone() };
+                let Some(p) = library::get(&folder, &id).or_else(|| library::get(&folder, one)) else { bail!("no part \"{one}\" among {kind}") };
+                show(p);
+                return Ok(());
+            }
+            let list = library::list(kind);
+            if list.is_empty() {
+                bail!("no parts of kind \"{kind}\": chips, boards, devices, or a device kind ({})",
+                      library::list("devices").iter().filter_map(|(id, _)| id.split('/').next()).fold(Vec::<&str>::new(), |mut a, k| { if !a.contains(&k) { a.push(k) } a }).join(", "));
+            }
+            for (id, p) in list {
+                println!("{id:40} {}", p["name"].as_str().unwrap_or(""));
+            }
         }
         "console" => console::run(&id()?, args.get(2).map(String::as_str).unwrap_or("console"))?,
         "adb" if args.len() > 2 => {
@@ -386,6 +673,9 @@ fn go(args: &[String]) -> Result<()> {
         "rm" => files::rm(&id()?, &args[2.min(args.len())..])?,
         "mv" => files::mv(&id()?, &args[2.min(args.len())..])?,
         "mkdir" => files::mkdir(&id()?, &args[2.min(args.len())..])?,
+        "usb" => usb::run(args)?,
+        "attach" | "detach" => attach::run(args)?,
+        "can" => can::run(args)?,
         "sound" => {
             // the tones the printer's buzzers have made since it was switched on; --follow: and those to come;
             // --wav FILE: the same as a sound file (the silences between them cut to a quarter second)

@@ -1,0 +1,25 @@
+{
+ "schema": "device",
+ "id": "heater/bed",
+ "kind": "heater",
+ "name": "Heated bed with its thermistor",
+ "machine_kinds": [
+  "heater"
+ ],
+ "about": "A bed heater (300 W assumed) and its thermistor.",
+ "pins": {
+  "pin": {
+   "dir": "out"
+  },
+  "adc": {
+   "dir": "analog"
+  }
+ },
+ "params": {
+  "watts": 300
+ },
+ "sources": [
+  "qemu/hw/arm/printer_boards.c heater model",
+  "host/core/src/cfg.rs heaters"
+ ]
+}

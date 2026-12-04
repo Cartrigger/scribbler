@@ -1,0 +1,61 @@
+{
+ "schema": "board",
+ "id": "creality/i7-bed-board",
+ "name": "SPARKX i7 / i8 bed board (GD32E230)",
+ "about": "The board under the i7's and i8's bed: load cells.",
+ "chips": [
+  {
+   "id": "bed",
+   "family": "gd32e230"
+  }
+ ],
+ "fits": [
+  {
+   "model": "sparkx-i7",
+   "chip": "bed"
+  },
+  {
+   "model": "sparkx-i8",
+   "chip": "bed"
+  },
+  {
+   "model": "sparkx-i8-own",
+   "chip": "bed"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA4": {
+   "uses": [
+    "accels[1].cs (sparkx-i7, sparkx-i8)",
+    "accels[0].cs (sparkx-i8-own)"
+   ]
+  },
+  "PA5": {
+   "uses": [
+    "accels[1].clk (sparkx-i7, sparkx-i8)",
+    "accels[0].clk (sparkx-i8-own)"
+   ]
+  },
+  "PA6": {
+   "uses": [
+    "accels[1].miso (sparkx-i7, sparkx-i8)",
+    "accels[0].miso (sparkx-i8-own)"
+   ]
+  },
+  "PA7": {
+   "uses": [
+    "accels[1].mosi (sparkx-i7, sparkx-i8)",
+    "accels[0].mosi (sparkx-i8-own)"
+   ]
+  }
+ },
+ "soldered": [],
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Creality's printer.cfg F022_CR3CN250101C13",
+  "pins and what is on them: Creality's printer.cfg F030_CR3CN250101C13_1",
+  "pins and what is on them: Creality's printer.cfg F030_CR3SUF030C10_i",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

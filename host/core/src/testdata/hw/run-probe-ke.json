@@ -1,0 +1,144 @@
+{
+  "name": "Creality printer, from cfg-now/printer.cfg",
+  "kinematics": "cartesian",
+  "corexy": false,
+  "mcus": [
+    {
+      "name": "mcu",
+      "family": "gd32f303",
+      "serial": "/dev/ttyS1",
+      "firmware": "mcu0_001_G32-mcu0_005_000.bin"
+    }
+  ],
+  "absent": [],
+  "axes": [
+    {
+      "step": "0:PC2",
+      "dir": "0:PB9",
+      "stop": "0:PA5",
+      "dir_low_is_up": true,
+      "steps_per_mm": 80.0,
+      "driver": 0,
+      "stop_at": -12.0,
+      "stop_high": false
+    },
+    {
+      "step": "0:PB8",
+      "dir": "0:PB7",
+      "stop": "0:PA6",
+      "dir_low_is_up": false,
+      "steps_per_mm": 53.333333333333336,
+      "driver": 1,
+      "stop_at": -20.0,
+      "stop_high": false
+    },
+    {
+      "step": "0:PB6",
+      "dir": "0:PB5",
+      "stop": null,
+      "dir_low_is_up": true,
+      "steps_per_mm": 400.0,
+      "driver": 2,
+      "stop_at": 0,
+      "stop_high": false
+    },
+    {
+      "step": "0:PB4",
+      "dir": "0:PB3",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 424.96679946879146,
+      "driver": -1,
+      "stop_at": 0,
+      "stop_high": false
+    }
+  ],
+  "drivers": [
+    {
+      "tx": "0:PB12",
+      "rx": "0:PB12",
+      "diag": null,
+      "version": 32
+    },
+    {
+      "tx": "0:PB13",
+      "rx": "0:PB13",
+      "diag": null,
+      "version": 32
+    },
+    {
+      "tx": "0:PB14",
+      "rx": "0:PB14",
+      "diag": null,
+      "version": 32
+    }
+  ],
+  "travel": [
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ]
+  ],
+  "sensorless": false,
+  "bed_size": [
+    220.0,
+    225.0
+  ],
+  "height": 246.0,
+  "start": [
+    110.0,
+    112.5,
+    20
+  ],
+  "hotend": {
+    "pin": "0:PA1",
+    "adc_mcu": 0,
+    "adc_channel": 15
+  },
+  "bed": {
+    "pin": "0:PB2",
+    "adc_mcu": 0,
+    "adc_channel": 14
+  },
+  "thermistors": [],
+  "guesses": [
+    "heaters: 60 W hotend, 300 W bed"
+  ],
+  "gauge_per_mm": 150000,
+  "gauges": [
+    {
+      "clock": "0:PA4",
+      "data": "0:PC6",
+      "x": 0.0,
+      "y": 0.0
+    }
+  ],
+  "leds": [],
+  "held_low": {
+    "0": "0:PC15"
+  },
+  "fans": [],
+  "probes": [
+    {
+      "name": "bltouch",
+      "kind": "servo",
+      "variant": "bltouch",
+      "signal": "0:PC14",
+      "off": [
+        0.0,
+        27.0
+      ],
+      "z": 2.0,
+      "spread": 0.003,
+      "hyst": 0.0,
+      "drift": 0.0,
+      "low": false,
+      "seed": 50206,
+      "control": "0:PC13"
+    }
+  ]
+}

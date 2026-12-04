@@ -27,7 +27,22 @@ public:
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
         auto *inner = new QWidget;
-        grid = new QGridLayout(inner);
+        auto *il = new QVBoxLayout(inner);
+        il->setContentsMargins(0, 0, 0, 0);
+        // the controller chips, each simulated or emulated (host/core simchips.rs)
+        chipsBox = new QGroupBox(tr("Controller chips"));
+        auto *cbl = new QVBoxLayout(chipsBox);
+        chipsHead = new QLabel;
+        chipsHead->setWordWrap(true);
+        cbl->addWidget(chipsHead);
+        chipGrid = new QGridLayout;
+        chipGrid->setColumnStretch(3, 1);
+        chipGrid->setVerticalSpacing(2);
+        cbl->addLayout(chipGrid);
+        il->addWidget(chipsBox);
+        chipsBox->setVisible(false);
+        grid = new QGridLayout;
+        il->addLayout(grid, 1);
         grid->setColumnStretch(2, 1);
         grid->setVerticalSpacing(4);
         scroll->setWidget(inner);
@@ -58,7 +73,7 @@ public:
     }
 
     // For the selftest (PrinterWindow::play): "tweak ID VALUE" (VALUE as JSON or a word), "prepare ID",
-    // "restart", "advanced on|off"
+    // "restart", "advanced on|off", "chip NAME simulated|emulated"
     bool play(const QString &what, const QString &arg)
     {
         if (what == "tweak") {
@@ -70,6 +85,8 @@ public:
             restartNow();
         } else if (what == "advanced") {
             advanced->setChecked(arg == "on");
+        } else if (what == "chip") {
+            setChip(arg.section(' ', 0, 0), arg.section(' ', 1, 1));
         } else {
             return false;
         }
@@ -115,6 +132,7 @@ private:
         h += "<br>" + tr("Print experience: <b>%1</b> · Hardware: <b>%2</b>").arg(dialName("print"), dialName("hardware"));
         head->setText(h);
         head->setToolTip(presets["chips_note"].toString());
+        showChips(r["chips"].toArray(), running);
 
         // the rows: built anew when the tweaks shown change, else only their values
         QStringList ids;
@@ -169,6 +187,115 @@ private:
         restartButton->setEnabled(!restarting && rs["needed"].toBool() && rs["allowed"].toBool());
         restartButton->setToolTip(rs["allowed"].toBool() ? tr("Restart Klipper now (%1): the staged changes take effect").arg(what.join("; ")) : rs["why"].toString());
         restartBox->setVisible(running && r["klippy"].isString());
+    }
+
+    // One line for each controller chip: Emulated / Simulated, what it runs as now, and why it
+    // cannot be simulated where it cannot (greyed). A change is a setting (chip.NAME, as
+    // `scribbler set ID chip.NAME=...`), taken at the printer's next start.
+    struct ChipRow {
+        QRadioButton *emulated = nullptr, *simulated = nullptr;
+        QLabel *state = nullptr, *about = nullptr;
+    };
+
+    void showChips(const QJsonArray &list, bool running)
+    {
+        chipsBox->setVisible(!list.isEmpty());
+        QStringList names;
+        for (const auto &v : list)
+            names << v.toObject()["name"].toString();
+        if (names != chipNames) {
+            while (QLayoutItem *it = chipGrid->takeAt(0)) {
+                if (it->widget())
+                    it->widget()->deleteLater();
+                delete it;
+            }
+            chipRows.clear();
+            int line = 0;
+            for (const auto &v : list) {
+                const QJsonObject c = v.toObject();
+                const QString name = c["name"].toString();
+                ChipRow w;
+                auto *lab = new QLabel(tr("<b>%1</b> <small>(%2, Klipper's %3)</small>").arg(name.toHtmlEscaped(), c["family"].toString().toUpper(), c["klipper"].toString()));
+                lab->setToolTip(tr("Firmware: %1").arg(c["firmware"].toString()));
+                chipGrid->addWidget(lab, line, 0);
+                auto *group = new QButtonGroup(chipGrid);
+                w.emulated = new QRadioButton(tr("Emulated"));
+                w.emulated->setToolTip(tr("The chip's own firmware in an emulated processor"));
+                w.simulated = new QRadioButton(tr("Simulated"));
+                w.simulated->setToolTip(tr("Our model of the chip: Klipper's protocol, no emulated processor, far less of this computer"));
+                group->addButton(w.emulated);
+                group->addButton(w.simulated);
+                chipGrid->addWidget(w.emulated, line, 1);
+                chipGrid->addWidget(w.simulated, line, 2);
+                w.state = new QLabel;
+                w.state->setTextFormat(Qt::RichText);
+                w.state->setWordWrap(true);
+                chipGrid->addWidget(w.state, line, 3);
+                w.about = new QLabel;
+                w.about->setWordWrap(true);
+                w.about->setEnabled(false);       // (greyed: the reason)
+                chipGrid->addWidget(w.about, line + 1, 0, 1, 4);
+                connect(w.emulated, &QRadioButton::clicked, this, [this, name] { setChip(name, "emulated"); });
+                connect(w.simulated, &QRadioButton::clicked, this, [this, name] { setChip(name, "simulated"); });
+                chipRows[name] = w;
+                line += 2;
+            }
+            chipNames = names;
+        }
+        for (const auto &v : list) {
+            const QJsonObject c = v.toObject();
+            const QString name = c["name"].toString(), kind = c["kind"].toString();
+            ChipRow &w = chipRows[name];
+            const bool busy = chipPending.contains(name);
+            {
+                QSignalBlocker b1(w.emulated), b2(w.simulated);
+                (kind == "simulated" ? w.simulated : w.emulated)->setChecked(true);
+            }
+            w.emulated->setEnabled(!busy);
+            // (a chip set to simulated by hand can always be set back)
+            w.simulated->setEnabled(!busy && (c["can_simulate"].toBool() || kind == "simulated"));
+            QString st;
+            const QString as = c["running_as"].toString();
+            if (busy)
+                st = tr("<i>working…</i>");
+            else if (running && !as.isEmpty()) {
+                st = tr("running %1").arg(as);
+                if (as == "simulated") {
+                    st += tr(" · %1").arg(c["state"].toString());
+                    if (c["commands"].isDouble())
+                        st += tr(" · %1 commands").arg(c["commands"].toInteger());
+                    if (c["late"].toInteger() > 0)
+                        st += tr(" · %1 late").arg(c["late"].toInteger());
+                }
+                if (!c["note"].toString().isEmpty())
+                    st += " · <b>" + c["note"].toString().toHtmlEscaped() + "</b>";
+                if (!c["error"].toString().isEmpty())
+                    st += "<br><b>" + tr("Stopped: %1").arg(c["error"].toString().toHtmlEscaped()) + "</b>";
+            } else {
+                st = tr("%1 at the next start").arg(kind);
+            }
+            w.state->setText(st);
+            const QString why = c["why_not"].toString();
+            w.about->setText(why.isEmpty() ? QString() : kind == "simulated" ? tr("Simulated as set by hand, not offered here: %1").arg(why) : tr("Cannot be simulated here: %1").arg(why));
+            w.about->setVisible(!why.isEmpty());
+        }
+        chipsHead->setText(tr("Each chip runs as its real firmware in an emulated processor, or as our model of it. "
+                              "A change takes effect at the printer's next start%1.")
+                               .arg(running ? tr(" (switch it off and on again)") : QString()));
+        chipsHead->setToolTip(last["presets"].toObject()["chips_note"].toString());
+    }
+
+    void setChip(const QString &name, const QString &kind)
+    {
+        chipPending.insert(name);
+        const QByteArray i = id.toUtf8(), v = QJsonDocument(QJsonObject{{"chip." + name, kind}}).toJson(QJsonDocument::Compact);
+        async(this, [i, v] { return take(nvm_set_settings_json(i.constData(), v.constData())); }, [this, name, kind](const QJsonObject &r) {
+            chipPending.remove(name);
+            note->setText(r["ok"].toBool() ? tr("Chip %1: %2 from the printer's next start.").arg(name, kind) : r["error"].toString());
+            fetchSoon();
+        });
+        if (!last.isEmpty())
+            display(last);
     }
 
     struct Row {
@@ -338,8 +465,12 @@ private:
     QString id;
     QLabel *head, *note, *restartText;
     QCheckBox *advanced;
-    QGridLayout *grid;
-    QGroupBox *restartBox;
+    QGridLayout *grid, *chipGrid;
+    QGroupBox *restartBox, *chipsBox;
+    QLabel *chipsHead;
+    QMap<QString, ChipRow> chipRows;
+    QStringList chipNames;
+    QSet<QString> chipPending;
     QPushButton *restartButton;
     QTimer *timer;
     QJsonObject last;

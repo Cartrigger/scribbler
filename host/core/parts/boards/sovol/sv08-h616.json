@@ -1,0 +1,23 @@
+{
+ "schema": "board",
+ "id": "sovol/sv08-h616",
+ "name": "SV08 main board SoC (Allwinner H616)",
+ "about": "A host board: the SoC that runs the printer's Linux and Klipper; its emulator and options are boards.json's.",
+ "host": {
+  "board": "h616",
+  "variant": null
+ },
+ "chips": [],
+ "fits": [
+  {
+   "model": "sovol-sv08",
+   "chip": "host"
+  }
+ ],
+ "connectors": {},
+ "labels_known": false,
+ "sources": [
+  "host/core/src/boards.json \"h616\"",
+  "host/core/src/models.json pad/variant"
+ ]
+}

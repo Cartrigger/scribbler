@@ -170,6 +170,8 @@ struct At32 {
     QEMUTimer *coil_timer;
     qemu_irq t5_irq;
     double coil_hz;                 /* the oscillator's frequency as last asked for */
+    double coil_hz_was;             /* ... and at the measurement before, */
+    int coil_same;                  /* and how many measurements in a row it has been that */
     Otg *otg;
 };
 
@@ -327,6 +329,7 @@ static void flash_reg_write(GD32State *s, unsigned reg, uint32_t val)
 #define TMR_PR      (0x2c / 4)
 #define TMR_C1DT    (0x34 / 4)
 #define COIL_PIN    GD32_PIN('A', 0)
+#define COIL_SAME_MIN   64          /* measurements of one frequency before any is left out: more than the firmware's moving sum holds */
 
 static bool coil_counts(At32 *a)
 {
@@ -369,8 +372,23 @@ static void coil_arm(At32 *a)
     if (coil_by_pulses(a)) {
         a->coil_hz = coil_hz_now(a);
         if (a->coil_hz > 0) {
-            int64_t over = a->t2_t0 + (int64_t)(((double)a->t2.reg[TMR_PR] + 1) / a->coil_hz * NANOSECONDS_PER_SECOND);
+            int64_t one = (int64_t)(((double)a->t2.reg[TMR_PR] + 1) / a->coil_hz * NANOSECONDS_PER_SECOND);
+            int64_t over = a->t2_t0 + one;
 
+            /*
+             * The frequency has long been the same and the board says it stays so for a while: the
+             * measurements until then would all give the count the firmware already has in every
+             * place of its moving sum, so only the last of them is delivered (it measures one
+             * period's pulses, as each would have).  The firmware's sums, its trigger and what it
+             * reports are unchanged; it is only called COIL_SAME_MIN times less often.
+             */
+            if (a->coil_same >= COIL_SAME_MIN && a->chip->count_steady && one > 0) {
+                int64_t steady = a->chip->count_steady(a->chip->board, COIL_PIN);
+
+                if (steady > 2 * one) {
+                    over = a->t2_t0 + steady / one * one;
+                }
+            }
             at = MIN(at, over);
         }
     }
@@ -389,6 +407,8 @@ static void coil_expired(void *opaque)
 
         a->t5.reg[TMR_C1DT] = (uint32_t)(ticks + 0.5);
         a->t5.reg[TMR_ISTS] |= 1 << 1;
+        a->coil_same = a->coil_hz == a->coil_hz_was ? MIN(a->coil_same + 1, COIL_SAME_MIN) : 0;
+        a->coil_hz_was = a->coil_hz;
         a->t2_t0 = a->t5_t0 = now;
     } else if (now >= a->t5_t0 + t5_tick_ns(a, (uint64_t)a->t5.reg[TMR_PR] + 1)) {
         a->t5.reg[TMR_ISTS] |= 1 << 0;

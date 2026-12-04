@@ -8,10 +8,14 @@
 #include <thread>
 #include "widgets.h"
 #include "view3d.h"
+#include "camera.h"
 #include "terminal.h"
 #include "files.h"
 #include "klipperlog.h"
 #include "tweaks.h"
+#include "u1hands.h"
+#include "usb.h"
+#include "attach.h"
 #include "sound.h"
 
 static QString human(double bytes)
@@ -62,6 +66,7 @@ public:
     {
         setAttribute(Qt::WA_DeleteOnClose, false);
         screen = new ScreenView(id);
+        screen->setZoom(zoom);
         auto *holder = new QWidget;
         auto *hl = new QGridLayout(holder);
         hl->setContentsMargins(0, 0, 0, 0);
@@ -123,12 +128,13 @@ public:
         for (double z : {1.0, 1.5, 2.0, 3.0}) {
             auto *a = view->addAction(tr("Screen at %1 %").arg(int(z * 100)));
             a->setCheckable(true);
-            a->setChecked(z == 1.0);
+            a->setChecked(z == zoom);
             zooms->addAction(a);
             connect(a, &QAction::triggered, this, [this, z] { zoom = z; screen->setZoom(z); fitToScreen(); });
         }
         auto *fit = view->addAction(tr("Screen fills the window"));
         fit->setCheckable(true);
+        fit->setChecked(zoom <= 0);
         zooms->addAction(fit);
         connect(fit, &QAction::triggered, this, [this] { zoom = 0; screen->setZoom(0); });
         view->addSeparator();
@@ -436,6 +442,7 @@ public:
     void lookFrom(int view) { solid->setView(view); }       // for a picture; the chooser and what it remembers stay
     QImage viewPicture() { return solid->grabFramebuffer(); }  // the 3D view alone, for a picture
     void lookAt(const QVector3D &p, float d, float az, float el) { solid->setCamera(p, d, az, el); }
+    void viewSize(int w, int h) { solid->setMinimumSize(w, h); }    // (for a larger picture of it)
 
     // The pages in the middle: "screen", and the board's serial ports the library names
     // ("console"; "shell" on a printer made with it). Each printer's window comes back on the
@@ -472,6 +479,12 @@ public:
         tweaksPage = new TweaksPage(id);
         pages->addTab(tweaksPage, tr("Tweaks"));
         pages->setTabToolTip(pages->count() - 1, tr("Settings that speed the printer up or change how it is emulated, saved with the printer: each with its state, read from the printer"));
+        // USB sticks in the printer's socket: an image file, a folder of this computer, a blank one
+        usbPage = new UsbPage(id);
+        attachSection = new AttachSection(id);     // adapters and units, under the sticks
+        usbPage->addSection(attachSection);
+        pages->addTab(usbPage, tr("USB"));
+        pages->setTabToolTip(pages->count() - 1, tr("Plug a USB stick into the printer - an image file, a folder of this computer, a new blank stick - while it runs or for its next start"));
         pages->setTabToolTip(0, tr("The printer's touch screen"));
         for (int i = 0; i < terminals.size(); i++)
             pages->setTabToolTip(i + 1, terminals[i]->port() == "adb" ? tr("A shell through the printer's adb service (the printer was made with it): connected when asked")
@@ -526,6 +539,10 @@ public:
             pages->setCurrentWidget(tweaksPage);
             tweaksPage->fetchSoon();
         }
+        if (page == "usb" && usbPage) {
+            pages->setCurrentWidget(usbPage);
+            usbPage->fetchSoon();
+        }
     }
     // For the selftest: "sound" click|volume N|say (the speaker button); on the terminal in front: "type" TEXT (with \r for Enter, \e Escape, \cX Ctrl+X),
     // "size" (tell the far end the window's size), "scroll" LINES, "page" NAME, "grab" FILE.png; "attach" /
@@ -542,6 +559,9 @@ public:
             soundButton->play(arg);
         } else if (tweaksPage && tweaksPage->play(what, arg)) {
             // (the Tweaks page's own words: tweak ID VALUE, prepare ID, restart, advanced on|off)
+        } else if (attachSection && attachSection->play(what, arg)) {
+        } else if (usbPage && usbPage->play(what, arg)) {
+            // (the USB page's own words: usbplug PATH, usbro on|off, usbnew SIZE, usbunplug SLOT)
         } else if (filesPage && filesPage->play(what, arg)) {
             // (the Files page's own words: remote, local, select, upload, download, drop, fill, press, ...)
         } else if ((what == "attach" || what == "detach") && pages->currentIndex() >= 1) {
@@ -754,6 +774,8 @@ private:
         QByteArray i = id.toUtf8(), a = action.toUtf8(), g = arg.toUtf8();
         async(this, [i, a, g] { return take(nvm_lan_json(i.constData(), a.constData(), g.constData())); }, [this, loud](const QJsonObject &r) {
             jobBusy = false;
+            if (u1Hands)        // (what the firmware waits for a hand to do, where it says so)
+                u1Hands->asked(r["asks"].toObject());
             if (loud)
                 statusBar()->clearMessage();
             if (!r["ok"].toBool()) {
@@ -857,6 +879,11 @@ private:
     void buildHands(const QJsonObject &p)
     {
         const QJsonArray filament = p["filament"].toArray(), fans = p["fans"].toArray();
+        if (p["docks"].isObject()) {    // tool heads that each have a dock (the Snapmaker U1): u1hands.h
+            heading(tr("Tool heads and build plate"));
+            u1Hands = new U1Hands(int(p["docks"].toObject()["at"].toArray().size()), [this](const QString &words) { control(words); }, hands);
+            handsLayout->addWidget(u1Hands);
+        }
         for (qsizetype i = 0; i < filament.size(); i++) {
             if (i == 0)
                 heading(tr("Filament"));
@@ -1150,6 +1177,8 @@ private:
             buildHands(p);
         syncBoxes();
         syncUnit();
+        if (u1Hands)
+            u1Hands->sync(p);
         {
             // the checkboxes follow the actions' toggled(); block only the triggering
             auto sync = [](const QList<QAction *> &acts, const QJsonArray &v, bool invert) {
@@ -1188,6 +1217,17 @@ private:
             for (const auto &v : ch["at"].toArray())
                 at.append(v.toInt());
             solid->setChanger(ch["place_y"].toDouble(), px, at, ch["clamp_open"].toBool());
+        }
+        if (p["docks"].isObject()) {    // tool heads that each have a dock (the Snapmaker U1): where each head is
+            const QJsonObject d = p["docks"].toObject();
+            QVector<double> px;
+            QVector<int> at;
+            for (const auto &v : d["x"].toArray())
+                px.append(v.toDouble());
+            for (const auto &v : d["at"].toArray())
+                at.append(v.toString() == "carriage" ? 1 : v.toString() == "out" ? 2 : 0);
+            solid->setDocks(d["y"].toDouble(), px, at, d["tool"].toInt(-1));
+            solid->setPlate(d["plate"].toBool(true));       // (taken off by hand: the bare bed)
         }
         {   // a nozzle changer's hot ends: each one's filament colour, from the spools' tags (the K3's tag board)
             QVector<qint64> rgb;
@@ -1272,6 +1312,9 @@ private:
     QTabWidget *pages = nullptr;
     KlipperLog *klipperLog = nullptr;
     TweaksPage *tweaksPage = nullptr;
+    U1Hands *u1Hands = nullptr;         // a printer with docks: its heads, plate and mains by hand
+    UsbPage *usbPage = nullptr;
+    AttachSection *attachSection = nullptr;
     QList<TerminalView *> terminals;
     QList<SerialPage *> serialPages;    // the console's and the shell's, attached only when asked
     AdbPage *adbPage = nullptr;
@@ -1329,7 +1372,7 @@ private:
     QGridLayout *screenGrid = nullptr;
     KnobPanel *knobPanel = nullptr;
     ScreenView *touchView = nullptr;    // the SV08's HDMI touch screen above its knob LCD (screen=both)
-    double zoom = 1;
+    double zoom = 0;    // the screen fills the window unless a scale is chosen in View
     bool busy = false, built = false, running = false, sized = false, settingBed = false;
     QJsonObject boxes;                  // the printer's filament boxes, as its status has them
     QList<QCheckBox *> boxChecks;       // 13 for each box: its four slots' three, and its cable
@@ -1348,6 +1391,13 @@ private:
 static QString newPrinterPreset(const QString &dial)
 {
     return QSettings().value("preferences/new-printer-" + dial, dial == "print" ? "accurate" : "mixed").toString();
+}
+
+// Developer access (our adb service and a root shell) for a new printer: off unless chosen, the
+// last choice kept in the launcher's Preferences
+static bool newPrinterDeveloper()
+{
+    return QSettings().value("preferences/new-printer-developer", false).toBool();
 }
 
 class NewPrinterDialog : public QDialog
@@ -1397,6 +1447,20 @@ public:
         // the two dials (print experience, hardware) and, with Advanced, each setting they set
         dials = new PresetDials;
         l->addWidget(dials);
+        // developer access: our adb service and a root shell, put into the new printer's storage
+        // (`create`'s adb=on shell=on; the daemon comes with this program). Only now, when it is made.
+        developer = new QCheckBox(tr("Developer access (adb and a root shell)"));
+        developer->setToolTip(tr("Puts an adb service without password (nocry-adbd) and a root shell on a spare serial port into the new printer: "
+                                 "the adb and Shell pages of its window, \"scribbler adb\", and \"adb connect 127.0.0.1:PORT\" from this computer. "
+                                 "Recipes and golden printers need it. It can only be chosen now, when the printer is made."));
+        wantDeveloper = newPrinterDeveloper();
+        l->addWidget(developer);
+        developerNote = new QLabel;
+        developerNote->setWordWrap(true);
+        developerNote->setIndent(22);
+        developerNote->hide();
+        l->addWidget(developerNote);
+        connect(developer, &QCheckBox::clicked, this, [this](bool on) { wantDeveloper = on; });
         log = new QPlainTextEdit;
         log->setReadOnly(true);
         log->setMaximumBlockCount(500);
@@ -1453,6 +1517,9 @@ public:
         } else if (what == "name") {
             name->setText(arg);
             named = true;
+        } else if (what == "developer") {
+            wantDeveloper = arg == "on";
+            pick(models->currentRow());
         } else if (what == "make") {
             go();
         } else {
@@ -1574,6 +1641,21 @@ private:
             dials->setModel(dialsModel, newPrinterPreset("print"), newPrinterPreset("hardware"));
         }
         dials->setEnabled(can);
+        // developer access: what this model can have of it (greyed with the reason where it
+        // cannot), and what it changes about this printer besides
+        const QJsonObject dev = m["developer"].toObject();
+        const bool devCan = can && dev["can"].toBool() && (fresh || dev["copy"].toBool());
+        developer->setEnabled(devCan);
+        developer->setChecked(devCan && wantDeveloper);
+        // (adb's shell is a root shell on every board; one without the daemon gets the serial shell alone)
+        developer->setText(devCan && !dev["adb"].toBool() ? tr("Developer access (a root shell)") : tr("Developer access (adb and a root shell)"));
+        const QString devNote = !can ? QString()
+                                : !dev["can"].toBool() ? dev["why"].toString()
+                                : !devCan ? tr("Goes into a new printer's storage only, not into a copy of an existing image.")
+                                : dev["note"].toString();
+        developerNote->setText(devNote);
+        developerNote->setEnabled(devCan);
+        developerNote->setVisible(!devNote.isEmpty());
     }
 
     static void line(const char *text, void *user)
@@ -1595,6 +1677,16 @@ private:
         QJsonObject chosen;
         if (loader->isEnabled() && !loader->currentData().toString().isEmpty())
             chosen["boot"] = loader->currentData().toString();
+        // developer access: the adb daemon that comes with this program, and the shell, as the board has them
+        if (developer->isEnabled()) {
+            const QJsonObject dev = list.at(models->currentRow()).toObject()["developer"].toObject();
+            if (developer->isChecked() && dev["adb"].toBool())
+                chosen["adb"] = "on";
+            if (developer->isChecked() && dev["shell"].toBool())
+                chosen["shell"] = "on";
+            QSettings().setValue("preferences/new-printer-developer", developer->isChecked());     // (the next new printer's)
+        }
+        developer->setEnabled(false);
         const QByteArray o = QJsonDocument(chosen).toJson(QJsonDocument::Compact);
         make->setEnabled(false);
         models->setEnabled(false);
@@ -1658,7 +1750,9 @@ private:
     QProgressBar *bar;
     QDialogButtonBox *buttons;
     QPushButton *make;
-    QCheckBox *untested;
+    QCheckBox *untested, *developer;
+    QLabel *developerNote;
+    bool wantDeveloper = false;     // as chosen (a model that cannot have it shows it off)
     PresetDials *dials;
     QString dialsModel;
     QJsonArray all, list;       // every model; those shown: for each row, the firmware line that is chosen
@@ -1782,6 +1876,12 @@ public:
             fresh->addRow(dial == "print" ? tr("Print experience:") : tr("Hardware:"), c);
             connect(c, &QComboBox::currentIndexChanged, this, [c, dial] { QSettings().setValue("preferences/new-printer-" + dial, c->currentData().toString()); });
         }
+        auto *fdev = new QCheckBox(tr("Developer access (adb and a root shell)"));
+        fdev->setObjectName("new-printer-developer");
+        fdev->setToolTip(tr("New printers get an adb service without password and a root shell on a spare serial port, where the model can have them"));
+        fdev->setChecked(newPrinterDeveloper());
+        fresh->addRow(fdev);
+        connect(fdev, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue("preferences/new-printer-developer", on); });
         auto *fnote = new QLabel(tr("The dials the create dialog starts with; it keeps the last ones used. Each printer's own settings stay editable in its window's Tweaks tab. %1")
                                      .arg(k1c["chips_note"].toString()));
         fnote->setWordWrap(true);
@@ -1899,6 +1999,12 @@ public:
                                   "<p>Named after Tom Stanton's description of a 3D printer scribbling one layer and moving up; called nocry-vm until December 2026.</p>"
                                   "<p>GPL-2.0-or-later. Not affiliated with Creality.</p>")
                                    .arg(QApplication::applicationVersion(), work.toHtmlEscaped()));
+        });
+        // how exact this computer's waits are and what the emulators make of them, measured from here (timing.h)
+        connect(help->addAction(tr("Measure this computer's &timing…")), &QAction::triggered, this, [this] {
+            auto *d = new TimingDialog(this);
+            d->setAttribute(Qt::WA_DeleteOnClose);
+            d->show();
         });
 
         auto *bar = addToolBar(tr("Printers"));
@@ -2602,7 +2708,7 @@ private:
         } else if (w == modTree->parentWidget()->parentWidget() && fresh("mods")) {
             async(this, [i] { return take(nvm_mods_json(i.constData())); }, [this, asked](const QJsonObject &r) { if (asked == current) showMods(r); });
         } else if (w == files->parentWidget() && fresh("files")) {
-            filesLead->setText(runningNow ? tr("The printer is running: files can be put on it only while it is off, as with a USB stick one cannot plug in yet.") : tr("Files put here are on the printer's own storage when it starts, as if copied from a USB stick."));
+            filesLead->setText(runningNow ? tr("The printer is running: files can be put on its own storage here only while it is off. A USB stick can be plugged in while it runs: the USB page of the printer's window.") : tr("Files put here are on the printer's own storage when it starts, as if copied from a USB stick."));
             addFile->setEnabled(!runningNow);
             async(this, [i] { return take(nvm_files_json(i.constData())); }, [this, asked](const QJsonObject &r) {
                 if (asked != current)
@@ -2719,6 +2825,8 @@ private:
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--camera"))     // a virtual webcam's pictures, headless (camera.h)
+        return cameraMain(argc, argv);
     Machine3D::setDefaultFormat();
     QApplication app(argc, argv);
     QApplication::setApplicationName("scribbler");
@@ -2728,6 +2836,11 @@ int main(int argc, char **argv)
     QApplication::setDesktopFileName(QStringLiteral("scribbler"));
     QApplication::setQuitOnLastWindowClosed(false);
     applyWebUiFirst();      // the launcher's preference, for the core's choice of a printer's web page
+    // --timing FILE: only the timing measurement, as this program starts it, written to FILE (timing.h); beside any open launcher
+    if (app.arguments().value(1) == "--timing" && app.arguments().size() >= 3) {
+        TimingDialog d(nullptr, QFileInfo(app.arguments()[2]).absoluteFilePath());
+        return d.exec();
+    }
     // One launcher for a place of printers.  A second start (a shortcut clicked again, or
     // "--show ID" / "--start ID" from a script) hands its request to the one that is open and
     // ends: each launcher opens windows of its own on the same printers, and with several the
@@ -2959,7 +3072,7 @@ int main(int argc, char **argv)
     } else if (args.value(1) == "--selftest-new" && args.size() >= 3) {      // the dialog for a new printer
         auto *d = new NewPrinterDialog(&m);
         d->show();
-        // SCRIBBLER_NEW_PLAY="SECONDS WHAT ARG|...": model ID (a firmware line's too), boot LOADER, name TEXT, dial print|hardware NAME, advanced on|off,
+        // SCRIBBLER_NEW_PLAY="SECONDS WHAT ARG|...": model ID (a firmware line's too), boot LOADER, name TEXT, developer on|off, dial print|hardware NAME, advanced on|off,
         // set KEY VALUE, make; grab FILE.png (the dialog), prefs FILE.png (the Preferences dialog's picture);
         // with it, the program ends after SECONDS (the 4th argument, else 1.5)
         for (const QString &step : envValue("NEW_PLAY").split('|', Qt::SkipEmptyParts))
@@ -3002,6 +3115,10 @@ int main(int argc, char **argv)
         const QStringList size = envValue("WINDOW").split('x');
         if (size.size() == 2)
             w->resize(size[0].toInt(), size[1].toInt());
+        // SCRIBBLER_VIEW_SIZE=WxH: the 3D view at least that large (its panel is narrow otherwise)
+        const QStringList viewSize = envValue("VIEW_SIZE").split('x');
+        if (viewSize.size() == 2)
+            w->viewSize(viewSize[0].toInt(), viewSize[1].toInt());
         QTimer::singleShot(int(args.value(4, "4").toDouble() * 1000), [&, w] {
             const bool view = envValue("GRAB") == "view";
             QApplication::exit((view ? w->viewPicture().save(args[3]) : w->grab().save(args[3])) ? 0 : 1);

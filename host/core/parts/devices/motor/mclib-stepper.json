@@ -1,0 +1,44 @@
+{
+ "schema": "device",
+ "id": "motor/mclib-stepper",
+ "kind": "motor",
+ "name": "Stepper driven by the chip's own H-bridges (K3 mclib)",
+ "machine_kinds": [
+  "stepper"
+ ],
+ "about": "A motor whose coils the mainboard chip (GD32H737) drives itself: timer PWM into H-bridges, current sensed, stall from back-EMF. Klipper steps bits of a port J the chip does not have.",
+ "pins": {
+  "step": {
+   "dir": "out",
+   "about": "PJ(4n)"
+  },
+  "dir": {
+   "dir": "out"
+  },
+  "enable": {
+   "dir": "out"
+  },
+  "stall": {
+   "dir": "in",
+   "about": "the motor's stall flag, read where a pin would be"
+  }
+ },
+ "params": {
+  "motor": {
+   "ohm": "coil resistance",
+   "henry": "coil inductance",
+   "volt_per_rad_s": "back-EMF constant",
+   "full_steps": 200,
+   "microsteps": 32,
+   "amps": "run current",
+   "sense_volt_per_amp": "sense resistor x amplifier gain"
+  }
+ },
+ "drive": "hbridge",
+ "sources": [
+  "host/core/src/cfg.rs describe_with: [mclib] figures",
+  "qemu/hw/arm/printer_boards.c board_motor_sense",
+  "qemu/hw/arm/gd32h737.c",
+  "~/scribbler-work/src/k3-controller.md"
+ ]
+}

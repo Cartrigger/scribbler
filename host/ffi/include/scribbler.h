@@ -41,6 +41,21 @@ char *nvm_create_json(const char *name, const char *model, const char *source_im
  * {"boot":"nocryboot"} (the boot loader of a new image, one of the model's "boot_loaders"). */
 char *nvm_create_with_json(const char *name, const char *model, const char *source_image, const char *options_json, nvm_line_cb cb, void *user);
 
+/* What a firmware update file given for a model is, before a printer is made from it or it is
+ * installed (the Snapmaker U1, which is made from update files):
+ * {"ok":true,"update":true,"maker":"Snapmaker","says":"what the firmware calls itself","base":"the
+ *  maker's firmware it names as built from, or empty","variant":"","maker_built":bool,
+ *  "signs":["what in the file is not as the maker's builds have it",...],"warning":"..."}
+ * "warning": the one line to show when the file is not the maker's own build - absent for the
+ * maker's; the same line nvm_create_with_json and nvm_install_update_json pass to cb. Nothing is
+ * refused: it is recognition by what the file says, not a proof either way. {"update":false}: the
+ * model is not made from update files, or the file is not one. */
+char *nvm_update_file_json(const char *model, const char *file);
+/* Installs an update file on a switched-off printer of such a model, keeping the printer's own
+ * data, as an update on the printer does (the command line's install-update). Lines go to cb.
+ * {"ok":true,"firmware":"file name","firmware_version":"...","firmware_says":"..." or null} */
+char *nvm_install_update_json(const char *id, const char *file, nvm_line_cb cb, void *user);
+
 /* Switches it on (it runs in processes of its own) and waits until its board's emulator
  * answers. "note": something the user should know, or absent. The printer is tied to this
  * program: if the program goes without nvm_keep_running - it crashed, it was killed - the
@@ -178,6 +193,10 @@ void nvm_motion_clear(nvm_motion *m);
 uint64_t nvm_motion_feeds(const nvm_motion *m, uint64_t from, uint64_t count, uint32_t *to);
 /* The filament in the nozzle now (of the strand being laid), as nvm_motion_feeds gives it. */
 uint32_t nvm_motion_feed_now(const nvm_motion *m);
+/* Tool heads that each have a dock (the Snapmaker U1): the head the carriage carries now and
+ * the dock the carriage stands in, each -1 for none, as the record says (its `head` lines).
+ * 0 if the record does not say (another kind of printer, or an older emulator's record). */
+int nvm_motion_head(const nvm_motion *m, int *carried, int *dock);
 /* Filament pushed out with the nozzle standing still (purges, as into a filament box's chute):
  * how many there are, and from..from+count of them, 4 floats each (x, y, z of the nozzle, mm of
  * filament) and, if feeds is not NULL, a feed word each. Returns how many were copied. */
@@ -299,6 +318,63 @@ char *nvm_copy_state_json(const nvm_copy *c);
 void nvm_copy_answer(const nvm_copy *c, int answer, int for_all);
 void nvm_copy_cancel(const nvm_copy *c);
 void nvm_copy_free(nvm_copy *c);
+
+/* USB sticks plugged into a printer (host/core usb.rs): the printer window's USB page.
+ * nvm_usb_json: {"ok", "running", "socket" (the bus a stick goes into; null: the board has
+ * none, then "note"), "sticks": [{"slot", "kind": "file"|"folder", "path", "ro", "name",
+ * "plugged": true|false while it runs, else null, "last": the last copying back's report}]}.
+ * nvm_usb_do_json: what = "plug" (a: a file or folder; options {"ro", "name", "size"}), "new"
+ * (a: the size, "512M"; options {"name"}), "unplug" (a: the slot): {"result", "lines": what
+ * was done, for a person}. Unplugging a folder's stick copies back and can take long. */
+char *nvm_usb_json(const char *id);
+char *nvm_usb_do_json(const char *id, const char *what, const char *a, const char *options_json);
+/* The same, telling what it is at as it goes: cb gets one JSON object a call, on the thread the
+ * work runs on - a step {"slot", "step": "reading" {"files"} | "making" {"done", "total"} |
+ * "finishing" | "plugging" | "plugged" | "remembered" | "asking" | "pulling" | "pulled" |
+ * "checking" | "comparing" {"done", "total", "written"} | "out"}, or a line as it is said
+ * {"say"} (the lines are in the answer too).
+ * nvm_usb_mounts_json: what the running printer's Linux made of the sticks, asked through adb:
+ * {"ok", "asked": true, "sticks": {SLOT: {"disk", "mount" (null: not mounted)}}} or {"asked":
+ * false, "why"}.
+ * nvm_usb_wait_json: waits until the printer's Linux has mounted that stick, seconds at most;
+ * steps to cb: "waiting" (its kernel has no disk yet), "mounting" {"disk"}, and the last, also
+ * the answer's "end": "mounted" {"disk", "mount", "waited"} | "not-mounted" {"seen", "disk",
+ * "waited"} | "not-asked" {"why"}. */
+char *nvm_usb_do_steps_json(const char *id, const char *what, const char *a, const char *options_json, nvm_line_cb cb, void *user);
+char *nvm_usb_mounts_json(const char *id);
+char *nvm_usb_wait_json(const char *id, const char *slot, double seconds, nvm_line_cb cb, void *user);
+/* This computer's own USB devices for a printer (host/core usbhost.rs). nvm_usb_pc_json:
+ * {"ok", "devices": [{"id": "154b:1006", "name", "bus", "port", "at": "2.8", "speed", "kinds",
+ * "cannot" (why this user cannot take it), "remedy", "refuse" (why it is not plugged in unless
+ * forced), "slot"/"plugged"/"keep" where this printer has it}], "plugged", "error", "note"}.
+ * Not for a timer: on Windows and macOS it starts an emulator to ask. Plugging in and out:
+ * nvm_usb_do_json "plug" with a = "pc:BUS.PORT" (options {"keep", "force"}), "unplug" with the
+ * slot ("pc1"). */
+char *nvm_usb_pc_json(const char *id);
+/* "Allow access…" (Linux; host/core usbaccess.rs): a device this user has no permission on is
+ * given to this user through the desktop's password dialog (pkexec; argument vectors only).
+ * mode "once" (an ACL until it is unplugged) | "always" (a udev rule for its vendor:product),
+ * what = "pc:BUS.PORT": act 0 - {"ok", "device", "node", "can" (false: open to this user
+ * already), "commands" (as typed by hand, with sudo), "asks" (password questions), "elevate"
+ * (pkexec's path, null: none), "what"}; act 1 - done (blocks until the dialog is answered):
+ * {"ok", "outcome": "done"|"cancelled"|"refused"|"failed", "said", "access", "ran", "by_hand",
+ * "lines"}; "ok" false: refused before anything was asked ("error"). mode "forget", what =
+ * "VENDOR:PRODUCT", act 1: our rule for it taken out. mode "list": {"ok", "file", "devices"}.
+ * nvm_usb_pc_json's devices have "node" and "allow" (whether this can be offered), and the
+ * answer "allowed" (the devices allowed always). */
+char *nvm_usb_access_json(const char *what, const char *mode, int act);
+
+/* Adapters and units a user attached to a printer (host/core attach.rs): the USB page's second part.
+ * nvm_attach_json: {"ok", "running", "socket", "kernel" {"kernel", "drivers", "unknown"}, "adapters"
+ * [{"name", "type", "chip", "chip_name", "usb", "driver", "driven", "plugged", "node", "node_note",
+ * "line", "tap", "units" [{"name", "type", "kind", "number", "control", "slots", "console"}]}],
+ * "catalogue" (attachments.json)}; ask_printer: also what the running printer's Linux made of each
+ * adapter (through adb: seconds).
+ * nvm_attach_do_json: what = an adapter or unit of the catalogue ("usb-rs485", "cfs") with the
+ * command line's words ("chip=ch340 name=x", "to=rs485a kind=model"), or "detach" with a name:
+ * {"ok", "result", "lines"}. */
+char *nvm_attach_json(const char *id, int ask_printer);
+char *nvm_attach_do_json(const char *id, const char *what, const char *words);
 
 #ifdef __cplusplus
 }

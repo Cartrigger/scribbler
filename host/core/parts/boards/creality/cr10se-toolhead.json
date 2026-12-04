@@ -1,0 +1,102 @@
+{
+ "schema": "board",
+ "id": "creality/cr10se-toolhead",
+ "name": "CR-10 SE tool-head board",
+ "about": "The CR-10 SE's tool-head board: CR-Touch, piezo sensor, accelerometer.",
+ "chips": [
+  {
+   "id": "nozzle",
+   "family": "gd32f303"
+  }
+ ],
+ "fits": [
+  {
+   "model": "cr10-se",
+   "chip": "nozzle"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA0": {
+   "uses": [
+    "hotend thermistor/analogue in"
+   ]
+  },
+  "PA4": {
+   "uses": [
+    "accel.cs"
+   ]
+  },
+  "PA5": {
+   "uses": [
+    "accel.clk"
+   ]
+  },
+  "PA6": {
+   "uses": [
+    "accel.miso"
+   ]
+  },
+  "PA7": {
+   "uses": [
+    "accel.mosi"
+   ]
+  },
+  "PA9": {
+   "uses": [
+    "touch.signal"
+   ]
+  },
+  "PA10": {
+   "uses": [
+    "touch.control"
+   ]
+  },
+  "PA15": {
+   "uses": [
+    "wire.1"
+   ]
+  },
+  "PB1": {
+   "uses": [
+    "gauges[0] thermistor/analogue in"
+   ]
+  },
+  "PB4": {
+   "uses": [
+    "extruder dir"
+   ]
+  },
+  "PB5": {
+   "uses": [
+    "extruder step"
+   ]
+  },
+  "PB8": {
+   "uses": [
+    "hotend.pin"
+   ]
+  },
+  "PB10": {
+   "uses": [
+    "drivers[3].tx",
+    "drivers[3].rx"
+   ]
+  }
+ },
+ "soldered": [
+  {
+   "part": "driver/tmc2209",
+   "for": "extruder",
+   "pins": {
+    "tx": "PB10",
+    "rx": "PB10"
+   }
+  }
+ ],
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Creality's printer.cfg F003, in the Ender-3 V3 KE 1.1.0.12 package",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

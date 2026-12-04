@@ -1,13 +1,13 @@
 //! Makes an empty ext4 file system in a partition of an image, so that a printer whose firmware
 //! formats its data partitions at its first start (minutes, in an emulator) finds them ready,
-//! and so that files can be put there before that start (`disk::Fs`). No outside program.
+//! and so that files can be put there before that start (`Fs`). No outside program.
 //!
 //! It is the plain kind every Linux mounts: 4 KiB blocks (1 KiB under 64 MiB), a journal, extents,
 //! directory entries with types, no checksums, no 64-bit block numbers (so up to 16 TiB), no
 //! resize reserve. The region must be zeroes (a new image is): inode tables are not written.
 //! Checked against e2fsprogs' e2fsck in this file's tests where that is installed.
 
-use anyhow::{bail, Result};
+use crate::{Error, ErrorKind, Result};
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 
@@ -105,7 +105,7 @@ pub fn make(image: &mut File, offset: u64, bytes: u64, label: &str) -> Result<()
     let bpg = 8 * bs;
     let mut blocks = bytes / bs;
     if blocks > u32::MAX as u64 {
-        bail!("too large for this kind of file system");
+        return Err(Error::new(ErrorKind::Invalid, "too large for this kind of file system"));
     }
     let ratio = if bs == 4096 { 16384 } else { 4096 }; // bytes of the partition for each inode
     let journal: u64 = if bs == 4096 { (blocks / 32).clamp(1024, 16384) } else { 1024 };
@@ -126,7 +126,7 @@ pub fn make(image: &mut File, offset: u64, bytes: u64, label: &str) -> Result<()
     }
     let overhead = |g: u64| (if has_super(g) { 1 + gdt } else { 0 }) + 2 + itable;
     if groups == 0 || blocks < first_data + overhead(0) + 2 + journal + 16 {
-        bail!("too small for a file system with a journal");
+        return Err(Error::new(ErrorKind::Invalid, "too small for a file system with a journal"));
     }
     let start = |g: u64| first_data + g * bpg;
     let in_group = |g: u64| if g == groups - 1 { blocks - start(g) } else { bpg };
@@ -252,18 +252,7 @@ pub fn make(image: &mut File, offset: u64, bytes: u64, label: &str) -> Result<()
     Ok(())
 }
 
-/// Whether the file system at `offset` was in use when it was last let go of (a printer that
-/// was switched off, not shut down): what its journal holds has not been written to its place,
-/// and writing into it from outside would be undone or mixed up at its next start.
-pub fn needs_recovery(image: &std::path::Path, offset: u64) -> bool {
-    use std::io::Read;
-    let mut sb = [0u8; 128];
-    let Ok(mut f) = File::open(image) else { return false };
-    if f.seek(SeekFrom::Start(offset + 1024)).is_err() || f.read_exact(&mut sb).is_err() {
-        return false;
-    }
-    u16::from_le_bytes([sb[56], sb[57]]) == 0xef53 && u32::from_le_bytes([sb[96], sb[97], sb[98], sb[99]]) & 0x4 != 0
-}
+pub use crate::jbd2::needs_recovery;
 
 #[cfg(test)]
 mod tests {
@@ -272,6 +261,14 @@ mod tests {
 
     fn tool(name: &str) -> Option<std::path::PathBuf> {
         ["/usr/sbin", "/sbin", "/usr/bin"].iter().map(|d| std::path::Path::new(d).join(name)).find(|p| p.is_file())
+    }
+
+    fn open(path: &std::path::Path, offset: u64) -> crate::Fs {
+        crate::Fs::open_rw(Box::new(crate::Part::open(path, offset, None, true).unwrap())).unwrap()
+    }
+
+    fn read(path: &std::path::Path, offset: u64, file: &str) -> Vec<u8> {
+        crate::Fs::open(Box::new(crate::Part::open(path, offset, None, false).unwrap())).unwrap().read_path(file).unwrap()
     }
 
     /// Made in a file of its own, then looked over by e2fsck (which knows no offsets).
@@ -288,26 +285,26 @@ mod tests {
         } else {
             eprintln!("no e2fsck here: the file system was made but not checked");
         }
-        // what the launcher itself does with such a file system: directories, a file, a link
-        if tool("debugfs").is_some() {
-            let fs = crate::disk::Fs { image: &path, offset: 0 };
-            let src = path.with_extension("txt");
-            std::fs::write(&src, b"hello\n").unwrap();
-            fs.mkdirs("/upper/etc/init.d").unwrap();
-            fs.write("/upper/etc/init.d/x", &src).unwrap();
+        // what a caller does with such a file system: directories, files, a link, a whiteout
+        {
+            let mut fs = open(&path, 0);
+            fs.mkdir_all("/upper/etc/init.d", 0o755, 0, 0).unwrap();
+            fs.write_file("/upper/etc/init.d/x", &mut &b"hello\n"[..], 0o644, 0, 0).unwrap();
             // made again, as each upload does: what is there stays as it is
-            fs.mkdirs("/upper/etc/init.d").unwrap();
-            fs.write("/upper/etc/init.d/y", &src).unwrap();
-            fs.script(&["sif /upper/etc/init.d/x mode 0100755".into(), "mkdir /upper/etc/rc.d".into(),
-                        "symlink /upper/etc/rc.d/S11x ../init.d/x".into(), "cd /upper/etc/rc.d".into(), "mknod S99app c 0 0".into()]).unwrap();
-            assert_eq!(fs.read("/upper/etc/init.d/x"), b"hello\n");
-            let names: Vec<String> = fs.list("/upper/etc/rc.d").into_iter().map(|e| e.name).collect();
+            fs.mkdir_all("/upper/etc/init.d", 0o755, 0, 0).unwrap();
+            fs.write_file("/upper/etc/init.d/y", &mut &b"hello\n"[..], 0o644, 0, 0).unwrap();
+            fs.set_mode("/upper/etc/init.d/x", 0o755).unwrap();
+            fs.mkdir("/upper/etc/rc.d", 0o755, 0, 0).unwrap();
+            fs.symlink("/upper/etc/rc.d/S11x", b"../init.d/x", 0, 0).unwrap();
+            fs.mknod("/upper/etc/rc.d/S99app", 0o020000, 0, 0, 0, 0).unwrap();
+            assert_eq!(fs.read_path("/upper/etc/init.d/x").unwrap(), b"hello\n");
+            let ino = fs.lookup("/upper/etc/rc.d").unwrap();
+            let names: Vec<String> = fs.read_dir(ino).unwrap().iter().map(|e| e.name()).collect();
             assert_eq!(names, ["S11x", "S99app"]);
-            if let Some(fsck) = tool("e2fsck") {
-                let out = Command::new(fsck).arg("-fn").arg(&path).output().unwrap();
-                assert!(out.status.success(), "e2fsck after writing: {}", String::from_utf8_lossy(&out.stdout));
-            }
-            let _ = std::fs::remove_file(src);
+        }
+        if let Some(fsck) = tool("e2fsck") {
+            let out = Command::new(fsck).arg("-fn").arg(&path).output().unwrap();
+            assert!(out.status.success(), "e2fsck after writing: {}", String::from_utf8_lossy(&out.stdout));
         }
         let _ = std::fs::remove_file(path);
     }
@@ -339,10 +336,8 @@ mod tests {
         make(&mut f, at, bytes, "test").unwrap();
         drop(f);
         let dev = format!("{}?offset={at}", path.display());
-        let fs = crate::disk::Fs { image: &path, offset: at };
         let src = path.with_extension("txt");
-        std::fs::write(&src, b"kept\n").unwrap();
-        fs.write("/kept", &src).unwrap();
+        open(&path, at).write_file("/kept", &mut &b"kept\n"[..], 0o644, 0, 0).unwrap();
         // the blocks a new file changes, as they are now, into the journal as one committed
         // transaction not yet written to its place (what a pulled plug leaves)
         let ask = |cmd: &str| String::from_utf8_lossy(&Command::new(&debugfs).args(["-c", "-R", cmd, &dev]).output().unwrap().stdout).to_string();
@@ -363,13 +358,12 @@ mod tests {
         std::fs::write(&script, format!("jo\njw -b {} {}\njc\n", list.join(","), journaled.display())).unwrap();
         Command::new(&debugfs).arg("-w").arg("-f").arg(&script).arg(&dev).output().unwrap();
         assert!(needs_recovery(&path, at), "the journal was not left with a transaction to replay");
-        // the launcher's write, then the printer's next start
-        std::fs::write(&src, b"new\n").unwrap();
-        fs.write("/new", &src).unwrap();
+        // a write from outside (the journal is replayed first), then the machine's next start
+        open(&path, at).write_file("/new", &mut &b"new\n"[..], 0o644, 0, 0).unwrap();
         assert!(!needs_recovery(&path, at));
         let replay = Command::new(&fsck).arg("-fy").arg(&dev).output().unwrap();
         let check = Command::new(&fsck).arg("-fn").arg(&dev).output().unwrap();
-        let (new, kept) = (fs.read("/new"), fs.read("/kept"));
+        let (new, kept) = (read(&path, at, "/new"), read(&path, at, "/kept"));
         for p in [&path, &src, &journaled, &script] {
             let _ = std::fs::remove_file(p);
         }
@@ -383,7 +377,7 @@ mod tests {
     /// directory behind in no bitmap, and the file written next would share its block.
     #[test]
     fn a_directory_made_again_is_left_alone() {
-        let (Some(mkfs), Some(fsck), Some(_)) = (tool("mke2fs"), tool("e2fsck"), tool("debugfs")) else {
+        let (Some(mkfs), Some(fsck)) = (tool("mke2fs"), tool("e2fsck")) else {
             eprintln!("no e2fsprogs here: not tried");
             return;
         };
@@ -391,15 +385,13 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let made = Command::new(mkfs).args(["-q", "-F", "-t", "ext4"]).arg(&path).arg("16M").output().unwrap();
         assert!(made.status.success());
-        let fs = crate::disk::Fs { image: &path, offset: 0 };
         let src = path.with_extension("txt");
-        std::fs::write(&src, b"G28\n").unwrap();
         // (checked before a file is written: in a file system this small the file may take the
         // left directory's inode as well as its block, which hides it; on a printer's it did not)
-        fs.mkdirs("/printer_data/gcodes").unwrap();
-        fs.mkdirs("/printer_data/gcodes").unwrap();
+        open(&path, 0).mkdir_all("/printer_data/gcodes", 0o755, 0, 0).unwrap();
+        open(&path, 0).mkdir_all("/printer_data/gcodes", 0o755, 0, 0).unwrap();
         let first = Command::new(&fsck).arg("-fn").arg(&path).output().unwrap();
-        fs.write("/printer_data/gcodes/a.gcode", &src).unwrap();
+        open(&path, 0).write_file("/printer_data/gcodes/a.gcode", &mut &b"G28\n"[..], 0o644, 0, 0).unwrap();
         let then = Command::new(&fsck).arg("-fn").arg(&path).output().unwrap();
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(&src);

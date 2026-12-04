@@ -148,6 +148,10 @@ pub fn expand(dial: &str, preset: &str, model: &Value) -> Result<Value> {
             out[k] = p["units"].clone();
         }
     }
+    // the controller chips, on the models where simulated chips have been seen through a print (`simchips`)
+    if crate::simchips::proven(model) {
+        out["chips"] = p["chips"].clone();
+    }
     Ok(out)
 }
 
@@ -202,6 +206,12 @@ pub fn model_view(model: &Value, settings: &Value) -> Value {
             list.push(json!({"key": k, "label": u["label"], "dial": "hardware", "value": {"kind": "choice", "choices": u["choices"], "default": u["default"]},
                              "current": settings[k.as_str()].as_str().unwrap_or(u["default"].as_str().unwrap_or("model"))}));
         }
+    }
+    if crate::simchips::proven(model) {
+        list.push(json!({"key": "chips", "label": "Controller chips", "dial": "hardware",
+                         "value": {"kind": "choice", "choices": [crate::simchips::EMULATED, crate::simchips::SIMULATED], "default": crate::simchips::EMULATED},
+                         "description": crate::simchips::LIMITS,
+                         "current": settings["chips"].as_str().unwrap_or(crate::simchips::EMULATED)}));
     }
     let mut ps = json!({});
     for dial in ["print", "hardware"] {
@@ -467,7 +477,11 @@ pub fn list(m: &Machine) -> Value {
     }
     json!({"running": running, "klippy": if l.there { json!(l.klippy) } else { Value::Null }, "klippy_message": l.message,
            "printing": l.printing() || l.busy, "firmware": fw, "firmware_how": how, "tweaks": out, "restart": restart,
-           "dials": dials(&m.model(), settings), "presets": {"print": presets()["print"], "hardware": presets()["hardware"], "chips_note": presets()["chips_note"]}})
+           "dials": dials(&m.model(), settings),
+           // each controller chip with its switch, simulated or emulated (`simchips::window`)
+           "chips": crate::simchips::window(m),
+           // (the note on the controller chips is this printer's own: which chip is which - `simchips`)
+           "presets": {"print": presets()["print"], "hardware": presets()["hardware"], "chips_note": crate::simchips::note(&m.desc(), settings)}})
 }
 
 /// Changes a tweak's saved setting ("default" or null: back to its default) and, for a live one on
@@ -722,9 +736,13 @@ mod tests {
         custom["fast_heat"] = json!("on");
         custom["heat_scale"] = json!(3);
         assert_eq!(dials(&k1c, &custom)["print"], "custom");
-        // the units: a K1C has none, so every hardware preset is the same and the last chosen shows
-        assert_eq!(expand("hardware", "emulated", &k1c).unwrap(), json!({}));
-        assert_eq!(dials(&k1c, &json!({"preset_hardware": "simulated"}))["hardware"], "simulated");
+        // the units: a K1C has none; its controller chips are what the hardware dial sets
+        assert_eq!(expand("hardware", "emulated", &k1c).unwrap(), json!({"chips": "emulated"}));
+        assert_eq!(expand("hardware", "simulated", &k1c).unwrap(), json!({"chips": "simulated"}));
+        assert_eq!(expand("hardware", "mixed", &k1c).unwrap(), json!({"chips": null}));
+        assert_eq!(dials(&k1c, &json!({"chips": "simulated"}))["hardware"], "simulated");
+        // (a dial remembered but its setting gone: what the settings say)
+        assert_eq!(dials(&k1c, &json!({"preset_hardware": "simulated"}))["hardware"], "mixed");
         assert!(expand("print", "fastest", &k1c).is_err());
     }
 

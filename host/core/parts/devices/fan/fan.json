@@ -1,0 +1,22 @@
+{
+ "schema": "device",
+ "id": "fan/fan",
+ "kind": "fan",
+ "name": "Fan (on/off by its pin)",
+ "machine_kinds": [
+  "fan"
+ ],
+ "about": "A fan switched by its pin.",
+ "pins": {
+  "drive0": {
+   "dir": "out"
+  },
+  "drive1": {
+   "dir": "out"
+  }
+ },
+ "sources": [
+  "host/core/src/cfg.rs fans",
+  "qemu/hw/arm/printer_boards.c fans"
+ ]
+}

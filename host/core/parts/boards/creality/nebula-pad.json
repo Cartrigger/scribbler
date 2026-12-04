@@ -1,0 +1,27 @@
+{
+ "schema": "board",
+ "id": "creality/nebula-pad",
+ "name": "Nebula Pad (Ingenic X2000E)",
+ "about": "A host board: the SoC that runs the printer's Linux and Klipper; its emulator and options are boards.json's.",
+ "host": {
+  "board": "nebula",
+  "variant": null
+ },
+ "chips": [],
+ "fits": [
+  {
+   "model": "ender3-v3-ke",
+   "chip": "host"
+  },
+  {
+   "model": "cr10-se",
+   "chip": "host"
+  }
+ ],
+ "connectors": {},
+ "labels_known": false,
+ "sources": [
+  "host/core/src/boards.json \"nebula\"",
+  "host/core/src/models.json pad/variant"
+ ]
+}

@@ -1,0 +1,30 @@
+{
+ "schema": "device",
+ "id": "accel/lsm6dso",
+ "kind": "accel",
+ "name": "ST LSM6DSO(E)",
+ "machine_kinds": [
+  "accelerometer"
+ ],
+ "about": "Accelerometer and gyroscope (the K3's tool head).",
+ "pins": {
+  "cs": {
+   "dir": "out"
+  },
+  "clk": {
+   "dir": "out"
+  },
+  "mosi": {
+   "dir": "out"
+  },
+  "miso": {
+   "dir": "in"
+  }
+ },
+ "interface": "spi",
+ "sources": [
+  "LSM6DSO datasheet",
+  "host/core/src/cfg.rs [lsm6dsoe]",
+  "qemu/hw/arm/printer_boards.c LSM6DSO"
+ ]
+}

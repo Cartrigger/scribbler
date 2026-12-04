@@ -898,6 +898,9 @@ void gd32_boot_loader_writable(GD32State *s, const char *hw, const char *flash_p
     }
 }
 
+static void usart_hold_run(GD32State *s);
+static void usart_hold_soon(GD32State *s);
+
 /*
  * A whole chip's USART1 takes what comes from the other end at once and keeps it: the bytes
  * reach the firmware one after another, each a byte's time after the one before, in the
@@ -935,21 +938,20 @@ static void usart_feed(GD32State *s)
     }
     usart_update(s);
     if (sizeof(s->rxq) - s->rxq_len == 1) {
-        qemu_chr_fe_accept_input(&s->chr);
+        usart_hold_run(s);
     }
 }
 
-static int usart_can_receive(void *opaque)
+/* how many bytes the USART can take now */
+static int usart_can_take(GD32State *s)
 {
-    GD32State *s = opaque;
-
     if (s->whole) {
         return sizeof(s->rxq) - s->rxq_len;
     }
     if (s->n32 && n32_line_open(s)) {
         return 1;                   /* FlashForge's boot stage has the line (n32g4xx.c) */
     }
-    if (s->boot) {
+    if (s->boot || s->sim_rx) {
         return 1;
     }
     if (s->us_paced && qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < s->us_rx_free_at) {
@@ -979,7 +981,7 @@ static void usart_rx_timer(void *opaque)
         usart_feed(s);
         return;
     }
-    qemu_chr_fe_accept_input(&s->chr);
+    usart_hold_run(s);
 }
 
 void gd32_line_rate(GD32State *s, bool on)
@@ -987,10 +989,9 @@ void gd32_line_rate(GD32State *s, bool on)
     s->us_paced = on && s->us_clk;
 }
 
-static void usart_receive(void *opaque, const uint8_t *buf, int size)
+/* bytes from the other end reach the USART */
+static void usart_take(GD32State *s, const uint8_t *buf, int size)
 {
-    GD32State *s = opaque;
-
     if (s->line_bytes) {
         s->line_bytes(s->board, true, buf, size);
     }
@@ -1039,6 +1040,10 @@ static void usart_receive(void *opaque, const uint8_t *buf, int size)
             s->boot_left--;
         }
     }
+    if (s->sim_rx) {
+        s->sim_rx(s->board, buf, size);     /* a chip without a program: the bytes are its model's (gd32_sim()) */
+        return;
+    }
     if (s->us_paced && s->us_baud) {
         int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
@@ -1048,6 +1053,108 @@ static void usart_receive(void *opaque, const uint8_t *buf, int size)
     s->us_rx = buf[0];
     s->us_stat |= US_RBNE;
     usart_update(s);
+}
+
+/*
+ * A byte from the other end is not in the chip before the chip's time has reached the moment
+ * the byte came.  The printer's board runs by the host's time; a chip's emulator keeps to it
+ * too, but falls behind now and then - milliseconds on a busy host, tens of them when the host
+ * stops the emulator for a while - and runs to catch up.  Until 2026-12-03 a byte was handed
+ * to the chip the moment the host delivered it: to a chip that was behind, a message from its
+ * future.  Klipper sends a move for a stepper no sooner than its reckoning of the chip's clock
+ * says the chip has a free place in its queue of moves (steppersync.c: there is no spare
+ * place, only the time the message takes on the line), so at a full queue - a vibration
+ * measurement, any long dense stream of steps - a chip that was behind by more than that
+ * margin got the move before the place was free: "Move queue overflow" (seen on the Snapmaker
+ * U1's main chip, 1024 places: the chip 26 ms behind at the moment; the K1 family's sweeps
+ * before it).  The same early delivery bent Klipper's reckoning of the chip's clock (a
+ * get_clock answered with a clock that was behind).
+ *   So each byte is kept with the host's (slowed) time of its coming, and reaches the USART
+ * when the machine's time is there - at once when the emulator is not behind, which is nearly
+ * always.  It costs no time: a chip that is behind is running as fast as it can to that very
+ * moment.  SCRIBBLER_LINE_HOLD=0 hands bytes over as they come, as before.
+ */
+static void usart_hold_run(GD32State *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (s->hq_busy) {
+        return;
+    }
+    s->hq_busy = true;
+    while (s->hq_len) {
+        uint8_t run[256];
+        int n = 0, room;
+
+        if (s->hq_at[s->hq_head] > now) {
+            timer_mod(s->hq_timer, s->hq_at[s->hq_head]);
+            break;
+        }
+        room = MIN(usart_can_take(s), (int)sizeof(run));
+        if (room <= 0) {
+            break;                          /* the USART is not ready: whoever makes it so comes back here */
+        }
+        while (n < room && s->hq_len && s->hq_at[s->hq_head] <= now) {
+            run[n++] = s->hq[s->hq_head];
+            s->hq_head = (s->hq_head + 1) % sizeof(s->hq);
+            s->hq_len--;
+        }
+        usart_take(s, run, n);
+    }
+    s->hq_busy = false;
+    if (s->hq_len < sizeof(s->hq)) {
+        qemu_chr_fe_accept_input(&s->chr);
+    }
+}
+
+static void usart_hold_timer(void *opaque)
+{
+    usart_hold_run(opaque);
+}
+
+/*
+ * The firmware has read a byte: the next one that waits here comes half a byte's time later,
+ * not within the read.  (A handler that reads the byte and then clears the flag - the K1's bed
+ * chip - would clear the next byte's flag with it: seen as that chip's line losing a byte in
+ * every few, "Lost communication with MCU 'leveling_mcu'".  Taken straight from the socket, as
+ * it was before bytes were kept here, the next byte came with the main loop's next turn.)
+ */
+static void usart_hold_soon(GD32State *s)
+{
+    if (s->hq_len) {
+        int64_t bit = s->us_baud && s->us_clk ? (int64_t)(s->us_baud & 0xffff) * NANOSECONDS_PER_SECOND / s->us_clk : 4340;
+
+        timer_mod(s->hq_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 5 * bit);
+    } else {
+        qemu_chr_fe_accept_input(&s->chr);
+    }
+}
+
+static int usart_can_receive(void *opaque)
+{
+    GD32State *s = opaque;
+
+    return sizeof(s->hq) - s->hq_len;
+}
+
+static void usart_receive(void *opaque, const uint8_t *buf, int size)
+{
+    GD32State *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t at = s->hq_off ? now : MAX(now, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL_RT));
+    int i;
+
+    if (at > now) {
+        s->hq_held += size;
+        s->hq_longest = MAX(s->hq_longest, at - now);
+    }
+    for (i = 0; i < size && s->hq_len < sizeof(s->hq); i++) {
+        unsigned to = (s->hq_head + s->hq_len++) % sizeof(s->hq);
+
+        s->hq[to] = buf[i];
+        s->hq_at[to] = at;
+    }
+    usart_hold_run(s);
 }
 
 static void usart_rt_expired(void *opaque)
@@ -1081,7 +1188,7 @@ static uint32_t usart_read(GD32State *s, unsigned reg)
                 s->us_rx_free_at = MAX(s->us_rx_free_at, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + 5 * bit);
                 usart_feed(s);
             } else {
-                qemu_chr_fe_accept_input(&s->chr);
+                usart_hold_soon(s);
             }
             return byte;
         }
@@ -1165,6 +1272,61 @@ static void usart_send(GD32State *s, uint8_t ch)
 }
 
 /*
+ * ---- a chip without a program ----
+ * A simulated controller chip (klipper_sim.c.inc, through printer_boards.c): nothing runs in
+ * the processor; a model of the firmware has the chip's line to the printer's computer and
+ * its pins.  The line is USART1's as above - the boot loader played on it, the hold of bytes
+ * that came before the machine's time had reached them, the tap for the deadline watch - and
+ * what would go to the firmware goes to `rx`, a byte at a time.
+ */
+void gd32_sim(GD32State *s, void (*rx)(void *board, const uint8_t *buf, int size))
+{
+    s->sim_rx = rx;
+}
+
+/* what the model says to the printer's computer */
+void gd32_sim_send(GD32State *s, const uint8_t *buf, int len)
+{
+    if (s->boot || s->us_cut) {
+        return;                     /* the boot loader has the line; or the cable is out */
+    }
+    if (s->us_tx_len + len <= sizeof(s->us_tx)) {
+        memcpy(s->us_tx + s->us_tx_len, buf, len);
+        s->us_tx_len += len;
+    }
+    if (s->line_bytes) {
+        s->line_bytes(s->board, false, buf, len);
+    }
+    s->us_sent += len;
+    qemu_bh_schedule(s->us_tx_bh);
+}
+
+/* the model drives a pin (level 0 or 1), or makes it an input (level -1; pull: its own resistor up) */
+void gd32_sim_pin(GD32State *s, int pin, int level, bool pull)
+{
+    GD32Port *p;
+    int n = pin % 16;
+
+    if (pin < 0 || pin / 16 >= s->nport) {
+        return;
+    }
+    p = &s->port[pin / 16];
+    if (p->e230) {
+        p->mode = deposit32(p->mode, 2 * n, 2, level >= 0 ? 1 : 0);
+        p->omode &= ~(1u << n);
+        p->pud = deposit32(p->pud, 2 * n, 2, level < 0 && pull ? 1 : 0);
+    } else {
+        /* an output, push-pull; or an input: floating (4), or with the chip's pull (8), up by the output latch */
+        p->ctl = deposit64(p->ctl, 4 * n, 4, level >= 0 ? 3 : pull ? 8 : 4);
+    }
+    if (level >= 0 || pull) {
+        p->octl = level != 0 ? p->octl | 1u << n : p->octl & ~(1u << n);
+    }
+    port_changed(s, pin / 16);
+    exti_look(s);
+}
+
+/*
  * The E230's USART (registers as in the STM32F0).  Its control register 0 is kept in the
  * F303's form - the same bits but for "enabled", which is bit 0 here and bit 13 there.
  */
@@ -1179,7 +1341,7 @@ uint32_t gd32_usart_e230_read(GD32State *s, unsigned reg)
     case 0x24:
         s->us_stat &= ~US_RBNE;
         usart_update(s);
-        qemu_chr_fe_accept_input(&s->chr);
+        usart_hold_soon(s);
         return s->us_rx;
     }
     return 0;
@@ -1633,7 +1795,7 @@ static bool tim_wanted(GD32Timer *t)
 
 static void tim_update(GD32Timer *t)
 {
-    qemu_set_irq(t->irq, t->reg[TIM_INTF] & t->reg[TIM_DMAINTEN] & 1);
+    qemu_set_irq(t->irq, (t->reg[TIM_INTF] & t->reg[TIM_DMAINTEN] & 0x1f) != 0);    /* the update and the four channels (gd32_capture()) */
     if ((t->reg[TIM_CTL0] & 1) && tim_wanted(t)) {
         timer_mod(t->timer, t->t0 + tim_period_ns(t));
     } else {
@@ -1705,6 +1867,26 @@ static void tim_write(GD32Timer *t, unsigned reg, uint32_t val)
         t->reg[reg / 4] = val;
         break;
     }
+    tim_update(t);
+}
+
+/*
+ * An edge on a pin that is a timer's capture input (a whole chip's; the board made the edge
+ * with gd32_set_pin()).  Only what has been needed: PB6 to PB9, channels 1 to 4 of the timer at
+ * 0x40000800 (an F103's TIM4, Artery's TMR4, GigaDevice's TIMER3) in the pins' usual places.  A
+ * channel that is switched on takes the count and raises its flag - and its interrupt, if
+ * asked for; which edges count is not looked at (the U1's mains watch asks for both).
+ */
+void gd32_capture(GD32State *s, int pin)
+{
+    GD32Timer *t = &s->tim[2];
+    int ch = pin - GD32_PIN('B', 6);
+
+    if (!s->whole || ch < 0 || ch > 3 || !(t->reg[TIM_CTL0] & 1) || !(t->reg[0x20 / 4] >> (4 * ch) & 1)) {
+        return;
+    }
+    t->reg[0x34 / 4 + ch] = tim_read(t, TIM_CNT * 4);
+    t->reg[TIM_INTF] |= 2 << ch;
     tim_update(t);
 }
 
@@ -2500,6 +2682,8 @@ void gd32_init(GD32State *s, Object *owner, const char *name, GD32Family family,
     qemu_chr_fe_init(&s->chr, usart1, &error_abort);
     s->us_tx_bh = qemu_bh_new(usart_tx_bh, s);
     s->us_rx_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_rx_timer, s);
+    s->hq_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_hold_timer, s);
+    s->hq_off = g_strcmp0(scribbler_getenv("LINE_HOLD"), "0") == 0;
     s->us_rt_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, usart_rt_expired, s);
     qemu_chr_fe_set_handlers(&s->chr, usart_can_receive, usart_receive, NULL, NULL, s, NULL, true);
 }

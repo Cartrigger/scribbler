@@ -1,0 +1,29 @@
+{
+ "schema": "board",
+ "id": "creality/i8-t113",
+ "name": "SPARKX i8 own board (Allwinner T113, CR3SUF030C10)",
+ "about": "A host board: the SoC that runs the printer's Linux and Klipper; its emulator and options are boards.json's.",
+ "host": {
+  "board": "t113",
+  "variant": "i8"
+ },
+ "chips": [
+  {
+   "id": "mcu",
+   "family": "sun8iw20p1",
+   "core": true
+  }
+ ],
+ "fits": [
+  {
+   "model": "sparkx-i8-own",
+   "chip": "host"
+  }
+ ],
+ "connectors": {},
+ "labels_known": false,
+ "sources": [
+  "host/core/src/boards.json \"t113\" variant \"i8\"",
+  "host/core/src/models.json pad/variant"
+ ]
+}

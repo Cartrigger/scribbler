@@ -1,0 +1,204 @@
+{
+ "schema": "board",
+ "id": "snapmaker/u1-mainboard",
+ "name": "Snapmaker U1 main chip (AT32F403A)",
+ "about": "The U1's main chip: X/Y TMC2240 on SPI, Z, bed, the docks' sensors, the feeders.",
+ "chips": [
+  {
+   "id": "mcu",
+   "family": "at32f403a"
+  }
+ ],
+ "fits": [
+  {
+   "model": "snapmaker-u1",
+   "chip": "mcu"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PB0": {
+   "uses": [
+    "analog[0] analogue in"
+   ]
+  },
+  "PB1": {
+   "uses": [
+    "analog[9] analogue in"
+   ]
+  },
+  "PB3": {
+   "uses": [
+    "stepper_y dir"
+   ]
+  },
+  "PB4": {
+   "uses": [
+    "drivers[2].tx",
+    "drivers[2].rx"
+   ]
+  },
+  "PB7": {
+   "uses": [
+    "mains.pin"
+   ]
+  },
+  "PB12": {
+   "uses": [
+    "drivers[0].cs"
+   ]
+  },
+  "PC0": {
+   "uses": [
+    "thermistors[0] analogue in"
+   ]
+  },
+  "PC2": {
+   "uses": [
+    "bed thermistor/analogue in"
+   ]
+  },
+  "PC4": {
+   "uses": [
+    "analog[3] analogue in"
+   ]
+  },
+  "PC5": {
+   "uses": [
+    "analog[6] analogue in"
+   ]
+  },
+  "PC7": {
+   "uses": [
+    "fans[4].tach"
+   ]
+  },
+  "PC8": {
+   "uses": [
+    "fans[4].drive0"
+   ]
+  },
+  "PC10": {
+   "uses": [
+    "drivers[0].diag"
+   ]
+  },
+  "PC11": {
+   "uses": [
+    "stepper_x step"
+   ]
+  },
+  "PC12": {
+   "uses": [
+    "stepper_x dir"
+   ]
+  },
+  "PC14": {
+   "uses": [
+    "drivers[1].diag"
+   ]
+  },
+  "PC15": {
+   "uses": [
+    "drivers[2].diag"
+   ]
+  },
+  "PD0": {
+   "uses": [
+    "feeders[1].wheels[1].pin"
+   ]
+  },
+  "PD1": {
+   "uses": [
+    "feeders[1].wheels[0].pin"
+   ]
+  },
+  "PD2": {
+   "uses": [
+    "stepper_y step"
+   ]
+  },
+  "PD8": {
+   "uses": [
+    "feeders[3].wheels[1].pin"
+   ]
+  },
+  "PD9": {
+   "uses": [
+    "feeders[3].wheels[0].pin"
+   ]
+  },
+  "PD12": {
+   "uses": [
+    "feeders[2].wheels[0].pin"
+   ]
+  },
+  "PD13": {
+   "uses": [
+    "feeders[2].wheels[1].pin"
+   ]
+  },
+  "PE5": {
+   "uses": [
+    "feeders[0].wheels[0].pin"
+   ]
+  },
+  "PE6": {
+   "uses": [
+    "feeders[0].wheels[1].pin"
+   ]
+  },
+  "PE7": {
+   "uses": [
+    "stepper_z step"
+   ]
+  },
+  "PE8": {
+   "uses": [
+    "stepper_z dir"
+   ]
+  },
+  "PE9": {
+   "uses": [
+    "bed.pin"
+   ]
+  },
+  "PE12": {
+   "uses": [
+    "drivers[1].cs"
+   ]
+  }
+ },
+ "soldered": [
+  {
+   "part": "driver/tmc2240",
+   "for": "stepper_x",
+   "pins": {
+    "cs": "PB12",
+    "diag": "PC10"
+   }
+  },
+  {
+   "part": "driver/tmc2240",
+   "for": "stepper_y",
+   "pins": {
+    "cs": "PE12",
+    "diag": "PC14"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "stepper_z",
+   "pins": {
+    "tx": "PB4",
+    "rx": "PB4",
+    "diag": "PC15"
+   }
+  }
+ ],
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Snapmaker's printer.cfg of the U1 (golden printer u1-stock)",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

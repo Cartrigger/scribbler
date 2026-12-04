@@ -941,9 +941,9 @@
    }
   },
   "web_ui": "Fluidd",
-  "state": "untested",
-  "about": "Snapmaker's tool changer with four tool heads. Its main board has a Rockchip RK3562 (four 64-bit Cortex-A53) running Snapmaker's Linux with Klipper, Moonraker and Fluidd, a main controller chip (Artery AT32F403A, or a GigaDevice GD32H757 on a later board) and a chip in each tool head (AT32F415). Emulated: the Linux board with its screen and touch, and the five controller chips running Snapmaker's own firmware (the main chip on the board's UART6 and USB, each tool head's chip on its own USB port behind the hub). The printer is made from Snapmaker's own update file (fetched from Snapmaker's server and checked, or one you put into the firmware folder; it is Snapmaker's, not part of this program): the eMMC as a new board has it, started with the update's own kernel and device tree (the board's loader and U-Boot are not run yet). Wi-Fi (the board's AMPAK AP6212) joins the emulator's network \"scribbler\" by itself, stored where the printer's screen stores a network it has joined; Fluidd and Moonraker are at the address in `status` (net_port). The 3.5-inch screen (480 x 320) shows Snapmaker's own interface and takes the mouse as a finger. Klipper becomes ready: the firmware's version check finds all five chips with the update's firmware and re-flashes none, the four heads read as parked in their docks, thermistors read the room. NOT simulated yet: tool changing (the docks' latches) - homing wants a head on the carriage, which `control ID tool=0` puts there by hand (X and Y then home by their drivers' stall lines, the bed goes down to its stall and the nozzle's coil finds the bed; a nozzle heats) - the coil's calibration and the plate's hole, the heads' accelerometers, the filament feeders, the purifier, mains for the power-loss watch, the chips' re-flashing over USB (DFU), the camera, the spool tag readers. Six emulators run for this printer: about three processor cores at rest. The serial console (the Console tab, `console ID`) is the firmware's own root shell. Made with `adb=FILE` (nocry-adbd for 64-bit ARM: tools/hi/build-adbd.sh --aarch64) the printer has adb as well, on a spare serial port from the first seconds and on its network: for that, and only then, Snapmaker's debug switch /oem/.debug is set, which makes the firmware keep what is written to its root file system; a printer made without it is as the update makes it. The chips run the firmware files of the update (the printer's fw folder); the board answers as hardware version 1 (AT32F403A main chip).",
-  "proven": "2026-12-03 (update 2.1.2.159): the printer made by `create` from the fetched update, boot to the console's shell, the Wi-Fi chip found (02d0:a9a6, bcmdhd), \"scribbler\" joined with DHCP at the first start and again after a power cycle, `iw dev wlan0 get/set power_save`, Moonraker and Fluidd through the forwarded ports; the screen's first-start pages by touch (language, region, terms, network, account) up to \"Device Calibration\", which fails without the chips; adb over the serial line and the network on a printer made with adb=. With the chips (2026-12-03): no re-flash, Klipper ready 60 s after the start, no start-up error on the screen, Fluidd; with tool=0 by hand G28 to its end and nozzle 0 at 200 C. No print, no tool change."
+  "state": "works",
+  "about": "Snapmaker's tool changer with four tool heads. Its main board has a Rockchip RK3562 (four 64-bit Cortex-A53) running Snapmaker's Linux with Klipper, Moonraker and Fluidd, a main controller chip (Artery AT32F403A, or a GigaDevice GD32H757 on a later board) and a chip in each tool head (AT32F415). Emulated: the Linux board with its screen and touch, and the five controller chips running Snapmaker's own firmware (the main chip on the board's UART6 and USB, each tool head's chip on its own USB port behind the hub). The printer is made from Snapmaker's own update file (fetched from Snapmaker's server and checked, or one you put into the firmware folder; it is Snapmaker's, not part of this program): the eMMC as a new board has it, started with the update's own kernel and device tree (the board's loader and U-Boot are not run yet). Wi-Fi (the board's AMPAK AP6212) joins the emulator's network \"scribbler\" by itself, stored where the printer's screen stores a network it has joined; Fluidd and Moonraker are at the address in `status` (net_port). The 3.5-inch screen (480 x 320) shows Snapmaker's own interface and takes the mouse as a finger. Klipper becomes ready: the firmware's version check finds all five chips with the update's firmware and re-flashes none, the four heads read as parked in their docks, thermistors read the room. The tool changer is simulated: the carriage fetches a head from its dock and returns it by the firmware's own moves (the configuration's dock positions and sideways latching travel), and the dock's and the head's sensors follow, so the firmware's checks pass or fail as the moves do; `control ID` can put a head on by hand (tool=0), take one away (head2=out), jam a dock (dock2=jam), take the build plate off (plate=off) and move a nozzle (head2_offset=x/y/z). The nozzles' coils answer the nozzle touching the plate, the bare bed or the bed's calibration hole, each nozzle at a small offset of its own (the response, the hole's size, the dock tolerances and the offsets are assumptions, not measurements of a real U1); the first head's accelerometer measures. The mains signal that the firmware's power-loss watch times is there (100 pulses a second, read as 230 V - assumed; `control ID mains=off` cuts it), and the feeders' wheels turn as each head's extruder moves its filament, which is what the automatic feed at a print's start checks; filament is always in the heads (`control ID filament2=out`). NOT simulated: the feeders' motors, their speed signals and the sensors in their ports (so loading filament from the screen), the purifier, the chips' re-flashing over USB (DFU), the camera, the spool tag readers. Six emulators run for this printer: about two and a half processor cores at rest. The serial console (the Console tab, `console ID`) is the firmware's own root shell. Made with `adb=FILE` (nocry-adbd for 64-bit ARM: tools/hi/build-adbd.sh --aarch64) the printer has adb as well, on a spare serial port from the first seconds and on its network: for that, and only then, Snapmaker's debug switch /oem/.debug is set, which makes the firmware keep what is written to its root file system; a printer made without it is as the update makes it. The chips run the firmware files of the update (the printer's fw folder); the board answers as hardware version 1 (AT32F403A main chip).",
+  "proven": "2026-12-03 (update 2.1.2.159): the printer made by `create` from the fetched update, boot to the console's shell, the Wi-Fi chip found (02d0:a9a6, bcmdhd), \"scribbler\" joined with DHCP at the first start and again after a power cycle, `iw dev wlan0 get/set power_save`, Moonraker and Fluidd through the forwarded ports; the screen's first-start pages by touch (language, region, terms, network, account) up to \"Device Calibration\", which fails without the chips; adb over the serial line and the network on a printer made with adb=. With the chips (2026-12-03): no re-flash, Klipper ready 60 s after the start, no start-up error on the screen, Fluidd; with tool=0 by hand G28 to its end and nozzle 0 at 200 C. With the docks (2026-12-03): a plain G28 from cold (the firmware fetches a head itself), tool changes T0 to T3 in a row, a jammed dock reported as \"pickup failed\", the firmware's plate detection, its offset calibration of all four nozzles (finding the simulated offsets to a few micrometres, kept across a restart), a 13 x 13 bed mesh flat and on a tilted bed, and the vibration measurement. Prints and the first start (2026-12-03): the vibration measurement with nothing slowed by hand (the main chip's \"Move queue overflow\" came from messages reaching a chip whose emulator was behind; they now wait for the chip's time); a single-colour and a two-colour test print through Snapmaker's own start G-code (taken from its built-in sample file) to \"complete\", the second with leveling and a tool change with the firmware's pre-extrusion; the whole first-start \"Device Calibration\" from the screen (nozzle cleaning, offsets of all four heads with the plate taken off when asked, 169-point leveling, vibration compensation) to the home screen - the recipe u1-stock does the same."
  },
  {
   "id": "flashforge-creator5",
@@ -986,81 +986,6 @@
     "family": "n32g430"
    }
   },
-  "firmware": {
-   "files": [
-    "Creator5-*.tgz",
-    "Creator5Pro-*.tgz"
-   ],
-   "fetch": {
-    "file": "Creator5-2.0.0-1.3.1-20261014.tgz",
-    "url": "https://github.com/FlashForge-C5-Modding-Group/creator-5-firmware-archive/releases/latest/download/Creator5-2.0.0-1.3.1-20261014.tgz",
-    "size": 63559704
-   },
-   "boot": [
-    "Creator5-*.tgz"
-   ]
-  },
-  "state": "not yet",
-  "about": "Enclosed CoreXY with four swappable toolheads. Ingenic X2600 SoC, GD32H737 mainboard (MCLib field-oriented motor control), N32G455 eBoard and heaterBoard, N32G430 levelBoard. Four tools on a rack at the back.",
-  "proven": "Kernel boots to userspace from eMMC. Chips identify on both stock and Kalico firmware. Not yet integrated."
- },
- {
-  "id": "flashforge-creator5-pro",
-  "name": "Creator 5 Pro",
-  "maker": "FlashForge",
-  "pad": "creator5",
-  "kinematics": "corexy",
-  "screen": [
-   480,
-   800
-  ],
-  "bed": [
-   280,
-   280,
-   280
-  ],
-  "config": "creator5pro",
-  "fwdir": "creator5pro",
-  "network": "wifi",
-  "networks": [
-   "wifi",
-   "none"
-  ],
-  "chips": {
-   "mcu": {
-    "firmware": "mainBoardGD.hex",
-    "family": "gd32h737",
-    "board": "creator5"
-   },
-   "eboard": {
-    "firmware": "eBoard.hex",
-    "family": "n32g455"
-   },
-   "eheaterboard": {
-    "firmware": "heaterBoard.hex",
-    "family": "n32g455"
-   },
-   "levelboard": {
-    "firmware": "levelBoard.hex",
-    "family": "n32g430"
-   }
-  },
-  "firmware": {
-   "files": [
-    "Creator5Pro-*.tgz",
-    "Creator5-*.tgz"
-   ],
-   "fetch": {
-    "file": "Creator5Pro-1.9.9-1.3.0-20260907.gz",
-    "url": "https://github.com/FlashForge-C5-Modding-Group/creator-5-pro-firmware-archive/releases/latest/download/Creator5Pro-1.9.9-1.3.0-20260907.gz",
-    "size": 62822424
-   },
-   "boot": [
-    "Creator5Pro-*.tgz"
-   ]
-  },
-  "state": "not yet",
-  "about": "The Creator 5 with a chamber heater and filtration. Same X2600 SoC and four-chip architecture as the Creator 5.",
-  "proven": "Nothing yet beyond the Creator 5's kernel boot and chip identification."
+  "state": "untested"
  }
 ]

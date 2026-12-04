@@ -1,0 +1,18 @@
+{
+ "schema": "device",
+ "id": "power/u1-mains-watch",
+ "kind": "power",
+ "name": "Snapmaker U1 mains watch",
+ "machine_kinds": [
+  "mains-watch"
+ ],
+ "about": "The power supply's mains signal and the heads' power-loss lines.",
+ "pins": {
+  "pin": {
+   "dir": "in"
+  }
+ },
+ "sources": [
+  "host/core/src/cfg.rs [power_loss_check]"
+ ]
+}

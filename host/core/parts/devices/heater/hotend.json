@@ -1,0 +1,28 @@
+{
+ "schema": "device",
+ "id": "heater/hotend",
+ "kind": "heater",
+ "name": "Hot-end heater with its thermistor",
+ "machine_kinds": [
+  "heater"
+ ],
+ "about": "A cartridge heater (first-order lumped model, 60 W assumed) and the hot end's thermistor on an analogue input.",
+ "pins": {
+  "pin": {
+   "dir": "out",
+   "about": "the heater's MOSFET gate"
+  },
+  "adc": {
+   "dir": "analog",
+   "about": "the thermistor"
+  }
+ },
+ "params": {
+  "watts": 60,
+  "heat_low": "heats with its pin low"
+ },
+ "sources": [
+  "qemu/hw/arm/printer_boards.c heater model (defaults 60 W / 300 W)",
+  "host/core/src/cfg.rs heaters"
+ ]
+}

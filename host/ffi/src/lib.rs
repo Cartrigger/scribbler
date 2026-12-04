@@ -10,6 +10,8 @@ mod files;
 mod sound;
 mod term;
 mod tweaks;
+mod usb;
+mod attach;
 
 fn out(v: Value) -> *mut c_char {
     CString::new(v.to_string().replace('\0', "")).unwrap_or_default().into_raw()
@@ -118,6 +120,34 @@ pub unsafe extern "C" fn nvm_create_with_json(name: *const c_char, model: *const
         let options: serde_json::Value = if options.trim().is_empty() { serde_json::Value::Null } else { serde_json::from_str(&options)? };
         let id = machine::create_with(&name, &model, (!source.is_empty()).then(|| Path::new(&source)), &options, &say)?;
         Ok(json!({ "id": id }))
+    })
+}
+
+/// What a firmware update file given for a model is (`machine::update_file_info`), for a dialog
+/// before it makes a printer from the file or installs it: "warning" is the line to show when
+/// the file is not the maker's own build (absent for the maker's) - the same line
+/// `nvm_create_with_json` and `nvm_install_update_json` pass to their callback.
+#[no_mangle]
+pub unsafe extern "C" fn nvm_update_file_json(model: *const c_char, file: *const c_char) -> *mut c_char {
+    let (model, file) = (text(model), text(file));
+    guarded(move || machine::update_file_info(&model, Path::new(&file)))
+}
+
+/// Installs a firmware update file on a switched-off printer, keeping the printer's own data
+/// (`machine::install_update`; the command line's install-update). Lines go to cb.
+#[no_mangle]
+pub unsafe extern "C" fn nvm_install_update_json(id: *const c_char, file: *const c_char, cb: LineCb, user: *mut c_void) -> *mut c_char {
+    let (id, file) = (text(id), text(file));
+    let user = user as usize;
+    guarded(move || {
+        let say = move |line: &str| {
+            if let (Some(cb), Ok(c)) = (cb, CString::new(line.replace('\0', ""))) {
+                unsafe { cb(c.as_ptr(), user as *mut c_void) };
+            }
+        };
+        let mut m = Machine::open(&id)?;
+        machine::install_update(&mut m, Path::new(&file), &say)?;
+        Ok(json!({ "firmware": m.meta["firmware"], "firmware_version": m.meta["firmware_version"], "firmware_says": m.meta["firmware_says"] }))
     })
 }
 
@@ -386,6 +416,22 @@ pub unsafe extern "C" fn nvm_motion_feeds(m: *const nvm_motion, from: u64, count
 #[no_mangle]
 pub unsafe extern "C" fn nvm_motion_feed_now(m: *const nvm_motion) -> u32 {
     (*m).0.feed
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn nvm_motion_head(m: *const nvm_motion, carried: *mut c_int, dock: *mut c_int) -> c_int {
+    match (*m).0.head {
+        Some((c, d)) => {
+            if !carried.is_null() {
+                *carried = c;
+            }
+            if !dock.is_null() {
+                *dock = d;
+            }
+            1
+        }
+        None => 0,
+    }
 }
 
 #[no_mangle]

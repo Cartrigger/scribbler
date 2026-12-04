@@ -1,0 +1,24 @@
+{
+ "schema": "chip",
+ "id": "sun8iw20p1",
+ "name": "Allwinner T113 RISC-V core (C906)",
+ "core": "riscv-c906",
+ "clock_hz": null,
+ "pins": [],
+ "adc": {},
+ "peripherals": {},
+ "emulator": {
+  "program": "qemu-system-riscv64",
+  "machine": "t113-c906",
+  "model": "qemu/hw/riscv/t113_c906.c"
+ },
+ "simulated": false,
+ "klipper_mcu": [
+  "sun8iw20p1"
+ ],
+ "about": "The T113's own RISC-V core, Klipper's \"mcu\" on the SPARKX i8's own board (amp_rv0.bin). Nothing on its pins is simulated yet.",
+ "sources": [
+  "host/core/src/cfg.rs own_core, OWN_CORE_FAMILY",
+  "qemu/hw/riscv/t113_c906.c"
+ ]
+}

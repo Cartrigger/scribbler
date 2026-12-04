@@ -1,0 +1,29 @@
+{
+ "schema": "device",
+ "id": "fan/fan-tach",
+ "kind": "fan",
+ "name": "Fan with a speed signal",
+ "machine_kinds": [
+  "fan"
+ ],
+ "about": "A fan with a tachometer output (fixed 4800 rpm while it runs, ppr pulses a turn).",
+ "pins": {
+  "drive0": {
+   "dir": "out"
+  },
+  "drive1": {
+   "dir": "out"
+  },
+  "tach": {
+   "dir": "in"
+  }
+ },
+ "params": {
+  "ppr": 2,
+  "rpm": 4800
+ },
+ "sources": [
+  "qemu/hw/arm/printer_boards.c FAN_RPM",
+  "host/core/src/cfg.rs [fan_feedback]"
+ ]
+}

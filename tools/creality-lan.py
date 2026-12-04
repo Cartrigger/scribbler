@@ -19,7 +19,8 @@ is written down in docs/creality-lan-protocol.md.  Needs nothing but Python.
 """
 import base64, json, os, socket, struct, sys, time, uuid
 
-GCODES = '/usr/data/printer_data/gcodes/'      # where uploads land on the printer
+# where uploads land on the printer: the K1 family, the KE, the Nebula pad / Creality OS (the Hi, the K2s) / the K3
+GCODES_K1, GCODES_OS, GCODES_K3 = '/usr/data/printer_data/gcodes/', '/mnt/UDISK/printer_data/gcodes/', '/mnt/SDCARD/cxsw/printer_data/gcodes/'
 
 class WebSocket:
     """As much of RFC 6455 as the printer needs: text frames, ping, close."""
@@ -98,7 +99,6 @@ class Printer:
         host, _, port = target.partition(':')
         self.host, self.ws = host, WebSocket(host, int(port or 9999))
         self.state = {}
-        self.known = None       # the keys of the printer's status, once it has said it all
 
     def listen(self, seconds, on_change=None):
         """Takes in what the printer sends for a while; returns the messages that are not status."""
@@ -114,8 +114,9 @@ class Printer:
             except ValueError:
                 other.append(m)
                 continue
-            # an answer to a question carries keys that are not part of the status
-            if not isinstance(j, dict) or (self.known is not None and any(k not in self.known for k in j)):
+            # an answer to a question carries a key of its own (retGcodeFileInfo, the history's);
+            # all else is status, also keys the first message did not have
+            if not isinstance(j, dict) or any(k.startswith('ret') or k == 'historyList' for k in j):
                 other.append(j)
                 continue
             for k, v in j.items():
@@ -176,8 +177,10 @@ def main():
         sys.exit(__doc__)
     p = Printer(a[0])
     cmd, arg = a[1], a[2:]
-    p.listen(2.5)                               # the printer says everything once when one connects
-    p.known = set(p.state)
+    end = time.time() + 8                       # the printer says everything once when one connects:
+    while 'state' not in p.state and time.time() < end:
+        p.listen(0.3)                           # Creality OS in a second message, after {"connectionCount": N}
+    GCODES = GCODES_K3 if p.state.get('model') == 'F039' else GCODES_OS if 'connectionCount' in p.state else GCODES_K1
     show = lambda rs: [print(json.dumps(r, indent=1) if not isinstance(r, str) else r) for r in rs]
     if cmd == 'status':
         print(json.dumps(p.state, indent=1, sort_keys=True) if verbose else summary(p.state))
@@ -198,7 +201,11 @@ def main():
     elif cmd == 'files':
         for r in p.call('get', {'reqGcodeFile': 1}, 3):
             info = r.get('retGcodeFileInfo', r) if isinstance(r, dict) else r
-            if isinstance(info, dict) and 'fileInfo' in info:
+            if isinstance(r, dict) and isinstance(r.get('retGcodeFileInfo2'), list):
+                # Creality OS: a list of objects
+                for f in r['retGcodeFileInfo2']:
+                    print('%-40s %9s bytes  %s' % (f.get('name'), f.get('file_size'), time.strftime('%Y-%m-%d %H:%M', time.localtime(int(f.get('create_time') or 0)))))
+            elif isinstance(info, dict) and 'fileInfo' in info:
                 # "directory:name:bytes:?:time (Unix):?:thumbnail;" for each file
                 for f in filter(None, info['fileInfo'].split(';')):
                     d = f.split(':')

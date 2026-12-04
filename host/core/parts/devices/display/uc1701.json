@@ -1,0 +1,25 @@
+{
+ "schema": "device",
+ "id": "display/uc1701",
+ "kind": "display",
+ "name": "UC1701 128x64 LCD",
+ "machine_kinds": [
+  "display"
+ ],
+ "about": "The SV08's knob screen on SPI.",
+ "pins": {
+  "cs": {
+   "dir": "out"
+  },
+  "a0": {
+   "dir": "out"
+  },
+  "rst": {
+   "dir": "out"
+  }
+ },
+ "sources": [
+  "UC1701 datasheet",
+  "qemu/hw/arm/printer_boards.c UC1701"
+ ]
+}

@@ -115,7 +115,10 @@ impl Endpoint {
     pub fn qemu_client(&self) -> String {
         match self {
             Endpoint::Unix(p) => format!("unix:{}", p.file_name().unwrap_or_default().to_string_lossy()),
-            Endpoint::Tcp(port) => format!("tcp:127.0.0.1:{port}"),
+            // (nodelay: a serial port's bytes go out as they are written. Without it Windows holds
+            // every write after the first back until the other end has acknowledged that one - up
+            // to tens of milliseconds, on Klipper's line to a chip, where a deadline is 25.)
+            Endpoint::Tcp(port) => format!("tcp:127.0.0.1:{port},nodelay=on"),
         }
     }
 
@@ -124,7 +127,7 @@ impl Endpoint {
     pub fn qemu_chardev(&self, id: &str, reconnect_ms: u64) -> String {
         match self {
             Endpoint::Unix(p) => format!("socket,id={id},path={},reconnect-ms={reconnect_ms}", p.file_name().unwrap_or_default().to_string_lossy()),
-            Endpoint::Tcp(port) => format!("socket,id={id},host=127.0.0.1,port={port},reconnect-ms={reconnect_ms}"),
+            Endpoint::Tcp(port) => format!("socket,id={id},host=127.0.0.1,port={port},nodelay=on,reconnect-ms={reconnect_ms}"),
         }
     }
 
@@ -132,7 +135,7 @@ impl Endpoint {
     pub fn qemu_chardev_server(&self, id: &str) -> String {
         match self {
             Endpoint::Unix(p) => format!("socket,id={id},path={},server=on,wait=off", p.file_name().unwrap_or_default().to_string_lossy()),
-            Endpoint::Tcp(port) => format!("socket,id={id},host=127.0.0.1,port={port},server=on,wait=off"),
+            Endpoint::Tcp(port) => format!("socket,id={id},host=127.0.0.1,port={port},nodelay=on,server=on,wait=off"),
         }
     }
 
@@ -142,7 +145,7 @@ impl Endpoint {
     pub fn qemu_logged_server(&self, id: &str, log: &str) -> String {
         match self {
             Endpoint::Unix(p) => format!("socket,id={id},path={},server=on,wait=off,logfile={log}", p.file_name().unwrap_or_default().to_string_lossy()),
-            Endpoint::Tcp(port) => format!("socket,id={id},host=127.0.0.1,port={port},server=on,wait=off,logfile={log}"),
+            Endpoint::Tcp(port) => format!("socket,id={id},host=127.0.0.1,port={port},nodelay=on,server=on,wait=off,logfile={log}"),
         }
     }
 

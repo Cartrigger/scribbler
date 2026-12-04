@@ -1,0 +1,588 @@
+{
+  "name": "Creality printer, from cfg-now/printer.cfg",
+  "kinematics": "corexy",
+  "corexy": true,
+  "mcus": [
+    {
+      "name": "mcu",
+      "family": "at32f403a",
+      "serial": "/dev/ttyS6",
+      "firmware": "at32f403a.bin"
+    },
+    {
+      "name": "e0",
+      "family": "at32f415",
+      "serial": "/dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.3:1.0",
+      "firmware": "at32f415.bin"
+    },
+    {
+      "name": "e1",
+      "family": "at32f415",
+      "serial": "/dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.4:1.0",
+      "firmware": "at32f415.bin"
+    },
+    {
+      "name": "e2",
+      "family": "at32f415",
+      "serial": "/dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.2:1.0",
+      "firmware": "at32f415.bin"
+    },
+    {
+      "name": "e3",
+      "family": "at32f415",
+      "serial": "/dev/serial/by-path/platform-xhci-hcd.0.auto-usb-0:1.1:1.0",
+      "firmware": "at32f415.bin"
+    }
+  ],
+  "absent": [],
+  "axes": [
+    {
+      "step": "0:PC11",
+      "dir": "0:PC12",
+      "stop": null,
+      "dir_low_is_up": true,
+      "steps_per_mm": 320.0,
+      "driver": 0,
+      "stop_at": 0,
+      "stop_high": false
+    },
+    {
+      "step": "0:PD2",
+      "dir": "0:PB3",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 320.0,
+      "driver": 1,
+      "stop_at": 0,
+      "stop_high": false
+    },
+    {
+      "step": "0:PE7",
+      "dir": "0:PE8",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 1200.0,
+      "driver": 2,
+      "stop_at": 0,
+      "stop_high": false
+    },
+    {
+      "step": "1:PA8",
+      "dir": "1:PA9",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 646.4646464646464,
+      "driver": 3,
+      "stop_at": 0,
+      "stop_high": false
+    }
+  ],
+  "drivers": [
+    {
+      "cs": "0:PB12",
+      "spi": 2,
+      "diag": "0:PC10",
+      "diag_low": true,
+      "version": 64
+    },
+    {
+      "cs": "0:PE12",
+      "spi": 4,
+      "diag": "0:PC14",
+      "diag_low": true,
+      "version": 64
+    },
+    {
+      "tx": "0:PB4",
+      "rx": "0:PB4",
+      "diag": "0:PC15",
+      "version": 33
+    },
+    {
+      "tx": "1:PA15",
+      "rx": "1:PA15",
+      "diag": null,
+      "version": 33
+    },
+    {
+      "tx": "2:PA15",
+      "rx": "2:PA15",
+      "diag": null,
+      "version": 33
+    },
+    {
+      "tx": "3:PA15",
+      "rx": "3:PA15",
+      "diag": null,
+      "version": 33
+    },
+    {
+      "tx": "4:PA15",
+      "rx": "4:PA15",
+      "diag": null,
+      "version": 33
+    }
+  ],
+  "travel": [
+    [
+      0.2,
+      271.5
+    ],
+    [
+      0.2,
+      335.5
+    ]
+  ],
+  "sensorless": true,
+  "z_stall_at": 275.2,
+  "bed_size": [
+    270.0,
+    270.0
+  ],
+  "height": 275.0,
+  "start": [
+    135.0,
+    135.0,
+    20
+  ],
+  "hotend": {
+    "pin": "1:PB5",
+    "adc_mcu": 1,
+    "adc_channel": 2
+  },
+  "bed": {
+    "pin": "0:PE9",
+    "adc_mcu": 0,
+    "adc_channel": 12
+  },
+  "hotends": [
+    {
+      "pin": "2:PB5",
+      "adc_mcu": 2,
+      "adc_channel": 2
+    },
+    {
+      "pin": "3:PB5",
+      "adc_mcu": 3,
+      "adc_channel": 2
+    },
+    {
+      "pin": "4:PB5",
+      "adc_mcu": 4,
+      "adc_channel": 2
+    }
+  ],
+  "thermistors": [
+    {
+      "mcu": 0,
+      "channel": 10,
+      "name": "cavity"
+    }
+  ],
+  "docks": {
+    "heads": [
+      {
+        "x": 35.0,
+        "y": 332.2,
+        "latch": 10.0,
+        "retract": 1.5,
+        "offset": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "step": "1:PA8",
+        "dir": "1:PA9",
+        "dir_low_is_up": false,
+        "driver": 3
+      },
+      {
+        "x": 102.7,
+        "y": 332.2,
+        "latch": -10.0,
+        "retract": 1.5,
+        "offset": [
+          0.12,
+          -0.08,
+          0.04
+        ],
+        "step": "2:PA8",
+        "dir": "2:PA9",
+        "dir_low_is_up": false,
+        "driver": 4
+      },
+      {
+        "x": 170.2,
+        "y": 332.2,
+        "latch": -10.0,
+        "retract": 1.5,
+        "offset": [
+          -0.15,
+          0.1,
+          -0.06
+        ],
+        "step": "3:PA8",
+        "dir": "3:PA9",
+        "dir_low_is_up": false,
+        "driver": 5
+      },
+      {
+        "x": 237.7,
+        "y": 332.2,
+        "latch": -10.0,
+        "retract": 1.5,
+        "offset": [
+          0.07,
+          0.18,
+          0.09
+        ],
+        "step": "4:PA8",
+        "dir": "4:PA9",
+        "dir_low_is_up": false,
+        "driver": 6
+      }
+    ],
+    "hz_per_mm": 6000.0,
+    "plate": 0.6,
+    "hole": {
+      "x": 13.0,
+      "y": 234.5,
+      "radius": 7.5,
+      "depth": 2.1
+    }
+  },
+  "coils": [
+    {
+      "pin": "1:PA0",
+      "head": 0,
+      "hz": 1425000.0
+    },
+    {
+      "pin": "2:PA0",
+      "head": 1,
+      "hz": 1425000.0
+    },
+    {
+      "pin": "3:PA0",
+      "head": 2,
+      "hz": 1425000.0
+    },
+    {
+      "pin": "4:PA0",
+      "head": 3,
+      "hz": 1425000.0
+    }
+  ],
+  "mains": {
+    "pin": "0:PB7",
+    "hz": 100,
+    "high": 0.7,
+    "lost": [
+      {
+        "pin": "1:PB8"
+      },
+      {
+        "pin": "2:PB8"
+      },
+      {
+        "pin": "3:PB8"
+      },
+      {
+        "pin": "4:PB8"
+      }
+    ]
+  },
+  "feeders": [
+    {
+      "head": 1,
+      "wheels": [
+        {
+          "pin": "0:PE5"
+        },
+        {
+          "pin": "0:PE6"
+        }
+      ],
+      "mm": 2.618
+    },
+    {
+      "head": 0,
+      "wheels": [
+        {
+          "pin": "0:PD1"
+        },
+        {
+          "pin": "0:PD0"
+        }
+      ],
+      "mm": 2.618
+    },
+    {
+      "head": 2,
+      "wheels": [
+        {
+          "pin": "0:PD12"
+        },
+        {
+          "pin": "0:PD13"
+        }
+      ],
+      "mm": 2.618
+    },
+    {
+      "head": 3,
+      "wheels": [
+        {
+          "pin": "0:PD9"
+        },
+        {
+          "pin": "0:PD8"
+        }
+      ],
+      "mm": 2.618
+    }
+  ],
+  "analog": [
+    {
+      "mcu": 0,
+      "channel": 8,
+      "value": 150,
+      "head": 0,
+      "carried": 4000,
+      "sense": 1,
+      "name": "extruder dock"
+    },
+    {
+      "mcu": 1,
+      "channel": 9,
+      "value": 4095,
+      "head": 0,
+      "carried": 2785,
+      "sense": 2,
+      "name": "extruder on the carriage"
+    },
+    {
+      "mcu": 1,
+      "channel": 3,
+      "value": 4000,
+      "head": 0,
+      "carried": 150,
+      "sense": 3,
+      "name": "extruder latched"
+    },
+    {
+      "mcu": 0,
+      "channel": 14,
+      "value": 150,
+      "head": 1,
+      "carried": 4000,
+      "sense": 1,
+      "name": "extruder1 dock"
+    },
+    {
+      "mcu": 2,
+      "channel": 9,
+      "value": 4095,
+      "head": 1,
+      "carried": 2785,
+      "sense": 2,
+      "name": "extruder1 on the carriage"
+    },
+    {
+      "mcu": 2,
+      "channel": 3,
+      "value": 4000,
+      "head": 1,
+      "carried": 150,
+      "sense": 3,
+      "name": "extruder1 latched"
+    },
+    {
+      "mcu": 0,
+      "channel": 15,
+      "value": 150,
+      "head": 2,
+      "carried": 4000,
+      "sense": 1,
+      "name": "extruder2 dock"
+    },
+    {
+      "mcu": 3,
+      "channel": 9,
+      "value": 4095,
+      "head": 2,
+      "carried": 2785,
+      "sense": 2,
+      "name": "extruder2 on the carriage"
+    },
+    {
+      "mcu": 3,
+      "channel": 3,
+      "value": 4000,
+      "head": 2,
+      "carried": 150,
+      "sense": 3,
+      "name": "extruder2 latched"
+    },
+    {
+      "mcu": 0,
+      "channel": 9,
+      "value": 150,
+      "head": 3,
+      "carried": 4000,
+      "sense": 1,
+      "name": "extruder3 dock"
+    },
+    {
+      "mcu": 4,
+      "channel": 9,
+      "value": 4095,
+      "head": 3,
+      "carried": 2785,
+      "sense": 2,
+      "name": "extruder3 on the carriage"
+    },
+    {
+      "mcu": 4,
+      "channel": 3,
+      "value": 4000,
+      "head": 3,
+      "carried": 150,
+      "sense": 3,
+      "name": "extruder3 latched"
+    },
+    {
+      "mcu": 1,
+      "channel": 1,
+      "value": 500,
+      "head": 0,
+      "carried": 4095,
+      "sense": 4,
+      "name": "e0_filament filament"
+    },
+    {
+      "mcu": 2,
+      "channel": 1,
+      "value": 500,
+      "head": 1,
+      "carried": 4095,
+      "sense": 4,
+      "name": "e1_filament filament"
+    },
+    {
+      "mcu": 3,
+      "channel": 1,
+      "value": 500,
+      "head": 2,
+      "carried": 4095,
+      "sense": 4,
+      "name": "e2_filament filament"
+    },
+    {
+      "mcu": 4,
+      "channel": 1,
+      "value": 500,
+      "head": 3,
+      "carried": 4095,
+      "sense": 4,
+      "name": "e3_filament filament"
+    }
+  ],
+  "gauges": [],
+  "leds": [],
+  "held_low": {},
+  "fans": [
+    {
+      "drive0": "1:PB0",
+      "drive1": null,
+      "tach": "1:PA10",
+      "drive_low": true,
+      "ppr": 2.0
+    },
+    {
+      "drive0": "2:PB0",
+      "drive1": null,
+      "tach": "2:PA10",
+      "drive_low": true,
+      "ppr": 2.0
+    },
+    {
+      "drive0": "3:PB0",
+      "drive1": null,
+      "tach": "3:PA10",
+      "drive_low": true,
+      "ppr": 2.0
+    },
+    {
+      "drive0": "4:PB0",
+      "drive1": null,
+      "tach": "4:PA10",
+      "drive_low": true,
+      "ppr": 2.0
+    },
+    {
+      "drive0": "0:PC8",
+      "drive1": null,
+      "tach": "0:PC7",
+      "drive_low": true,
+      "ppr": 2.0
+    },
+    {
+      "drive0": "1:PB3",
+      "drive1": null,
+      "tach": "1:PB4",
+      "drive_low": false,
+      "ppr": 2.0
+    },
+    {
+      "drive0": "2:PB3",
+      "drive1": null,
+      "tach": "2:PB4",
+      "drive_low": false,
+      "ppr": 2.0
+    },
+    {
+      "drive0": "3:PB3",
+      "drive1": null,
+      "tach": "3:PB4",
+      "drive_low": false,
+      "ppr": 2.0
+    },
+    {
+      "drive0": "4:PB3",
+      "drive1": null,
+      "tach": "4:PB4",
+      "drive_low": false,
+      "ppr": 2.0
+    }
+  ],
+  "accels": [
+    {
+      "type": "lis2dw",
+      "cs": "1:PA4",
+      "bus": 1,
+      "map": [
+        2,
+        1,
+        3
+      ],
+      "feels": "xy",
+      "head": 0
+    }
+  ],
+  "guesses": [
+    "where the frame stops stepper_x: [0.2, 271.5]",
+    "where the frame stops stepper_y: [0.2, 335.5]",
+    "where the frame's bottom stops the bed: the nozzle 275.2 mm over it",
+    "heaters: 60 W hotend, 300 W bed",
+    "4 tool heads in docks along the back: a head is latched onto the carriage by the configuration's sideways travel in its dock and let go by the travel back; the tolerances (in the dock within 0.5 mm of its depth, aligned within 1 mm) and the sensors' levels are guesses",
+    "the nozzles' coils sense the nozzle touching: 6000 Hz for a millimetre pressed in (the configuration's 300 Hz at 0.05 mm), the same sideways; not measured on a printer",
+    "the bed's calibration hole at X 13 Y 234.5 (the firmware's own figures): radius 7.5 mm for the nozzle's middle, 2.1 mm deep, the build plate 0.6 mm thick - guesses; the nozzles of heads 1 to 3 sit [[0.12, -0.08, 0.04], [-0.15, 0.1, -0.06], [0.07, 0.18, 0.09]] mm off the first's",
+    "the mains signal the firmware's power-loss watch looks at: 100 pulses a second (50 Hz mains, both half-waves), high for 0.7 of the time (read as 230 V); the tool heads' lines low while there is power - not measured on a printer",
+    "4 filament feeder channels: their wheels turn as the tool head's extruder moves the filament (it is always in the head); the feeders' motors, their speed signals and the ports' sensors are not simulated"
+  ],
+  "heat": {
+    "fast": 20.0,
+    "scale": 1.0
+  }
+}

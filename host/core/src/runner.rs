@@ -127,7 +127,7 @@ fn lifeline(c: &mut Command) {
     c.stdin(Stdio::piped()).env("SCRIBBLER_LIFELINE", "1");
 }
 
-fn emulator(name: &str, run: &Path) -> Result<Command> {
+pub(crate) fn emulator(name: &str, run: &Path) -> Result<Command> {
     let mut c = Command::new(crate::paths::emulator(name)?);
     c.current_dir(run);
     // what the printer's buzzers do goes into sound-<pid>.log there (`sound`)
@@ -199,12 +199,15 @@ fn tap(listen: Endpoint, chip: Endpoint, log: std::path::PathBuf) -> Result<()> 
 
 /// Writes down where the first chip's emulator says the axes are: lines of
 /// "ms x y z e hotend bed". While nothing moves, one line a second is enough.
+/// A printer whose tool heads each have a dock also says "head ms carried dock" (motion.rs):
+/// written when it changes, with a "tool" line for the carried head's filament and its colour.
 fn record_motion(from: Endpoint, log: std::path::PathBuf, id: String) {
     std::thread::spawn(move || {
         let Ok(mut out) = File::create(&log) else { return };
         // the filament that reaches the nozzle, as "tool" lines between the axes' (motion.rs)
         let link = log.with_file_name(crate::cfs::LINK);
         let mut feed = FeedWatch::default();
+        let mut heads = HeadWatch::default();
         loop {
             let Ok(s) = from.connect() else {
                 std::thread::sleep(Duration::from_millis(500));
@@ -214,6 +217,13 @@ fn record_motion(from: Endpoint, log: std::path::PathBuf, id: String) {
             let mut last_ms = 0.0;
             for line in BufReader::new(s).lines() {
                 let Ok(line) = line else { break };
+                if line.starts_with("head ") {
+                    for l in heads.line(&line, &id) {
+                        let _ = writeln!(out, "{l}");
+                    }
+                    last.clear();           // (the axes' next line is written: where the head changed hands)
+                    continue;
+                }
                 let Some((ms, rest)) = line.split_once(' ') else { continue };
                 let ms: f64 = ms.parse().unwrap_or(0.0);
                 // the temperatures at the end change all the time; the place does not
@@ -266,6 +276,55 @@ impl FeedWatch {
         }
         self.said = Some(fed);
         Some(format!("tool {ms:.0} {} {}", fed.0, fed.1.map(|c| format!("{c:06X}")).unwrap_or_else(|| "-".into())))
+    }
+}
+
+/// Tool heads that each have a dock (the Snapmaker U1): the simulator's "head" lines, said on
+/// every change and again every second. Written when they change; with them the carried head's
+/// filament as a "tool" line (feed 65 + head), its colour as the printer itself has it
+/// (motion::head_colours, asked of its Moonraker every 10 s beside this) - again when that changes.
+#[derive(Default)]
+struct HeadWatch {
+    said: Option<(i32, i32)>,
+    tool: Option<(u32, Option<u32>)>,
+    colours: Option<std::sync::Arc<std::sync::Mutex<Vec<Option<u32>>>>>,
+}
+
+impl HeadWatch {
+    /// The lines to write for the simulator's `line`.
+    fn line(&mut self, line: &str, id: &str) -> Vec<String> {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let (Some(ms), Some(carried), Some(dock)) = (w.get(1), w.get(2).and_then(|n| n.parse::<i32>().ok()), w.get(3).and_then(|n| n.parse::<i32>().ok())) else {
+            return Vec::new();
+        };
+        let colours = self.colours.get_or_insert_with(|| {
+            let colours = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let (theirs, id) = (colours.clone(), id.to_string());
+            std::thread::spawn(move || while !STOP.load(Ordering::SeqCst) {
+                let port = Machine::open(&id).ok().and_then(|m| {
+                    m.meta["net_port"].as_u64().filter(|_| m.meta["settings"]["network"].as_str().unwrap_or("none") != "none")
+                });
+                // the fourth of the forwarded ports is Moonraker's (GUEST_PORTS)
+                if let Some(o) = port.and_then(|p| crate::moonraker::Moonraker::at(p as u16 + 3).objects(&["print_task_config"]).ok()) {
+                    *theirs.lock().unwrap() = crate::motion::head_colours(&o);
+                }
+                std::thread::sleep(Duration::from_secs(10));
+            });
+            colours
+        });
+        let mut out = Vec::new();
+        if self.said != Some((carried, dock)) {
+            self.said = Some((carried, dock));
+            out.push(format!("head {ms} {carried} {dock}"));
+        }
+        if (0..16).contains(&carried) {
+            let fed = (65 + carried as u32, colours.lock().unwrap().get(carried as usize).copied().flatten());
+            if self.tool != Some(fed) {
+                self.tool = Some(fed);
+                out.push(format!("tool {ms} {} {}", fed.0, fed.1.map(|c| format!("{c:06X}")).unwrap_or_else(|| "-".into())));
+            }
+        }
+        out
     }
 }
 
@@ -333,6 +392,9 @@ fn tied() {
 pub fn run(m: &Machine) -> Result<()> {
     catch_signals();
     tied();
+    // Windows: a 1 ms clock tick and no throttling for this program, which passes every byte
+    // between Klipper and the chips, for as long as the printer runs (nothing elsewhere)
+    let _fine = crate::timing::fine_timers();
     if m.running() {
         // a second set of emulators on one image ruins it, and the first set's shared files
         // (the clock they slow down by together) must never be made anew under them
@@ -358,6 +420,7 @@ pub fn run(m: &Machine) -> Result<()> {
             None => { desc.as_object_mut().map(|o| o.remove("box")); }
         }
     }
+    crate::probes::fit(m, &mut desc);          // bed probes the user attached (`attach ID bltouch` ...)
     std::fs::write(run.join("printer.json"), serde_json::to_vec_pretty(&desc)?)?;
     let chips = chips(&desc)?;
     let fw = m.dir.join("fw");
@@ -370,6 +433,8 @@ pub fn run(m: &Machine) -> Result<()> {
         let _ = c.kill();
         let _ = c.wait();
     }
+    // what the printer wrote onto USB sticks that are folders of this computer goes back into them
+    crate::usb::stopped(m, &|l| eprintln!("{l}"));
     tidy(&m.dir, &run, &mine);
     result
 }
@@ -474,10 +539,15 @@ pub fn chip_args_with(board: &Board, settings: &Value, c: &Chip, kernel: &Path, 
     // on a board whose printer speaks to Creality's boot loader first, the chip starts in it
     // ... and where it is asked for, its serial line carries bytes at the baud rate
     let writable = flash.map(|f| format!(",boot-hw={},boot-flash={}", f.hw, f.file.display())).unwrap_or_default();
-    add(&format!("printer-boards,desc=printer.json,chip={},world=world{}{}{writable}", c.n, if board.chips_bootloader() { ",bootloader=on" } else { "" },
+    // a simulated chip (`simchips`): the firmware file is read for its dictionary and not run - no -kernel
+    // (QEMU's option parser takes "," as a separator: one in the path is doubled)
+    let sim = crate::simchips::simulated(settings, &c.name).then(|| format!(",sim={}", kernel.display().to_string().replace(',', ",,"))).unwrap_or_default();
+    add(&format!("printer-boards,desc=printer.json,chip={},world=world{}{}{writable}{sim}", c.n, if board.chips_bootloader() { ",bootloader=on" } else { "" },
                  if board.chips_line_rate() { ",line-rate=on" } else { "" }));
-    add("-kernel");
-    a.push(kernel.into());
+    if sim.is_empty() {
+        add("-kernel");
+        a.push(kernel.into());
+    }
     let mut add = |s: &str| a.push(s.into());
     add("-serial");
     add(&ends.get(&c.name).qemu_server());
@@ -905,6 +975,7 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         let kernel = flash.as_ref().filter(|f| f.file.is_file()).map(|f| f.file.clone()).unwrap_or(kernel);
         let mut cmd = emulator("qemu-system-arm", run)?;
         cmd.args(chip_args_with(&board, &m.meta["settings"], c, &kernel, ends, flash.as_ref()))
+            .args(crate::attach::chip_args(m, &c.name, ends))
             .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
             .env("SCRIBBLER_CLOCK_FILE", run.join("clock"))
             .stdout(Stdio::null())
@@ -970,6 +1041,22 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         machine += &fitted;
         args[1] = machine.clone().into();
     }
+    // a user's USB sticks (`usb`): the board's USB controller where it is only there when asked for,
+    // and the sticks that are remembered as plugged in (folders made into their images now)
+    let (usb_option, usb_sticks) = crate::usb::start(m, &board, &|l| eprintln!("{l}"));
+    if let Some(o) = usb_option.filter(|o| !machine.split(',').any(|m| m == o)) {
+        machine += &format!(",{o}");
+        args[1] = machine.clone().into();
+    }
+    // ... and the hub in front of its port: the emulator's default is the board's high-speed one; the
+    // setting usb_hub=usb1 puts a full-speed hub there instead (said only then: an older emulator knows no such option)
+    if let Some(kind) = board.usb_hub().and(m.meta["settings"]["usb_hub"].as_str()).filter(|k| Some(*k) != board.usb_hub()) {
+        machine += &format!(",usb-hub={kind}");
+        args[1] = machine.clone().into();
+    }
+    args.extend(usb_sticks.into_iter().map(OsString::from));
+    // ... and this computer's own USB devices that the user said to keep plugged in (`usbhost`)
+    args.extend(crate::usbhost::start(m, &|l| eprintln!("{l}")).into_iter().map(OsString::from));
     if let Some(text) = crate::cfs::description(&m.model(), &m.meta["settings"]) {
         std::fs::write(m.dir.join(crate::cfs::FILE), text).context("writing the filament boxes' description")?;
         machine += &crate::cfs::machine_options(&m.model(), &m.meta["settings"], &m.dir, run);
@@ -1060,6 +1147,33 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         }
         args[1] = machine.clone().into();
     }
+    // what the user attached (`attach`): firmware units' emulators first, then the lines to them and the
+    // adapters' devices for the board
+    for (u, program) in crate::attach::start_units(m, run)? {
+        let mut cmd = emulator("qemu-system-arm", run)?;
+        cmd.args(crate::units::args(&u, &m.dir, run, Some(program.as_path()), ends))
+            .envs(slow.iter().map(|(k, v)| (*k, v.as_str())))
+            .env("SCRIBBLER_CLOCK_FILE", run.join("clock"))
+            .stdout(Stdio::null())
+            .stderr(File::create(run.join(format!("{}.err", u.id)))?);
+        ends.save()?;
+        children.push(cmd.spawn().context("starting the emulator of an attached unit")?);
+        let qmp = ends.get(&format!("{}-qmp", u.id));
+        wait_for("an attached unit", 30, children.last_mut().unwrap(), || Qmp::connect(&qmp, Duration::from_secs(1)).is_ok())?;
+    }
+    // ... the attached boards on CAN (a Klipper toolhead): chips' emulators of their own, on their own description and world,
+    // their time slowed with the printer's (the shared clock: Klipper on the board reckons in the board's slowed time)
+    for (name, chip) in crate::attach::start_chips(m, run, ends)? {
+        let mut cmd = emulator("qemu-system-arm", run)?;
+        cmd.args(chip).env("SCRIBBLER_CLOCK_FILE", run.join("clock")).stdout(Stdio::null()).stderr(File::create(run.join(format!("{name}.err")))?);
+        ends.save()?;
+        children.push(cmd.spawn().context("starting the emulator of an attached board")?);
+        let qmp = ends.get(&format!("{name}-qmp"));
+        wait_for("an attached board", 30, children.last_mut().unwrap(), || Qmp::connect(&qmp, Duration::from_secs(1)).is_ok())?;
+    }
+    args.extend(crate::attach::start_args(m, &m.board()?, run, ends, &|l| eprintln!("{l}")));
+    crate::webcam::serve(m, ends);      // the cameras' socket (webcam.rs): pictures only while one is read
+    args.extend(crate::webcam::start_args(m, ends, &|l| eprintln!("{l}")));
     let board = machine;
     let mut cmd = emulator(m.board()?.emulator(), run)?;
     cmd.args(args);

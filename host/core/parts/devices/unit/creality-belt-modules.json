@@ -1,0 +1,14 @@
+{
+ "schema": "device",
+ "id": "unit/creality-belt-modules",
+ "kind": "unit",
+ "name": "Creality K2 belt modules",
+ "machine_kinds": [
+  "unit"
+ ],
+ "about": "The K2's belt tension modules on RS-485 (setting belt_modules).",
+ "sources": [
+  "host/core/src/boards.json fitted",
+  "host/core/src/rs485-k2-belts.txt"
+ ]
+}

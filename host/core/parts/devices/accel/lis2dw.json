@@ -1,0 +1,33 @@
+{
+ "schema": "device",
+ "id": "accel/lis2dw",
+ "kind": "accel",
+ "name": "ST LIS2DW12",
+ "machine_kinds": [
+  "accelerometer"
+ ],
+ "about": "Accelerometer on SPI (the Hi's tool head and bed; the U1's heads).",
+ "pins": {
+  "cs": {
+   "dir": "out"
+  },
+  "clk": {
+   "dir": "out"
+  },
+  "mosi": {
+   "dir": "out"
+  },
+  "miso": {
+   "dir": "in"
+  }
+ },
+ "params": {
+  "feels": "x, y or xy: what it rides on"
+ },
+ "interface": "spi",
+ "sources": [
+  "LIS2DW12 datasheet",
+  "host/core/src/cfg.rs [lis2dw]",
+  "qemu/hw/arm/printer_boards.c LIS2DW12"
+ ]
+}

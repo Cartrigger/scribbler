@@ -1,0 +1,120 @@
+{
+ "adapters": {
+  "usb-rs485": {
+   "name": "USB to RS-485 adapter",
+   "port": "usb", "bus": "rs485", "baud": 230400,
+   "chips": ["ch340", "cdc-acm", "ft232r", "cp2102"],
+   "about": "A USB serial adapter with an RS-485 transceiver: two wires, half duplex. The printer's Linux sees a serial port."
+  },
+  "usb-can": {
+   "name": "USB to CAN adapter",
+   "port": "usb", "bus": "can", "bitrate": 500000,
+   "chips": ["gs_usb"],
+   "about": "A candleLight-style adapter: the printer's Linux makes a CAN interface (canN) of it. Behind it a CAN bus with scribbler's test peer on it (scribbler can ID BUS send / dump)."
+  }
+ },
+ "ports": {
+  "can-connector": {
+   "name": "the U1's CAN connector",
+   "boards": ["rk3562"], "chip": "mcu", "bus": "can", "bitrate": 500000,
+   "about": "The connector on the U1's main board: its main chip's CAN controller, which the chip bridges to the printer's own can0 (gs_usb, usb 3-1). Snapmaker's enable_can0.sh brings can0 up at 500 kbit/s."
+  }
+ },
+ "chips": {
+  "ch340":   {"name": "QinHeng CH340", "usb": "1a86:7523", "driver": "ch341", "config": "CONFIG_USB_SERIAL_CH341", "node": "ttyUSB",
+              "by_id": "/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0"},
+  "cdc-acm": {"name": "CDC ACM (QinHeng CH343)", "usb": "1a86:55d3", "driver": "cdc_acm", "config": "CONFIG_USB_ACM", "node": "ttyACM"},
+  "ft232r":  {"name": "FTDI FT232R", "usb": "0403:6001", "driver": "ftdi_sio", "config": "CONFIG_USB_SERIAL_FTDI_SIO", "node": "ttyUSB"},
+  "cp2102":  {"name": "Silicon Labs CP2102", "usb": "10c4:ea60", "driver": "cp210x", "config": "CONFIG_USB_SERIAL_CP210X", "node": "ttyUSB"},
+  "gs_usb":  {"name": "candleLight (gs_usb)", "usb": "1d50:606f", "driver": "gs_usb", "config": "CONFIG_CAN_GS_USB", "node": "can"}
+ },
+ "units": {
+  "cfs": {
+   "name": "Creality CFS (the first four-spool box)",
+   "bus": "rs485", "baud": 230400, "max_on_bus": 4, "slots": 4,
+   "kinds": ["model", "firmware"],
+   "version": "cfs0_050_G30-cfs0_000_152", "self_start_s": 5,
+   "firmware": {"board": "cfs", "package_dir": "cfs", "hardware": "cfs0_050_G30",
+                "from": "the box program of a Creality Hi's or K2's firmware package (unpacked here once such a printer was made)"},
+   "about": "Addresses are handed out by whoever speaks to the boxes (a1 to class fe, then a0): there is no address switch."
+  },
+  "klipper-toolhead": {
+   "name": "Klipper toolhead board (an STM32F103 on CAN)",
+   "bus": "can", "max_on_bus": 4, "kinds": ["firmware"],
+   "firmware": {"chip": "stm32f103", "file": "klipper-can-f103-{bitrate}.bin", "dir": "klipper-can",
+                "build": "tools/build-klipper-can.sh {bitrate}", "klipper": "upstream Klipper (the commit in tools/build-klipper-can.sh), STM32F103, 8 MHz crystal, no boot loader, CAN on PB8/PB9"},
+   "pins": {"heater": "PA1", "thermistor": "PA0", "sensor_type": "EPCOS 100K B57560G104F", "fan": "PA8"},
+   "about": "Upstream Klipper in an emulated STM32F103 on the bus: canbus_query.py finds it by its canbus_uuid; a heater, a 100k thermistor and a fan on its pins (a hot end of its own, not the printer's)."
+  }
+ },
+ "kernels": {
+  "nebula": {"kernel": "Linux 4.4.94 (Creality's X2000 build)", "drivers": ["ch341", "cdc_acm"], "how": "the K1's kernel line; this pad's image was not looked at"},
+  "k1":     {"kernel": "Linux 4.4.94 (Creality's X2000E build)", "drivers": ["ch341", "cdc_acm"], "how": "the drivers' strings in the kernel image of K1C 1.3.3.5",
+             "lines": [{"models": ["k1c-cfsc", "k1max-cfsc"], "kernel": "Linux 5.10.186 (Creality's CFS-C firmware line)",
+                        "drivers": ["cdc_acm", "gs_usb", "slcan"], "how": "the drivers' strings in the kernel image of the K1 Max CFS-C firmware"}]},
+  "t113":   {"kernel": "Linux 5.4.61 (Creality's T113 build)", "drivers": ["ch341"], "how": "the drivers' strings in the Hi's kernel image (1.1.0.79); the K3's and the SPARKX i7's kernel configurations say the same"},
+  "h616":   {"kernel": "Linux 5.16.17 (Sovol's H616 build)", "drivers": ["ch341", "cdc_acm", "ftdi_sio", "cp210x", "gs_usb", "slcan"], "how": "the modules (ch341.ko, cdc-acm.ko, ftdi_sio.ko, cp210x.ko, gs_usb.ko, slcan.ko) in the SV08's image 2.3.3; loaded by its udev when the adapter appears"},
+  "rk3562": {"kernel": "Linux 6.1.99 (Snapmaker's RK3562 build)", "drivers": ["ch341", "cdc_acm", "ftdi_sio", "cp210x", "gs_usb", "slcan"], "how": "the drivers' strings in the U1's kernel image"}
+ },
+ "full_speed_bus": {"t113": "usb-bus.3", "rk3562": "usb-bus.2", "h616": "usb-bus.1"},
+ "probes": {
+  "types": {
+   "bltouch": {"name": "BLTouch (Antclabs, 3.x)", "kind": "servo", "variant": "bltouch", "z": 2.0, "spread": 0.003,
+               "needs": "Klipper's [bltouch] (Creality's Klipper, Kalico and mainline have it)",
+               "about": "A servo-driven pin on the tool head: deploy, stow, touch switch mode, self-test, reset, 5 V / open drain output; an alarm when it is deployed onto the bed. Repeatability: 0.003 mm (one standard deviation) unless spread= says otherwise."},
+   "crtouch": {"name": "CR-Touch (Creality)", "kind": "servo", "variant": "crtouch", "z": 1.8, "spread": 0.005,
+               "needs": "Klipper's [bltouch]",
+               "about": "Creality's BLTouch-compatible probe: the same servo commands and signal."},
+   "inductive": {"name": "Inductive proximity sensor (LJ12A3 / LJ18A3 type, NPN normally open)", "kind": "switch", "low": true, "z": 1.0, "spread": 0.004, "hyst": 0.05,
+                 "needs": "Klipper's [probe]; a steel bed (or a steel sheet on it); the sensor wants 6-36 V, its output a divider or diode to the chip's 3.3 V",
+                 "about": "A switch that closes (pulls its line low) when the bed's metal is within its range under it. drift= mm per degree C the bed is above 25 C (the range shrinks warm; 0, off, by default)."},
+   "tap": {"name": "Voron Tap / OptoTap (the nozzle is the probe)", "kind": "switch", "low": false, "z": -0.3, "spread": 0.002, "hyst": 0.02,
+           "needs": "Klipper's [probe]; a tool head on a Tap carriage (a Voron-style head on linear rails - none of the printers here is built so: it is fitted as a thought experiment)",
+           "config_more": ["# Tap: probe with the nozzle at or below 150 C (activate_gcode checks it in Voron's config)"],
+           "about": "An optical switch that trips when the nozzle, pressed onto the bed, has pushed the tool head up by its pre-travel: z= is below zero (-0.3 mm by default). No X/Y offset."},
+   "btt-eddy-duo": {"name": "BTT Eddy Duo / Eddy Coil (LDC1612 on I2C)", "not_built": "the LDC1612 model and the Klipper board to carry it are the next step (see HANDOFF, bed probes)"},
+   "btt-eddy": {"name": "BTT Eddy (USB, RP2040)", "not_built": "no RP2040 model in scribbler (dual Cortex-M0+, its own USB controller and boot ROM): designed, not built - see HANDOFF, bed probes"},
+   "cartographer": {"name": "Cartographer3D (V3 STM32F042 / V4 STM32G431)", "not_built": "no STM32F0 or STM32G4 model in scribbler: designed, not built - see HANDOFF, bed probes"},
+   "beacon": {"name": "Beacon", "not_built": "its firmware is proprietary: not emulated"}
+  },
+  "ports": {
+   "crtouch-port": {"models": ["ender3-v3-ke"], "kinds": ["servo"], "pins": ["PC13", "PC14"], "holds": "built-in CR-Touch", "offset": {"x": 0, "y": 27},
+                    "about": "the KE's CR-Touch socket (control PC13, signal PC14) - its CR-Touch is unplugged while another probe is in it"},
+   "cr10se-crtouch-port": {"models": ["cr10-se"], "kinds": ["servo"], "pins": ["nozzle_mcu:PA10", "nozzle_mcu:PA9"], "holds": "built-in CR-Touch", "offset": {"x": -27, "y": 0.69},
+                    "about": "the CR-10 SE's CR-Touch socket on its nozzle board (control PA10, signal PA9) - its CR-Touch is unplugged while another probe is in it"},
+   "nozzle-probe": {"models": ["k1", "k1c", "k1-max", "k1-se"], "kinds": ["servo", "switch"], "pins": ["nozzle_mcu:PA8", "nozzle_mcu:PA9"], "offset": {"x": 0, "y": 25.25},
+                    "refused_with": {"cfs_kit": "the K1 CFS kit's cutter switch is on nozzle_mcu:PA8"},
+                    "about": "the K1 nozzle board's PA8 (control) and PA9 (signal), the pins SimpleAF's bltouch.cfg and microprobe.cfg use; offset as SimpleAF's Default BLTouch mount (0, 25.25)"}
+  }
+ },
+ "cameras": {
+  "webcam": {"name": "USB webcam (UVC)", "usb": "1d6b:0102", "driver": "uvcvideo", "config": "CONFIG_USB_VIDEO_CLASS",
+             "res": "1280x720", "fps": 15, "fov": 60, "transfer": "bulk",
+             "sizes": ["640x480", "1280x720", "1920x1080"], "rates": [30, 15, 10, 5], "rates_about": "offered: fps= and those of these below it", "formats": ["mjpeg", "yuyv"],
+             "identities": {"generic": "a plain UVC camera (1d6b:0102)", "creality": "also answers the K1 family's stock camera service (auto_uvc.sh, cam_util, cam_app) as Creality's camera module: its firmware string on extension unit 3, maker CCX2F3299"},
+             "about": "A UVC 1.1 camera (MJPEG and YUYV; the default stream 1280x720 at 15 frames a second) that shows scribbler's own picture of the printer from where it is placed: pos=x,y,z and look=x,y,z in mm (X, Y from the bed's front left corner; Z up from the bed's surface at Z 0), fov= degrees, on=frame|head|bed. Pictures are drawn only while the printer's software reads the stream."},
+  "places": {
+   "_about": "pos and look in mm: X and Y from the bed's front left corner, Z up from the bed's surface when the printer is at Z 0 (a K1's bed goes down from there; the camera stays). The K1 Max's camera is in the frame's top right corner (a review: pre-assembled in the top-right corner); the K1 and K1C are taken to have theirs at the same place, below the gantry, looking across the bed",
+   "k1":         {"pos": [245, -45, 30], "look": [110, 110, -60], "fov": 70, "about": "the K1's camera, in the frame's front right corner below the gantry, looking across the bed"},
+   "k1c":        {"pos": [245, -45, 30], "look": [110, 110, -60], "fov": 70, "about": "the K1C's built-in camera, in the frame's front right corner below the gantry, looking across the bed"},
+   "k1c-cfsc":   {"pos": [245, -45, 30], "look": [110, 110, -60], "fov": 70, "about": "the K1C's built-in camera, in the frame's front right corner below the gantry, looking across the bed"},
+   "k1-max":     {"pos": [330, -55, 40], "look": [150, 150, -80], "fov": 70, "about": "the K1 Max's AI camera, in the frame's front right corner below the gantry, looking across the bed"},
+   "k1max-cfsc": {"pos": [330, -55, 40], "look": [150, 150, -80], "fov": 70, "about": "the K1 Max's AI camera, in the frame's front right corner below the gantry, looking across the bed"},
+   "hi":         {"pos": [130, -130, 260], "look": [130, 130, 0], "fov": 60, "res": "1920x1080", "about": "high in front of the Hi, looking down at its bed (where its own camera is was not found; its firmware asks 1920x1080)"},
+   "snapmaker-u1": {"pos": [135, -30, 90], "look": [135, 135, -100], "fov": 70, "res": "1920x1080", "about": "where the U1's own (MIPI) camera sits, top front, looking down at the bed"}
+  },
+  "kernels": {
+   "k1":     {"kernel": "Linux 4.4.94 (Creality's X2000E build)", "uvcvideo": true, "how": "the K1 line ships with a camera (K1C, K1 Max); Creality's udev rule and auto_uvc.sh start cam_app and mjpg-streamer on :8080 for any MJPEG camera behind the board's hub",
+              "service": "auto_uvc.sh: cam_app (MJPEG 1280x720 at 15) and mjpg_streamer on port 8080"},
+   "nebula": {"kernel": "Linux 4.4.94 (Creality's X2000 build)", "uvcvideo": true, "how": "the pad's root file system has Creality's camera service (auto_uvc.sh, cam_app, mjpg_streamer), as the K1's",
+              "service": "auto_uvc.sh: cam_app and mjpg_streamer on port 8080"},
+   "t113":   {"kernel": "Linux 5.4.61 (Creality's T113 build)", "uvcvideo": true, "how": "CONFIG_USB_VIDEO_CLASS=y in the Hi's kernel configuration",
+              "service": "auto_uvc.sh: cam_app (MJPEG 1920x1080 at 15)"},
+   "h616":   {"kernel": "Linux 5.16.17 (Sovol's H616 build)", "uvcvideo": null, "how": "not looked at yet", "service": "crowsnest with ustreamer, 1280x720, on port 8080"},
+   "rk3562": {"kernel": "Linux 6.1.99 (Snapmaker's RK3562 build)", "uvcvideo": true, "how": "the driver's strings in the U1's kernel image"}
+  },
+  "models": {
+   "snapmaker-u1": {"notice": "the U1's kernel has uvcvideo, but Snapmaker's own camera service takes only its internal (MIPI) camera: a USB camera shows in the stock firmware only as /dev/video*; the Extended Firmware (paxx12) streams one at /webcam2/"}
+  }
+ }
+}

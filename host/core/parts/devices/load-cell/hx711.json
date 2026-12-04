@@ -1,0 +1,23 @@
+{
+ "schema": "device",
+ "id": "load-cell/hx711",
+ "kind": "load-cell",
+ "name": "Strain gauge on an HX711",
+ "machine_kinds": [
+  "load-cell"
+ ],
+ "about": "A load cell read by an HX711 (24 bits, clock and data).",
+ "pins": {
+  "clock": {
+   "dir": "out"
+  },
+  "data": {
+   "dir": "in"
+  }
+ },
+ "sources": [
+  "HX711 datasheet",
+  "host/core/src/cfg.rs [prtouch_v2]/[prtouch_v3]",
+  "qemu/hw/arm/printer_boards.c gauges"
+ ]
+}

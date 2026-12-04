@@ -1,0 +1,13 @@
+{
+ "schema": "device",
+ "id": "board/prtouch-trace",
+ "kind": "board",
+ "name": "Test trace between two chips",
+ "machine_kinds": [
+  "test-trace"
+ ],
+ "about": "The line between two chips Creality's prtouch tests before each use (step_swap_pin / pres_swap_pin).",
+ "sources": [
+  "host/core/src/cfg.rs wire"
+ ]
+}

@@ -1,0 +1,205 @@
+{
+ "schema": "board",
+ "id": "sovol/sv08-mainboard",
+ "name": "SV08 mainboard chip (STM32F103)",
+ "about": "The SV08's mainboard chip, on USB.",
+ "chips": [
+  {
+   "id": "mcu",
+   "family": "stm32f103"
+  }
+ ],
+ "fits": [
+  {
+   "model": "sovol-sv08",
+   "chip": "mcu"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA0": {
+   "uses": [
+    "bed.pin"
+   ]
+  },
+  "PB6": {
+   "uses": [
+    "stepper_y dir"
+   ]
+  },
+  "PB7": {
+   "uses": [
+    "drivers[1].tx",
+    "drivers[1].rx"
+   ]
+  },
+  "PB8": {
+   "uses": [
+    "stepper_y step"
+   ]
+  },
+  "PC0": {
+   "uses": [
+    "stepper_z step",
+    "z_motors[0].step"
+   ]
+  },
+  "PC5": {
+   "uses": [
+    "bed thermistor/analogue in"
+   ]
+  },
+  "PD1": {
+   "uses": [
+    "z_motors[1].dir"
+   ]
+  },
+  "PD2": {
+   "uses": [
+    "drivers[4].tx",
+    "drivers[4].rx"
+   ]
+  },
+  "PD3": {
+   "uses": [
+    "z_motors[1].step"
+   ]
+  },
+  "PD5": {
+   "uses": [
+    "z_motors[2].dir"
+   ]
+  },
+  "PD6": {
+   "uses": [
+    "drivers[5].tx",
+    "drivers[5].rx"
+   ]
+  },
+  "PD7": {
+   "uses": [
+    "z_motors[2].step"
+   ]
+  },
+  "PD9": {
+   "uses": [
+    "z_motors[3].dir"
+   ]
+  },
+  "PD10": {
+   "uses": [
+    "drivers[6].tx",
+    "drivers[6].rx"
+   ]
+  },
+  "PD11": {
+   "uses": [
+    "z_motors[3].step"
+   ]
+  },
+  "PE0": {
+   "uses": [
+    "stepper_x dir"
+   ]
+  },
+  "PE1": {
+   "uses": [
+    "drivers[0].tx",
+    "drivers[0].rx"
+   ]
+  },
+  "PE2": {
+   "uses": [
+    "stepper_x step"
+   ]
+  },
+  "PE5": {
+   "uses": [
+    "stepper_z dir",
+    "z_motors[0].dir"
+   ]
+  },
+  "PE6": {
+   "uses": [
+    "drivers[2].tx",
+    "drivers[2].rx"
+   ]
+  },
+  "PE9": {
+   "uses": [
+    "held_high.0"
+   ]
+  },
+  "PE13": {
+   "uses": [
+    "drivers[1].diag"
+   ]
+  },
+  "PE15": {
+   "uses": [
+    "drivers[0].diag"
+   ]
+  }
+ },
+ "soldered": [
+  {
+   "part": "driver/tmc2209",
+   "for": "stepper_x",
+   "pins": {
+    "tx": "PE1",
+    "rx": "PE1",
+    "diag": "PE15"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "stepper_y",
+   "pins": {
+    "tx": "PB7",
+    "rx": "PB7",
+    "diag": "PE13"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "stepper_z",
+   "pins": {
+    "tx": "PE6",
+    "rx": "PE6"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "z motor 1",
+   "pins": {
+    "tx": "PD2",
+    "rx": "PD2"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "z motor 2",
+   "pins": {
+    "tx": "PD6",
+    "rx": "PD6"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "z motor 3",
+   "pins": {
+    "tx": "PD10",
+    "rx": "PD10"
+   }
+  }
+ ],
+ "power": {
+  "in_v": 24,
+  "about": "the printer's 24 V supply"
+ },
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: the SV08's printer.cfg (community copy of the stock one, rappetor)",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

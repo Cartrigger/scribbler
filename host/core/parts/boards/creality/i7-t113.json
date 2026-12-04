@@ -1,0 +1,27 @@
+{
+ "schema": "board",
+ "id": "creality/i7-t113",
+ "name": "SPARKX i7 mainboard SoC (Allwinner T113-S4)",
+ "about": "A host board: the SoC that runs the printer's Linux and Klipper; its emulator and options are boards.json's.",
+ "host": {
+  "board": "t113",
+  "variant": "i7"
+ },
+ "chips": [],
+ "fits": [
+  {
+   "model": "sparkx-i7",
+   "chip": "host"
+  },
+  {
+   "model": "sparkx-i8",
+   "chip": "host"
+  }
+ ],
+ "connectors": {},
+ "labels_known": false,
+ "sources": [
+  "host/core/src/boards.json \"t113\" variant \"i7\"",
+  "host/core/src/models.json pad/variant"
+ ]
+}

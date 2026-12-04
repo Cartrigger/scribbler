@@ -1,0 +1,18 @@
+{
+ "schema": "device",
+ "id": "io/fixed-level",
+ "kind": "io",
+ "name": "A pin held at a level",
+ "machine_kinds": [
+  "fixed-level"
+ ],
+ "about": "A line the simulator holds low (a filament switch with filament in it) or high.",
+ "pins": {
+  "pin": {
+   "dir": "in"
+  }
+ },
+ "sources": [
+  "host/core/src/cfg.rs held_low / held_high"
+ ]
+}

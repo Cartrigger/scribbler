@@ -1,0 +1,164 @@
+{
+ "schema": "board",
+ "id": "creality/hi-toolhead",
+ "name": "Hi / Ender-3 V4 tool-head board",
+ "about": "The Hi's and V4's tool-head board.",
+ "chips": [
+  {
+   "id": "nozzle",
+   "family": "gd32f303"
+  }
+ ],
+ "fits": [
+  {
+   "model": "hi",
+   "chip": "nozzle"
+  },
+  {
+   "model": "ender3-v4",
+   "chip": "nozzle"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA0": {
+   "uses": [
+    "hotend thermistor/analogue in (hi, ender3-v4)"
+   ]
+  },
+  "PA1": {
+   "uses": [
+    "held_high.0 (ender3-v4)"
+   ]
+  },
+  "PA4": {
+   "uses": [
+    "accels[0].cs (hi, ender3-v4)"
+   ]
+  },
+  "PA5": {
+   "uses": [
+    "accels[0].clk (hi, ender3-v4)"
+   ]
+  },
+  "PA6": {
+   "uses": [
+    "accels[0].miso (hi, ender3-v4)"
+   ]
+  },
+  "PA7": {
+   "uses": [
+    "accels[0].mosi (hi, ender3-v4)"
+   ]
+  },
+  "PA8": {
+   "uses": [
+    "fans[0].tach (ender3-v4)"
+   ]
+  },
+  "PA9": {
+   "uses": [
+    "fans[0].tach (hi)",
+    "fans[0].drive0 (ender3-v4)"
+   ]
+  },
+  "PA10": {
+   "uses": [
+    "fans[1].tach (hi)"
+   ]
+  },
+  "PA11": {
+   "uses": [
+    "fans[1].drive0 (hi, ender3-v4)",
+    "fans[2].drive0 (hi)"
+   ]
+  },
+  "PA15": {
+   "uses": [
+    "wire.1 (hi, ender3-v4)"
+   ]
+  },
+  "PB0": {
+   "uses": [
+    "stepper_x stop (hi, ender3-v4)"
+   ]
+  },
+  "PB4": {
+   "uses": [
+    "extruder dir (hi, ender3-v4)"
+   ]
+  },
+  "PB5": {
+   "uses": [
+    "extruder step (hi, ender3-v4)"
+   ]
+  },
+  "PB7": {
+   "uses": [
+    "fans[0].drive0 (hi)"
+   ]
+  },
+  "PB8": {
+   "uses": [
+    "hotend.pin (hi, ender3-v4)"
+   ]
+  },
+  "PB9": {
+   "uses": [
+    "fans[2].tach (hi)",
+    "fans[1].tach (ender3-v4)"
+   ]
+  },
+  "PB10": {
+   "uses": [
+    "drivers[1].tx (hi)",
+    "drivers[3].tx (ender3-v4)"
+   ]
+  },
+  "PB11": {
+   "uses": [
+    "drivers[1].rx (hi)",
+    "drivers[3].rx (ender3-v4)"
+   ]
+  },
+  "PB13": {
+   "uses": [
+    "gauges[0].clock (hi, ender3-v4)"
+   ]
+  },
+  "PB14": {
+   "uses": [
+    "gauges[0].data (hi, ender3-v4)"
+   ]
+  },
+  "PB15": {
+   "uses": [
+    "held_low.0 (hi)"
+   ]
+  }
+ },
+ "soldered": [
+  {
+   "part": "driver/tmc2208",
+   "for": "extruder",
+   "pins": {
+    "tx": "PB10",
+    "rx": "PB11"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "extruder",
+   "pins": {
+    "tx": "PB10",
+    "rx": "PB11"
+   }
+  }
+ ],
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Creality's printer.cfg F009_CR4NU200360C20",
+  "pins and what is on them: Creality's printer.cfg F018_CR4NU200360C20, Hi firmware 1.1.0.79",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

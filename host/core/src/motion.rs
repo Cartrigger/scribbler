@@ -3,13 +3,18 @@
 //!
 //! Read from the run directory's motion.log, which `runner` writes from what the mainboard's
 //! emulator reports: where the axes are as counted from the firmware's step pulses, so this is
-//! what the motors were told, not what the G-code asked for. Two kinds of line:
+//! what the motors were told, not what the G-code asked for. Three kinds of line:
 //! - `<ms> <x> <y> <z> <e> <hotend> <bed>`: the axes, every 4 ms of the machine's time while
 //!   something moves;
 //! - `tool <ms> <feed> <rrggbb|->`: the filament that reaches the nozzle from now on (`runner`,
 //!   from the boxes' and the nozzle changer's shared file and the printer's status): feed 0 none
 //!   (the nozzle keeps the last one's), 1 + 4 * box + slot from a filament box or a feed unit's
-//!   inlet, 65 + n the nozzle changer's hot end n; its colour where a tag or the settings say it.
+//!   inlet, 65 + n the nozzle changer's hot end n or the tool head n of a printer whose heads
+//!   each have a dock; its colour where a tag, the settings or the printer say it;
+//! - `head <ms> <carried> <dock>`: tool heads that each have a dock (the Snapmaker U1) - the head
+//!   the carriage carries from now on and the dock the carriage stands in, each -1 for none. From
+//!   the simulator, at the moment the latch takes a head or lets it go; the axes' E is the
+//!   carried head's filament.
 //!
 //! Plastic is laid where the nozzle moves while the extruder turns and is not pulled back far
 //! below the furthest it has been: a travel (the extruder standing) lays nothing, nor does
@@ -81,6 +86,9 @@ pub struct Model {
     held: Option<[f64; 4]>,
     /// the last sample had the nozzle standing (a retraction, an unretract, a purge)
     stood: bool,
+    /// tool heads with docks: the head on the carriage and the dock the carriage stands in (-1:
+    /// none), once the record said (`head` lines)
+    pub head: Option<(i32, i32)>,
 }
 
 impl Model {
@@ -88,7 +96,7 @@ impl Model {
         Model {
             path, offset: 0, rest: Vec::new(), strands: Vec::new(), feeds: Vec::new(), run: None, purges: Vec::new(), purge_feeds: Vec::new(),
             purge: None, feed: 0, epoch: 0, pos: None, e_max: None, used: 0.0, lift: 0.0, flow: (0.0, 0.0), laid: false, held: None,
-            stood: false,
+            stood: false, head: None,
         }
     }
 
@@ -117,6 +125,7 @@ impl Model {
             self.rest.clear();
             self.pos = None;
             self.feed = 0;
+            self.head = None;
             self.clear();
         }
         if len == self.offset || f.seek(SeekFrom::Start(self.offset)).is_err() {
@@ -144,6 +153,19 @@ impl Model {
                 self.end_purge();
                 self.end_run();     // a strand is of one filament
                 self.feed = feed_word(feed, rgb);
+            }
+            return;
+        }
+        if line.starts_with("head ") {
+            let w: Vec<i32> = words.skip(2).map_while(|n| n.parse().ok()).collect();
+            if let [carried, dock] = w[..] {
+                if self.head.is_some_and(|h| h.0 != carried) {
+                    self.end_purge();       // what was coming out was the other head's
+                    self.end_run();
+                    self.laid = false;
+                    self.held = None;
+                }
+                self.head = Some((carried, dock));
             }
             return;
         }
@@ -313,6 +335,20 @@ pub fn feed_of(status: &serde_json::Value, at_toolhead: i32, in_head: i32) -> (u
     (at_toolhead as u32, rgb)
 }
 
+/// The colour of each tool head's filament as the printer itself has it: the Snapmaker U1's
+/// Klipper object print_task_config (Moonraker's objects), filament_color_rgba, "RRGGBBAA" for
+/// each head - set at its screen, by SET_PRINT_FILAMENT_CONFIG or from a spool's tag. None where
+/// it says nothing; all four the factory's white says nothing either.
+pub fn head_colours(objects: &serde_json::Value) -> Vec<Option<u32>> {
+    let list: Vec<Option<u32>> = objects["print_task_config"]["filament_color_rgba"].as_array().map(|a| {
+        a.iter().map(|c| c.as_str().filter(|c| c.len() == 8 && c.is_ascii()).and_then(|c| u32::from_str_radix(&c[..6], 16).ok())).collect()
+    }).unwrap_or_default();
+    if list.iter().all(|c| *c == Some(0xFF_FFFF)) {
+        return vec![None; list.len()];
+    }
+    list
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,6 +426,32 @@ mod tests {
         let mut m = model(&lines);
         m.end_run();
         assert_eq!(m.feeds, vec![feed_word(3, Some(0xFDD835)), feed_word(1, Some(0xE53935))]);
+    }
+
+    #[test]
+    fn heads_with_docks_each_lay_their_own_filament() {
+        let lines: Vec<String> = [
+            "head 0 0 -1", "tool 0 65 E53935", "0 10 10 0.2 0 220 60", "4 20 10 0.2 0.4 220 60", "8 30 10 0.2 0.8 220 60",
+            "head 9 -1 0",                      // let go in its dock: the strand ends
+            "12 102.7 332.2 0.2 0.8 220 60",
+            "head 16 1 1", "tool 16 66 -", "20 94.2 332.2 0.2 0 220 60", "24 30 20 0.2 0 220 60", "28 40 20 0.2 0.4 220 60",
+            "head 30 1 -1",                     // said again: nothing ends
+            "32 50 20 0.2 0.8 220 60",
+        ].iter().map(|s| s.to_string()).collect();
+        let mut m = model(&lines);
+        assert_eq!(m.head, Some((1, -1)));
+        m.end_run();
+        assert_eq!(m.feeds, vec![feed_word(65, Some(0xE53935)), feed_word(66, None)]);
+        assert!((m.strands[1][0] - 30.0).abs() < 0.01 && (m.strands[1][2] - 50.0).abs() < 0.01, "{:?}", m.strands);
+    }
+
+    #[test]
+    fn the_heads_colours_from_the_printer() {
+        let o = json!({"print_task_config": {"filament_color_rgba": ["FF0000FF", "00FF0080", "FFFFFFFF", "nonsense"]}});
+        assert_eq!(head_colours(&o), vec![Some(0xFF0000), Some(0x00FF00), Some(0xFFFFFF), None]);
+        let factory = json!({"print_task_config": {"filament_color_rgba": ["FFFFFFFF", "FFFFFFFF", "FFFFFFFF", "FFFFFFFF"]}});
+        assert_eq!(head_colours(&factory), vec![None; 4]);
+        assert!(head_colours(&json!({})).is_empty());
     }
 
     #[test]

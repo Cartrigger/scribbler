@@ -153,9 +153,7 @@ pub fn development(image: &Path, o: &Options, board: &Board, say: &dyn Fn(&str))
     }
     say(&format!("{}: formatted (ext4) for the development services; the firmware mounts it as it is", board.overlay_partition()));
     let fs = crate::disk::Fs { image, offset };
-    if !fs.usable() {
-        bail!("the development services need debugfs (from e2fsprogs) to be put on the printer, and it was not found");
-    }
+    fs.check()?;
     let tmp = std::env::temp_dir().join(format!("scribbler-ingenic-{}", std::process::id()));
     let put = |path: &str, data: &[u8]| -> Result<()> {
         std::fs::write(&tmp, data)?;
@@ -293,9 +291,7 @@ pub fn initramfs_development(image: &Path, o: &Options, board: &Board, say: &dyn
     }
     drop(f);
     let fs = crate::disk::Fs { image, offset };
-    if !fs.usable() {
-        bail!("the development services need debugfs (from e2fsprogs) to be put on the printer, and it was not found");
-    }
+    fs.check()?;
     let tmp = std::env::temp_dir().join(format!("scribbler-ingenic-{}", std::process::id()));
     std::fs::write(&tmp, &adbd)?;
     let r = fs.write(INITRAMFS_ADBD, &tmp);

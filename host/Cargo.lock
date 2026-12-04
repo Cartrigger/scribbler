@@ -535,6 +535,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ext4fs"
+version = "0.1.0"
+
+[[package]]
 name = "ff"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1301,7 +1305,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "scribbler"
-version = "0.1.3"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -1311,10 +1315,11 @@ dependencies = [
 
 [[package]]
 name = "scribbler-core"
-version = "0.1.3"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "backhand",
+ "ext4fs",
  "flate2",
  "indexmap",
  "libc",
@@ -1332,7 +1337,7 @@ dependencies = [
 
 [[package]]
 name = "scribbler-ffi"
-version = "0.1.3"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "scribbler-core",

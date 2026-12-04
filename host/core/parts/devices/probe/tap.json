@@ -1,0 +1,18 @@
+{
+ "schema": "device",
+ "id": "probe/tap",
+ "kind": "probe",
+ "name": "Voron Tap",
+ "machine_kinds": [
+  "attached-probe"
+ ],
+ "about": "Attachable nozzle probe (optical switch).",
+ "pins": {
+  "signal": {
+   "dir": "in"
+  }
+ },
+ "sources": [
+  "host/core/src/attachments.json probes"
+ ]
+}

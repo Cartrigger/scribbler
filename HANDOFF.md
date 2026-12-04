@@ -8310,3 +8310,189 @@ nothing heated or printed; host shared with the U1 performance job):
   speed behind a hub here, but they never are behind one (those boards use their OHCI).
 - Regression: cargo test (180 + 15 + 7 + 2 + 2) passed; describe-all byte-identical (24 files);
   no QEMU-core file touched, the patch file unchanged. Nothing installed.
+
+## Bed probes you can fit: BLTouch, CR-Touch, inductive, Tap built; the eddy probes designed (2026-12-03)
+
+The owner: "let's do bltouch, btt Eddy, Eddy duo and cartographer and please recommend any others you
+strongly support". My recommendations on top: a generic inductive sensor and Voron Tap / OptoTap.
+Klicky-style docked probes: a design note at the end. Beacon: not done, because its firmware is
+proprietary. Work files, not in the repo: ~/scribbler-work/src/probe-work/ (qbuild/ = this job's
+emulators, target/ = launcher, gbuild/ = window, scripts/kg.py = G-code to Klipper's socket over
+adb on a printer with no network, the logs, describe/).
+
+**The model** (qemu/hw/arm/probe_attached.c.inc, included by printer_boards.c; the description's
+"probes", up to 2):
+- Every probe sits beside the nozzle (`off`) and reads the bed under itself: height_beside(),
+  tilt, bow and a four-motor gantry included. `z` is the nozzle's height when it triggers.
+- Scatter is normal with sd `spread`, drawn again for each approach from a sequence that depends
+  only on the probe's seed and its approach count. It is the same in every emulator, so no
+  shared random state is needed.
+- **servo** (BLTouch 3.x / CR-Touch): Klipper's pulse widths (650 deploy, 1165 touch mode,
+  1475 stow, 1780 self-test, 1884 store, 1988 5 V, 2091 open drain, 2190 reset, +-45 us).
+  - It acts when the command changes and forgets it after 60 ms without pulses.
+  - The 10 ms trigger pulse then pulls the pin up.
+  - In touch switch mode the signal follows the pin; stowed, it reads triggered.
+  - Deploying with the bed within reach gives the alarm: pin up, signal high ("BLTouch failed to
+    deploy"), until a reset or an alarm release.
+  - Self-test makes 20 strokes in 5 s.
+  - A mode set right after "store" counts as stored, but only until power-off.
+- **switch** (inductive: `low` = pulls its line low; Tap: `z` < 0): trips at the drawn height
+  plus `drift` x (bed C - 25), and lets go `hyst` higher.
+- **State** lives in the World: `ap_state`, `ap_trip`, `ap_count`, appended at the END of World,
+  so no older field moves. The run's world file is made anew at each start, and every emulator of
+  a printer comes from one install: INSTALL ARM/AARCH64/MIPSEL AND THE LAUNCHER TOGETHER. An
+  older emulator ignores "probes".
+- **Several chips**: the probe's pins may be on another chip than Z (the K1: nozzle_mcu vs mcu).
+  Z/XY steps check it where Z steps, and the signal's chip sets the pin from the World (ap_look in
+  board_look). A servo probe whose pin is out, or a switch probe being approached, asks
+  SLOW_PROBE just as the CR-Touch and the SV08's probe do.
+- **Status**: `status` "printer" -> "probes" gives each probe's height over the bed under it,
+  the height its next trigger comes at, the approach count, pin, mode, alarm and output.
+- `SCRIBBLER_PROBE_TRACE=1` prints every servo pulse the probe decodes.
+- The built-in CR-Touch (KE, CR-10 SE) still runs on its old code, which reads at the nozzle,
+  not at its offset. It could be moved onto this model as kind servo; describe-all would then
+  change for ke/cr10se.
+
+**The launcher** (host/core/src/probes.rs, the "probes" section of attachments.json, one hook in
+runner.rs that puts "probes" into run/printer.json at each start):
+- `attach ID bltouch|crtouch|inductive|tap [on=PORT|CONTROL,SIGNAL|PIN] [x_offset y_offset z spread drift name] [replace|also]`.
+- Pins are given as printer.cfg names them and refused when the description uses them.
+- Ports: `crtouch-port` (KE PC13/PC14, unplugs its CR-Touch), `cr10se-crtouch-port` (nozzle
+  PA10/PA9, the same), `nozzle-probe` (K1 family nozzle PA8/PA9, SimpleAF's bltouch.cfg pins;
+  refused with cfs_kit, whose cutter switch is PA8).
+- The owner's rule: an attached probe refuses another (naming it, `detach`, `replace`, `also`).
+  Built-in probes are never taken off.
+- `attach ID` shows the built-in probes, the attached ones, their printer.cfg lines and whether
+  each is on the head in the running printer.
+- Kept in machine.json attachments.probes; store() in attach.rs keeps them now.
+- Window (gui/attach.h): "Fit a probe…" (type, port or free pins, offsets, trigger height; asks
+  "Replace it / Fit both" when one is attached); rows for built-in and attached probes, with the
+  printer.cfg lines in the tip.
+
+**SEEN** (this job's emulators and launcher; no speed-ups: nothing heated; printers shown in
+the owner's launcher with --show):
+| printer, probe | wiring | G28 Z with it | PROBE vs the simulated nozzle | PROBE_ACCURACY x10 | 5x5 mesh vs bed (tilt_x 0.4, tilt_y -0.2, bow 0.15) |
+|---|---|---|---|---|---|
+| KE ("probe-ke", made fresh, Creality's Klipper), BLTouch | crtouch-port (CR-Touch unplugged); printer.cfg [bltouch] z_offset 0 -> 2.0 by hand | yes | 0.0025 mm (one Z step) | range 0.0075, sd 0.0026 | max abs err 0.0096, mean 0.0020 |
+| K1C (from k1c-simpleaf, Kalico), BLTouch | nozzle-probe; SimpleAF `--reinstall bltouch --mount Default` | yes (probe on the nozzle chip, Z on the main chip) | 0.001 mm (M114 1.980 vs 1.979) | range 0.0086, sd 0.0027 | max 0.0066, mean -0.0013, rms 0.0025 |
+| K1C, inductive (x_offset -33) | nozzle_mcu:PA9; SimpleAF `--reinstall microprobe --mount Default` (^!PA9, which is an NPN sensor's wiring) | yes | - | range 0.0094, sd 0.0028 | shape rms 0.0034 about a constant -0.014 offset (below) |
+| K1C, Tap (z -0.3) | nozzle_mcu:PA9; microprobe.cfg pin made ^PA9, x_offset 0, z_offset -0.3 by hand | yes | 0.001 mm (M114 -0.305 vs -0.306) | range 0.0055, sd 0.0014 | not run |
+
+- **The KE's BLTouch**:
+  - BLTOUCH_DEBUG COMMAND=self_test ran; the pin read "self-test", then "in".
+  - BLTOUCH_STORE MODE=OD: the trace shows Klipper's 650/2090/1883/2090/1474 us sequence and
+    the output became open drain. ("stored" was wrongly cleared then; fixed after, not re-run.)
+  - PROBE_ACCURACY started at the trigger height: "BLTouch failed to deploy" (the alarm),
+    cleared by Klipper's reset; started from Z 10 it ran.
+- **SimpleAF's switch from load cells**: it left `#*# [load_cell_probe]` in the SAVE_CONFIG block,
+  and Kalico stopped with "Option 'sensor_type' in section 'load_cell_probe' must be
+  specified" until those three lines were deleted. A SimpleAF issue, in the README.
+- **Inductive mesh offset, found**: every point read 0.014 mm low, which is the trigger arriving
+  late. The probe is on another chip than Z, and the crossing seen in Z's emulator reaches the
+  probe pin's emulator only when that emulator next looks (board_notify).
+  - Homing (Klipper's second approach at 2.5 mm/s) and probing (5 mm/s) overshoot by different
+    amounts. 0.014 mm is ~5.6 ms of the chips' time, at host slow-down 6 (the owner's computer
+    was busy).
+  - The BLTouch run on the same printer at slow-down ~1 showed -0.0013. The SV08's built-in
+    probe on its tool-head chip has the same exposure.
+  - The shape itself is right. A remedy would be the probe pin's emulator computing the crossing
+    from the World's positions as it runs, instead of being told.
+- Speed-ups: none (nothing heated). Host load was high at times (slow-down factor 3-6 shown by
+  status).
+
+**Which printers can take them**
+- **BLTouch / CR-Touch**: any printer with two free GPIOs, since Klipper drives control_pin as
+  software PWM, and with [bltouch] in its Klipper. Creality's Klipper (KE, CR-10 SE, the K1
+  stock line), Kalico (SimpleAF) and mainline all have it.
+  - Ports: KE and CR-10 SE (their CR-Touch socket); the K1/K1C/K1 Max/K1 SE nozzle board PA8/PA9
+    (SimpleAF's own bltouch.cfg).
+  - Elsewhere: `on=PIN,PIN` from `scribbler mods ID`'s free pins.
+  - On stock K1-family firmware Creality's macros call prtouch by name (mods.rs's old note),
+    so SimpleAF is the practical way.
+- **Inductive**: any printer with one free input and [probe]. It wants a steel bed or a steel
+  sheet, and a level shifter for its 6-36 V output. SimpleAF's microprobe.cfg on the K1 is the
+  same wiring: ^!nozzle_mcu:PA9.
+- **Tap**: electrically any printer with a free input. Mechanically none of these printers'
+  heads is a Tap carriage, so it is a thought experiment on them.
+
+**Eddy probes: designed, the sensor model built, not wired**
+- **LDC1612 model built**: qemu/hw/misc/scribbler_ldc1612.h. Plain C from TI's datasheet:
+  registers, conversion timing from RCOUNT/SETTLECOUNT/dividers, DATA = f*2^28/fref, DRDY/INTB,
+  STATUS read clears, RESET_DEV, the ids Klipper checks, INIT_IDRIVE for
+  LDC_CALIBRATE_DRIVE_CURRENT, over-range.
+  - Coil physics: f = f_far / sqrt(1 - k0 exp(-d/d0)); defaults 3.0 MHz, 0.12, 2.5 mm give 15 mm
+    of coil 2 mm over steel at ~3.08 MHz, 35 kHz/mm. Seeded normal noise 20 Hz (~0.6 um); a
+    temperature coefficient (off).
+  - Stand-alone test: `cc -DLDC1612_TEST -x c -o t qemu/hw/misc/scribbler_ldc1612.h -lm && ./t`,
+    14 checks.
+  - It is not included by any emulator yet.
+- **Chips**: BTT Eddy (USB) and Eddy Duo = RP2040 (BTT wiki; SimpleAF's btteddy.cfg: i2c0f =
+  gpio20/21, thermistor gpio26). The Duo also does CAN (gpio4/5, 1 Mbit). Eddy Coil = the coil
+  and LDC1612 alone on a 4-pin I2C lead.
+- **Which host Klipper can run it**: no stock firmware here has probe_eddy_current.py; Kalico
+  under SimpleAF has it. The K1's own chips under SimpleAF (pellcorp's Kalico builds) have no i2c
+  or ldc1612 commands, and the stock K1 kernel has no gs_usb. So on a K1C the eddy path is a
+  Klipper board on USB (cdc_acm, which the K1 kernel has).
+- **Path planned, the cheapest**: "Eddy Coil / Duo in I2C mode on a USB Klipper board" on the
+  k1c-simpleaf printer.
+  1. A USB toolhead unit: our STM32F103 (stm32_usbfs.c) linked to the K1's USB by usb_chip_link,
+     the SV08's mechanism. usb_chip_link.c must be added to the mips meson line (a patch hunk).
+     The firmware comes from tools/build-klipper-usb.sh: Kalico at the host's commit (the K1's
+     Kalico is v2026.08.00-14-g95698ac7), or upstream v0.13.0 (61c0c8d2), which already has
+     ldc1612 + hardware/software i2c (dictionary checked).
+  2. The LDC1612 on its I2C pins, as a bit-banged slave like the PCF8574's i2c_pin(), with
+     Klipper's `i2c_software_scl_pin/sda_pin`. Or model the F103's hardware I2C1 (SR1/SR2 state
+     machine, ~200 lines) for `i2c_bus: i2c1`; the hardware one is what an EBB-style board has.
+  3. The coil's distance: the toolhead emulator has its own world, so the printer's emulators
+     must publish the height at the eddy probe's place (a new World field per probe, written in
+     ap_check), and the toolhead maps the printer's world file read-only (`host-world=`).
+  4. `attach ID btt-eddy-duo to=BOARD x_offset= y_offset= z=COIL_HEIGHT`. Then SimpleAF
+     `--reinstall btteddy`, its btteddy.cfg pointed at the board, LDC_CALIBRATE_DRIVE_CURRENT,
+     PROBE_EDDY_CURRENT_CALIBRATE, a rapid-scan BED_MESH_CALIBRATE METHOD=rapid_scan against a
+     tilted/bowed bed, and G28 Z with the eddy probe.
+  - Estimate: 2-4 days.
+- **BTT Eddy USB / Eddy Duo USB (RP2040)**: designed only.
+  - An RP2040 model needs: two Cortex-M0+ (QEMU has M0; the second core can stay parked, as
+    Klipper uses one); the boot ROM (Raspberry Pi's pico-bootrom, BSD-3; Klipper calls its
+    flash/reset functions through rom_func_lookup); XIP flash with boot2; resets, clocks,
+    XOSC/PLL; SIO GPIO and IO_BANK0/PADS; the 64-bit microsecond TIMER and its alarms; the
+    RP2040's own USB device controller (DPRAM buffer control, nothing like STM32's) linked by
+    usb_chip_link; DW_apb_i2c; the ADC for the thermistor; the watchdog. Then the LDC1612 above
+    on gpio20/21.
+  - **Estimate: 2-3 weeks.** Owner's decision.
+- **Cartographer**: designed only.
+  - Firmware: Cartographer3D/MCU-Firmware---Based-on-Klipper (GPL-3.0), head dae17c2509,
+    2026-05-09 "Updated for 6.2.0".
+  - Configs: V3 = STM32F042 (Cortex-M0, 48 MHz, 32K flash at 0x8002000 behind a boot loader, 6K
+    RAM, USB on PA11/PA12, "CARTOGRAPHER 6.1.0", K1 "Lite" variants with CONFIG_FOR_K1); V4 =
+    STM32G431 (Cortex-M4F, 170 MHz, FDCAN, "6.2.0").
+  - The probe code is src/stm32/cartograpgher.c: LDC1612 at 0x2A on hardware I2C0 at 400 kHz,
+    with trigger/untrigger thresholds and "cartographer_data" messages.
+  - The prebuilt repo (Cartographer3D/cartographer_firmware) has a 2026-05-09 release and was
+    pushed on 2026-12-03. Whether its binaries equal this source was not checked (none downloaded).
+  - Host: cartographer3d-plugin (GPL-3.0) is what SimpleAF's cartographer.conf installs; the
+    older `[scanner]` of cartographer-klipper is SimpleAF's cartotouch.
+  - An F042 model needs: an M0 core, STM32F0 RCC/flash, F0-style GPIO (MODER etc., unlike the
+    F103's CRL/CRH), TIM, the USB FS device (close to stm32_usbfs.c, with the F0's 1 KB PMA and
+    16-bit access, BCDR), I2C v2 (TIMINGR/ISR), the ADC.
+  - **Estimate: 1.5-2 weeks for V3/USB**; V4 (G4: RCC, FDCAN, ADC) another 1-2 weeks.
+  - Owner's decision. The LDC1612 model is reused.
+- **Klicky-style docked probes** (note only): a switch probe that is on the head only between a
+  dock pick-up and a drop. Model a dock place (x, y, the move that latches it, as the U1's docks
+  in docks_update()) and an "attached" flag in the World; the probe's signal is "open" while it
+  is not on the head. Klipper's side is macros. The switch model is ready; the dock is the work
+  (~1 day).
+
+**Not done / left**: the eddy wiring above; a live check of drift (the bed would have to be
+heated); the CFS kit combined with `nozzle-probe` is refused, not tested on a running printer;
+the CR-10 SE port not run; the built-in CR-Touch not moved onto the new model; the window's
+dialog was built, not driven (no virtual display run).
+
+**Regression**: cargo test (core 182 + 15 + 7 + 2 + 2) passed; `cargo check --target
+x86_64-pc-windows-gnu` clean; stand-alone printer_boards 66 checks; LDC1612 14 checks;
+describe-all byte-identical (24 files); the window builds (private directory). Only
+qemu-system-arm was rebuilt (printer_boards.c is in the arm build alone); no QEMU-core file, no
+patch change. Nothing installed. Printers "probe-ke" and "probe-k1c" (from k1c-simpleaf, now with
+SimpleAF's microprobe config and a Tap attached) are kept, stopped.
+
+Commits: 9c3b35f (the probes, launcher, window, README), 294a23b (LDC1612 model), and this section.

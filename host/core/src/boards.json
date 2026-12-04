@@ -6,7 +6,7 @@
   "image": "creality-ingenic",
   "data": {"partition": "userdata", "overlay": "rootfs_data"},
   "networks": {"wifi": {"nic": "user"}, "ethernet": {"nic": "user", "option": "ethernet=on"}},
-  "usb": {"option": "usb=on", "stick": {"bus": "usb-bus.0"}},
+  "usb": {"option": "usb=on", "hub": "usb2", "stick": {"bus": "usb-bus.0"}},
   "shell": {"uart": 5, "option": ""},
   "adb": {"network": true, "guest_port": 5555, "arch": "mips", "uart": 6}
  },
@@ -19,7 +19,7 @@
   "networks": {"wifi": {"nic": "user"}, "ethernet": {"nic": "user", "option": "ethernet=on"},
                "both": {"nic": "user,model=npcm-gmac", "option": "ethernet=on", "links": ["ethernet", "wifi"],
                         "second": "user,model=x2000-wifi,net=10.0.3.0/24"}},
-  "usb": {"option": "usb=on", "stick": {"bus": "usb-bus.0"}},
+  "usb": {"option": "usb=on", "hub": "usb2", "stick": {"bus": "usb-bus.0"}},
   "shell": {"uart": 3, "option": ""},
   "adb": {"network": true, "guest_port": 5555, "arch": "mips", "uart": 5},
   "chips": {"bootloader": true, "writable": true}

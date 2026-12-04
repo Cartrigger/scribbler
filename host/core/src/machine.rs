@@ -1207,6 +1207,15 @@ impl Machine {
                     bail!("{k}: {}", if k == "eth_fault" { "off or pb28_phy_wedge" } else { "on or off" });
                 }
                 self.meta["settings"][k] = v.clone();
+            } else if k == "usb_hub" {
+                // the hub on the board in front of its USB port (boards.json "usb": {"hub"}); from the next start
+                if self.board().map(|b| b.usb_hub().is_none()).unwrap_or(true) {
+                    bail!("usb_hub: only on the boards whose one USB port has a hub on the board (the K1 family, the Nebula Pad)");
+                }
+                if !matches!(v.as_str(), Some("usb2" | "usb1")) {
+                    bail!("usb_hub: usb2 (a USB 2.0 hub: high speed, as on the board; the default) or usb1 (a USB 1.1 hub: everything on the socket at full speed, 12 Mb/s, as with a slow hub in between)");
+                }
+                self.meta["settings"][k] = v.clone();
             } else if k == "sound" {
                 // the printer's buzzer on this computer's sound card (`sound`): the launcher's window plays it, at once
                 if !matches!(v.as_str(), Some("on" | "off")) {

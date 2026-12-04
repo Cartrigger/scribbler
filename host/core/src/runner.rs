@@ -1047,6 +1047,12 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         machine += &format!(",{o}");
         args[1] = machine.clone().into();
     }
+    // ... and the hub in front of its port: the emulator's default is the board's high-speed one; the
+    // setting usb_hub=usb1 puts a full-speed hub there instead (said only then: an older emulator knows no such option)
+    if let Some(kind) = board.usb_hub().and(m.meta["settings"]["usb_hub"].as_str()).filter(|k| Some(*k) != board.usb_hub()) {
+        machine += &format!(",usb-hub={kind}");
+        args[1] = machine.clone().into();
+    }
     args.extend(usb_sticks.into_iter().map(OsString::from));
     // ... and this computer's own USB devices that the user said to keep plugged in (`usbhost`)
     args.extend(crate::usbhost::start(m, &|l| eprintln!("{l}")).into_iter().map(OsString::from));

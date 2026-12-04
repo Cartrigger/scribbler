@@ -64,7 +64,9 @@
 //! - "options": machine options naming a file in the printer's directory.
 //! - "usb": {"stick": {"bus"}} - the host controller's bus a user's USB stick is plugged into
 //!   (`usb`: the printer's socket for one); "option": the machine option that makes the
-//!   board's USB controller, where it is not there without.
+//!   board's USB controller, where it is not there without; "hub": the hub on the board in
+//!   front of the controller's one port (usb2 high speed; the setting usb_hub=usb1 chooses QEMU's
+//!   full-speed hub instead).
 //! - "shell", "adb": what the development services need of the emulator (settings of a
 //!   printer, off unless chosen when it is made).
 //!   "adb" with a "stick": the daemon is not put into the printer's storage but onto a USB
@@ -373,6 +375,14 @@ impl Board {
     /// CFS kit never used).
     pub fn usb_option(&self) -> Option<&str> {
         self.v["usb"]["option"].as_str()
+    }
+
+    /// The hub on the board in front of its one USB port ("usb": {"hub": "usb2"}: the X2000E
+    /// boards - Creality's udev rules name their devices 1-1.N): the kind the emulator puts there
+    /// unless the printer's setting usb_hub says otherwise. usb2: a USB 2.0 high-speed hub
+    /// (scribbler-usb2-hub), as the board has; usb1: QEMU's USB 1.1 full-speed one.
+    pub fn usb_hub(&self) -> Option<&str> {
+        self.v["usb"]["hub"].as_str()
     }
 
     /// Machine options that name a file in the printer's directory: (option, file).

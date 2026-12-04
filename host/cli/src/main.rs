@@ -86,6 +86,10 @@ const USAGE: &str = "usage: scribbler <command>
                                      power pin PB28 also feeds the RTL8201F, which comes back with its reset line PC05 high
                                      and answers 0 on MDIO, link down for good, until PC05 is pulsed or the driver rebound).
                                      From the next start
+                                     usb_hub (the K1 family and the Nebula Pad: the hub on the board in front of the USB
+                                     socket - usb2: a USB 2.0 hub, high speed (480 Mb/s), as the board has, the default;
+                                     usb1: a USB 1.1 hub, everything on the socket at full speed (12 Mb/s), to reproduce a
+                                     slow set-up). From the next start
                                      hardware (stock: the machine is described from the stock configuration the printer
                                      was made with and its mods, for another firmware that writes its own printer.cfg
                                      such as SimpleAF; config: from the printer's own printer.cfg, the default)

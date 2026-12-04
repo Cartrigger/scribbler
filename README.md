@@ -609,11 +609,11 @@ A USB webcam in the printer's USB socket whose picture is scribbler's own drawin
 (the 3D view's), seen from where the camera is placed - so timelapses, failure detection, print
 farm monitoring and the firmware's own camera pages can be tried without a printer. The printer
 sees a UVC camera (MJPEG and YUYV; 640x480, 1280x720, 1920x1080; 30, 15, 10 and 5 frames a
-second; by default 1280x720 at 15); its Linux needs `uvcvideo`.
+second, never above its fps=; by default 1280x720 at 15); its Linux needs `uvcvideo`.
 
 ```
 scribbler attach ID webcam                        # where the model's own camera is (else above the front)
-scribbler attach ID webcam pos=-50,-50,285 look=110,120,180 fov=70 res=1280x720 fps=15
+scribbler attach ID webcam pos=245,-45,30 look=110,110,-60 fov=70 res=1280x720 fps=15
 scribbler attach ID webcam name=cam pos=...       # move or turn it (the picture follows at once)
 scribbler attach ID webcam on=head pos=30,-20,10 look=0,0,0      # a nozzle camera
 scribbler attach ID webcam identity=creality      # the K1 family's stock camera service takes it
@@ -622,10 +622,11 @@ scribbler detach ID cam
 ```
 
 - **Placed like a real camera**: `pos` (where it is) and `look` (the point it looks at), mm: X and
-  Y as the firmware's (the bed's front left corner 0, 0), Z 0 the bed's surface at its lowest
-  (a K1's bed goes down; a bed slinger's bed is at 0). `on=head`: both from the nozzle's tip,
-  moving with the tool head; `on=bed`: from the bed's corner, moving with the bed. `fov`: degrees
-  from top to bottom. The K1 family, the Hi and the U1 have their own camera's place as default.
+  Y from the bed's front left corner, Z up from the bed's surface with the printer at Z 0 - home
+  a real printer, lower it to Z 0 and measure; a K1's bed then goes down while the camera stays.
+  `on=head`: both from the nozzle's tip, moving with the tool head; `on=bed`: from the bed's
+  front left corner at its surface, moving with the bed. `fov`: degrees from top to bottom. The
+  K1 family, the Hi and the U1 have their own camera's place as default.
 - **Nothing drawn for nobody**: the camera asks for a picture only while the printer's software
   reads its stream; the first request starts the drawing program (`scribbler-gui --camera`, no
   window), which ends two seconds after the last. A camera nobody reads costs nothing; a still

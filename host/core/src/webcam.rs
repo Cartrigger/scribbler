@@ -14,10 +14,11 @@
 //! - Kept with the printer: machine.json "attachments": {"cameras": [{name, type: "webcam", pos,
 //!   look, fov, res, fps, transfer, on, render, identity}]}; what is left out comes from attachments.json
 //!   "cameras" (the camera's defaults, and where the model's own camera is).
-//! - Coordinates: mm, as looks.json's world - X and Y as the firmware's (the bed's front left
-//!   corner 0, 0), Z 0 the bed's surface at its lowest (a K1's bed goes down; a bed slinger's
-//!   bed is at Z 0). `on`: frame (stands still), head (pos and look from the nozzle's tip: a
-//!   nozzle cam), bed (from the bed's front left corner at its surface: a bed cam).
+//! - Coordinates, mm: on=frame (stands still) - X and Y from the bed's front left corner, Z up
+//!   from the bed's surface when the printer is at Z 0 (what can be measured on a real printer
+//!   homed to Z 0; a K1's bed goes down from there, the camera does not); on=head - from the
+//!   nozzle's tip (a nozzle cam); on=bed - from the bed's front left corner at its surface (a bed
+//!   cam). The scene converts (scene3d.h setMount).
 //! - `identity`: generic (a plain UVC camera, 1d6b:0102) or creality - the same camera that also
 //!   answers what the K1 family's stock camera service asks of Creality's camera module (an
 //!   extension unit with its firmware string: scribbler_uvc.c says what and why), so cam_app
@@ -116,7 +117,7 @@ fn place(m: &Machine) -> Value {
     }
     let bed: Vec<f64> = model["bed"].as_array().map(|b| b.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
     let (x, y, z) = (bed.first().copied().unwrap_or(220.0), bed.get(1).copied().unwrap_or(220.0), bed.get(2).copied().unwrap_or(250.0));
-    json!({"pos": [x / 2.0, -0.75 * y, 0.9 * z], "look": [x / 2.0, y / 2.0, 0.15 * z], "fov": 55,
+    json!({"pos": [x / 2.0, -0.7 * y, 0.45 * z], "look": [x / 2.0, y / 2.0, 0.0], "fov": 55,
            "about": "above the front, looking down at the bed (this model has no camera of its own)"})
 }
 
@@ -200,10 +201,14 @@ fn device(m: &Machine, cam: &Value, index: usize) -> Result<Value> {
     let Some(bus) = board.usb_stick() else { bail!("this printer's board ({}) has no USB socket in the emulator", board.name()) };
     let s = settings(m, cam);
     let name = text(cam, "name");
-    Ok(json!({"driver": "scribbler-uvc", "id": name, "bus": bus, "chardev": format!("{name}-cam"),
-              "res": s["res"].as_str().unwrap_or("1280x720"), "fps": s["fps"].as_u64().unwrap_or(15),
-              "transfer": s["transfer"].as_str().unwrap_or("bulk"), "identity": s["identity"].as_str().unwrap_or("generic"),
-              "serial": format!("SCRIBBLERCAM{}", index + 1)}))
+    let mut d = json!({"driver": "scribbler-uvc", "id": name, "bus": bus, "chardev": format!("{name}-cam"),
+                       "res": s["res"].as_str().unwrap_or("1280x720"), "fps": s["fps"].as_u64().unwrap_or(15),
+                       "transfer": s["transfer"].as_str().unwrap_or("bulk"), "serial": format!("SCRIBBLERCAM{}", index + 1)});
+    // (said only when not the default: an emulator from before the option takes the rest)
+    if s["identity"] == "creality" {
+        d["identity"] = json!("creality");
+    }
+    Ok(d)
 }
 
 /// What a start gives the board's emulator: a socket to the run process and a device for each camera.
@@ -249,7 +254,9 @@ fn plug_now(m: &Machine, cam: &Value, index: usize) -> Result<()> {
         let _ = ask(&pad, "chardev-remove", json!({"id": chardev}));
         let t = format!("{e:#}");
         if t.contains("scribbler-uvc") && (t.contains("not a valid device") || t.contains("not found")) {
-            anyhow!("this printer's emulator has no camera (it was built before cameras): remembered, but update the emulators")
+            anyhow!("this printer's emulator has no camera (it was built before cameras): update the emulators")
+        } else if t.contains("identity") {
+            anyhow!("this printer's emulator is older than the camera's identity option: update the emulators, or leave identity generic")
         } else if t.contains("usb-bus") || t.contains("Bus") {
             anyhow!("this printer was started without its USB socket: stop and start it, the camera is then plugged in")
         } else {
@@ -588,8 +595,8 @@ fn session(id: &str, run: &Path, s: Box<dyn Stream>) {
                 }
             }
             Ok(Said::Line(l)) if l == "stop" => {
-                // (the guest stopped reading: the renderer goes after IDLE, a little sooner)
-                last_want = Instant::now() - IDLE / 2;
+                // the guest stopped reading: the renderer goes now (a new one comes with the next request)
+                last_want = Instant::now() - IDLE;
             }
             Ok(Said::Line(_)) => {}
             Ok(Said::Gone) => break,
@@ -666,7 +673,7 @@ mod tests {
         let c = catalogue();
         assert_eq!(c[KIND]["res"], "1280x720");
         assert_eq!(c[KIND]["fps"], 15);
-        for (_, p) in c["places"].as_object().unwrap() {
+        for (_, p) in c["places"].as_object().unwrap().iter().filter(|(k, _)| !k.starts_with('_')) {
             assert_eq!(p["pos"].as_array().unwrap().len(), 3);
             assert_eq!(p["look"].as_array().unwrap().len(), 3);
         }

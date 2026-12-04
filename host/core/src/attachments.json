@@ -90,17 +90,18 @@
  "cameras": {
   "webcam": {"name": "USB webcam (UVC)", "usb": "1d6b:0102", "driver": "uvcvideo", "config": "CONFIG_USB_VIDEO_CLASS",
              "res": "1280x720", "fps": 15, "fov": 60, "transfer": "bulk",
-             "sizes": ["640x480", "1280x720", "1920x1080"], "rates": [30, 15, 10, 5], "formats": ["mjpeg", "yuyv"],
+             "sizes": ["640x480", "1280x720", "1920x1080"], "rates": [30, 15, 10, 5], "rates_about": "offered: fps= and those of these below it", "formats": ["mjpeg", "yuyv"],
              "identities": {"generic": "a plain UVC camera (1d6b:0102)", "creality": "also answers the K1 family's stock camera service (auto_uvc.sh, cam_util, cam_app) as Creality's camera module: its firmware string on extension unit 3, maker CCX2F3299"},
-             "about": "A UVC 1.1 camera (MJPEG and YUYV; the default stream 1280x720 at 15 frames a second) that shows scribbler's own picture of the printer from where it is placed: pos=x,y,z and look=x,y,z in mm (X, Y as the firmware's; Z 0 the bed's surface at its lowest), fov= degrees, on=frame|head|bed. Pictures are drawn only while the printer's software reads the stream."},
+             "about": "A UVC 1.1 camera (MJPEG and YUYV; the default stream 1280x720 at 15 frames a second) that shows scribbler's own picture of the printer from where it is placed: pos=x,y,z and look=x,y,z in mm (X, Y from the bed's front left corner; Z up from the bed's surface at Z 0), fov= degrees, on=frame|head|bed. Pictures are drawn only while the printer's software reads the stream."},
   "places": {
-   "k1":         {"pos": [-50, -50, 285], "look": [110, 120, 180], "fov": 70, "about": "the K1's camera, high in the front left corner under the gantry, looking across the bed"},
-   "k1c":        {"pos": [-50, -50, 285], "look": [110, 120, 180], "fov": 70, "about": "the K1C's built-in camera, high in the front left corner under the gantry, looking across the bed"},
-   "k1c-cfsc":   {"pos": [-50, -50, 285], "look": [110, 120, 180], "fov": 70, "about": "the K1C's built-in camera, high in the front left corner under the gantry, looking across the bed"},
-   "k1-max":     {"pos": [-55, -55, 335], "look": [150, 160, 230], "fov": 70, "about": "the K1 Max's AI camera, high in the front left corner under the gantry, looking across the bed"},
-   "k1max-cfsc": {"pos": [-55, -55, 335], "look": [150, 160, 230], "fov": 70, "about": "the K1 Max's AI camera, high in the front left corner under the gantry, looking across the bed"},
-   "hi":         {"pos": [-30, -60, 330], "look": [130, 130, 30], "fov": 62, "res": "1920x1080", "about": "the Hi's camera, high in the front left, looking down at the bed (its firmware asks 1920x1080)"},
-   "snapmaker-u1": {"pos": [135, -40, 330], "look": [135, 135, 0], "fov": 62, "res": "1920x1080", "about": "where the U1's own (MIPI) camera sits, top front, looking down at the bed"}
+   "_about": "pos and look in mm: X and Y from the bed's front left corner, Z up from the bed's surface when the printer is at Z 0 (a K1's bed goes down from there; the camera stays). The K1 Max's camera is in the frame's top right corner (a review: pre-assembled in the top-right corner); the K1 and K1C are taken to have theirs at the same place, below the gantry, looking across the bed",
+   "k1":         {"pos": [245, -45, 30], "look": [110, 110, -60], "fov": 70, "about": "the K1's camera, in the frame's front right corner below the gantry, looking across the bed"},
+   "k1c":        {"pos": [245, -45, 30], "look": [110, 110, -60], "fov": 70, "about": "the K1C's built-in camera, in the frame's front right corner below the gantry, looking across the bed"},
+   "k1c-cfsc":   {"pos": [245, -45, 30], "look": [110, 110, -60], "fov": 70, "about": "the K1C's built-in camera, in the frame's front right corner below the gantry, looking across the bed"},
+   "k1-max":     {"pos": [330, -55, 40], "look": [150, 150, -80], "fov": 70, "about": "the K1 Max's AI camera, in the frame's front right corner below the gantry, looking across the bed"},
+   "k1max-cfsc": {"pos": [330, -55, 40], "look": [150, 150, -80], "fov": 70, "about": "the K1 Max's AI camera, in the frame's front right corner below the gantry, looking across the bed"},
+   "hi":         {"pos": [130, -130, 260], "look": [130, 130, 0], "fov": 60, "res": "1920x1080", "about": "high in front of the Hi, looking down at its bed (where its own camera is was not found; its firmware asks 1920x1080)"},
+   "snapmaker-u1": {"pos": [135, -30, 90], "look": [135, 135, -100], "fov": 70, "res": "1920x1080", "about": "where the U1's own (MIPI) camera sits, top front, looking down at the bed"}
   },
   "kernels": {
    "k1":     {"kernel": "Linux 4.4.94 (Creality's X2000E build)", "uvcvideo": true, "how": "the K1 line ships with a camera (K1C, K1 Max); Creality's udev rule and auto_uvc.sh start cam_app and mjpg-streamer on :8080 for any MJPEG camera behind the board's hub",

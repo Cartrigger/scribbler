@@ -239,6 +239,16 @@ private:
             const QString on = cam["on"].toString();
             scene.setMount(vec(cam["pos"]), vec(cam["look"]), float(cam["fov"].toDouble(60)), on == "head" ? 1 : on == "bed" ? 2 : 0);
         }
+        // SCRIBBLER_CAMERA_PLACE="X,Y,Z X,Y,Z FOV [frame|head|bed]": another place, to try one (--bench)
+        const QStringList place = qEnvironmentVariable("SCRIBBLER_CAMERA_PLACE").split(' ', Qt::SkipEmptyParts);
+        if (place.size() >= 3) {
+            auto v3 = [](const QString &x) {
+                const QStringList c = x.split(',');
+                return QVector3D(c.value(0).toFloat(), c.value(1).toFloat(), c.value(2).toFloat());
+            };
+            const QString on = place.value(3, "frame");
+            scene.setMount(v3(place[0]), v3(place[1]), place[2].toFloat(), on == "head" ? 1 : on == "bed" ? 2 : 0);
+        }
     }
 
     QImage draw(int w, int h)

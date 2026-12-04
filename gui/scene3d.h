@@ -281,9 +281,11 @@ public:
     };
 
     // A camera placed in the printer (the virtual webcam, camera.h): where it is and the point it
-    // looks at - in the world (on 0: the frame), from the nozzle's tip (1: on the tool head) or from
-    // the bed's front left corner at its surface (2: on the bed) - and its field of view from top to
-    // bottom, degrees.  Without one the 3D view's own camera (turned about a point) is used.
+    // looks at, mm, and its field of view from top to bottom, degrees. on 0 (the frame): X and Y from
+    // the bed's front left corner, Z up from the bed's surface when the printer's Z is 0 (where the
+    // nozzle's tip is then) - what can be measured on a real printer homed to Z 0; it stands still
+    // while a K1's bed goes down. on 1 (the tool head): from the nozzle's tip. on 2 (the bed): from
+    // the bed's front left corner at its surface. Without one the 3D view's own camera is used.
     void setMount(const QVector3D &pos, const QVector3D &look, float fovDegrees, int on)
     {
         if (mounted && pos == mountPos && look == mountLook && fovDegrees == mountFov && on == mountOn)
@@ -318,7 +320,7 @@ public:
         float fov = float(qRadiansToDegrees(0.6)), nearest = qMax(1.f, dist / 50), farthest = dist * 6 + 2000;
         bool fromSide = el < 1.2f;      // from above: without what stands on top of the frame
         if (mounted) {
-            const QVector3D base = mountOn == 1 ? nozzleAt : mountOn == 2 ? bedShift() : QVector3D();
+            const QVector3D base = mountOn == 1 ? nozzleAt : mountOn == 2 ? bedShift() : QVector3D(0, 0, zeroLevel());
             from = mountPos + base;
             to = mountLook + base;
             const QVector3D d = (to - from).normalized();
@@ -377,6 +379,10 @@ public:
         }
         p.end();
     }
+    // Where the bed's surface is in the world when the printer's Z is 0: a box's bed comes up to the
+    // nozzle at the top (the world's Z 0 is its bed at the lowest); a bed slinger's and a flying
+    // gantry's bed stay at the world's 0.
+    float zeroLevel() const { return box && !flying() ? float(tall) : 0.f; }
     // Every set of boxes there is (for a painter to forget what it keeps of them).
     std::vector<Boxes *> allBoxes()
     {

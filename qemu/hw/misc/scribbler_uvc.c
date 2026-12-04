@@ -4,8 +4,9 @@
  * What the guest sees: a high-speed camera (bcdUSB 2.00; it describes its full-speed
  * configuration too) with an interface association of VideoControl (a camera terminal wired to
  * a streaming output terminal; no controls) and VideoStreaming offering MJPEG and YUYV (YUY2) at
- * 640x480, 1280x720, 1920x1080 (and res= when it is none of those), at 30, 15, 10 and 5 frames a
- * second (and fps= when it is none of those); the default frame is res= at fps=.  Its id is
+ * 640x480, 1280x720, 1920x1080 (and res= when it is none of those), at fps= and the usual lower
+ * rates (15 -> 15, 10, 5; 30 -> 30, 15, 10, 5): never above fps=, so a streamer that takes the
+ * highest rate listed gets fps=; the default frame is res= at fps=.  Its id is
  * 1d6b:0102 (the Linux Foundation's webcam gadget: a generic UVC camera, no maker's id borrowed).
  *
  * Two ways to stream (transfer=):
@@ -156,18 +157,14 @@ static bool uvc_conf_make(UvcConf *c, const char *res, unsigned fps, bool iso, c
         i = j;
     }
     c->def_size = i;
-    for (i = 0; i < 4; i++) {
-        c->intervals[c->nrates++] = 10000000 / rates[i];
-    }
+    /* the rates offered: fps= itself, then the usual lower ones - never above fps=, so that a
+     * streamer that takes the highest rate listed gets the one the camera was set to */
     c->def_interval = 10000000 / fps;
-    for (i = 0; i < 4 && c->intervals[i] != c->def_interval; i++) {
-    }
-    if (i == 4) {
-        for (j = 0; j < 4 && c->intervals[j] < c->def_interval; j++) {
+    c->intervals[c->nrates++] = c->def_interval;
+    for (i = 0; i < 4; i++) {
+        if (rates[i] < fps) {
+            c->intervals[c->nrates++] = 10000000 / rates[i];
         }
-        memmove(&c->intervals[j + 1], &c->intervals[j], (4 - j) * sizeof(uint32_t));
-        c->intervals[j] = c->def_interval;
-        c->nrates = 5;
     }
     return true;
 }
@@ -1090,11 +1087,14 @@ int main(void)
 
     /* sizes and rates */
     CHECK(uvc_conf_make(&c, NULL, 15, false, err, sizeof(err)));
-    CHECK(c.nsizes == 3 && c.def_size == 1 && c.nrates == 4 && c.def_interval == 666666);
-    CHECK(c.intervals[0] == 333333 && c.intervals[3] == 2000000);
+    CHECK(c.nsizes == 3 && c.def_size == 1 && c.nrates == 3 && c.def_interval == 666666);
+    CHECK(c.intervals[0] == 666666 && c.intervals[1] == 1000000 && c.intervals[2] == 2000000);    /* 15, 10, 5: no 30 */
+    CHECK(uvc_conf_make(&c, NULL, 30, false, err, sizeof(err)));
+    CHECK(c.nrates == 4 && c.intervals[0] == 333333 && c.intervals[1] == 666666 && c.def_interval == 333333);
+    CHECK(uvc_conf_make(&c, NULL, 1, false, err, sizeof(err)) && c.nrates == 1 && c.intervals[0] == 10000000);
     CHECK(uvc_conf_make(&c, "800x600", 20, false, err, sizeof(err)));
     CHECK(c.nsizes == 4 && c.def_size == 1 && c.sizes[1].w == 800 && c.sizes[2].w == 1280);
-    CHECK(c.nrates == 5 && c.intervals[1] == 500000 && c.def_interval == 500000);
+    CHECK(c.nrates == 4 && c.intervals[0] == 500000 && c.intervals[1] == 666666 && c.def_interval == 500000);
     CHECK(!uvc_conf_make(&c, "1280", 15, false, err, sizeof(err)));
     CHECK(!uvc_conf_make(&c, "1280x720", 60, false, err, sizeof(err)));
     CHECK(!uvc_conf_make(&c, "641x480", 15, false, err, sizeof(err)));
@@ -1134,6 +1134,7 @@ int main(void)
     uvc_params_default(&c, &v);
     uvc_probe_write(&c, &v, true, probe);
     CHECK(probe[2] == 1 && probe[3] == 2 && get32(probe + 4) == 666666);
+    uvc_conf_make(&c, NULL, 30, false, err, sizeof(err));     /* (a camera set to 30 for the rest) */
     CHECK(get32(probe + 18) == 1280 * 720 * 2 && get32(probe + 22) == UVC_BULK_PAYLOAD && probe[31] == 1);
     memset(b, 0, sizeof(b));
     b[2] = 2, b[3] = 1;

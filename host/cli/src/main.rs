@@ -267,10 +267,10 @@ const USAGE: &str = "usage: scribbler <command>
                                      btt-eddy-duo, btt-eddy, cartographer
   attach ID webcam [name=NAME] [pos=X,Y,Z] [look=X,Y,Z] [fov=DEG] [res=WxH] [fps=N] [transfer=bulk|iso]
             [on=frame|head|bed] [render=auto|software] [identity=generic|creality] [force]
-                                     a USB webcam (UVC; MJPEG and YUYV, 640x480 to 1920x1080, 30/15/10/5 frames a
-                                     second; default 1280x720 at 15) that shows scribbler's picture of the printer from
-                                     where it is placed: pos and look in mm (X, Y as the firmware's, Z 0 the bed at its
-                                     lowest; on=head: from the nozzle, on=bed: from the bed's corner), fov: degrees top
+                                     a USB webcam (UVC; MJPEG and YUYV, 640x480 to 1920x1080, fps= and the usual lower
+                                     rates; default 1280x720 at 15) that shows scribbler's picture of the printer from
+                                     where it is placed: pos and look in mm (X, Y from the bed's front left corner, Z up
+                                     from the bed at Z 0; on=head: from the nozzle, on=bed: from the bed's corner), fov: degrees top
                                      to bottom; defaults where the model's own camera is. Pictures are drawn only while
                                      the printer reads the stream (on the GPU where there is one, else in software),
                                      nothing for a camera nobody reads. identity=creality: the K1 family's stock camera

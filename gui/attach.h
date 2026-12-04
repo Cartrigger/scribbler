@@ -281,7 +281,7 @@ private:
             }
             return std::make_pair(box, out);
         };
-        const QString coords = tr("mm: X and Y as the firmware's (the bed's front left corner is 0, 0), Z 0 the bed's surface at its lowest; "
+        const QString coords = tr("mm: X and Y from the bed's front left corner, Z up from the bed's surface with the printer at Z 0; "
                                   "on the tool head: from the nozzle's tip; on the bed: from its front left corner at its surface");
         auto pos = three(cur["pos"], coords), look = three(cur["look"], coords);
         auto *fov = new QDoubleSpinBox;
@@ -300,7 +300,7 @@ private:
         fps->setRange(1, 30);
         fps->setValue(cur["fps"].toInt(15));
         fps->setSuffix(tr(" frames a second"));
-        fps->setToolTip(tr("Its default rate; it offers 30, 15, 10 and 5 too: the printer's software chooses"));
+        fps->setToolTip(tr("Its highest rate; it offers the usual lower ones too (15: 15, 10, 5): the printer's software chooses"));
         auto *transfer = new QComboBox;
         transfer->addItem(tr("bulk (held transfers: nothing polls while waiting)"), "bulk");
         transfer->addItem(tr("isochronous (as most webcams)"), "iso");

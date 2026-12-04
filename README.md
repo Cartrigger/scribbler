@@ -378,6 +378,10 @@ the program on the printer that speaks to the box is yours.
     scribbler attach ID                            what is plugged in, and what the printer's Linux made of it
     scribbler attach ID usb-rs485 [chip=ch340|cdc-acm|ft232r|cp2102] [name=NAME]
     scribbler attach ID cfs [to=NAME] [kind=model|firmware] [slots=A=pla/FF0000/80,B=none]
+    scribbler attach ID usb-can [name=NAME] [bitrate=500000]
+    scribbler attach ID can-connector              the U1's own CAN connector as a bus
+    scribbler attach ID klipper-toolhead [to=BUS]  a Klipper toolhead board on a CAN bus
+    scribbler can ID BUS send 123#DEADBEEF | dump | bitrate N
     scribbler detach ID NAME                       an adapter (with its units) or one unit
     scribbler attach --list                        adapters, chips, units, each printer family's kernel drivers
 
@@ -450,6 +454,113 @@ number. The same exchange in `run/rs485a.tap`:
 
 The line runs at 230400 baud; at another rate nothing passes, as on a real line. The snippet
 is here to show the box is alive, not as a driver.
+
+### CAN: a USB-CAN adapter, the U1's CAN connector, a Klipper toolhead board
+
+- **The adapter** (`usb-can`) is a candleLight - USB 1d50:606f, what Linux's `gs_usb` binds to
+  (written from the protocol, no driver or firmware code in it). Classic CAN: 11- and 29-bit
+  identifiers, remote frames, 0-8 bytes; no CAN FD (the 5.10 and 5.16 kernels' gs_usb has none).
+  The printer's Linux makes a CAN interface of it (`canN`; `attach ID` says which, and which
+  interface is the printer's own). Kernels with gs_usb: the U1 (6.1.99), the SV08 (5.16.17, a
+  module) and the K1 CFS-C line (5.10.186); the stock K1 family (4.4.94) and the T113 printers
+  (5.4.61) have no CAN at all and are refused with that reason.
+- **The bus** behind it runs at `bitrate=` (500000). On it: **scribbler's test peer**, which
+  acknowledges every frame (as a listening node does) and sends what `scribbler can ID BUS send
+  123#DEADBEEF` gives it (cansend's words; `12345678#00` extended, `123#R` remote), and the
+  units. `scribbler can ID BUS dump` prints the bus as candump does, with who sent each frame;
+  `run/BUS.tap` is the same as text. While the printer's interface is at **another bit rate**
+  than the bus nothing passes: its frames are not acknowledged (error frames come back, the
+  interface goes ERROR-WARNING, then ERROR-PASSIVE) and it receives nothing; `attach ID` says
+  "NOTHING PASSES: the printer's adapter is at 1000000 bit/s, the bus at 500000".
+  `scribbler can ID BUS bitrate N` changes the bus's rate. Plugged into a running printer the
+  kernel sees it at once, as the RS-485 adapter.
+- **The U1's CAN connector** (`can-connector`) is its main chip's CAN controller, which
+  Snapmaker's firmware bridges to the U1's own `can0` (gs_usb, usb 2-1): a unit attached
+  `to=can-connector` is on the wire behind can0. The main chip's filter is its firmware's own,
+  so can0 only shows what Klipper's bridge lets through. From the next start.
+- **The Klipper toolhead board** (`klipper-toolhead`) is an emulated STM32F103 running upstream
+  Klipper built for CAN (PB8/PB9) at the bus's rate, with a heater on PA1, a 100k thermistor
+  (EPCOS 100K B57560G104F) on PA0 and a fan on PA8 - a hot end of its own, not the printer's.
+  `attach ID` gives its `canbus_uuid`. Klipper is not in this repository:
+  `tools/build-klipper-can.sh 500000` (or `1000000`) fetches it at a fixed commit (v0.13.0) and
+  builds it once with an `arm-none-eabi-gcc`. Up to four; each starts with the printer.
+
+### A worked example: a USB-CAN adapter on a Snapmaker U1
+
+    scribbler attach u1 usb-can                    # cana: a candleLight, the bus at 500000 bit/s
+    scribbler attach u1 klipper-toolhead to=cana   # toolhead1, canbus_uuid ef7fc2b7df54
+    scribbler start u1
+    scribbler attach u1                            # cana ... the printer's Linux: can1
+                                                   # the printer's own CAN interface: can0 (the main chip)
+    scribbler adb u1 'ip link set can1 up type can bitrate 500000'
+
+This asks every Klipper node that has no id yet "who are you?" (Klipper's admin identifier
+3F0, command 00) and prints what comes back - on the printer, through `scribbler push u1
+who.py /tmp/` and `scribbler adb u1 'python3 /tmp/who.py can1'`:
+
+```python
+import socket, struct, sys
+s = socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW)
+s.bind((sys.argv[1] if len(sys.argv) > 1 else "can1",))
+s.settimeout(1)
+s.send(struct.pack("<IB3x8s", 0x3F0, 1, b"\x00"))   # Klipper's admin id: "nodes without an id, who are you?"
+try:
+    while True:
+        can_id, n, data = struct.unpack("<IB3x8s", s.recv(16))
+        print("%03X#%s" % (can_id & 0x1FFFFFFF, data[:n].hex().upper()))
+except socket.timeout:
+    pass
+```
+
+    3F1#20EF7FC2B7DF5401
+
+That is the board: 20 "I need an id", its uuid ef7fc2b7df54, 01 Klipper. In `scribbler can u1
+cana dump`:
+
+    (90.206397)  cana       3F0   [1]  00   (printer)
+    (90.206967)  cana       3F1   [8]  20 EF 7F C2 B7 DF 54 01   (toolhead1)
+
+The snippet shows the bus is alive; it is not a driver.
+
+### A worked example: a Klipper toolhead board on a U1's CAN connector
+
+    scribbler attach u1 klipper-toolhead to=can-connector
+    scribbler start u1
+    scribbler adb u1 '/home/lava/bin/enable_can0.sh'          # or: ip link set can0 up type can bitrate 500000
+    scribbler adb u1 'python3 /home/lava/klipper/scripts/canbus_query.py can0'
+    #   Found canbus_uuid=ef7fc2b7df54, Application: Klipper
+
+Then in the U1's printer.cfg (`[include toolhead1.cfg]`), a file such as:
+
+    [mcu toolhead1]
+    canbus_uuid: ef7fc2b7df54
+
+    [heater_generic toolhead1_heater]
+    heater_pin: toolhead1:PA1
+    sensor_type: EPCOS 100K B57560G104F
+    sensor_pin: toolhead1:PA0
+    control: watermark
+    max_temp: 120
+
+    [fan_generic toolhead1_fan]
+    pin: toolhead1:PA8
+
+and `RESTART`: Snapmaker's Klipper connects to it through the main chip's bridge as it is;
+`SET_HEATER_TEMPERATURE HEATER=toolhead1_heater TARGET=60` heats it to 60 °C and
+`SET_FAN_SPEED FAN=toolhead1_fan SPEED=0.5` runs the fan.
+
+Things found on the way, which a real board would meet too:
+- **can0 must be up before Klipper starts.** `FIRMWARE_RESTART` resets the U1's main chip, its
+  USB bridge comes back and can0 is down again ("Unable to open CAN port: Network is down"):
+  bring it up (enable_can0.sh) and `RESTART`.
+- **Klipper's version.** Klipper from 2026-02 on asks `query_analog_in` with a new field, which
+  Creality's older Klipper on the K1 line cannot send ("Unable to encode: query_analog_in"): the
+  board is built from v0.13.0, which both the K1's and the U1's Klipper speak to.
+- **Creality's `[creality_quick_control]`** (in the K1 line's printer.cfg) sends Creality's own
+  `quick_ctl_set` to every MCU; upstream Klipper has no such command and Klipper shuts down
+  ("Unknown command: quick_ctl_set"). With the section commented out, a K1 Max on the CFS-C
+  firmware drives the board on a USB-CAN adapter (its startup sets can0 to 1 Mbit/s: attach
+  the adapter with `bitrate=1000000` and build the board for 1000000).
 
 ## Tweaks and presets
 

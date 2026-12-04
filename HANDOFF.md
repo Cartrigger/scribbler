@@ -8014,3 +8014,95 @@ gui/usb.h AllowDialog / AllowedDialog). Linux only; macOS and Windows say what i
   files whose FAT entries and clusters did not change.
 - The "Always allowed…" dialog was not pictured (no rule of ours exists here).
 - The page's sideways scroll at the narrowest window (above).
+
+## Attachments, third part: CAN - a USB-CAN adapter, the U1's CAN connector, a Klipper toolhead board (2026-12-03)
+
+Continues the two "Attachments" sections. Design: ~/scribbler-work/src/attachments.md section 8.
+Scratch: ~/scribbler-work/src/usbcan-work/ (qbuild/: the three emulators from the shared tree,
+target/: launcher, gbuild/: window, klipper-src/, t1/: a toolhead on a bus alone, shots/).
+
+- **Device** `scribbler-usb-can` (qemu/hw/arm/usb_can.c, new; arm, aarch64 and mipsel builds):
+  a candleLight (1d50:606f, "bytewerk"/"candleLight USB to CAN adapter", serial
+  SCRIBBLERCAN-<id>), written from the gs_usb protocol (HOST_FORMAT, BITTIMING -> the rate the
+  printer set from 48 MHz/brp/quanta, MODE start/reset with listen-only and loop-back,
+  BERR, BT_CONST, DEVICE_CONFIG, TIMESTAMP, IDENTIFY; the rest stalls). Classic CAN only, no
+  hardware timestamps (20-byte frames), FD not advertised. A plain-C core with a stand-alone
+  test: `cc -DUSB_CAN_TEST -o t usb_can.c && ./t` (60 checks).
+- **Bus** (in the same file): one per adapter; nodes are the adapter, the **test peer** (always
+  there, acknowledges every frame; QOM `send` "123#DEADBEEF"), and `units=ID:ID` character
+  devices carrying bxcan.h's 16-byte records (what unit_frame.c already speaks). Frames one at a
+  time, a frame's time apart at the bus's rate. A **bit-rate mismatch** (the printer's set rate
+  vs the bus's, 1 %) holds the printer's frames (no echo), answers each with an error frame (ACK,
+  counters; warning at 96, passive at 128) and receives nothing; released when the rates agree.
+  `control` "bitrate=N" changes the bus's rate live. tap=FILE: "TIME FROM ID#DATA" (FROM:
+  printer, peer, a unit's chardev id), "x" lines (not passed, why), "#" notes. `status` JSON.
+  **`-device scribbler-can-bus,id=,units=,bitrate=,tap=`**: the same bus without an adapter (a
+  bus-less device: QEMU's -object takes only QAPI-listed types) - for a native port.
+- **printer_boards.c** (two machine options, nothing else): `can=CHARDEV` joins the chip's
+  bxCAN (gd32f303.c's CAN0; the AT32F403A's CAN2, the U1 bridge's) to a socket as bxcan.h
+  records; `uid=N` makes byte 10 of the chip's 96-bit number N (so two boards differ, e.g. CAN
+  nodes Klipper tells apart). `-machine can=..` merges with `-M printer-boards,...`.
+- **Launcher** (attach.rs, attachments.json): adapter `usb-can` (chip `gs_usb`, `bitrate=`;
+  refused on the stock K1 and T113 kernels: "has a driver for none of the chips ... (gs_usb):
+  ... no CAN interface of it"); native **ports** (`"ports"`: `can-connector` on rk3562, chip
+  mcu, 500000), kept in "adapters" with "port": "native" (in use from the next start; a unit
+  `to=can-connector` takes it into use); unit **`klipper-toolhead`** (kind firmware, up to four,
+  "uid" kept per unit, `canbus_uuid` worked out as Klipper does: fasthash64 of the chip's number
+  - checked against the board's own answer). Start: `attach::chip_args` (the port's chip gets
+  `-chardev socket,server,id=can -machine can=can`), `attach::start_chips` (each toolhead:
+  qemu-system-arm printer-boards with run/NAME.json - one mcu stm32f103, hotend on PA1/PA0, fan
+  PA8 - its own world, `can=bus`, `uid=`; **SCRIBBLER_CLOCK_FILE = the printer's clock**: without
+  it Klipper saw the board at 90.7 MHz against the slowed board and shut down "Timer too
+  close"), `start_args` (chardevs to the boards, `scribbler-usb-can,...,units=`, or the port's
+  `scribbler-can-bus,units=mcu-can:toolhead1`). Runner: two hooks (chip args; the toolheads'
+  emulators before the board). Tree: the interface by the adapter's serial through adb (canN),
+  up/down and rate set, counters, NOTHING PASSES + why, the printer's own CAN interfaces, the
+  boards with uuid, heater temperature and the printer.cfg lines.
+  `scribbler can ID BUS send|dump [--all] [--seconds N]|bitrate N|status` (cli/src/can.rs).
+- **Toolhead firmware**: tools/build-klipper-can.sh RATE: upstream Klipper **v0.13.0
+  (61c0c8d2ef40340781835dd53fb04cc7a454e37a)**, STM32F103, 8 MHz, no boot loader, CAN PB8/PB9,
+  into $SCRIBBLER_WORK/cache/klipper-can/klipper-can-f103-RATE.bin (built here with the already
+  downloaded gcc-arm-none-eabi 9-2019-q4 via CROSS_PREFIX; nothing installed; the same commit
+  builds byte-identical twice). v0.14 (2026-02 query_analog_in change) is too new for
+  Creality's host.
+- **Window** (gui/attach.h): "Add adapter…" lists usb-can (chip greyed with the reason where the
+  kernel lacks gs_usb) and this printer's built-in ports, with a "Bit rate" field for CAN; "Plug
+  in a unit…" offers the toolhead (no kind/slots shown); rows for CAN adapters (canN, up at
+  N bit/s, frames, NOTHING PASSES: why), the connector (its main chip's can0), the boards
+  (uuid, heater, tip with the printer.cfg lines). Seen on a virtual display with the stopped U1
+  (shots/u1-attach-crop.png); the dialogs were not driven.
+- **SEEN, K1 Max on the CFS-C firmware** ("can K1Max" from golden k1max-cfsc-stock; no speed-ups;
+  nothing printed): gs_usb binds, can0 (no kit on that golden). Creality's startup sets can0
+  to 1 Mbit/s: with the bus at 500k the guest went ERROR-WARNING, `attach` said NOTHING PASSES;
+  at 500k cansend 321#C0FFEE shows in dump/tap, the peer's 7E8#0102030405060708 and
+  1ABCDEF0#R arrive in the guest's candump. canbus_query.py (pushed; the image has python-can
+  3.3.1) "Found canbus_uuid=ef7fc2b7df54, Application: Klipper"; with [creality_quick_control]
+  commented out (it sends Creality's quick_ctl_set to every MCU: "Unknown command") and the bus
+  and board at 1 Mbit/s, [mcu toolhead1] connects, heater_generic to 60 C (Klipper 58-61),
+  fan_generic 0.5, mcu freq 71999995. **Hot-plug**: a second usb-can attached/detached on the
+  running printer 20 times, each round waiting for the kernel: can1 20 of 20 ("Configuring for
+  1 interfaces" 20 times), printer ready after. **Snapshot**: a copy made from a snapshot of it
+  had the adapter and the board (copy and snapshot deleted). Restarted whole with them: both come.
+- **SEEN, U1** ("can U1" from golden u1-stock, ~35 min): the toolhead on `can-connector`:
+  canbus_query.py on the U1's **own can0** (Snapmaker's main-chip bridge) found ef7fc2b7df54;
+  Snapmaker's Klipper connects to [mcu toolhead1] unchanged, heater 61 C, fan 0.5, freq
+  71999719. The tree: can0 = the main chip's bridge (usb 2-1), can1 = our adapter. Adapter
+  frames both ways on can1; a second board on cana (uuid 416ca9139e4b) answered the README
+  snippet (3F1#20416CA9139E4B01). The bridge passes what its firmware's filter takes: the
+  peer's 3F1#20... reached can0, 123#11 did not. A FIRMWARE_RESTART re-enumerates the main
+  chip and leaves can0 down: Klipper then "Unable to connect" until can0 is up and RESTART.
+- **Not done / left**: CAN FD and hardware timestamps; slcan (no printer has slcan without
+  gs_usb); a running printer gets a toolhead or the connector only at the next start (sockets
+  are made at a start); the toolhead's Klipper rate is fixed by its build (a live `bitrate`
+  change leaves it at the old one, said; records carry no rate, so a node at another rate is
+  not detected - only the adapter's mismatch is modelled); the toolhead's trsync slow-down
+  request shares chip index 0 of the clock with the printer's mcu (only matters if it homed);
+  the SV08 not run with usb-can (its gs_usb is a module); the i7's native CAN and the units'
+  emulators (lite/mini/nano) are not offered as attachable to these buses yet (they speak the
+  same records: a `units=` entry would do); the toolhead board's fan has no tachometer, no
+  stepper or probe on it; `scribbler logs` does not collect run/BUS.tap; the dialogs not
+  driven in a test. chip-check: KE GD32F303 PASS with these emulators (the K1 Max's mcu image
+  fails in klipper-proto.py's decoding with the installed emulators too: not this change).
+- Regression: cargo test (core 180 with the other jobs' uncommitted work), Windows check clean,
+  describe-all identical (24 files), printer_boards stand-alone 66 checks, bxcan test, the patch
+  applies to pristine 11.1.3. Nothing installed into ~/scribbler-work/vm/build.

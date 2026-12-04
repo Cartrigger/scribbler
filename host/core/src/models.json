@@ -973,15 +973,15 @@
     "family": "gd32h737",
     "board": "creator5"
    },
-   "e*": {
+   "eboard": {
     "firmware": "eBoard.hex",
     "family": "n32g455"
    },
-   "h*": {
+   "eheaterboard": {
     "firmware": "heaterBoard.hex",
     "family": "n32g455"
    },
-   "l*": {
+   "levelboard": {
     "firmware": "levelBoard.hex",
     "family": "n32g430"
    }
@@ -1032,15 +1032,15 @@
     "family": "gd32h737",
     "board": "creator5"
    },
-   "e*": {
+   "eboard": {
     "firmware": "eBoard.hex",
     "family": "n32g455"
    },
-   "h*": {
+   "eheaterboard": {
     "firmware": "heaterBoard.hex",
     "family": "n32g455"
    },
-   "l*": {
+   "levelboard": {
     "firmware": "levelBoard.hex",
     "family": "n32g430"
    }

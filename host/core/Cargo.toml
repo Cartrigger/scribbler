@@ -10,7 +10,8 @@ publish = false
 anyhow = "1"
 # ext2/ext3/ext4 read and written without the kernel or e2fsprogs: printers' storage (`disk::Fs`)
 ext4fs = { path = "../ext4fs" }
-serde_json = { version = "1", features = ["preserve_order"] }
+# float_roundtrip: a number read back is the number written (printer.json, run/printer.json, the machine file hardware.json)
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 indexmap = "2"
 regex = "1"
 flate2 = "1"

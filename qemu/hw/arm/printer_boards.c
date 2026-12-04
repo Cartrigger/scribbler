@@ -3789,7 +3789,26 @@ static void gauge_clock(Gauge *g, int level)
  * A fan's speed signal is a square wave, two pulses a turn, for as long as the fan runs.  It
  * is driven with pulses of its own (the speed setting), so "runs" is: was driven within the
  * last tenth of a second.
+ *   The tick runs only while a fan whose signal is on this chip runs (fan_wanted()), and is
+ * started again by its drive (board_pin_out()): a chip's emulator whose fans stand still is not
+ * woken 320 times a second for nothing - each wake of an idle chip costs the host tens of
+ * microseconds (the Snapmaker U1's five chips, 2026-12).
  */
+#define FAN_TICK_NS     (NANOSECONDS_PER_SECOND * 60 / (FAN_RPM * 4))
+
+static bool fan_wanted(BoardState *s, int64_t now)
+{
+    int i;
+
+    for (i = 0; i < NFAN; i++) {
+        if (s->d->fan[i].tach != NOPIN && pin_here(s, s->d->fan[i].tach) &&
+            (s->fan_high[i] || now - s->fan_on_at[i] < 100 * SCALE_MS)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void fan_tick(void *opaque)
 {
     BoardState *s = opaque;
@@ -3814,7 +3833,9 @@ static void fan_tick(void *opaque)
             qatomic_and(&s->w->fan_run, ~(1 << i));
         }
     }
-    timer_mod(s->fan_timer, now + NANOSECONDS_PER_SECOND * 60 / (FAN_RPM * 4));
+    if (fan_wanted(s, now)) {
+        timer_mod(s->fan_timer, now + FAN_TICK_NS);
+    }
 }
 
 /* ---- accelerometers ---- */
@@ -4100,7 +4121,7 @@ static void mains_tick(void *opaque)
     s->mains_high = !s->mains_high;
     pin_set(s, m->pin, s->mains_high);
     gd32_capture(pin_mcu(s, m->pin), m->pin & 0xff);
-    timer_mod(s->mains_timer, now + (int64_t)(period * (s->mains_high ? m->high : 1 - m->high)));
+    timer_mod(s->mains_timer, now + llround(period * (s->mains_high ? m->high : 1 - m->high)));    /* (whole ms stay whole) */
 }
 
 /* the tool heads' "power lost" lines, each in its own chip's emulator */
@@ -4161,6 +4182,13 @@ static void feeder_wheels(BoardState *s)
  */
 #define LAG_TICK_NS     SCALE_MS
 #define LAG_FREE_US     1500
+/*
+ * The next whole millisecond of the machine's time after `now`.  The emulator's own timers that
+ * run every millisecond or every few (lag_tick(), kw_tick() at rest, motion_report()) are kept
+ * on that grid so that they come due together: an idle chip is then woken once a millisecond
+ * for all of them, not once for each (each wake costs the host tens of microseconds).
+ */
+#define MS_GRID_NEXT(now)   ((now) - (now) % SCALE_MS + SCALE_MS)
 #define LAG_CLOSE_US    500
 #define LAG_GONE_TICKS  500
 
@@ -4212,7 +4240,7 @@ static void lag_tick(void *opaque)
             }
         }
     }
-    timer_mod(s->lag_timer, now + LAG_TICK_NS);
+    timer_mod(s->lag_timer, MS_GRID_NEXT(now));
 }
 
 /*
@@ -4488,7 +4516,7 @@ static void kw_tick(void *opaque)
     if (arm > 100) {
         next = MIN(next, 250 * SCALE_US);
     }
-    timer_mod(s->kw_timer, now + next);
+    timer_mod(s->kw_timer, next == SCALE_MS ? MS_GRID_NEXT(now) : now + next);
 }
 
 /*
@@ -6062,6 +6090,9 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
                 s->fan_high[i / 2] = on;
                 if (on) {
                     s->fan_on_at[i / 2] = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+                    if (s->fan_timer && !timer_pending(s->fan_timer) && fan_wanted(s, s->fan_on_at[i / 2])) {
+                        timer_mod(s->fan_timer, s->fan_on_at[i / 2] + FAN_TICK_NS);
+                    }
                 }
                 a_fan = true;
             }
@@ -6596,7 +6627,7 @@ static void motion_report(void *opaque)
         qemu_chr_fe_write(&s->motion, (const uint8_t *)line, strlen(line));
         s->motion_at = now;
     }
-    timer_mod(s->motion_timer, now + MOTION_NS);
+    timer_mod(s->motion_timer, MS_GRID_NEXT(now) + MOTION_NS - SCALE_MS);     /* (on the millisecond grid: see lag_tick()) */
 }
 
 static void board_reset(void *opaque)

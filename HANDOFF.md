@@ -8260,3 +8260,46 @@ SCRIBBLER_QEMU; fast heating on the CFS printer only, no print run; host load 3-
   script); PIDs from then on.
 
 Commits: 63331dc (usb-storage), 11559a0 (hub, DWC2, x2000), 5a823c3 (setting), and this section.
+
+## Attachments: the USB adapters are full-speed devices, as the real chips are (2026-12-03)
+
+`usb_adapter.c` (`scribbler-usb-serial`) and `usb_can.c` (`scribbler-usb-can`) no longer describe
+a high-speed configuration (`USBDesc.high` gone; QEMU then gives the device a full-speed-only
+speed mask, no device qualifier - the request stalls, as on a full-speed device - and no
+other-speed configuration). Everything else as before: VID:PID, strings, serials, interfaces.
+Packet sizes are the full-speed ones they already had, the chips' own: CH340 bulk 32 (the real
+CH340's; not 64), FT232R 64, CP2102 64, cdc-acm 64 with a 16-byte notification endpoint,
+candleLight 32. bcdUSB as before (1.10 CH340, CP2102, cdc-acm; 2.00 FT232R, candleLight - a
+full-speed device may say either). There is no separate `ch343` chip option: `cdc-acm` has the
+CH343's identity (1a86:55d3), and the CH343 is a full-speed part (QinHeng's high-speed
+USB-serial chips are others, the CH347 for one); a generic CDC-ACM adapter is full speed too, as
+almost every USB-serial bridge is. Behind the K1's USB 2.0 hub they now run at 12 Mb/s through
+its transaction translator, like the CFS kit's cable; every board's adapter bus takes full speed
+(the K1/Nebula hub's ports, the T113/H616/RK3562 OHCI companions of `full_speed_bus`).
+
+SEEN (own emulator build of the shared tree, mipsel + arm, by SCRIBBLER_QEMU; own CLI; printers
+from golden snapshots, shown in the owner's launcher by --show, deleted afterwards; no speed-ups -
+nothing heated or printed; host shared with the U1 performance job):
+- K1C (k1c-stock), usb_hub=usb2: CH340 + cdc-acm attached to the running printer, a model box on
+  each: "usb 1-1.2: new full-speed USB device ... using dwc2" (1a86:7523) and 1-1.4 (1a86:55d3),
+  sysfs speed 12, version 1.10; ttyUSB0 and ttyACM0; the README snippet answered on both
+  (f7fe1100a101004346534100...0a11), both taps show > and <. A stick (folder, 50 MB random file)
+  plugged alongside: "new high-speed USB device" 1-1.5, speed 480, sha256 OK (1.6 s guest). Ten
+  attach/detach cycles of a third adapter (CH340), each waiting for ttyUSB1 to appear and go:
+  10/10, no oops or enumeration error; both boxes and the stick (sha256) still right afterwards.
+- Same printer restarted with usb_hub=usb1: hub, stick, CH340, cdc-acm all at 12; both boxes
+  answer. The kernel says "not running at top speed" for the stick only.
+- Hi (hi-cfs-stock): CH340 attached while running -> "usb 2-3: new full-speed USB device ... using
+  sunxi-ohci", ttyUSB0, its box (box 2) answers (the first question, a second after the box was
+  powered, got its boot loader's answer, mode 01, as the attachments job saw once; then the
+  program's, mode 00). Klipper ready throughout.
+- K1 Max CFS-C (k1max-cfsc-stock): `attach usb-can` -> "usb 1-1.1: new full-speed USB device ...
+  using dwc2", gs_usb, can0 (speed 12 behind the usb2 hub). The firmware itself brings can0 up at
+  1 Mbit/s: at the adapter's default 500000 nothing passes (said by `can dump`); with
+  `can ID cana bitrate 1000000` the peer's 123#DEADBEEF reached candump on the printer and the
+  printer's `cansend can0 321#CAFEF00D` showed in `can dump` as "(printer)".
+- Not run on this change: SV08, U1 (another job measuring one), K3, the KE/Nebula; ft232r and
+  cp2102 enumerate only on kernels that have their drivers (the U1, the SV08) - not seen at full
+  speed behind a hub here, but they never are behind one (those boards use their OHCI).
+- Regression: cargo test (180 + 15 + 7 + 2 + 2) passed; describe-all byte-identical (24 files);
+  no QEMU-core file touched, the patch file unchanged. Nothing installed.

@@ -8106,3 +8106,157 @@ target/: launcher, gbuild/: window, klipper-src/, t1/: a toolhead on a bus alone
 - Regression: cargo test (core 180 with the other jobs' uncommitted work), Windows check clean,
   describe-all identical (24 files), printer_boards stand-alone 66 checks, bxcan test, the patch
   applies to pristine 11.1.3. Nothing installed into ~/scribbler-work/vm/build.
+
+## USB on the K1 family and the Nebula Pad at the boards' speed: a USB 2.0 hub, the DWC2's faults, usb-storage's overrun (2026-12-03)
+
+Work files (not in the repo): `~/scribbler-work/usbspeed-job/` - qemu-build/ (an emulator build of the
+shared tree, mipsel only), qemu-bin*/ (wrappers: the build, the installed one, a build without the
+usb-storage fix; each adds `-D` for trace events switched on at run time), trace/ (the traces quoted
+below), scripts/ (cycle.sh plug/read/unplug soak, combo.sh several devices at once, realstick.sh,
+readtest.sh, cpu.sh, hmp.py), logs/, sticks/ (two FAT32 images with a 200 MB random file, its sha256).
+
+**What the real boards do.** The X2000's OTG is a DWC2 high-speed core. Creality's own kernels (the
+K1 line's 2.3.6.66, the 1.2.3.28 of the Nebula/KE line, the CR-10 SE's; the dtb taken out of each
+uImage) have `otg_new@13500000` "ingenic,x2000-dwc2-hsotg" with no `force-full-speed` or
+`maximum-speed`; Ingenic's driver sets a UTMI PHY - high speed. Their udev rule
+`60-persistent-v4l.rules` names cameras at `.../13500000.otg_new/usb1/1-1/1-1.N`: a hub on the board
+at 1-1 and the devices behind it. Which hub chip, and how many ports, was not found (no real lsusb at
+hand); a USB 2.0 hub is inferred (480 Mb/s board, cameras). "All Ingenics have slow USB" was our
+emulation, not the boards: QEMU's DWC2 model said its core had no high-speed PHY (the guest then set
+itself up for full speed only: HCFG.FSLSSupp=1, GUSBCFG.PHYSel=1), and QEMU's auto hub in front of the
+port is a USB 1.1 hub (12 Mb/s).
+
+**What was wrong (traced).**
+1. *A real USB 3 stick at full speed* (`trace/old-1285229.log`, the installed emulator, the owner's
+   PNY behind QEMU's auto hub): MODE SENSE asks 192 bytes; hcd-dwc2's "small transfer" rule (a
+   transfer of up to 1536 bytes is done one max-packet at a time) handed usb-host a 64-byte bulk IN;
+   the stick, really at SuperSpeed, answered with one bigger packet; libusb: OVERFLOW ->
+   USB_RET_BABBLE -> the guest's BBLERR -> "reset full-speed USB device" three times a second, every
+   read of 1536 bytes or less failing (ext4's 1 KiB superblock read: "sector 2"). EHCI (the U1) gives
+   whole qTDs: not met there. Not a timeout, not the slow-down, not fault 2.
+2. *Kernel heap overrun by QEMU's usb-storage* (`trace/qemu-1122943.log`): REQUEST SENSE, CBW
+   data length 96, SCSI gives 18: dev-storage.c padded the WHOLE packet the controller offered
+   (`usb_packet_skip(p, iov.size - actual)` before clamping to the CBW's length). Linux's dwc2 rounds
+   an IN up to whole packets - 512 bytes at high speed - so 512 bytes went by DMA into a 96-byte
+   kmalloc buffer: oops in ubusd/udevd epoll (rb_insert_color, ep_send_events_proc) ~1 s after a stick
+   was plugged in; an oops register held an address inside that very DMA write. At full speed the same
+   overrun is 128 bytes into the 96-byte buffer (32 bytes past it): the USB tab job's udevd oops on the
+   installed emulator, and very likely the ubusd oops the previous USB job put down to "fault 2". This
+   is QEMU's bug, every controller that rounds INs up meets it.
+3. *No split transactions* in hcd-dwc2: a full-speed device behind a high-speed hub could not work.
+4. Seen, not changed: after the only device on the EMPTY root port is taken out while the root hub
+   is autosuspended, the next device on that port is not seen by the guest (no resume). With the
+   board's hub always on the root port (below) the root port never empties: scribbler never takes the
+   hub out (it is the machine's, not a plugged device; `usb unplug` names only sticks/pc devices).
+
+**The fix, and why this shape.**
+- `hw/usb/hcd-dwc2.c` (patch section, replaced): the core reports a UTMI+ high-speed PHY (GHWCFG2,
+  GHWCFG4 16-bit) when usb_version=2 (QEMU's default) - the guest now configures high speed as on the
+  real chip (HCFG 0x200, PHYSel 0). The small-transfer rule never cuts below the device's own max
+  packet (USBEndpoint.max_packet_size: usb-host keeps the real device's 1024); an IN the guest asks
+  in smaller pieces than the device's packets is asked of the device in whole device packets
+  (rounded up) and the rest kept per endpoint for its next INs ("surplus"), as the bytes would have
+  come at full speed. Split transactions: a start split is ACKed at once (an OUT's or SETUP's data
+  taken with it), the transaction is done with the device at the complete split; bulk/control NAKs
+  retried by the model as for unsplit ones, an interrupt endpoint's NAK halts the channel (the guest
+  reschedules), isochronous splits: transaction error (not done). FSLSSupp is still not honoured (a
+  high-speed device on the root port stays high speed if the guest asks full-speed-only; no board's
+  device tree does).
+- `hw/usb/dev-storage.c` (new patch section): pad only up to the CBW's data length, in both places.
+- `qemu/hw/misc/scribbler_usb2_hub.c` (new, its meson line in the hw/misc section): see the design
+  note below.
+- `qemu/hw/mips/x2000.c`: the board's hub on the root port, port 1, always (the CFS adapters and
+  everything else behind it): `usb-hub=usb2` (default) | `usb1` (QEMU's usb-hub) | `none`;
+  `usb-hub-ports` (default 7).
+- Host: boards.json nebula/k1 "usb": {"hub": "usb2"}; `set ID usb_hub=usb1|usb2` (machine.rs);
+  runner passes `usb-hub=usb1` only when chosen (an older emulator never sees an option it lacks;
+  the default needs none). Help text in cli.
+
+**Design note: scribbler-usb2-hub** (offer it to other boards: `-device scribbler-usb2-hub,ports=N`
+on any USB bus)
+- Models: a USB 2.0 hub with one transaction translator. Device descriptor bcdUSB 0x0200, class 9,
+  bDeviceProtocol 1 at high speed (0 at full), bMaxPacketSize0 64; device qualifier and other-speed
+  configuration from QEMU's descriptor code (both speeds described); interrupt endpoint bInterval 12
+  (HS) / 255 (FS). Hub descriptor (USB 2.0 11.23.2.1): wHubCharacteristics 0x0009 (individual power
+  switching and over-current, TT think time 8 FS bit times), bPwrOn2PwrGood 100 ms, DeviceRemovable
+  and PortPwrCtrlMask of (N+1)/8 bytes each. Ports: power, connection, enable, suspend/resume
+  (C_PORT_SUSPEND when the resume is over), reset (C_PORT_RESET), speed bits (HIGH_SPEED bit 10,
+  LOW_SPEED bit 9); a hub reset leaves ports unpowered until the guest powers them. TT requests
+  (CLEAR_TT_BUFFER, RESET_TT, GET_TT_STATE, STOP_TT) are taken. Up to 15 ports, default 4 (the K1's
+  is made with 7).
+- Simplifies: the splits are carried out by the host controller model (QEMU hands packets straight
+  to a device by address, so the controller acts as hub and translator at once) - hcd-dwc2 has them;
+  another controller would need its own (EHCI/xHCI do not issue splits to an emulated hub: QEMU
+  attaches FS devices to EHCI's companion instead). Power switching and reset are instant, no
+  over-current, no port indicators or test modes, the TT keeps no buffers. On a full-speed port it is
+  a full-speed hub and its ports take only low and full speed (decided when it is plugged in).
+- Stand-alone test of the descriptor and the port state machine:
+  `cc -DSCRIBBLER_USB2_HUB_TEST -o /tmp/u2hub qemu/hw/misc/scribbler_usb2_hub.c && /tmp/u2hub`.
+
+**SEEN** (K1C from golden k1c-stock and k1c-simpleaf-cfs-afc; a KE made fresh; my emulator build by
+SCRIBBLER_QEMU; fast heating on the CFS printer only, no print run; host load 3-10; nothing else)
+
+| hub on the socket | device | its speed there | result |
+|---|---|---|---|
+| usb2 (default) | emulated stick | 480 | works: 200 MB sha256 OK (K1C, KE); 100 plug/read/unplug cycles 0 oopses (K1C), 20 (KE) |
+| usb2 | two sticks + CH340 + CDC-ACM attachment at once | 480 (the attachments' model offers HS, see Left) | works: both sticks 8 MB md5 OK, ttyUSB0/ttyACM0 written, Klipper ready (K1C, KE) |
+| usb2 | the CFS kit's CH340 (FS only) + stick | 12 via the TT / 480 | works: AFC_CFS_STATUS reads the box (version, uid, four slots, link no new timeouts); stick 200 MB OK; Klipper ready |
+| usb2 | QEMU usb-hub (FS) behind it + emulated stick behind that | 12 via the TT | works: 200 MB sha256 OK (0.7 MB/s wall: one 64-byte split at a time, the slow-down at work; ~14 MB/s guest time) |
+| usb2 | the owner's PNY USB 3 stick (usb-host) | 480 | works: ro mount, ls, 64 MB in 0.85 s guest, 0 resets |
+| usb2 | the PNY behind QEMU's usb-hub behind it | 12 via the TT + device packets | works: 64 MB in 4.5 s guest, 0 resets |
+| usb1 | emulated stick, two sticks + CH340 + CDC-ACM | 12 | works: md5/sha256 OK, Klipper ready (K1C, KE); 20 cycles (KE); 100 cycles before the DWC2 change with the storage fix (K1C) |
+| usb1 | the CFS kit's CH340 | 12 | works: AFC reads the box |
+| usb1 | the PNY | 12 | works: 64 MB in 4.1 s guest, 0 resets (before: reset loop, traced) |
+| usb1 | a scribbler-usb2-hub behind QEMU's hub | 12 | not tried; by design it is then a full-speed hub with full-speed ports |
+| any | isochronous device behind the TT (a full-speed camera/audio) | - | not done: transaction error, LOG_UNIMP said once |
+| any | low-speed device | - | not tried (out of scope) |
+
+- The real stick: automount stopped by a no-op script bind-mounted over /etc/auto_mount_udisk.sh
+  (gone at the next boot); `mount -o ro -t vfat /dev/sda1`; root lists `nocry-backups`; 64 MB of
+  nocry-backups/nebula-pad-20261127-2346-full.img.001 to /dev/null; umount; given back each time
+  (host: usb-storage bound, lsblk sda1 vfat NOCRY). The old-emulator trace held it ~7 s (resets).
+  Nothing was written to it.
+- usb-storage overrun, before/after: at high speed without the fix 2 of 3 first plug-ins oopsed
+  (root port), and behind the new hub 13 cycles then oopses, "Kernel panic - not syncing", a reboot,
+  and the stick being in at boot panicked it again (logs/nofix-console.log). With the fix: 100/100
+  (HS), 100/100 (FS), 0 oopses.
+- Speeds, emulated stick, 200 MB read (wall; the guest's own clock in brackets, the slow-down makes
+  them differ): before - full speed behind QEMU's hub 32 MB in 2.2 s (~15 MB/s), high speed alone on
+  the root port ~3 s (oopsing); after - usb2 5.2-6.2 s (~35 MB/s), usb1 32 MB 3.4 s. QEMU does not
+  throttle to the bus's bit rate: "full speed" changes packet sizes and splits, not throughput,
+  except through the TT (one packet per split, ~0.7 MB/s wall - about what a real full-speed device
+  does).
+- Cost: idle with nothing plugged in (port suspended) the board emulator took 54 % of a core, 0 USB
+  interrupts (as before). With the CFS kit's CH340 open: usb2 121 % of a core and 13 200 USB
+  interrupts/s in the guest (SOF every 125 us while a periodic transfer is queued, plus the splits
+  of its interrupt endpoint), usb1 91 % and 4 000/s. Real hardware does the same work; Klipper stayed
+  ready. Not profiled further.
+- Snapshots made before: k1c-stock and k1c-simpleaf-cfs-afc started with the hub. Paths: the kit's
+  adapter is at 1-1.1 as before (QEMU's auto hub put it there before, the board hub now), sticks at
+  1-1.2..; nothing stored depends on the port (the kit's serial is by-id; adb_via=stick is the K3's).
+- Regression: cargo test (180 + 15 + 7 + 2 + 2) passed; the hub's stand-alone test; describe-all
+  byte-identical (24 files); `scribbler timing --emulators` ran normally (the chips' emulators are
+  not touched by this); the patch applies to pristine 11.1.3 (`git apply --check` on an archive).
+  Only qemu-system-mipsel was built (the hub's meson line builds it into all four; the others not
+  built here). Nothing installed.
+
+**Left / mind**
+- **Nothing is installed.** Until main installs, the installed emulator has none of this (the
+  launcher passes nothing new unless usb_hub=usb1 is set, which an old emulator would refuse).
+- The attachments' emulated adapters (usb_adapter.c: CH340, CH343 CDC, FT232R, CP2102) describe a
+  high-speed configuration too, so behind the new hub they come up at 480 Mb/s; the real chips are
+  full speed only. Not changed here (not this job's file): dropping `.high` would put them behind
+  the TT like the kit's cable.
+- FSLSSupp (a guest asking full speed only) is still not honoured by the DWC2 model; no board's
+  device tree asks it.
+- Writes to a device of this computer that is faster than the port behind the TT go as 64-byte
+  packets (short packets to the device); reads are whole device packets. Not tried (writes to the
+  owner's stick were not allowed).
+- The empty-root-port re-connect issue (finding 4) remains with usb-hub=none only.
+- The previous job's "fault 2" fix stays (it is right in itself), but the oops it was put down to
+  was most likely the usb-storage overrun.
+- Mixed and isochronous: see the table. Windows/macOS: QEMU C only, nothing host-specific.
+- The pkill rule: one kill in this job named my own test script in a pattern (it killed only that
+  script); PIDs from then on.
+
+Commits: 63331dc (usb-storage), 11559a0 (hub, DWC2, x2000), 5a823c3 (setting), and this section.

@@ -1,0 +1,52 @@
+{
+ "schema": "board",
+ "id": "creality/hi-bed-board",
+ "name": "Hi / Ender-3 V4 bed chip",
+ "about": "The chip under the Hi's and V4's bed (an accelerometer for Y); the package has no firmware for it, the tool head's runs in its place.",
+ "chips": [
+  {
+   "id": "bed",
+   "family": "gd32f303"
+  }
+ ],
+ "fits": [
+  {
+   "model": "hi",
+   "chip": "bed"
+  },
+  {
+   "model": "ender3-v4",
+   "chip": "bed"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA4": {
+   "uses": [
+    "accels[1].cs (hi, ender3-v4)"
+   ]
+  },
+  "PA5": {
+   "uses": [
+    "accels[1].clk (hi, ender3-v4)"
+   ]
+  },
+  "PA6": {
+   "uses": [
+    "accels[1].miso (hi, ender3-v4)"
+   ]
+  },
+  "PA7": {
+   "uses": [
+    "accels[1].mosi (hi, ender3-v4)"
+   ]
+  }
+ },
+ "soldered": [],
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Creality's printer.cfg F009_CR4NU200360C20",
+  "pins and what is on them: Creality's printer.cfg F018_CR4NU200360C20, Hi firmware 1.1.0.79",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

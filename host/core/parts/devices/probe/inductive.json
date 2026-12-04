@@ -1,0 +1,18 @@
+{
+ "schema": "device",
+ "id": "probe/inductive",
+ "kind": "probe",
+ "name": "Inductive probe (PL-08N style)",
+ "machine_kinds": [
+  "attached-probe"
+ ],
+ "about": "Attachable switch probe.",
+ "pins": {
+  "signal": {
+   "dir": "in"
+  }
+ },
+ "sources": [
+  "host/core/src/attachments.json probes"
+ ]
+}

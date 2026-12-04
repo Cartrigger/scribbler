@@ -1,0 +1,18 @@
+{
+ "schema": "device",
+ "id": "sensor/u1-park-detector",
+ "kind": "sensor",
+ "name": "Snapmaker U1 head park sensors",
+ "machine_kinds": [
+  "park-sensor"
+ ],
+ "about": "Analogue sensors: head in its dock, on the carriage, latched; filament in the head.",
+ "pins": {
+  "analog_in": {
+   "dir": "analog"
+  }
+ },
+ "sources": [
+  "host/core/src/cfg.rs [park_detector]"
+ ]
+}

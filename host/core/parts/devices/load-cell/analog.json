@@ -1,0 +1,18 @@
+{
+ "schema": "device",
+ "id": "load-cell/analog",
+ "kind": "load-cell",
+ "name": "Strain gauge on an analogue input",
+ "machine_kinds": [
+  "load-cell"
+ ],
+ "about": "A gauge amplifier on an analogue input (12 bits).",
+ "pins": {
+  "adc": {
+   "dir": "analog"
+  }
+ },
+ "sources": [
+  "host/core/src/cfg.rs prtouch pres*_adc_pins"
+ ]
+}

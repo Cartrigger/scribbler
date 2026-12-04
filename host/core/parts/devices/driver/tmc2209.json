@@ -1,0 +1,30 @@
+{
+ "schema": "device",
+ "id": "driver/tmc2209",
+ "kind": "driver",
+ "name": "Trinamic TMC2209 (UART)",
+ "machine_kinds": [
+  "stepper-driver"
+ ],
+ "about": "Stepper driver on a one-wire UART (also TMC2226; the KE's MS35774 answers as one). Stall on DIAG; double-edge stepping from CHOPCONF bit 29.",
+ "pins": {
+  "tx": {
+   "dir": "out"
+  },
+  "rx": {
+   "dir": "in"
+  },
+  "diag": {
+   "dir": "in"
+  }
+ },
+ "params": {
+  "version": 33
+ },
+ "interface": "uart",
+ "sources": [
+  "TMC2209 datasheet (IOIN version 0x21)",
+  "qemu/hw/arm/printer_boards.c the TMC UART model",
+  "host/core/src/cfg.rs [tmc2209 NAME]"
+ ]
+}

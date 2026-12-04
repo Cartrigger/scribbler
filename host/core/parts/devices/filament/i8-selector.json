@@ -1,0 +1,30 @@
+{
+ "schema": "device",
+ "id": "filament/i8-selector",
+ "kind": "filament",
+ "name": "SPARKX i8 filament selector",
+ "machine_kinds": [
+  "filament-selector"
+ ],
+ "about": "Two motors and three photo switches choosing a filament path.",
+ "pins": {
+  "motor1": {
+   "dir": "out"
+  },
+  "motor2": {
+   "dir": "out"
+  },
+  "photo0": {
+   "dir": "in"
+  },
+  "photo1": {
+   "dir": "in"
+  },
+  "photo2": {
+   "dir": "in"
+  }
+ },
+ "sources": [
+  "host/core/src/cfg.rs selector"
+ ]
+}

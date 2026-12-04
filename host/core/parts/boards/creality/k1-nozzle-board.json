@@ -1,0 +1,135 @@
+{
+ "schema": "board",
+ "id": "creality/k1-nozzle-board",
+ "name": "K1 family tool-head board",
+ "about": "The K1 family's tool-head board: extruder driver, hot end, fans, ADXL345.",
+ "chips": [
+  {
+   "id": "nozzle",
+   "family": "gd32f303"
+  }
+ ],
+ "fits": [
+  {
+   "model": "k1",
+   "chip": "nozzle"
+  },
+  {
+   "model": "k1-max",
+   "chip": "nozzle"
+  },
+  {
+   "model": "k1c",
+   "chip": "nozzle"
+  },
+  {
+   "model": "k1-se",
+   "chip": "nozzle"
+  },
+  {
+   "model": "k1c-cfsc",
+   "chip": "nozzle"
+  },
+  {
+   "model": "k1max-cfsc",
+   "chip": "nozzle"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA0": {
+   "uses": [
+    "hotend thermistor/analogue in (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PA4": {
+   "uses": [
+    "accel.cs (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PA5": {
+   "uses": [
+    "accel.clk (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PA6": {
+   "uses": [
+    "accel.miso (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PA7": {
+   "uses": [
+    "accel.mosi (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PA10": {
+   "uses": [
+    "held_low.1 (k1, k1-max, k1c, k1-se)"
+   ]
+  },
+  "PB0": {
+   "uses": [
+    "extruder dir (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PB1": {
+   "uses": [
+    "extruder step (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PB4": {
+   "uses": [
+    "fans[0].tach (k1, k1-max, k1c, k1-se)"
+   ]
+  },
+  "PB5": {
+   "uses": [
+    "fans[0].drive0 (k1, k1-max, k1c, k1-se)"
+   ]
+  },
+  "PB7": {
+   "uses": [
+    "hotend.pin (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  },
+  "PB10": {
+   "uses": [
+    "drivers[3].tx (k1, k1-max, k1c, k1-se)"
+   ]
+  },
+  "PB11": {
+   "uses": [
+    "drivers[3].rx (k1, k1-max, k1c, k1-se, k1max-cfsc)",
+    "drivers[3].tx (k1max-cfsc)"
+   ]
+  }
+ },
+ "soldered": [
+  {
+   "part": "driver/tmc2209",
+   "for": "extruder",
+   "pins": {
+    "tx": "PB10",
+    "rx": "PB11"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "extruder",
+   "pins": {
+    "tx": "PB11",
+    "rx": "PB11",
+    "diag": "PB12"
+   }
+  }
+ ],
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Creality's printer.cfg K1C_CR4CU220812S12, K1 firmware 1.3.3.5",
+  "pins and what is on them: Creality's printer.cfg K1_CR4CU220812S12, K1 firmware 1.3.3.5",
+  "pins and what is on them: Creality's printer.cfg K1_MAX_CR4CU220812S12, K1 firmware 1.3.3.5",
+  "pins and what is on them: Creality's printer.cfg k1max-x2000-cfs-c (golden printer k1max-cfsc-stock)",
+  "pins and what is on them: Creality's printer.cfg of the K1 SE (golden printer k1-se-stock)",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

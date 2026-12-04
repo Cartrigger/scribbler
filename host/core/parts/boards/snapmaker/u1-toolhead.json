@@ -1,0 +1,195 @@
+{
+ "schema": "board",
+ "id": "snapmaker/u1-toolhead",
+ "name": "Snapmaker U1 tool head (AT32F415)",
+ "about": "Each of the U1's four tool heads: extruder driver, heater, fans, nozzle coil, accelerometer; on USB.",
+ "chips": [
+  {
+   "id": "e0",
+   "family": "at32f415"
+  }
+ ],
+ "fits": [
+  {
+   "model": "snapmaker-u1",
+   "chip": "e0"
+  },
+  {
+   "model": "snapmaker-u1",
+   "chip": "e1"
+  },
+  {
+   "model": "snapmaker-u1",
+   "chip": "e2"
+  },
+  {
+   "model": "snapmaker-u1",
+   "chip": "e3"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA0": {
+   "uses": [
+    "coils[0].pin (snapmaker-u1)",
+    "coils[1].pin (snapmaker-u1)",
+    "coils[2].pin (snapmaker-u1)",
+    "coils[3].pin (snapmaker-u1)"
+   ]
+  },
+  "PA1": {
+   "uses": [
+    "analog[12] analogue in (snapmaker-u1)",
+    "analog[13] analogue in (snapmaker-u1)",
+    "analog[14] analogue in (snapmaker-u1)",
+    "analog[15] analogue in (snapmaker-u1)"
+   ]
+  },
+  "PA2": {
+   "uses": [
+    "hotend thermistor/analogue in (snapmaker-u1)",
+    "hotends[0] thermistor/analogue in (snapmaker-u1)",
+    "hotends[1] thermistor/analogue in (snapmaker-u1)",
+    "hotends[2] thermistor/analogue in (snapmaker-u1)"
+   ]
+  },
+  "PA3": {
+   "uses": [
+    "analog[2] analogue in (snapmaker-u1)",
+    "analog[5] analogue in (snapmaker-u1)",
+    "analog[8] analogue in (snapmaker-u1)",
+    "analog[11] analogue in (snapmaker-u1)"
+   ]
+  },
+  "PA4": {
+   "uses": [
+    "accels[0].cs (snapmaker-u1)"
+   ]
+  },
+  "PA8": {
+   "uses": [
+    "extruder step (snapmaker-u1)",
+    "docks.heads[0].step (snapmaker-u1)",
+    "docks.heads[1].step (snapmaker-u1)",
+    "docks.heads[2].step (snapmaker-u1)",
+    "docks.heads[3].step (snapmaker-u1)"
+   ]
+  },
+  "PA9": {
+   "uses": [
+    "extruder dir (snapmaker-u1)",
+    "docks.heads[0].dir (snapmaker-u1)",
+    "docks.heads[1].dir (snapmaker-u1)",
+    "docks.heads[2].dir (snapmaker-u1)",
+    "docks.heads[3].dir (snapmaker-u1)"
+   ]
+  },
+  "PA10": {
+   "uses": [
+    "fans[0].tach (snapmaker-u1)",
+    "fans[1].tach (snapmaker-u1)",
+    "fans[2].tach (snapmaker-u1)",
+    "fans[3].tach (snapmaker-u1)"
+   ]
+  },
+  "PA15": {
+   "uses": [
+    "drivers[3].tx (snapmaker-u1)",
+    "drivers[3].rx (snapmaker-u1)",
+    "drivers[4].tx (snapmaker-u1)",
+    "drivers[4].rx (snapmaker-u1)",
+    "drivers[5].tx (snapmaker-u1)",
+    "drivers[5].rx (snapmaker-u1)",
+    "drivers[6].tx (snapmaker-u1)",
+    "drivers[6].rx (snapmaker-u1)"
+   ]
+  },
+  "PB0": {
+   "uses": [
+    "fans[0].drive0 (snapmaker-u1)",
+    "fans[1].drive0 (snapmaker-u1)",
+    "fans[2].drive0 (snapmaker-u1)",
+    "fans[3].drive0 (snapmaker-u1)"
+   ]
+  },
+  "PB1": {
+   "uses": [
+    "analog[1] analogue in (snapmaker-u1)",
+    "analog[4] analogue in (snapmaker-u1)",
+    "analog[7] analogue in (snapmaker-u1)",
+    "analog[10] analogue in (snapmaker-u1)"
+   ]
+  },
+  "PB3": {
+   "uses": [
+    "fans[5].drive0 (snapmaker-u1)",
+    "fans[6].drive0 (snapmaker-u1)",
+    "fans[7].drive0 (snapmaker-u1)",
+    "fans[8].drive0 (snapmaker-u1)"
+   ]
+  },
+  "PB4": {
+   "uses": [
+    "fans[5].tach (snapmaker-u1)",
+    "fans[6].tach (snapmaker-u1)",
+    "fans[7].tach (snapmaker-u1)",
+    "fans[8].tach (snapmaker-u1)"
+   ]
+  },
+  "PB5": {
+   "uses": [
+    "hotend.pin (snapmaker-u1)",
+    "hotends[0].pin (snapmaker-u1)",
+    "hotends[1].pin (snapmaker-u1)",
+    "hotends[2].pin (snapmaker-u1)"
+   ]
+  },
+  "PB8": {
+   "uses": [
+    "mains.lost[0].pin (snapmaker-u1)",
+    "mains.lost[1].pin (snapmaker-u1)",
+    "mains.lost[2].pin (snapmaker-u1)",
+    "mains.lost[3].pin (snapmaker-u1)"
+   ]
+  }
+ },
+ "soldered": [
+  {
+   "part": "driver/tmc2209",
+   "for": "extruder",
+   "pins": {
+    "tx": "PA15",
+    "rx": "PA15"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "dock head 1",
+   "pins": {
+    "tx": "PA15",
+    "rx": "PA15"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "dock head 2",
+   "pins": {
+    "tx": "PA15",
+    "rx": "PA15"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "dock head 3",
+   "pins": {
+    "tx": "PA15",
+    "rx": "PA15"
+   }
+  }
+ ],
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Snapmaker's printer.cfg of the U1 (golden printer u1-stock)",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

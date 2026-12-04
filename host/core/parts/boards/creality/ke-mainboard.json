@@ -1,0 +1,169 @@
+{
+ "schema": "board",
+ "id": "creality/ke-mainboard",
+ "name": "Ender-3 V3 KE mainboard (CR4NS200320C13)",
+ "about": "The KE's mainboard behind its Nebula Pad: one GD32F303 with the four drivers, heaters, fans, the CR-Touch socket.",
+ "chips": [
+  {
+   "id": "mcu",
+   "family": "gd32f303"
+  }
+ ],
+ "fits": [
+  {
+   "model": "ender3-v3-ke",
+   "chip": "mcu"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA1": {
+   "uses": [
+    "hotend.pin"
+   ]
+  },
+  "PA4": {
+   "uses": [
+    "gauges[0].clock"
+   ]
+  },
+  "PA5": {
+   "uses": [
+    "stepper_x stop"
+   ]
+  },
+  "PA6": {
+   "uses": [
+    "stepper_y stop"
+   ]
+  },
+  "PB2": {
+   "uses": [
+    "bed.pin"
+   ]
+  },
+  "PB3": {
+   "uses": [
+    "extruder dir"
+   ]
+  },
+  "PB4": {
+   "uses": [
+    "extruder step"
+   ]
+  },
+  "PB5": {
+   "uses": [
+    "stepper_z dir"
+   ]
+  },
+  "PB6": {
+   "uses": [
+    "stepper_z step"
+   ]
+  },
+  "PB7": {
+   "uses": [
+    "stepper_y dir"
+   ]
+  },
+  "PB8": {
+   "uses": [
+    "stepper_y step"
+   ]
+  },
+  "PB9": {
+   "uses": [
+    "stepper_x dir"
+   ]
+  },
+  "PB12": {
+   "uses": [
+    "drivers[0].tx",
+    "drivers[0].rx"
+   ]
+  },
+  "PB13": {
+   "uses": [
+    "drivers[1].tx",
+    "drivers[1].rx"
+   ]
+  },
+  "PB14": {
+   "uses": [
+    "drivers[2].tx",
+    "drivers[2].rx"
+   ]
+  },
+  "PC2": {
+   "uses": [
+    "stepper_x step"
+   ]
+  },
+  "PC4": {
+   "uses": [
+    "bed thermistor/analogue in"
+   ]
+  },
+  "PC5": {
+   "uses": [
+    "hotend thermistor/analogue in"
+   ]
+  },
+  "PC6": {
+   "uses": [
+    "gauges[0].data"
+   ]
+  },
+  "PC13": {
+   "uses": [
+    "touch.control"
+   ]
+  },
+  "PC14": {
+   "uses": [
+    "touch.signal"
+   ]
+  },
+  "PC15": {
+   "uses": [
+    "held_low.0"
+   ]
+  }
+ },
+ "soldered": [
+  {
+   "part": "driver/tmc2208",
+   "for": "stepper_x",
+   "pins": {
+    "tx": "PB12",
+    "rx": "PB12"
+   }
+  },
+  {
+   "part": "driver/tmc2208",
+   "for": "stepper_y",
+   "pins": {
+    "tx": "PB13",
+    "rx": "PB13"
+   }
+  },
+  {
+   "part": "driver/tmc2208",
+   "for": "stepper_z",
+   "pins": {
+    "tx": "PB14",
+    "rx": "PB14"
+   }
+  }
+ ],
+ "power": {
+  "in_v": 24,
+  "about": "the printer's 24 V supply"
+ },
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Creality's printer.cfg F005, Ender-3 V3 KE firmware 1.1.0.12",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

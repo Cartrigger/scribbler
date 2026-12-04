@@ -1,0 +1,14 @@
+{
+ "schema": "device",
+ "id": "toolchange/k3-changer",
+ "kind": "toolchange",
+ "name": "K3 nozzle changer",
+ "machine_kinds": [
+  "tool-changer"
+ ],
+ "about": "Four hot ends on a rack, a clamp with its motor, buttons.",
+ "sources": [
+  "host/core/src/cfg.rs changer",
+  "qemu/hw/arm/printer_boards.c changer"
+ ]
+}

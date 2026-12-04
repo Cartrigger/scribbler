@@ -1,0 +1,53 @@
+{
+ "schema": "chip",
+ "id": "gd32h737",
+ "name": "GigaDevice GD32H737",
+ "core": "cortex-m7",
+ "clock_hz": 600000000,
+ "ports": "A,B,C,D,E,F,G,H,J,K",
+ "pins_per_port": 16,
+ "adc": {
+  "PC2": 64,
+  "PC3": 65,
+  "PF9": 66,
+  "PF7": 67,
+  "PF5": 68,
+  "PF3": 69,
+  "PF10": 70,
+  "PF8": 71,
+  "PF6": 72,
+  "PF4": 73,
+  "PC0": 74,
+  "PC1": 75,
+  "PA6": 3,
+  "PC4": 4,
+  "PB1": 5,
+  "PA7": 7,
+  "PC5": 8,
+  "PB0": 9,
+  "PA2": 14,
+  "PA3": 15,
+  "PA0": 16,
+  "PA1": 17,
+  "PA4": 18,
+  "PA5": 19
+ },
+ "peripherals": {},
+ "virtual_note": "Port J's 'pins' PJ0-PJ11 are the motor driver's step/dir/enable/stall bits of Creality's firmware (mclib): a port the chip does not have",
+ "emulator": {
+  "program": "qemu-system-arm",
+  "machine": "printer-boards",
+  "family": "gd32h737",
+  "model": "qemu/hw/arm/gd32h737.c on the F303 (timer PWM into three H-bridges)"
+ },
+ "simulated": false,
+ "klipper_mcu": [
+  "gd32h737*"
+ ],
+ "about": "The K3's mainboard chip: drives its own motors through H-bridges (mclib).",
+ "sources": [
+  "the analogue inputs as Creality's firmware numbers them: its pin table at 0xbbcc of the K3's mcu0 firmware (host/core/src/cfg.rs H737_ADC): channel = 32 x converter + input",
+  "qemu/hw/arm/gd32h737.c",
+  "~/scribbler-work/src/k3-controller.md"
+ ]
+}

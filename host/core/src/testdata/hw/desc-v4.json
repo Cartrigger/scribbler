@@ -1,0 +1,198 @@
+{
+  "name": "Creality printer, from F009_CR4NU200360C20/printer.cfg",
+  "kinematics": "cartesian",
+  "corexy": false,
+  "mcus": [
+    {
+      "name": "mcu",
+      "family": "gd32f303",
+      "serial": "/dev/ttyS2",
+      "firmware": "mcu0_140_G31-mcu0_022_000.bin"
+    },
+    {
+      "name": "nozzle",
+      "family": "gd32f303",
+      "serial": "/dev/ttyS3",
+      "firmware": "noz0_110_G30-noz0_019_000.bin"
+    },
+    {
+      "name": "bed",
+      "family": "gd32f303",
+      "serial": "/dev/ttyS4",
+      "stand_in": {
+        "of": "nozzle",
+        "as": "bed0_110_G30-bed0_000_000-standin.bin"
+      },
+      "cfg_name": "bed_mcu",
+      "firmware": "noz0_110_G30-noz0_019_000.bin"
+    }
+  ],
+  "absent": [],
+  "axes": [
+    {
+      "step": "0:PB10",
+      "dir": "0:PB9",
+      "stop": "1:PB0",
+      "dir_low_is_up": false,
+      "steps_per_mm": 80.18040591330494,
+      "driver": 0,
+      "stop_at": -3.0,
+      "stop_high": true
+    },
+    {
+      "step": "0:PB8",
+      "dir": "0:PB7",
+      "stop": "0:PB13",
+      "dir_low_is_up": true,
+      "steps_per_mm": 80.20050125313284,
+      "driver": 1,
+      "stop_at": -0.5,
+      "stop_high": false
+    },
+    {
+      "step": "0:PB6",
+      "dir": "0:PB5",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 801.5028177833437,
+      "driver": 2,
+      "stop_at": 0,
+      "stop_high": false
+    },
+    {
+      "step": "1:PB5",
+      "dir": "1:PB4",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 392.156862745098,
+      "driver": 3,
+      "stop_at": 0,
+      "stop_high": false
+    }
+  ],
+  "drivers": [
+    {
+      "tx": "0:PA9",
+      "rx": "0:PA9",
+      "diag": null,
+      "version": 33
+    },
+    {
+      "tx": "0:PA10",
+      "rx": "0:PA10",
+      "diag": "0:PA6",
+      "version": 33
+    },
+    {
+      "tx": "0:PA4",
+      "rx": "0:PA4",
+      "diag": null,
+      "version": 32
+    },
+    {
+      "tx": "1:PB10",
+      "rx": "1:PB11",
+      "diag": null,
+      "version": 33
+    }
+  ],
+  "travel": [
+    [
+      0,
+      0
+    ],
+    [
+      0,
+      0
+    ]
+  ],
+  "sensorless": false,
+  "bed_size": [
+    220.0,
+    220.0
+  ],
+  "height": 241.0,
+  "start": [
+    110.0,
+    110.0,
+    20
+  ],
+  "hotend": {
+    "pin": "1:PB8",
+    "adc_mcu": 1,
+    "adc_channel": 0
+  },
+  "bed": {
+    "pin": "0:PC8",
+    "adc_mcu": 0,
+    "adc_channel": 14
+  },
+  "thermistors": [],
+  "gauge_per_mm": 450000,
+  "wire": {
+    "0": "0:PC7",
+    "1": "1:PA15"
+  },
+  "cutter": {
+    "stalled": "0:PA8",
+    "at": 227.6,
+    "below": false,
+    "end": -7.6
+  },
+  "gauges": [
+    {
+      "clock": "1:PB13",
+      "data": "1:PB14",
+      "cs1237": true,
+      "x": 0.0,
+      "y": 0.0
+    }
+  ],
+  "leds": [],
+  "held_low": {},
+  "fans": [
+    {
+      "drive0": "1:PA9",
+      "drive1": null,
+      "tach": "1:PA8",
+      "drive_low": false
+    },
+    {
+      "drive0": "1:PA11",
+      "drive1": null,
+      "tach": "1:PB9",
+      "drive_low": true
+    }
+  ],
+  "accels": [
+    {
+      "type": "lis2dw",
+      "cs": "1:PA4",
+      "clk": "1:PA5",
+      "mosi": "1:PA7",
+      "miso": "1:PA6",
+      "map": [
+        3,
+        1,
+        2
+      ],
+      "feels": "x"
+    },
+    {
+      "type": "lis2dw",
+      "cs": "2:PA4",
+      "clk": "2:PA5",
+      "mosi": "2:PA7",
+      "miso": "2:PA6",
+      "map": [
+        2,
+        1,
+        3
+      ],
+      "feels": "y"
+    }
+  ],
+  "held_high": {
+    "0": "1:PA1"
+  }
+}

@@ -1,0 +1,330 @@
+{
+  "name": "Creality printer, from cfg-now/printer.cfg",
+  "kinematics": "corexy",
+  "corexy": true,
+  "mcus": [
+    {
+      "name": "mcu",
+      "family": "gd32h737",
+      "serial": "/dev/ttyS2",
+      "firmware": "mcu0_110_G41-mcu0_121_000.bin"
+    },
+    {
+      "name": "nozzle",
+      "family": "gd32f303",
+      "serial": "/dev/ttyS3",
+      "firmware": "noz1_100_G30-noz1_110_000.bin",
+      "behind": "# The boards on the RS-485 line: k2-extruder.  Made by tools/rs485-boards.py: do not edit, run it again.\ndrive 81\nparam 81 00 0602\nparam 81 01 8642\nparam 81 02 0500\nparam 81 03 6400\nparam 81 04 f7cc1238\nparam 81 05 00000000\nparam 81 06 0000\nparam 81 07 0100\nparam 81 08 00007041\nparam 81 09 33338d43\nparam 81 0a 0000\nparam 81 0b 0100\nparam 81 0c 0200\nparam 81 0d 3333333f\nparam 81 0e 8fc2753c\nparam 81 0f ffff\nparam 81 10 000000c8\nparam 81 11 0a00\nparam 81 12 0a00\nparam 81 13 0100\nparam 81 14 9a99193e\nparam 81 15 0000803f\nparam 81 16 00001900\nparam 81 17 9a99193e\nparam 81 18 00000028\nparam 81 19 33337340\nparam 81 1a 0000c041\nparam 81 1b 33335340\nparam 81 1c 0000a041\nparam 81 1d 77be3341\nparam 81 1e cdcc4c3d\nparam 81 1f 6400\nparam 81 20 b80b\nparam 81 21 0000003f\nparam 81 22 000080bf\nparam 81 23 00000000\nparam 81 24 cdcc4c3e\nparam 81 25 bd378634\nparam 81 26 b00f2134\nparam 81 27 0000c040\nparam 81 28 00008040\nparam 81 29 9a99193f\nparam 81 2a 6f12833a\nparam 81 2b 749bd03d\nparam 81 2c 0ad7a33e\nparam 81 2d 8fc2753d\nparam 81 2e 0ad7233c\nparam 81 2f 0ad7233c\nparam 81 30 6666e63f\nparam 81 31 0200\nparam 81 32 3200\nparam 81 33 0000c041\nparam 81 34 00002040\nparam 81 35 0000c03f\nparam 81 36 00008c42\nparam 81 37 00000001\nparam 81 38 0000000f\nparam 81 39 00008000\nparam 81 3a 0000\nparam 81 3b 000080bf\nparam 81 3c 08954400\nparam 81 3d 00b71b00\nparam 81 3e 00038400\nparam 81 3f 0100\nparam 81 40 0400\nparam 81 41 0100\nparam 81 42 0100\nparam 81 43 0100\nparam 81 44 0100\nparam 81 45 0000\nparam 81 46 00009643\nparam 81 47 00000000\nparam 81 48 00000000\nparam 81 49 00000000\nparam 81 4a 0000\nparam 81 4b 00007a44\nparam 81 4c 00000000\nparam 81 4d 63149d43\nparam 81 4e 0000\nparam 81 4f 0000803f\nparam 81 50 0000803f\nparam 81 51 0ad7233c\nparam 81 52 0500\nparam 81 53 00004040\nparam 81 54 0100\nparam 81 55 0000\nparam 81 56 cdcccc3c\nparam 81 57 00000041\nparam 81 58 00000000\nparam 81 59 0000003f\nparam 81 5a 0000\nparam 81 5b 00007a44\nparam 81 5c 0000b040\nparam 81 5d 0000b040\nparam 81 5e 0000\nparam 81 5f 3333333f\nparam 81 60 0000803f\nparam 81 61 cdcccc3d\nparam 81 62 0600\nparam 81 63 00008040\nparam 81 64 0100\nparam 81 65 0000\nparam 81 66 00002040\nparam 81 67 00004843\nparam 81 68 00000000\nparam 81 69 0000003f\nparam 81 6a 0000\nparam 81 6b 00007a44\nparam 81 6c 0000803f\nparam 81 6d 0000803f\nparam 81 6e 0000\nparam 81 6f 6666a63f\nparam 81 70 0000803f\nparam 81 71 0000803e\nparam 81 72 0500\nparam 81 73 00004040\nparam 81 74 0000803f\nparam 81 75 0080bb45\nparam 81 76 00000000\nparam 81 77 00007a45\nparam 81 78 00007a45\nparam 81 79 0000c843\nparam 81 7a 0100\nparam 81 7b 0000b040\nparam 81 7c 6f12833a\nparam 81 7d 3582053b\nparam 81 7e 3200\nparam 81 7f 0000c842\nparam 81 80 0000\nparam 81 81 00000000\nparam 81 82 0080bb45\nparam 81 83 0100\nparam 81 84 0000fa44\nparam 81 85 0000003f\nparam 81 86 cdcc4c3e\nparam 81 87 0000003f\nparam 81 88 0000\nparam 81 89 00401c46\nparam 81 8a 00000000\nparam 81 8b 9a99993e\nparam 81 8c 0000003f\nparam 81 8d 0100\nparam 81 8e 0000a041\nparam 81 8f 00007a44\nparam 81 90 0000803f\nparam 81 91 00000000\nparam 81 92 0000\nparam 81 93 00401c46\nparam 81 94 0000f041\nparam 81 95 0000003f\nparam 81 96 0000\nparam 81 97 0000f042\nparam 81 98 0000a041\nparam 81 99 0000003f\nparam 81 9a 0000\nparam 81 9b 0000f041\nparam 81 9c 00002041\nparam 81 9d 0000003f\nparam 81 9e 0000\nparam 81 9f 00000000\nparam 81 a0 00000000\nparam 81 a1 00000000\nparam 81 a2 00000000\nparam 81 a3 00000000\nparam 81 a4 00000000\nparam 81 a5 00000000\nparam 81 a6 00000000\nparam 81 a7 00000000\nparam 81 a8 0000\nparam 81 a9 0000\nparam 81 aa 0000\nparam 81 ab 0000\nparam 81 ac 00000000\nparam 81 ad 0100\nparam 81 ae 0000\nparam 81 af ffffc7ff\nparam 81 b0 ffffffff\nparam 81 b1 0000003f\nparam 81 b2 cdcccc3d\nparam 81 b3 00c07944\nparam 81 b4 00008040\nparam 81 b5 0000803f\nparam 81 b6 00000000\nparam 81 b7 cdcccc3d\nparam 81 b8 00c07944\nparam 81 b9 00c079c4\nparam 81 ba cdcccc3d\nparam 81 bb cdcccc3d\nparam 81 bc cdcccc3d\nparam 81 bd 0000a041\nparam 81 be 0000e642\nparam 81 bf 00000000\nparam 81 c0 00000000\nparam 81 c1 0100\nparam 81 c2 0100\nparam 81 c3 00000000\nparam 81 c4 0000\nparam 81 c5 0ad7a33c\nparam 81 c6 286b6e4e\nparam 81 c7 e8fd\nparam 81 c8 1000\nparam 81 c9 0000\nparam 81 ca 0a00\nparam 81 cb 0a00\nparam 81 cc 0100\nparam 81 cd 8fc2753d\nparam 81 ce 9a99193e\nparam 81 cf 0ad7a33b\nparam 81 d0 f401\nparam 81 d1 1400\nparam 81 d2 8813\nparam 81 d3 cdcccc3d\nparam 81 d4 0000c842\nparam 81 d5 bd378635\nparam 81 d6 0000803f\nparam 81 d7 0100\nparam 81 d8 0000f041\nparam 81 d9 0100\nparam 81 da 0000803f\nparam 81 db 0000803f\nparam 81 dc 0000003f\nparam 81 dd 0000003f\nparam 81 de 0000803f\nparam 81 df 0000803f\nparam 81 e0 255b\nparam 81 e1 0000\nparam 81 e2 dd24863c\n"
+    }
+  ],
+  "absent": [],
+  "axes": [
+    {
+      "step": "0:PJ4",
+      "dir": "0:PJ5",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 160.0,
+      "driver": -1,
+      "stop_at": 0,
+      "stop_high": false,
+      "in_chip": true,
+      "enable": "0:PJ6",
+      "enable_low": true,
+      "stall": "0:PJ7",
+      "motor": {
+        "ohm": 1.18,
+        "henry": 0.0015,
+        "volt_per_rad_s": 0.1697,
+        "full_steps": 200.0,
+        "microsteps": 32.0,
+        "amps": 2.0,
+        "sense_volt_per_amp": 0.375
+      }
+    },
+    {
+      "step": "0:PJ0",
+      "dir": "0:PJ1",
+      "stop": null,
+      "dir_low_is_up": true,
+      "steps_per_mm": 160.0,
+      "driver": -1,
+      "stop_at": 0,
+      "stop_high": false,
+      "in_chip": true,
+      "enable": "0:PJ2",
+      "enable_low": true,
+      "stall": "0:PJ3",
+      "motor": {
+        "ohm": 1.18,
+        "henry": 0.0015,
+        "volt_per_rad_s": 0.1697,
+        "full_steps": 200.0,
+        "microsteps": 32.0,
+        "amps": 2.0,
+        "sense_volt_per_amp": 0.375
+      }
+    },
+    {
+      "step": "0:PJ8",
+      "dir": "0:PJ9",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 1280.0,
+      "driver": -1,
+      "stop_at": 0,
+      "stop_high": false,
+      "in_chip": true,
+      "enable": "0:PJ10",
+      "enable_low": true,
+      "stall": null,
+      "motor": {
+        "ohm": 2.3,
+        "henry": 0.005,
+        "volt_per_rad_s": 0.1729,
+        "full_steps": 200.0,
+        "microsteps": 16.0,
+        "amps": 0.8,
+        "sense_volt_per_amp": 0.375
+      }
+    },
+    {
+      "step": "1:PB5",
+      "dir": "1:PB4",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 472.11566833874303,
+      "driver": -1,
+      "stop_at": 0,
+      "stop_high": false
+    }
+  ],
+  "drivers": [],
+  "travel": [
+    [
+      -1.5,
+      272.5
+    ],
+    [
+      -2.3,
+      324.5
+    ]
+  ],
+  "frame_give": [
+    0.5,
+    0.7
+  ],
+  "sensorless": true,
+  "bed_size": [
+    260.0,
+    260.0
+  ],
+  "height": 270.0,
+  "start": [
+    130.0,
+    130.0,
+    20
+  ],
+  "hotend": {
+    "pin": "0:PD10",
+    "adc_mcu": 0,
+    "adc_channel": 64
+  },
+  "bed": {
+    "pin": "0:PC12",
+    "adc_mcu": 0,
+    "adc_channel": 75
+  },
+  "hotends": [
+    {
+      "pin": "0:PD11",
+      "adc_mcu": 0,
+      "adc_channel": 65
+    },
+    {
+      "pin": "0:PD12",
+      "adc_mcu": 0,
+      "adc_channel": 16
+    },
+    {
+      "pin": "0:PD13",
+      "adc_mcu": 0,
+      "adc_channel": 17
+    }
+  ],
+  "chamber": {
+    "mcu": 0,
+    "channel": 74
+  },
+  "thermistors": [],
+  "gauge_per_mm": 450000,
+  "wire": {
+    "0": "0:PB4",
+    "1": "1:PA15"
+  },
+  "wiper": {
+    "x0": 29.0,
+    "x1": 44.0,
+    "y": 298.0,
+    "reach": 4.0,
+    "counts": 30000.0
+  },
+  "gauges": [
+    {
+      "clock": "1:PB13",
+      "data": "1:PB14",
+      "cs1237": true,
+      "x": 0.0,
+      "y": 0.0
+    }
+  ],
+  "leds": [],
+  "held_low": {
+    "0": "1:PA11"
+  },
+  "fans": [
+    {
+      "drive0": null,
+      "drive1": null,
+      "tach": "0:PD7",
+      "drive_low": false
+    },
+    {
+      "drive0": "1:PB7",
+      "drive1": null,
+      "tach": "1:PA12",
+      "drive_low": false
+    },
+    {
+      "drive0": "1:PB15",
+      "drive1": null,
+      "tach": "1:PC13",
+      "drive_low": true
+    }
+  ],
+  "accels": [
+    {
+      "type": "lsm6dso",
+      "cs": "1:PA4",
+      "clk": "1:PA5",
+      "mosi": "1:PA7",
+      "miso": "1:PA6",
+      "map": [
+        3,
+        1,
+        2
+      ],
+      "feels": "xy"
+    }
+  ],
+  "i2c": [
+    {
+      "type": "pcf8574",
+      "scl": "0:PA8",
+      "sda": "0:PD15",
+      "address": 32,
+      "pins": 170
+    }
+  ],
+  "changer": {
+    "places": [
+      {
+        "pin": "0:PA3",
+        "x": 34.0
+      },
+      {
+        "pin": "0:PA2",
+        "x": 92.0
+      },
+      {
+        "pin": "0:PB10",
+        "x": 150.0
+      },
+      {
+        "pin": "0:PE15",
+        "x": 208.0
+      }
+    ],
+    "place_y": 312.0,
+    "place_on": false,
+    "head": "1:PA8",
+    "head_on": false,
+    "clamp": "1:PA10",
+    "clamp_on": false,
+    "clamp_motor": "1:PB2",
+    "clamp_motor_on": false,
+    "clamp_travel": 3.0,
+    "in_head": -1,
+    "front": 306.2,
+    "slot": [
+      -1.0,
+      7.01
+    ],
+    "buttons": [
+      {
+        "pin": "0:PA4",
+        "on": false,
+        "x": 2.4,
+        "y": 310.0,
+        "axis": "x",
+        "toward": -1
+      },
+      {
+        "pin": "0:PB11",
+        "on": false,
+        "x": 9.6,
+        "y": 312.5,
+        "axis": "y",
+        "toward": 1
+      },
+      {
+        "pin": "0:PA5",
+        "on": false,
+        "x": 263.5,
+        "y": 312.5,
+        "axis": "y",
+        "toward": 1
+      }
+    ]
+  },
+  "x_stop": {
+    "x": 265.6,
+    "y0": 222.0,
+    "y1": 238.0
+  },
+  "eddy": {
+    "capture": "0:PA15",
+    "enable": "0:PD4",
+    "x": 22.0,
+    "y": 270.0,
+    "hz": 1200000,
+    "rise": 40000,
+    "width": 1.5,
+    "reach": 1.0
+  },
+  "box": {
+    "filament": 0,
+    "cut_switch": "1:PB9",
+    "paths": 4
+  },
+  "guesses": [
+    "where the frame stops stepper_x: [-1.5, 272.5]",
+    "where the frame stops stepper_y: [-2.3, 324.5]",
+    "3 motors are driven by the mainboard's chip itself: their coils are simulated from the [mclib] figures, without load or inertia; an axis is where the steps the firmware counts put it, the frame apart",
+    "how far the belts give when the carriage stands against the frame: 0.5 mm in X, 0.7 mm in Y",
+    "heaters: 60 W hotend, 300 W bed",
+    "how stiff the nozzle's pressure sensor is: 450000 per mm",
+    "how hard the nozzle wiper pushes: 30000 counts of the nozzle sensor",
+    "speed signal 0:PD7 belongs to the fan switched by nothing",
+    "speed signal 1:PA12 belongs to the fan switched by 1:PB7",
+    "speed signal 1:PC13 belongs to the fan switched by 1:PB15",
+    "the PCF8574's pins read 0xaa: four 0.4 mm nozzles",
+    "the nozzle changer: places at X 34 mm and every 58 mm, Y 312; the clamp opens after 3 mm of the extruder running back; all hot ends in the rack at power-on",
+    "where the filament cutter stops the head: X 265.6 mm at Y 230 mm",
+    "the eddy-current sensor: 1.2 MHz, 40 kHz more with a nozzle on it, falling off over 1.5 mm sideways and 1 mm of height"
+  ],
+  "heat": {
+    "fast": 20.0,
+    "scale": 1.0
+  }
+}

@@ -1,0 +1,13 @@
+{
+ "schema": "device",
+ "id": "endstop/hi-z-limits",
+ "kind": "endstop",
+ "name": "Hi Z limit switches",
+ "machine_kinds": [
+  "z-limit-switches"
+ ],
+ "about": "Two switches at the Z axis's end on the Hi and K2.",
+ "sources": [
+  "host/core/src/cfg.rs z_limits"
+ ]
+}

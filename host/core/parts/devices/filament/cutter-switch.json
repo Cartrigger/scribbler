@@ -1,0 +1,19 @@
+{
+ "schema": "device",
+ "id": "filament/cutter-switch",
+ "kind": "filament",
+ "name": "Filament cutter switch",
+ "machine_kinds": [
+  "cutter-switch"
+ ],
+ "about": "The switch at the cutter ([box] switch_pin, or the K1 CFS kit's).",
+ "pins": {
+  "pin": {
+   "dir": "in"
+  }
+ },
+ "sources": [
+  "host/core/src/cfg.rs cut_switch",
+  "host/core/src/hardware_mods.rs"
+ ]
+}

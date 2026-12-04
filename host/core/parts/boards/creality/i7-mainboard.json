@@ -1,0 +1,142 @@
+{
+ "schema": "board",
+ "id": "creality/i7-mainboard",
+ "name": "SPARKX i7 mainboard chip (CR3CN250101C13)",
+ "about": "The SPARKX i7's motion chip (the i8 on the i7's board too).",
+ "chips": [
+  {
+   "id": "mcu",
+   "family": "gd32f303"
+  }
+ ],
+ "fits": [
+  {
+   "model": "sparkx-i7",
+   "chip": "mcu"
+  },
+  {
+   "model": "sparkx-i8",
+   "chip": "mcu"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA4": {
+   "uses": [
+    "drivers[2].tx (sparkx-i7, sparkx-i8)",
+    "drivers[2].rx (sparkx-i7, sparkx-i8)"
+   ]
+  },
+  "PA6": {
+   "uses": [
+    "drivers[1].diag (sparkx-i7, sparkx-i8)"
+   ]
+  },
+  "PA8": {
+   "uses": [
+    "drivers[0].diag (sparkx-i7, sparkx-i8)",
+    "cutter.stalled (sparkx-i7, sparkx-i8)"
+   ]
+  },
+  "PA9": {
+   "uses": [
+    "drivers[0].tx (sparkx-i7, sparkx-i8)",
+    "drivers[0].rx (sparkx-i7, sparkx-i8)"
+   ]
+  },
+  "PA10": {
+   "uses": [
+    "drivers[1].tx (sparkx-i7, sparkx-i8)",
+    "drivers[1].rx (sparkx-i7, sparkx-i8)"
+   ]
+  },
+  "PB5": {
+   "uses": [
+    "stepper_z dir (sparkx-i7, sparkx-i8)"
+   ]
+  },
+  "PB6": {
+   "uses": [
+    "stepper_z step (sparkx-i7, sparkx-i8)"
+   ]
+  },
+  "PB7": {
+   "uses": [
+    "stepper_y dir (sparkx-i7, sparkx-i8)"
+   ]
+  },
+  "PB8": {
+   "uses": [
+    "stepper_y step (sparkx-i7, sparkx-i8)"
+   ]
+  },
+  "PB9": {
+   "uses": [
+    "stepper_x dir (sparkx-i7, sparkx-i8)"
+   ]
+  },
+  "PB10": {
+   "uses": [
+    "stepper_x step (sparkx-i7, sparkx-i8)"
+   ]
+  },
+  "PB12": {
+   "uses": [
+    "stepper_y stop (sparkx-i7, sparkx-i8)"
+   ]
+  },
+  "PC4": {
+   "uses": [
+    "bed thermistor/analogue in (sparkx-i7, sparkx-i8)"
+   ]
+  },
+  "PC7": {
+   "uses": [
+    "wire.0 (sparkx-i7, sparkx-i8)"
+   ]
+  },
+  "PC8": {
+   "uses": [
+    "bed.pin (sparkx-i7, sparkx-i8)"
+   ]
+  }
+ },
+ "soldered": [
+  {
+   "part": "driver/tmc2209",
+   "for": "stepper_x",
+   "pins": {
+    "tx": "PA9",
+    "rx": "PA9",
+    "diag": "PA8"
+   }
+  },
+  {
+   "part": "driver/tmc2209",
+   "for": "stepper_y",
+   "pins": {
+    "tx": "PA10",
+    "rx": "PA10",
+    "diag": "PA6"
+   }
+  },
+  {
+   "part": "driver/tmc2208",
+   "for": "stepper_z",
+   "pins": {
+    "tx": "PA4",
+    "rx": "PA4"
+   }
+  }
+ ],
+ "power": {
+  "in_v": 24,
+  "about": "the printer's 24 V supply"
+ },
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Creality's printer.cfg F022_CR3CN250101C13",
+  "pins and what is on them: Creality's printer.cfg F030_CR3CN250101C13_1",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

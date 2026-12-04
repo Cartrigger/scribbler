@@ -1,0 +1,18 @@
+{
+ "schema": "device",
+ "id": "probe/sv08-pad",
+ "kind": "probe",
+ "name": "SV08 nozzle-cleaning pad switch",
+ "machine_kinds": [
+  "probe"
+ ],
+ "about": "The SV08's pad.",
+ "pins": {
+  "pin": {
+   "dir": "in"
+  }
+ },
+ "sources": [
+  "host/core/src/cfg.rs pad"
+ ]
+}

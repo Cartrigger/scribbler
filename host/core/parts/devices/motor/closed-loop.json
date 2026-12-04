@@ -1,0 +1,24 @@
+{
+ "schema": "device",
+ "id": "motor/closed-loop",
+ "kind": "motor",
+ "name": "Creality closed-loop motor board (Hi X/Y, K2 X/Y/E)",
+ "machine_kinds": [
+  "stepper"
+ ],
+ "about": "A motor with its own board and firmware on an RS-485 line (boot loader, parameters, faults, stall modes). Its protocol is answered in the SoC's emulator from parameter files (rs485-*.txt); towards the chip it is step/dir with no driver of the chip's.",
+ "pins": {
+  "step": {
+   "dir": "out"
+  },
+  "dir": {
+   "dir": "out"
+  }
+ },
+ "drive": "closed-loop",
+ "sources": [
+  "qemu/hw/arm/t113_rs485.c",
+  "tools/rs485-boards.py",
+  "host/core/src/boards.json (data_options, behind)"
+ ]
+}

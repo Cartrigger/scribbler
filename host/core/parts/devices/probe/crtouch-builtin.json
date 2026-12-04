@@ -1,0 +1,22 @@
+{
+ "schema": "device",
+ "id": "probe/crtouch-builtin",
+ "kind": "probe",
+ "name": "CR-Touch (fitted by the maker)",
+ "machine_kinds": [
+  "probe"
+ ],
+ "about": "Creality's BLTouch-style servo probe as the stock configuration has it ([bltouch]).",
+ "pins": {
+  "control": {
+   "dir": "out"
+  },
+  "signal": {
+   "dir": "in"
+  }
+ },
+ "sources": [
+  "host/core/src/cfg.rs [bltouch]",
+  "qemu/hw/arm/printer_boards.c touch"
+ ]
+}

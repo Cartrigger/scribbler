@@ -1,0 +1,107 @@
+{
+ "schema": "board",
+ "id": "creality/k3-toolhead",
+ "name": "K3 tool-head board",
+ "about": "The K3's tool-head board.",
+ "chips": [
+  {
+   "id": "nozzle",
+   "family": "gd32f303"
+  }
+ ],
+ "fits": [
+  {
+   "model": "k3",
+   "chip": "nozzle"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA4": {
+   "uses": [
+    "accels[0].cs"
+   ]
+  },
+  "PA5": {
+   "uses": [
+    "accels[0].clk"
+   ]
+  },
+  "PA6": {
+   "uses": [
+    "accels[0].miso"
+   ]
+  },
+  "PA7": {
+   "uses": [
+    "accels[0].mosi"
+   ]
+  },
+  "PA8": {
+   "uses": [
+    "changer.head"
+   ]
+  },
+  "PA10": {
+   "uses": [
+    "changer.clamp"
+   ]
+  },
+  "PA11": {
+   "uses": [
+    "held_low.0"
+   ]
+  },
+  "PA12": {
+   "uses": [
+    "fans[1].tach"
+   ]
+  },
+  "PA15": {
+   "uses": [
+    "wire.1"
+   ]
+  },
+  "PB2": {
+   "uses": [
+    "changer.clamp_motor"
+   ]
+  },
+  "PB4": {
+   "uses": [
+    "extruder dir"
+   ]
+  },
+  "PB5": {
+   "uses": [
+    "extruder step"
+   ]
+  },
+  "PB7": {
+   "uses": [
+    "fans[0].drive0"
+   ]
+  },
+  "PB13": {
+   "uses": [
+    "gauges[0].clock"
+   ]
+  },
+  "PB14": {
+   "uses": [
+    "gauges[0].data"
+   ]
+  },
+  "PC13": {
+   "uses": [
+    "fans[2].tach"
+   ]
+  }
+ },
+ "soldered": [],
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Creality's printer.cfg F039_CR0CUF039C13",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

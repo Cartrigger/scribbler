@@ -1,0 +1,29 @@
+{
+ "schema": "device",
+ "id": "driver/tmc2208",
+ "kind": "driver",
+ "name": "Trinamic TMC2208 (UART)",
+ "machine_kinds": [
+  "stepper-driver"
+ ],
+ "about": "Stepper driver on a one-wire UART (also TMC2225).",
+ "pins": {
+  "tx": {
+   "dir": "out"
+  },
+  "rx": {
+   "dir": "in"
+  },
+  "diag": {
+   "dir": "in"
+  }
+ },
+ "params": {
+  "version": 32
+ },
+ "interface": "uart",
+ "sources": [
+  "TMC2208 datasheet (IOIN version 0x20)",
+  "host/core/src/cfg.rs [tmc2208 NAME]"
+ ]
+}

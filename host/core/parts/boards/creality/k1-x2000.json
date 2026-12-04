@@ -1,0 +1,43 @@
+{
+ "schema": "board",
+ "id": "creality/k1-x2000",
+ "name": "K1 family mainboard SoC (Ingenic X2000E)",
+ "about": "A host board: the SoC that runs the printer's Linux and Klipper; its emulator and options are boards.json's.",
+ "host": {
+  "board": "k1",
+  "variant": null
+ },
+ "chips": [],
+ "fits": [
+  {
+   "model": "k1",
+   "chip": "host"
+  },
+  {
+   "model": "k1-max",
+   "chip": "host"
+  },
+  {
+   "model": "k1c",
+   "chip": "host"
+  },
+  {
+   "model": "k1-se",
+   "chip": "host"
+  },
+  {
+   "model": "k1c-cfsc",
+   "chip": "host"
+  },
+  {
+   "model": "k1max-cfsc",
+   "chip": "host"
+  }
+ ],
+ "connectors": {},
+ "labels_known": false,
+ "sources": [
+  "host/core/src/boards.json \"k1\"",
+  "host/core/src/models.json pad/variant"
+ ]
+}

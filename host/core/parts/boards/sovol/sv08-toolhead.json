@@ -1,0 +1,72 @@
+{
+ "schema": "board",
+ "id": "sovol/sv08-toolhead",
+ "name": "SV08 tool-head board (STM32F103)",
+ "about": "The SV08's tool-head board, on USB.",
+ "chips": [
+  {
+   "id": "extra_mcu",
+   "family": "stm32f103"
+  }
+ ],
+ "fits": [
+  {
+   "model": "sovol-sv08",
+   "chip": "extra_mcu"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA1": {
+   "uses": [
+    "fans[0].tach"
+   ]
+  },
+  "PA5": {
+   "uses": [
+    "hotend thermistor/analogue in"
+   ]
+  },
+  "PA6": {
+   "uses": [
+    "fans[0].drive0"
+   ]
+  },
+  "PA8": {
+   "uses": [
+    "extruder step"
+   ]
+  },
+  "PB8": {
+   "uses": [
+    "extruder dir"
+   ]
+  },
+  "PB9": {
+   "uses": [
+    "hotend.pin"
+   ]
+  },
+  "PB10": {
+   "uses": [
+    "drivers[3].tx",
+    "drivers[3].rx"
+   ]
+  }
+ },
+ "soldered": [
+  {
+   "part": "driver/tmc2209",
+   "for": "extruder",
+   "pins": {
+    "tx": "PB10",
+    "rx": "PB10"
+   }
+  }
+ ],
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: the SV08's printer.cfg (community copy of the stock one, rappetor)",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

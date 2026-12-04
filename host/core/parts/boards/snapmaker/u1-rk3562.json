@@ -1,0 +1,23 @@
+{
+ "schema": "board",
+ "id": "snapmaker/u1-rk3562",
+ "name": "Snapmaker U1 main board SoC (Rockchip RK3562)",
+ "about": "A host board: the SoC that runs the printer's Linux and Klipper; its emulator and options are boards.json's.",
+ "host": {
+  "board": "rk3562",
+  "variant": null
+ },
+ "chips": [],
+ "fits": [
+  {
+   "model": "snapmaker-u1",
+   "chip": "host"
+  }
+ ],
+ "connectors": {},
+ "labels_known": false,
+ "sources": [
+  "host/core/src/boards.json \"rk3562\"",
+  "host/core/src/models.json pad/variant"
+ ]
+}

@@ -1,0 +1,14 @@
+{
+ "schema": "device",
+ "id": "unit/creality-feed-unit",
+ "kind": "unit",
+ "name": "Creality feed unit (K3, i7 nano)",
+ "machine_kinds": [
+  "unit"
+ ],
+ "about": "The K3's and i7's feed unit (settings feed_unit=...).",
+ "sources": [
+  "host/core/src/nano.rs",
+  "qemu/hw/arm/creality_nano.c"
+ ]
+}

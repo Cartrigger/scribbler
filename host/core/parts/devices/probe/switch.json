@@ -1,0 +1,18 @@
+{
+ "schema": "device",
+ "id": "probe/switch",
+ "kind": "probe",
+ "name": "Switch probe",
+ "machine_kinds": [
+  "probe"
+ ],
+ "about": "A probe that closes a switch on the bed.",
+ "pins": {
+  "pin": {
+   "dir": "in"
+  }
+ },
+ "sources": [
+  "host/core/src/cfg.rs [probe]"
+ ]
+}

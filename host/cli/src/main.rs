@@ -527,7 +527,16 @@ fn go(args: &[String]) -> Result<()> {
             let Some(cfg) = args.get(1) else { bail!("describe PRINTER.CFG [FW-DIR]") };
             let mut hints = scribbler_core::cfg::Hints::default();
             let mut fw = None;
-            for a in &args[2..] {
+            // the machine file (hw.rs): --machine-file OUT writes it; with SCRIBBLER_MACHINE_FILE=1 the description
+            // printed is the one made from it (written out and read back), for comparing the two paths
+            let mut model_v = serde_json::Value::Null;
+            let mut machine_file: Option<&str> = None;
+            let mut rest = args[2..].iter();
+            while let Some(a) = rest.next() {
+                if a == "--machine-file" {
+                    machine_file = rest.next().map(String::as_str);
+                    continue;
+                }
                 match a.split_once('=') {
                     // what a model knows besides (its chips' firmware files and families, fan signals ...)
                     Some(("model", id)) if !Path::new(a).exists() => {
@@ -535,12 +544,31 @@ fn go(args: &[String]) -> Result<()> {
                         let stand_in = std::mem::take(&mut hints.stand_in);
                         hints = scribbler_core::cfg::Hints::of_model(&model);
                         hints.stand_in.extend(stand_in);
+                        model_v = model;
                     }
                     Some((chip, donor)) if !Path::new(a).exists() => drop(hints.stand_in.insert(chip.to_string(), donor.to_string())),
                     _ => fw = Some(Path::new(a)),
                 }
             }
             let (d, guesses) = scribbler_core::cfg::describe_with(Path::new(cfg), fw, &hints)?;
+            let through = scribbler_core::hw::switched_on(&serde_json::Value::Null);
+            if machine_file.is_some() || through {
+                use scribbler_core::hw;
+                let mut m = hw::import::from_description(&d, &hw::import::Context::of_model(&model_v))?;
+                m["notes"] = serde_json::json!(guesses);
+                let text = serde_json::to_string_pretty(&m)?;
+                if let Some(f) = machine_file {
+                    std::fs::write(f, format!("{text}\n"))?;
+                }
+                if through {
+                    let back: serde_json::Value = serde_json::from_str(&text)?;
+                    for g in &guesses {
+                        eprintln!("guess: {g}");
+                    }
+                    show(&hw::compile::printer_json_upto(&back, hw::Stage::Config)?);
+                    return Ok(());
+                }
+            }
             for g in guesses {
                 eprintln!("guess: {g}");
             }

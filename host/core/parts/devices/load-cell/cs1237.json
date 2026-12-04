@@ -1,0 +1,22 @@
+{
+ "schema": "device",
+ "id": "load-cell/cs1237",
+ "kind": "load-cell",
+ "name": "Strain gauge on a CS1237",
+ "machine_kinds": [
+  "load-cell"
+ ],
+ "about": "A load cell read by a Chipsea CS1237 (the Hi's nozzle, K1 CFS-C bed).",
+ "pins": {
+  "clock": {
+   "dir": "out"
+  },
+  "data": {
+   "dir": "bidir"
+  }
+ },
+ "sources": [
+  "CS1237 datasheet",
+  "host/core/src/cfg.rs [prtouch_v3]"
+ ]
+}

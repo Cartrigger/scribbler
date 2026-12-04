@@ -1,0 +1,104 @@
+{
+ "schema": "board",
+ "id": "creality/k1-bed-board",
+ "name": "K1 family bed board (load cells)",
+ "about": "The K1 family's board under the bed: a GD32E230 reading the four strain gauges.",
+ "chips": [
+  {
+   "id": "bed",
+   "family": "gd32e230"
+  }
+ ],
+ "fits": [
+  {
+   "model": "k1",
+   "chip": "bed"
+  },
+  {
+   "model": "k1-max",
+   "chip": "bed"
+  },
+  {
+   "model": "k1c",
+   "chip": "bed"
+  },
+  {
+   "model": "k1-se",
+   "chip": "bed"
+  },
+  {
+   "model": "k1c-cfsc",
+   "chip": "bed"
+  },
+  {
+   "model": "k1max-cfsc",
+   "chip": "bed"
+  }
+ ],
+ "connectors": {},
+ "pins": {
+  "PA0": {
+   "uses": [
+    "gauges[1].data (k1, k1c, k1-se, k1max-cfsc)",
+    "gauges[2].data (k1-max)"
+   ]
+  },
+  "PA1": {
+   "uses": [
+    "gauges[0].data (k1, k1c, k1-se, k1max-cfsc)",
+    "gauges[3].data (k1-max)"
+   ]
+  },
+  "PA2": {
+   "uses": [
+    "gauges[1].clock (k1, k1c, k1-se, k1max-cfsc)",
+    "gauges[2].clock (k1-max)"
+   ]
+  },
+  "PA3": {
+   "uses": [
+    "gauges[2].data (k1, k1c, k1-se, k1max-cfsc)",
+    "gauges[1].data (k1-max)"
+   ]
+  },
+  "PA4": {
+   "uses": [
+    "gauges[3].data (k1, k1c, k1-se, k1max-cfsc)",
+    "gauges[0].data (k1-max)"
+   ]
+  },
+  "PA5": {
+   "uses": [
+    "gauges[0].clock (k1, k1c, k1-se, k1max-cfsc)",
+    "gauges[3].clock (k1-max)"
+   ]
+  },
+  "PA6": {
+   "uses": [
+    "gauges[2].clock (k1, k1c, k1-se, k1max-cfsc)",
+    "gauges[1].clock (k1-max)"
+   ]
+  },
+  "PA7": {
+   "uses": [
+    "gauges[3].clock (k1, k1c, k1-se, k1max-cfsc)",
+    "gauges[0].clock (k1-max)"
+   ]
+  },
+  "PB1": {
+   "uses": [
+    "wire.1 (k1, k1-max, k1c, k1-se, k1max-cfsc)"
+   ]
+  }
+ },
+ "soldered": [],
+ "labels_known": false,
+ "sources": [
+  "pins and what is on them: Creality's printer.cfg K1C_CR4CU220812S12, K1 firmware 1.3.3.5",
+  "pins and what is on them: Creality's printer.cfg K1_CR4CU220812S12, K1 firmware 1.3.3.5",
+  "pins and what is on them: Creality's printer.cfg K1_MAX_CR4CU220812S12, K1 firmware 1.3.3.5",
+  "pins and what is on them: Creality's printer.cfg k1max-x2000-cfs-c (golden printer k1max-cfsc-stock)",
+  "pins and what is on them: Creality's printer.cfg of the K1 SE (golden printer k1-se-stock)",
+  "host/core/src/cfg.rs (how printer.cfg names them), describe-all"
+ ]
+}

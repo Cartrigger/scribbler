@@ -1,0 +1,23 @@
+{
+ "schema": "board",
+ "id": "creality/hi-t113",
+ "name": "Hi mainboard SoC (Allwinner T113-i)",
+ "about": "A host board: the SoC that runs the printer's Linux and Klipper; its emulator and options are boards.json's.",
+ "host": {
+  "board": "t113",
+  "variant": "hi"
+ },
+ "chips": [],
+ "fits": [
+  {
+   "model": "hi",
+   "chip": "host"
+  }
+ ],
+ "connectors": {},
+ "labels_known": false,
+ "sources": [
+  "host/core/src/boards.json \"t113\" variant \"hi\"",
+  "host/core/src/models.json pad/variant"
+ ]
+}

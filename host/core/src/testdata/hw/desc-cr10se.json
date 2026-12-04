@@ -1,0 +1,153 @@
+{
+  "name": "Creality printer, from F003/printer.cfg",
+  "kinematics": "cartesian",
+  "corexy": false,
+  "mcus": [
+    {
+      "name": "mcu",
+      "family": "gd32f303",
+      "serial": "/dev/ttyS1",
+      "firmware": "mcu0_001_G32-mcu0_005_000.bin"
+    },
+    {
+      "name": "nozzle",
+      "family": "gd32f303",
+      "serial": "/dev/ttyS7",
+      "firmware": "noz0_001_G30-noz0_005_000.bin"
+    }
+  ],
+  "absent": [],
+  "axes": [
+    {
+      "step": "0:PC2",
+      "dir": "0:PB9",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 160.0,
+      "driver": 0,
+      "stop_at": 0,
+      "stop_high": false
+    },
+    {
+      "step": "0:PB8",
+      "dir": "0:PB7",
+      "stop": null,
+      "dir_low_is_up": false,
+      "steps_per_mm": 106.66666666666667,
+      "driver": 1,
+      "stop_at": 0,
+      "stop_high": false
+    },
+    {
+      "step": "0:PB6",
+      "dir": "0:PB5",
+      "stop": null,
+      "dir_low_is_up": true,
+      "steps_per_mm": 800.0,
+      "driver": 2,
+      "stop_at": 0,
+      "stop_high": false
+    },
+    {
+      "step": "1:PB5",
+      "dir": "1:PB4",
+      "stop": null,
+      "dir_low_is_up": true,
+      "steps_per_mm": 424.96679946879146,
+      "driver": 3,
+      "stop_at": 0,
+      "stop_high": false
+    }
+  ],
+  "drivers": [
+    {
+      "tx": "0:PB12",
+      "rx": "0:PB12",
+      "diag": "0:PB10",
+      "version": 33
+    },
+    {
+      "tx": "0:PB13",
+      "rx": "0:PB13",
+      "diag": "0:PB11",
+      "version": 33
+    },
+    {
+      "tx": "0:PB14",
+      "rx": "0:PB14",
+      "diag": null,
+      "version": 33
+    },
+    {
+      "tx": "1:PB10",
+      "rx": "1:PB10",
+      "diag": null,
+      "version": 33
+    }
+  ],
+  "travel": [
+    [
+      -10.7,
+      243.5
+    ],
+    [
+      -5.7,
+      225.5
+    ]
+  ],
+  "sensorless": true,
+  "bed_size": [
+    220.0,
+    220.0
+  ],
+  "height": 270.0,
+  "start": [
+    110.0,
+    110.0,
+    20
+  ],
+  "hotend": {
+    "pin": "1:PB8",
+    "adc_mcu": 1,
+    "adc_channel": 0
+  },
+  "bed": {
+    "pin": "0:PB2",
+    "adc_mcu": 0,
+    "adc_channel": 14
+  },
+  "thermistors": [],
+  "touch": {
+    "control": "1:PA10",
+    "signal": "1:PA9"
+  },
+  "gauge_per_mm": 20000,
+  "wire": {
+    "0": "0:PA8",
+    "1": "1:PA15"
+  },
+  "gauges": [
+    {
+      "adc_mcu": 1,
+      "adc_channel": 9,
+      "x": 0.0,
+      "y": 0.0
+    }
+  ],
+  "leds": [],
+  "held_low": {
+    "0": "0:PC6"
+  },
+  "fans": [],
+  "accel": {
+    "cs": "1:PA4",
+    "clk": "1:PA5",
+    "mosi": "1:PA7",
+    "miso": "1:PA6",
+    "map": [
+      -2,
+      3,
+      1
+    ]
+  }
+}

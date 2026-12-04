@@ -1,0 +1,14 @@
+{
+ "schema": "device",
+ "id": "filament/box-coupling",
+ "kind": "filament",
+ "name": "Coupling to filament boxes",
+ "machine_kinds": [
+  "box-coupling"
+ ],
+ "about": "What the machine shares with filament units (which held-low switch the filament arrives at, the cutter's switch, paths).",
+ "sources": [
+  "host/core/src/machine.rs box_member",
+  "host/core/src/cfg.rs box_coupling"
+ ]
+}

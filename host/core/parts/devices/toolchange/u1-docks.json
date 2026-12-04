@@ -1,0 +1,14 @@
+{
+ "schema": "device",
+ "id": "toolchange/u1-docks",
+ "kind": "toolchange",
+ "name": "Snapmaker U1 tool docks",
+ "machine_kinds": [
+  "tool-docks"
+ ],
+ "about": "Four heads in docks along the back, each with its extruder motor and driver.",
+ "sources": [
+  "host/core/src/cfg.rs docks",
+  "qemu/hw/arm/printer_boards.c docks_update"
+ ]
+}

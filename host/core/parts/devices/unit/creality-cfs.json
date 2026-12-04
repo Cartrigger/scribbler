@@ -1,0 +1,15 @@
+{
+ "schema": "device",
+ "id": "unit/creality-cfs",
+ "kind": "unit",
+ "name": "Creality CFS / CFS-C / CFS lite / CFS mini",
+ "machine_kinds": [
+  "unit"
+ ],
+ "about": "Filament units on the RS-485 line or USB/CAN (settings cfs=..., attachments units).",
+ "sources": [
+  "host/core/src/attachments.json units",
+  "host/core/src/cfs.rs",
+  "qemu/hw/arm/unit_frame.c"
+ ]
+}

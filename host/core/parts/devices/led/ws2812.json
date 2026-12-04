@@ -1,0 +1,19 @@
+{
+ "schema": "device",
+ "id": "led/ws2812",
+ "kind": "led",
+ "name": "WS2812 / NeoPixel strip",
+ "machine_kinds": [
+  "led-strip"
+ ],
+ "about": "Addressable RGB lights on one data pin (up to 64 a strip).",
+ "pins": {
+  "pin": {
+   "dir": "out"
+  }
+ },
+ "sources": [
+  "WS2812B datasheet",
+  "qemu/hw/arm/printer_boards.c LED_MAX"
+ ]
+}

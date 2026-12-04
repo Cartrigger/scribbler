@@ -1,0 +1,28 @@
+{
+ "schema": "board",
+ "id": "generic/klipper-can-toolhead",
+ "name": "Klipper CAN tool-head board (STM32F103)",
+ "about": "scribbler's attachable CAN tool head: an STM32F103 running upstream Klipper (tools/build-klipper-can.sh), a heater, a 100k thermistor and a fan of its own. Today it runs in a world of its own (attach.rs), not the printer's.",
+ "chips": [
+  {"id": "mcu", "family": "stm32f103"}
+ ],
+ "fits": [],
+ "connectors": {
+  "HEATER": {"pins": {"gate": "PA1"}},
+  "TH0": {"pins": {"signal": "PA0"}},
+  "FAN": {"pins": {"gate": "PA8"}},
+  "CAN": {"pins": {"rx": "PB8", "tx": "PB9"}}
+ },
+ "pins": {
+  "PA0": {"uses": ["thermistor (EPCOS 100K B57560G104F)"]},
+  "PA1": {"uses": ["heater"]},
+  "PA8": {"uses": ["fan"]},
+  "PB8": {"uses": ["CAN rx"]},
+  "PB9": {"uses": ["CAN tx"]}
+ },
+ "soldered": [],
+ "firmware": {"build": "tools/build-klipper-can.sh {bitrate}", "file": "klipper-can-f103-{bitrate}.bin", "klipper": "upstream Klipper v0.13.0, no boot loader, 8 MHz crystal"},
+ "labels_known": true,
+ "labels_about": "the connector names are scribbler's own (this board exists only in the emulator); the pins are attachments.json's",
+ "sources": ["host/core/src/attachments.json units.klipper-toolhead", "tools/build-klipper-can.sh"]
+}

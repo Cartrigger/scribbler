@@ -1,0 +1,28 @@
+{
+ "schema": "device",
+ "id": "driver/tmc2240",
+ "kind": "driver",
+ "name": "Trinamic TMC2240 (SPI)",
+ "machine_kinds": [
+  "stepper-driver"
+ ],
+ "about": "Stepper driver on an SPI bus of the chip (the Snapmaker U1's X and Y).",
+ "pins": {
+  "cs": {
+   "dir": "out"
+  },
+  "diag": {
+   "dir": "in"
+  }
+ },
+ "params": {
+  "version": 64,
+  "spi": "the chip's SPI bus number"
+ },
+ "interface": "spi",
+ "sources": [
+  "TMC2240 datasheet (IOIN version 0x40)",
+  "qemu/hw/arm/printer_boards.c TMC2240 model",
+  "host/core/src/cfg.rs [tmc2240 NAME]"
+ ]
+}

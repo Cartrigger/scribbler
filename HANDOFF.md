@@ -1481,6 +1481,11 @@ Open items that have a cause to find or a piece to build; the sections above hav
     on the guest's clock.
   - A per-printer option, off by default, shown in the window ("fast-forward 6x") and in the
     tweaks panel below.
+  - The owner (2026-12-03): a checkbox in the printer window's menu and in the UI, and NOT on by
+    default - "it's another way we're not faithful to the real world". No preset or dial turns
+    it on by itself; while it is active the window says so.
+  - Build it on the U1 performance work's idle vCPU sleep (a vCPU that knows its next timer):
+    when every emulator sleeps until some moment, time can jump to the earliest one.
 - **A tweaks engine** (added 2026-12-01, the owner's proposal): a panel in the printer window,
   enabled like the console, with settings the user changes there and that we apply.
   **Step 1 DONE (2026-12-02)**, see "The tweaks engine, step 1" at the end: the catalogue as data

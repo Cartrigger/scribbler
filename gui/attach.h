@@ -314,6 +314,11 @@ private:
         render->addItem(tr("on the GPU where there is one, else in software"), "auto");
         render->addItem(tr("in software"), "software");
         render->setCurrentIndex(cur["render"].toString() == "software" ? 1 : 0);
+        auto *identity = new QComboBox;
+        identity->addItem(tr("a plain UVC camera"), "generic");
+        identity->addItem(tr("Creality's camera (the K1 family's stock camera service takes it)"), "creality");
+        identity->setCurrentIndex(cur["identity"].toString() == "creality" ? 1 : 0);
+        identity->setToolTip(kind["identities"].toObject()["creality"].toString());
         f->addRow(tr("Name"), name);
         f->addRow(tr("Where it is"), pos.first);
         f->addRow(tr("Looks at"), look.first);
@@ -323,6 +328,7 @@ private:
         f->addRow(tr("Rate"), fps);
         f->addRow(tr("Transfer"), transfer);
         f->addRow(tr("Pictures drawn"), render);
+        f->addRow(tr("It says it is"), identity);
         auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
         f->addRow(bb);
         connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
@@ -335,7 +341,7 @@ private:
             words << "name=" + name->text().trimmed();
         words << "pos=" + triple(pos.second) << "look=" + triple(look.second) << QStringLiteral("fov=%1").arg(fov->value()) << "res=" + res->currentText()
               << QStringLiteral("fps=%1").arg(fps->value()) << "transfer=" + transfer->currentData().toString() << "on=" + on->currentData().toString()
-              << "render=" + render->currentData().toString();
+              << "render=" + render->currentData().toString() << "identity=" + identity->currentData().toString();
         act("webcam", words.join(' '));
     }
 

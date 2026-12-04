@@ -96,6 +96,15 @@
 
 #define UVC_TERMINAL_CAMERA 1
 #define UVC_TERMINAL_OUT    2
+#define VC_EXTENSION_UNIT   0x06
+#define UVC_XU_ID           3           /* identity=creality: the unit cam_util asks first */
+#define UVC_XU_FW_SELECTOR  12
+#define UVC_XU_FW_LEN       60
+
+/* the extension unit's GUID: scribbler's own (nothing reads it) */
+static const uint8_t uvc_guid_xu[16] = {
+    's', 'c', 'r', 'i', 'b', 'b', 'l', 'e', 'r', '-', 'u', 'v', 'c', '-', 'x', 'u'
+};
 
 typedef struct UvcSize {
     uint16_t w, h;
@@ -173,7 +182,7 @@ static uint32_t uvc_frame_max(const UvcSize *s)
  * interface (VS), one after the other into buf; where each begins in at[] (*n of them).
  * Returns the bytes written.
  */
-static int uvc_vc_descs(uint8_t *buf, int *at, int *n)
+static int uvc_vc_descs(uint8_t *buf, int *at, int *n, bool xu)
 {
     uint8_t *p = buf;
 
@@ -181,7 +190,7 @@ static int uvc_vc_descs(uint8_t *buf, int *at, int *n)
     at[(*n)++] = p - buf;           /* header: UVC 1.1, one streaming interface (1) */
     p[0] = 13, p[1] = CS_INTERFACE, p[2] = VC_HEADER;
     put16(p + 3, 0x0110);
-    put16(p + 5, 13 + 18 + 9);
+    put16(p + 5, 13 + 18 + (xu ? 27 : 0) + 9);
     put32(p + 7, UVC_CLOCK);
     p[11] = 1, p[12] = 1;
     p += 13;
@@ -191,13 +200,69 @@ static int uvc_vc_descs(uint8_t *buf, int *at, int *n)
     put16(p + 4, 0x0201);
     p[14] = 3;
     p += 18;
-    at[(*n)++] = p - buf;           /* the streaming output terminal, fed by the camera */
+    if (xu) {                       /* identity=creality: the vendor's extension unit, between the two */
+        at[(*n)++] = p - buf;
+        memset(p, 0, 27);
+        p[0] = 27, p[1] = CS_INTERFACE, p[2] = VC_EXTENSION_UNIT, p[3] = UVC_XU_ID;
+        memcpy(p + 4, uvc_guid_xu, 16);
+        p[20] = 1;                  /* bNumControls */
+        p[21] = 1, p[22] = UVC_TERMINAL_CAMERA;     /* one input: the camera */
+        p[23] = 2;                  /* bControlSize: selectors 1..16 */
+        put16(p + 24, 1 << (UVC_XU_FW_SELECTOR - 1));
+        p += 27;
+    }
+    at[(*n)++] = p - buf;           /* the streaming output terminal, fed by the camera (or the unit) */
     memset(p, 0, 9);
     p[0] = 9, p[1] = CS_INTERFACE, p[2] = VC_OUTPUT_TERMINAL, p[3] = UVC_TERMINAL_OUT;
     put16(p + 4, 0x0101);
-    p[7] = UVC_TERMINAL_CAMERA;
+    p[7] = xu ? UVC_XU_ID : UVC_TERMINAL_CAMERA;
     p += 9;
     return p - buf;
+}
+
+/*
+ * identity=creality: what the K1 family's stock camera service asks of its camera (Creality's
+ * firmware read, not copied: auto_uvc.sh, cam_util, cam_app of the K1 line's 1.3.x).
+ * - cam_util -g asks the extension unit 3, control 12 (else unit 6, control 15) for 60 bytes with
+ *   UVCIOC_CTRL_QUERY GET_CUR and prints them as "FwVersion: %s".
+ * - auto_uvc.sh takes characters 15..23 of that as the camera's maker ("manufactory") and 25..30
+ *   as its firmware version, and writes them to /tmp/.cam_version; without it cam_app ends.
+ * - cam_app streams only from a maker in its list: STsmart_-, STJC-000I, JHTG-66K1, CCX2F3299,
+ *   CCX2F3298; auto_uvc.sh offers a firmware update to the first two (from /usr/share/uvc/fw).
+ * What real modules report there is known only from a real module: this camera says it is a
+ * CCX2F3299 (one of the accepted ones that is never offered an update) with version 000100, the
+ * first fifteen characters naming the emulator.
+ */
+static const char uvc_creality_fw[] = "SCRIBBLER_UVC__" "CCX2F3299" "_" "000100";
+
+/* A request to the extension unit: the bytes answered into data (at most len), or -1 (a stall). */
+static int uvc_xu_request(int req, int selector, uint8_t *data, int len)
+{
+    if (selector != UVC_XU_FW_SELECTOR) {
+        return -1;
+    }
+    switch (req) {
+    case UVC_GET_INFO:
+        data[0] = 0x01;             /* GET only */
+        return len < 1 ? len : 1;
+    case UVC_GET_LEN:
+        put16(data, UVC_XU_FW_LEN);
+        return len < 2 ? len : 2;
+    case UVC_GET_CUR:
+    case UVC_GET_DEF:
+    case UVC_GET_MIN:
+    case UVC_GET_MAX: {
+        uint8_t v[UVC_XU_FW_LEN] = { 0 };
+
+        memcpy(v, uvc_creality_fw, sizeof(uvc_creality_fw));
+        memcpy(data, v, len < UVC_XU_FW_LEN ? len : UVC_XU_FW_LEN);
+        return len < UVC_XU_FW_LEN ? len : UVC_XU_FW_LEN;
+    }
+    case UVC_GET_RES:
+        memset(data, 0, len < UVC_XU_FW_LEN ? len : UVC_XU_FW_LEN);
+        return len < UVC_XU_FW_LEN ? len : UVC_XU_FW_LEN;
+    }
+    return -1;
 }
 
 static const uint8_t uvc_guid_yuy2[16] = {
@@ -434,10 +499,12 @@ struct UvcState {
     char *res;
     uint32_t fps;
     char *transfer;
+    char *identity;
+    bool creality;
 
     UvcConf conf;
     /* the descriptors, made for this camera's sizes and rates */
-    uint8_t vc_buf[64], vs_buf[1024];
+    uint8_t vc_buf[96], vs_buf[1024];
     USBDescOther vc_other[4], vs_other[UVC_MAX_DESCS];
     USBDescIface ifs_full[3], ifs_high[3];
     USBDescEndpoint ep_full, ep_high;
@@ -479,6 +546,15 @@ enum { STR_MANUFACTURER = 1, STR_PRODUCT, STR_SERIALNUMBER, STR_VC, STR_VS };
 static const USBDescStrings uvc_strings = {
     [STR_MANUFACTURER] = "scribbler",
     [STR_PRODUCT] = "scribbler camera",
+    [STR_SERIALNUMBER] = "SCRIBBLERCAM1",
+    [STR_VC] = "Video Control",
+    [STR_VS] = "Video Streaming",
+};
+
+/* identity=creality: the name its v4l2 device gets says so (scripts look for CREALITY in it) */
+static const USBDescStrings uvc_strings_creality = {
+    [STR_MANUFACTURER] = "scribbler",
+    [STR_PRODUCT] = "CREALITY CAM (scribbler)",
     [STR_SERIALNUMBER] = "SCRIBBLERCAM1",
     [STR_VC] = "Video Control",
     [STR_VS] = "Video Streaming",
@@ -712,6 +788,14 @@ static void uvc_handle_control(USBDevice *dev, USBPacket *p, int request, int va
         uvc_stop(s, "the guest stopped the stream");        /* uvcvideo's STREAMOFF in bulk mode */
         return;
     }
+    if (s->creality && (request >> 8) == (USB_TYPE_CLASS | USB_RECIP_INTERFACE | USB_DIR_IN) && (index & 0xff) == 0 && (index >> 8) == UVC_XU_ID) {
+        int n = uvc_xu_request(req, sel, data, length);
+
+        if (n >= 0) {
+            p->actual_length = n;
+            return;
+        }
+    }
     if ((request >> 8) == (USB_TYPE_CLASS | USB_RECIP_INTERFACE | USB_DIR_IN) || (request >> 8) == (USB_TYPE_CLASS | USB_RECIP_INTERFACE)) {
         if ((index & 0xff) == 1 && (sel == VS_PROBE_CONTROL || sel == VS_COMMIT_CONTROL)) {
             UvcParams v;
@@ -833,7 +917,7 @@ static void uvc_make_desc(UvcState *s)
     int at[UVC_MAX_DESCS], n, i, k;
     const bool iso = s->conf.iso;
 
-    uvc_vc_descs(s->vc_buf, at, &n);
+    uvc_vc_descs(s->vc_buf, at, &n, s->creality);
     for (i = 0; i < n; i++) {
         s->vc_other[i] = (USBDescOther) { .data = s->vc_buf + at[i] };
     }
@@ -874,7 +958,7 @@ static void uvc_make_desc(UvcState *s)
     s->dev_high.confs = &s->conf_high;
     s->desc = (USBDesc) { .id = { .idVendor = 0x1d6b, .idProduct = 0x0102, .bcdDevice = 0x0100,
                                   .iManufacturer = STR_MANUFACTURER, .iProduct = STR_PRODUCT, .iSerialNumber = STR_SERIALNUMBER },
-                          .full = &s->dev_full, .high = &s->dev_high, .str = uvc_strings };
+                          .full = &s->dev_full, .high = &s->dev_high, .str = s->creality ? uvc_strings_creality : uvc_strings };
 }
 
 static void uvc_realize(USBDevice *dev, Error **errp)
@@ -883,6 +967,11 @@ static void uvc_realize(USBDevice *dev, Error **errp)
     char err[128];
     bool iso;
 
+    if (s->identity && strcmp(s->identity, "generic") && strcmp(s->identity, "creality")) {
+        error_setg(errp, "identity: generic or creality, not \"%s\"", s->identity);
+        return;
+    }
+    s->creality = s->identity && !strcmp(s->identity, "creality");
     if (s->transfer && strcmp(s->transfer, "bulk") && strcmp(s->transfer, "iso")) {
         error_setg(errp, "transfer: bulk or iso, not \"%s\"", s->transfer);
         return;
@@ -918,6 +1007,7 @@ static const Property uvc_properties[] = {
     DEFINE_PROP_STRING("res", UvcState, res),
     DEFINE_PROP_UINT32("fps", UvcState, fps, 15),
     DEFINE_PROP_STRING("transfer", UvcState, transfer),
+    DEFINE_PROP_STRING("identity", UvcState, identity),
 };
 
 static void uvc_class_init(ObjectClass *oc, const void *data)
@@ -1011,10 +1101,29 @@ int main(void)
     CHECK(uvc_conf_make(&c, "3840x2160", 5, false, err, sizeof(err)) && c.def_size == 3);
 
     /* descriptors */
-    len = uvc_vc_descs(b, at, &n);
+    len = uvc_vc_descs(b, at, &n, false);
     CHECK(n == 3 && len == 40 && (int)get16(b + 5) == len && get16(b + 3) == 0x0110);
     CHECK(b[at[1] + 2] == VC_INPUT_TERMINAL && get16(b + at[1] + 4) == 0x0201 && b[at[1]] == 18);
     CHECK(b[at[2] + 2] == VC_OUTPUT_TERMINAL && b[at[2] + 7] == b[at[1] + 3]);
+    /* identity=creality: camera -> extension unit 3 (control 12) -> output, as uvcvideo chains them */
+    len = uvc_vc_descs(b, at, &n, true);
+    CHECK(n == 4 && len == 67 && (int)get16(b + 5) == len);
+    CHECK(b[at[2] + 2] == VC_EXTENSION_UNIT && b[at[2]] == 27 && b[at[2] + 3] == UVC_XU_ID);
+    CHECK(b[at[2] + 21] == 1 && b[at[2] + 22] == UVC_TERMINAL_CAMERA && b[at[2] + 23] == 2);
+    CHECK(get16(b + at[2] + 24) == 1u << 11 && b[at[2]] == 24 + 1 + 2);
+    CHECK(b[at[3] + 2] == VC_OUTPUT_TERMINAL && b[at[3] + 7] == UVC_XU_ID);
+    {
+        uint8_t v[64];
+        char fw[61] = { 0 };
+
+        CHECK(uvc_xu_request(UVC_GET_INFO, 12, v, 1) == 1 && v[0] == 1);
+        CHECK(uvc_xu_request(UVC_GET_LEN, 12, v, 2) == 2 && get16(v) == 60);
+        CHECK(uvc_xu_request(UVC_GET_CUR, 12, v, 60) == 60);
+        memcpy(fw, v, 60);
+        /* what auto_uvc.sh cuts out of it: the maker at 15 (9), the version at 25 (6) */
+        CHECK(!strncmp(fw + 15, "CCX2F3299", 9) && !strncmp(fw + 25, "000100", 6) && !strchr(fw, ' ') && strlen(fw) == 31);
+        CHECK(uvc_xu_request(UVC_GET_CUR, 15, v, 60) == -1);
+    }
     uvc_conf_make(&c, NULL, 15, false, err, sizeof(err));
     check_vs(&c);
     uvc_conf_make(&c, "800x600", 20, true, err, sizeof(err));

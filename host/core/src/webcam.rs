@@ -12,12 +12,16 @@
 //!   (gui/camera.h: the 3D view's scene, on the GPU where the session has one, else drawn in
 //!   software). A camera nobody reads costs nothing: no renderer, no requests.
 //! - Kept with the printer: machine.json "attachments": {"cameras": [{name, type: "webcam", pos,
-//!   look, fov, res, fps, transfer, on, render}]}; what is left out comes from attachments.json
+//!   look, fov, res, fps, transfer, on, render, identity}]}; what is left out comes from attachments.json
 //!   "cameras" (the camera's defaults, and where the model's own camera is).
 //! - Coordinates: mm, as looks.json's world - X and Y as the firmware's (the bed's front left
 //!   corner 0, 0), Z 0 the bed's surface at its lowest (a K1's bed goes down; a bed slinger's
 //!   bed is at Z 0). `on`: frame (stands still), head (pos and look from the nozzle's tip: a
 //!   nozzle cam), bed (from the bed's front left corner at its surface: a bed cam).
+//! - `identity`: generic (a plain UVC camera, 1d6b:0102) or creality - the same camera that also
+//!   answers what the K1 family's stock camera service asks of Creality's camera module (an
+//!   extension unit with its firmware string: scribbler_uvc.c says what and why), so cam_app
+//!   streams it as its own camera.
 //!
 //! The renderer's protocol, the same as the camera's on the socket (one request at a time):
 //! "want SEQ mjpeg|yuyv W H" -> "frame LEN" + LEN bytes | "same" | "none TEXT"; the renderer may
@@ -120,7 +124,7 @@ fn place(m: &Machine) -> Value {
 pub fn settings(m: &Machine, cam: &Value) -> Value {
     let cat = catalogue();
     let p = place(m);
-    let mut s = json!({"name": cam["name"], "type": KIND, "on": "frame", "render": "auto"});
+    let mut s = json!({"name": cam["name"], "type": KIND, "on": "frame", "render": "auto", "identity": "generic"});
     for key in ["res", "fps", "fov", "transfer"] {
         s[key] = cat[KIND][key].clone();
     }
@@ -162,7 +166,7 @@ fn options(words: &[&str]) -> Result<serde_json::Map<String, Value>> {
             continue;
         }
         let Some((k, v)) = w.split_once('=') else {
-            bail!("\"{w}\"? webcam takes name= pos=x,y,z look=x,y,z fov= res=WxH fps= transfer=bulk|iso on=frame|head|bed render=auto|software");
+            bail!("\"{w}\"? webcam takes name= pos=x,y,z look=x,y,z fov= res=WxH fps= transfer=bulk|iso on=frame|head|bed render=auto|software identity=generic|creality");
         };
         let value = match k {
             "name" => json!(v),
@@ -176,7 +180,9 @@ fn options(words: &[&str]) -> Result<serde_json::Map<String, Value>> {
             "on" => bail!("on: frame (stands still), head (moves with the tool head) or bed (moves with the bed)"),
             "render" if ["auto", "software", "gpu"].contains(&v) => json!(v),
             "render" => bail!("render: auto (the GPU where there is one), software or gpu"),
-            _ => bail!("\"{w}\"? webcam takes name= pos= look= fov= res= fps= transfer= on= render="),
+            "identity" if v == "generic" || v == "creality" => json!(v),
+            "identity" => bail!("identity: generic (a plain UVC camera) or creality (answers the K1 family's stock camera service as Creality's camera module does)"),
+            _ => bail!("\"{w}\"? webcam takes name= pos= look= fov= res= fps= transfer= on= render= identity="),
         };
         o.insert(k.to_string(), value);
     }
@@ -196,7 +202,8 @@ fn device(m: &Machine, cam: &Value, index: usize) -> Result<Value> {
     let name = text(cam, "name");
     Ok(json!({"driver": "scribbler-uvc", "id": name, "bus": bus, "chardev": format!("{name}-cam"),
               "res": s["res"].as_str().unwrap_or("1280x720"), "fps": s["fps"].as_u64().unwrap_or(15),
-              "transfer": s["transfer"].as_str().unwrap_or("bulk"), "serial": format!("SCRIBBLERCAM{}", index + 1)}))
+              "transfer": s["transfer"].as_str().unwrap_or("bulk"), "identity": s["identity"].as_str().unwrap_or("generic"),
+              "serial": format!("SCRIBBLERCAM{}", index + 1)}))
 }
 
 /// What a start gives the board's emulator: a socket to the run process and a device for each camera.
@@ -290,13 +297,13 @@ pub fn attach(m: &mut Machine, words: &[&str], say: &dyn Fn(&str)) -> Result<Val
             cams[i][k] = v.clone();
         }
         let after = settings(m, &cams[i]);
-        let replug = ["res", "fps", "transfer"].iter().any(|k| before[*k] != after[*k]);
+        let replug = ["res", "fps", "transfer", "identity"].iter().any(|k| before[*k] != after[*k]);
         let cam = cams[i].clone();
         store(m, cams)?;
         if m.running() && replug {
             unplug_now(m, text(&cam, "name"))?;
             plug_now(m, &cam, i)?;
-            say(&format!("{}: changed; unplugged and plugged in again (a new size, rate or transfer)", text(&cam, "name")));
+            say(&format!("{}: changed; unplugged and plugged in again (a new size, rate, transfer or identity)", text(&cam, "name")));
         } else {
             say(&format!("{}: changed{}", text(&cam, "name"), if m.running() { " (the picture follows at once)" } else { "" }));
         }
@@ -338,7 +345,8 @@ pub fn attach(m: &mut Machine, words: &[&str], say: &dyn Fn(&str)) -> Result<Val
     cams.push(cam.clone());
     store(m, cams)?;
     let s = settings(m, &cam);
-    say(&format!("{name}: a USB webcam ({} at {} frames a second, {}), {}; {}", text(&s, "res"), s["fps"], text(&s, "transfer"),
+    say(&format!("{name}: a USB webcam ({} at {} frames a second, {}{}), {}; {}", text(&s, "res"), s["fps"], text(&s, "transfer"),
+                 if text(&s, "identity") == "creality" { ", as Creality's camera" } else { "" },
                  describe_place(&s), if m.running() { "plugged in; the printer sees it now" } else { "in the USB socket when the printer is started" }));
     Ok(s)
 }
@@ -393,7 +401,8 @@ pub fn tree(m: &Machine) -> Value {
 pub fn tree_lines(t: &Value) -> Vec<String> {
     let mut out = Vec::new();
     for c in t["attached"].as_array().into_iter().flatten() {
-        out.push(format!("  {}: USB webcam {} at {} fps, {}, {}", text(c, "name"), text(c, "res"), c["fps"], text(c, "transfer"), describe_place(c)));
+        out.push(format!("  {}: USB webcam {} at {} fps, {}{}, {}", text(c, "name"), text(c, "res"), c["fps"], text(c, "transfer"),
+                         if text(c, "identity") == "creality" { ", identity creality" } else { "" }, describe_place(c)));
         if let Some(l) = c["live"].as_object() {
             let streaming = l.get("streaming").and_then(Value::as_bool).unwrap_or(false);
             out.push(format!("      {} ({} {}x{} at {:.0} fps), {} frames asked for, {} new, {} unchanged{}",
@@ -638,7 +647,9 @@ mod tests {
 
     #[test]
     fn words() {
-        let o = options(&["pos=1,2,3.5", "look=0,0,0", "fov=60", "res=640x480", "fps=15", "transfer=iso", "on=head", "name=top"]).unwrap();
+        let o = options(&["pos=1,2,3.5", "look=0,0,0", "fov=60", "res=640x480", "fps=15", "transfer=iso", "on=head", "name=top", "identity=creality"]).unwrap();
+        assert_eq!(o["identity"], "creality");
+        assert!(options(&["identity=sonix"]).is_err());
         assert_eq!(o["pos"], json!([1.0, 2.0, 3.5]));
         assert_eq!(o["res"], "640x480");
         assert_eq!(o["fps"], 15);

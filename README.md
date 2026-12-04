@@ -603,6 +603,43 @@ scribbler detach ID bltouch
 - **Not built yet**: BTT Eddy / Eddy Duo / Eddy Coil (LDC1612), Cartographer - see HANDOFF.md,
   "Bed probes". Beacon's firmware is proprietary: not emulated.
 
+## A webcam that shows the printer
+
+A USB webcam in the printer's USB socket whose picture is scribbler's own drawing of the printer
+(the 3D view's), seen from where the camera is placed - so timelapses, failure detection, print
+farm monitoring and the firmware's own camera pages can be tried without a printer. The printer
+sees a UVC camera (MJPEG and YUYV; 640x480, 1280x720, 1920x1080; 30, 15, 10 and 5 frames a
+second; by default 1280x720 at 15); its Linux needs `uvcvideo`.
+
+```
+scribbler attach ID webcam                        # where the model's own camera is (else above the front)
+scribbler attach ID webcam pos=-50,-50,285 look=110,120,180 fov=70 res=1280x720 fps=15
+scribbler attach ID webcam name=cam pos=...       # move or turn it (the picture follows at once)
+scribbler attach ID webcam on=head pos=30,-20,10 look=0,0,0      # a nozzle camera
+scribbler attach ID webcam identity=creality      # the K1 family's stock camera service takes it
+scribbler attach ID                               # streaming or not, frames, drawn by GPU or software
+scribbler detach ID cam
+```
+
+- **Placed like a real camera**: `pos` (where it is) and `look` (the point it looks at), mm: X and
+  Y as the firmware's (the bed's front left corner 0, 0), Z 0 the bed's surface at its lowest
+  (a K1's bed goes down; a bed slinger's bed is at 0). `on=head`: both from the nozzle's tip,
+  moving with the tool head; `on=bed`: from the bed's corner, moving with the bed. `fov`: degrees
+  from top to bottom. The K1 family, the Hi and the U1 have their own camera's place as default.
+- **Nothing drawn for nobody**: the camera asks for a picture only while the printer's software
+  reads its stream; the first request starts the drawing program (`scribbler-gui --camera`, no
+  window), which ends two seconds after the last. A camera nobody reads costs nothing; a still
+  printer being watched costs almost nothing (an unchanged picture is sent again, not drawn).
+- **GPU or software**: drawn on the GPU where the desktop session gives OpenGL, else in software
+  (`render=software` or `SCRIBBLER_CAMERA_SOFTWARE=1` force it). `attach ID` says which.
+- `transfer=bulk` (default) or `iso` (isochronous, as most webcams); hot-plugged into a running
+  printer; kept with the printer and its snapshots.
+- **Stock firmware**: the K1 family's camera service (auto_uvc.sh, cam_app) takes only
+  Creality's camera modules; `identity=creality` makes the camera answer as one. SimpleAF's
+  ustreamer and other mainline set-ups (crowsnest, mjpg-streamer) take any UVC camera. The
+  Snapmaker U1's stock camera service uses its built-in camera only.
+- The window: USB page, "Adapters and units", **Add a camera…** / **Change the camera…**.
+
 ## Tweaks and presets
 
 Settings that speed a printer up or change how it is emulated, saved with the printer (its

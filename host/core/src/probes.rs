@@ -236,7 +236,7 @@ pub fn attach(m: &mut Machine, what: &str, words: &[&str], say: &dyn Fn(&str)) -
                    "unplugs": unplugs});
     probes.push(p.clone());
     crate::attach::store_probes(m, probes)?;
-    say(&format!("{name}: a {} on {} ({}), {x} / {y} mm from the nozzle, triggering with the nozzle {z} mm over the bed under it{}",
+    say(&format!("{name}: {}, on {} ({}), {x} / {y} mm from the nozzle, triggering with the nozzle {z} mm over the bed under it{}",
                  text(&t, "name"), on, pins.iter().map(|q| cfg_pin(&desc, q)).collect::<Vec<_>>().join(", "),
                  if m.running() { " - fitted at the printer's next start (switch it off and on: a probe is fitted with the power off)" } else { "" }));
     if let Some(u) = &p["unplugs"].as_str() {

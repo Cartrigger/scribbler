@@ -3008,11 +3008,37 @@ static void board_uart_out(void *opaque, int uart, uint8_t b)
     McuLink *l = opaque;
     BoardState *s = l->board;
     int tx = l->index << 8 | (uart == 3 ? GD32_PIN('B', 10) : GD32_PIN('A', 2)), i;
+    bool wired = false;
+
+    for (i = 0; i < s->d->ndriver; i++) {
+        wired |= s->driver[i].tx_pin == tx && s->driver[i].uart_timer;
+    }
+    if (wired && b == 0x05) {
+        /* the wire quiet before a request: what the chip had not taken is gone (the firmware
+         * re-arms its DMA read for each request [c5_eboard.c]; a reply it missed would
+         * otherwise sit in the ring and put every frame after out of step) */
+        n32_uart_clear(pin_mcu(s, tx), uart);
+    }
+    if (wired) {
+        /* the driver's one wire joins the port's sender and receiver, and the chip hears
+         * its own request on it (the firmware's DMA read captures the echo with the answer
+         * [c5_eboard.c]; its pins are each on a side of the wire, so the USART's own
+         * half-duplex echo does not happen) */
+        uint8_t echo = b;
+
+        n32_uart_in(pin_mcu(s, tx), uart, &echo, 1);
+    }
 
     for (i = 0; i < s->d->ndriver; i++) {
         Driver *d = &s->driver[i];
 
         if (d->tx_pin != tx || !d->uart_timer || (!d->ulen && b != 0x05)) {
+            continue;
+        }
+        /* several drivers on one wire and all at one address (the Creator 5's four extruders):
+         * the first is the wire's one voice - with all of them answering, the datagrams' answers
+         * overrun what the firmware's DMA read takes, and every frame after is out of step */
+        if (d > &s->driver[0] && d > d->board->driver && (d - 1)->tx_pin == tx && (d - 1)->uart_timer) {
             continue;
         }
         d->ubuf[d->ulen++] = b;

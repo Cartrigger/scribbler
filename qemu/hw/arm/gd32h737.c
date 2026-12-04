@@ -152,7 +152,7 @@ enum { PAGE_NONE, PAGE_TIMER, PAGE_USART, PAGE_ADC, PAGE_KEEP_TRIGSEL, PAGE_DMA,
 
 struct GD32H7 {
     GD32State *chip;
-    MemoryRegion itcm, dtcm, axi, io_apb, io_fmc, io_ahb4, io_mpu, io_demcr;
+    MemoryRegion itcm, itcm_alias, dtcm, axi, io_apb, io_fmc, io_ahb4, io_mpu, io_demcr;
     uint32_t mpu_ctrl, mpu_rnr, mpu_rbar[MPU_REGIONS], mpu_rasr[MPU_REGIONS], demcr;
     AddressSpace as;
     uint8_t page_kind[APB_SIZE / 0x400], page_index[APB_SIZE / 0x400];
@@ -981,6 +981,21 @@ void gd32h737_map(GD32State *s, Object *owner, const char *name)
     memory_region_add_subregion(&s->mem, FLASH_BASE, &s->flash);
     memory_region_init_ram(&h->itcm, NULL, n_itcm, ITCM_SIZE, &error_fatal);
     memory_region_add_subregion(&s->mem, 0, &h->itcm);
+    /* ITCM's alias: the firmware copies its code to ITCM at 0 and runs it there, but the
+     * chip also answers at 0x1FF00000 (the Creator 5's Kalico build writes data through
+     * the alias: without this it takes a bus fault, c5_mainboardgd_fault.c reports it) */
+    memory_region_init_alias(&h->itcm_alias, NULL, "h737.itcm-alias", &h->itcm, 0, ITCM_SIZE);
+    memory_region_add_subregion(&s->mem, 0x1ff00000, &h->itcm_alias);
+    /* Factory temperature-sensor calibration, where the chip keeps it (0x1FF0F7C0/.C2:
+     * the ADC at 25 C and at -40 C, 12-bit at 3.3 V - the values a GD32H737 leaves the
+     * factory with; Kalico's temperature_mcu reads them for its slope, and both the
+     * same is a division by zero there).  Into the ITCM behind the alias directly:
+     * the address space is not made yet here */
+    uint16_t cal[] = { 1650, 1100 };   /* 0x672, 0x44C */
+    void *itcm_ptr = memory_region_get_ram_ptr(&h->itcm);
+
+    memcpy((char *)itcm_ptr + 0xf7c0, &cal[0], sizeof(cal[0]));
+    memcpy((char *)itcm_ptr + 0xf7c2, &cal[1], sizeof(cal[1]));
     memory_region_init_ram(&h->dtcm, NULL, n_dtcm, DTCM_SIZE, &error_fatal);
     memory_region_add_subregion(&s->mem, DTCM_BASE, &h->dtcm);
     memory_region_init_ram(&h->axi, NULL, n_axi, AXI_SIZE, &error_fatal);

@@ -37,5 +37,6 @@ bool n32_line_open(GD32State *s);
 bool n32_line_byte(GD32State *s, uint8_t b);
 /* what the board says on an N32G455's USART2 or USART3 (UART 2, 3): into its receiver */
 void n32_uart_in(GD32State *s, int uart, const uint8_t *buf, int len);
+void n32_uart_clear(GD32State *s, int uart);
 
 #endif

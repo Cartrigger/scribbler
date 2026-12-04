@@ -521,6 +521,21 @@ static void n32_uart_got(N32Uart *u, uint8_t b)
     n32_uart_irq(u);
 }
 
+/* the wire quiet before a request: what the chip had not taken is gone (the Creator 5's
+ * firmware re-arms its DMA read for each request [c5_eboard.c]; a reply it missed would
+ * otherwise sit in the ring and put every frame after out of step) */
+void n32_uart_clear(GD32State *s, int uart)
+{
+    N32Uart *u;
+
+    if (!s->n32 || s->n32->g430 || (uart != 2 && uart != 3)) {
+        return;
+    }
+    u = &s->n32->uart[uart - 2];
+    u->rx_len = 0;
+    u->sr &= ~US_RXNE;
+}
+
 void n32_uart_in(GD32State *s, int uart, const uint8_t *buf, int len)
 {
     N32Uart *u;

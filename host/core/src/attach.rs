@@ -66,7 +66,8 @@ fn store(m: &mut Machine, adapters: Vec<Value>, units: Vec<Value>) -> Result<()>
 }
 
 fn set_attachments(m: &mut Machine, adapters: Vec<Value>, units: Vec<Value>, probes: Vec<Value>) {
-    if adapters.is_empty() && units.is_empty() && probes.is_empty() {
+    let cameras = crate::webcam::stored(m);     // (webcam.rs keeps them)
+    if adapters.is_empty() && units.is_empty() && probes.is_empty() && cameras.is_empty() {
         if let Some(o) = m.meta.as_object_mut() {
             o.remove("attachments");
         }
@@ -74,6 +75,9 @@ fn set_attachments(m: &mut Machine, adapters: Vec<Value>, units: Vec<Value>, pro
         m.meta["attachments"] = json!({"adapters": adapters, "units": units});
         if !probes.is_empty() {
             m.meta["attachments"]["probes"] = json!(probes);
+        }
+        if !cameras.is_empty() {
+            m.meta["attachments"]["cameras"] = json!(cameras);
         }
     }
 }
@@ -91,6 +95,7 @@ pub fn store_probes(m: &mut Machine, probes: Vec<Value>) -> Result<()> {
 /// Is the name an adapter's or a unit's?
 pub fn name_taken(m: &Machine, name: &str) -> bool {
     stored(m, "adapters").iter().chain(stored(m, "units").iter()).any(|x| text(x, "name") == name)
+        || crate::webcam::stored(m).iter().any(|x| text(x, "name") == name)
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -612,6 +617,9 @@ pub fn attach(m: &mut Machine, what: &str, words: &[&str], say: &dyn Fn(&str)) -
     if crate::probes::is_probe(what) {
         return crate::probes::attach(m, what, words, say);
     }
+    if crate::webcam::is_camera(what) {
+        return crate::webcam::attach(m, words, say);
+    }
     let cat = catalogue();
     let option = |key: &str| words.iter().find_map(|a| a.strip_prefix(key).and_then(|v| v.strip_prefix('=')));
     let force = words.contains(&"force");
@@ -784,6 +792,9 @@ pub fn detach(m: &mut Machine, name: &str, say: &dyn Fn(&str)) -> Result<Value> 
     if let Some(p) = crate::probes::detach(m, name, say)? {
         return Ok(p);
     }
+    if let Some(c) = crate::webcam::detach(m, name, say)? {
+        return Ok(c);
+    }
     let (mut adapters, mut units) = (stored(m, "adapters"), stored(m, "units"));
     if let Some(i) = adapters.iter().position(|a| text(a, "name") == name) {
         let gone = adapters.remove(i);
@@ -942,6 +953,7 @@ pub fn tree(m: &Machine, ask_printer: bool) -> Value {
            "own_can": own_can, "ports": ports,
            "own_boxes": own_boxes(m),
            "probes": crate::probes::tree(m),
+           "cameras": crate::webcam::tree(m),
            "note": if board.as_ref().and_then(|b| usb_bus(m, b)).is_none() { json!("this printer's board has no USB socket in the emulator") } else { Value::Null }})
 }
 
@@ -973,6 +985,7 @@ pub fn tree_lines(m: &Machine, t: &Value, sticks: &Value) -> Vec<String> {
     if let Some(n) = t["note"].as_str() {
         out.push(n.to_string());
         out.extend(crate::probes::tree_lines(&t["probes"]));
+        out.extend(crate::webcam::tree_lines(&t["cameras"]));
         return out;
     }
     for s in sticks["sticks"].as_array().into_iter().flatten() {
@@ -1081,6 +1094,7 @@ pub fn tree_lines(m: &Machine, t: &Value, sticks: &Value) -> Vec<String> {
         out.push(format!("built in: {} filament box(es) on the printer's own bus (the setting cfs=)", t["own_boxes"]));
     }
     out.extend(crate::probes::tree_lines(&t["probes"]));
+    out.extend(crate::webcam::tree_lines(&t["cameras"]));
     out
 }
 
@@ -1114,6 +1128,7 @@ pub fn catalogue_lines() -> Vec<String> {
         }
     }
     out.extend(crate::probes::catalogue_lines());
+    out.extend(crate::webcam::catalogue_lines());
     out
 }
 

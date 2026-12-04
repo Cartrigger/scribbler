@@ -86,5 +86,33 @@
                     "refused_with": {"cfs_kit": "the K1 CFS kit's cutter switch is on nozzle_mcu:PA8"},
                     "about": "the K1 nozzle board's PA8 (control) and PA9 (signal), the pins SimpleAF's bltouch.cfg and microprobe.cfg use; offset as SimpleAF's Default BLTouch mount (0, 25.25)"}
   }
+ },
+ "cameras": {
+  "webcam": {"name": "USB webcam (UVC)", "usb": "1d6b:0102", "driver": "uvcvideo", "config": "CONFIG_USB_VIDEO_CLASS",
+             "res": "1280x720", "fps": 15, "fov": 60, "transfer": "bulk",
+             "sizes": ["640x480", "1280x720", "1920x1080"], "rates": [30, 15, 10, 5], "formats": ["mjpeg", "yuyv"],
+             "about": "A UVC 1.1 camera (MJPEG and YUYV; the default stream 1280x720 at 15 frames a second) that shows scribbler's own picture of the printer from where it is placed: pos=x,y,z and look=x,y,z in mm (X, Y as the firmware's; Z 0 the bed's surface at its lowest), fov= degrees, on=frame|head|bed. Pictures are drawn only while the printer's software reads the stream."},
+  "places": {
+   "k1":         {"pos": [-40, -45, 300], "look": [110, 110, 40], "fov": 62, "about": "the K1's camera, high in the front left corner, looking down at the bed"},
+   "k1c":        {"pos": [-40, -45, 300], "look": [110, 110, 40], "fov": 62, "about": "the K1C's built-in camera, high in the front left corner, looking down at the bed"},
+   "k1c-cfsc":   {"pos": [-40, -45, 300], "look": [110, 110, 40], "fov": 62, "about": "the K1C's built-in camera, high in the front left corner, looking down at the bed"},
+   "k1-max":     {"pos": [-45, -50, 355], "look": [150, 150, 50], "fov": 62, "about": "the K1 Max's AI camera, high in the front left corner, looking down at the bed"},
+   "k1max-cfsc": {"pos": [-45, -50, 355], "look": [150, 150, 50], "fov": 62, "about": "the K1 Max's AI camera, high in the front left corner, looking down at the bed"},
+   "hi":         {"pos": [-30, -60, 330], "look": [130, 130, 30], "fov": 62, "res": "1920x1080", "about": "the Hi's camera, high in the front left, looking down at the bed (its firmware asks 1920x1080)"},
+   "snapmaker-u1": {"pos": [135, -40, 330], "look": [135, 135, 0], "fov": 62, "res": "1920x1080", "about": "where the U1's own (MIPI) camera sits, top front, looking down at the bed"}
+  },
+  "kernels": {
+   "k1":     {"kernel": "Linux 4.4.94 (Creality's X2000E build)", "uvcvideo": true, "how": "the K1 line ships with a camera (K1C, K1 Max); Creality's udev rule and auto_uvc.sh start cam_app and mjpg-streamer on :8080 for any MJPEG camera behind the board's hub",
+              "service": "auto_uvc.sh: cam_app (MJPEG 1280x720 at 15) and mjpg_streamer on port 8080"},
+   "nebula": {"kernel": "Linux 4.4.94 (Creality's X2000 build)", "uvcvideo": true, "how": "the pad's root file system has Creality's camera service (auto_uvc.sh, cam_app, mjpg_streamer), as the K1's",
+              "service": "auto_uvc.sh: cam_app and mjpg_streamer on port 8080"},
+   "t113":   {"kernel": "Linux 5.4.61 (Creality's T113 build)", "uvcvideo": true, "how": "CONFIG_USB_VIDEO_CLASS=y in the Hi's kernel configuration",
+              "service": "auto_uvc.sh: cam_app (MJPEG 1920x1080 at 15)"},
+   "h616":   {"kernel": "Linux 5.16.17 (Sovol's H616 build)", "uvcvideo": null, "how": "not looked at yet", "service": "crowsnest with ustreamer, 1280x720, on port 8080"},
+   "rk3562": {"kernel": "Linux 6.1.99 (Snapmaker's RK3562 build)", "uvcvideo": true, "how": "the driver's strings in the U1's kernel image"}
+  },
+  "models": {
+   "snapmaker-u1": {"notice": "the U1's kernel has uvcvideo, but Snapmaker's own camera service takes only its internal (MIPI) camera: a USB camera shows in the stock firmware only as /dev/video*; the Extended Firmware (paxx12) streams one at /webcam2/"}
+  }
  }
 }

@@ -4,7 +4,7 @@ use anyhow::{bail, Result};
 use scribbler_core::attach;
 use scribbler_core::machine::Machine;
 
-const HOW: &str = "attach ID | attach ID usb-rs485 [chip=CHIP] [name=NAME] | attach ID usb-can [name=NAME] [bitrate=N] | attach ID can-connector | attach ID klipper-toolhead [to=BUS] | attach ID cfs [to=NAME] [kind=model|firmware] [slots=...] | attach ID bltouch|crtouch|inductive|tap [on=PORT|PIN[,PIN]] [x_offset=] [y_offset=] [z=] [replace|also] | detach ID NAME | attach --list";
+const HOW: &str = "attach ID | attach ID usb-rs485 [chip=CHIP] [name=NAME] | attach ID usb-can [name=NAME] [bitrate=N] | attach ID can-connector | attach ID klipper-toolhead [to=BUS] | attach ID cfs [to=NAME] [kind=model|firmware] [slots=...] | attach ID bltouch|crtouch|inductive|tap [on=PORT|PIN[,PIN]] [x_offset=] [y_offset=] [z=] [replace|also] | attach ID webcam [name=] [pos=x,y,z] [look=x,y,z] [fov=] [res=WxH] [fps=] [transfer=bulk|iso] [on=frame|head|bed] [render=auto|software] | detach ID NAME | attach --list";
 
 pub fn run(args: &[String]) -> Result<()> {
     let json = args.iter().any(|a| a == "--json");

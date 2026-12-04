@@ -1172,6 +1172,8 @@ fn start(m: &Machine, desc: &Value, chips: &[Chip], fw: &Path, run: &Path, ends:
         wait_for("an attached board", 30, children.last_mut().unwrap(), || Qmp::connect(&qmp, Duration::from_secs(1)).is_ok())?;
     }
     args.extend(crate::attach::start_args(m, &m.board()?, run, ends, &|l| eprintln!("{l}")));
+    crate::webcam::serve(m, ends);      // the cameras' socket (webcam.rs): pictures only while one is read
+    args.extend(crate::webcam::start_args(m, ends, &|l| eprintln!("{l}")));
     let board = machine;
     let mut cmd = emulator(m.board()?.emulator(), run)?;
     cmd.args(args);

@@ -420,6 +420,7 @@ pub fn run(m: &Machine) -> Result<()> {
             None => { desc.as_object_mut().map(|o| o.remove("box")); }
         }
     }
+    crate::probes::fit(m, &mut desc);          // bed probes the user attached (`attach ID bltouch` ...)
     std::fs::write(run.join("printer.json"), serde_json::to_vec_pretty(&desc)?)?;
     let chips = chips(&desc)?;
     let fw = m.dir.join("fw");

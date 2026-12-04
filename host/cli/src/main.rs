@@ -252,6 +252,19 @@ const USAGE: &str = "usage: scribbler <command>
                                      STM32F103 running upstream Klipper built for CAN (tools/build-klipper-can.sh RATE
                                      builds it once), with a heater on PA1, a 100k thermistor on PA0 and a fan on PA8;
                                      its canbus_uuid is in `attach ID`. From the next start
+  attach ID bltouch|crtouch|inductive|tap [on=PORT|CONTROL,SIGNAL|PIN] [x_offset=MM] [y_offset=MM] [z=MM]
+            [spread=MM] [drift=MM_PER_C] [name=NAME] [replace|also]
+                                     a bed probe on the tool head, beside the nozzle by x_offset/y_offset, wired to the
+                                     printer's pins: BLTouch / CR-Touch (servo: control and signal pin), an inductive
+                                     sensor (NPN, pulls its pin low over the metal bed), Voron Tap (the nozzle is the
+                                     probe: z below 0, its pre-travel). z: the nozzle's height over the bed under the
+                                     probe when it triggers (Klipper's z_offset); spread: its scatter (one standard
+                                     deviation); drift: an inductive sensor's mm per degree of the bed over 25 C. on=:
+                                     a named port (the KE's crtouch-port, the K1 family's nozzle-probe) or free pins as
+                                     printer.cfg names them. A printer that has a probe attached refuses another unless
+                                     replace (it comes off) or also (a second one); built-in probes stay. From the next
+                                     start; `attach ID` shows the printer.cfg lines. Not built yet (said when asked):
+                                     btt-eddy-duo, btt-eddy, cartographer
   can ID BUS send ID#DATA            the test peer sends a frame (cansend's words: 123#DEADBEEF, 12345678#00, 123#R)
   can ID BUS dump [--all] [--seconds N]
                                      the bus's frames as candump prints them, as they come (--all: from the start);

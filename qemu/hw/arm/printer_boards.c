@@ -2153,6 +2153,28 @@ typedef struct AccelDesc {          /* an accelerometer on four pins of a chip, 
     int bus, head;
 } AccelDesc;
 
+/* probes a person fitted (`scribbler attach`): probe_attached.c.inc */
+#define NAPROBE         2
+enum { AP_SERVO = 1, AP_SWITCH };
+typedef struct AProbe {
+    int kind;                       /* AP_SERVO (BLTouch, CR-Touch), AP_SWITCH (inductive, Tap) */
+    char name[17], variant[12];
+    int pin[2];                     /* control (servo only), signal */
+    double off[2], z, spread, hyst, drift;
+    bool low;                       /* a switch that pulls its line low when it triggers */
+    uint32_t seed;
+} AProbe;
+typedef struct AProbeRun {          /* what one emulator keeps of an attached probe */
+    struct BoardState *board;
+    int index;
+    uint64_t rise;                  /* chip cycle at which its control pin went high */
+    bool high;
+    char last;                      /* the servo command last acted on, 0: none */
+    int64_t last_at;
+    int strokes;                    /* of the self-test */
+    QEMUTimer *timer, *timer2;      /* the trigger pulse's end; the self-test's next stroke */
+} AProbeRun;
+
 typedef struct BoardDesc {
     const char *desc;
     int nmcu;
@@ -2413,6 +2435,8 @@ typedef struct BoardDesc {
         int motor[2], photo[3];
         uint8_t level[8][3], dark[3];
     } sel;
+    AProbe aprobe[NAPROBE];         /* probes a person fitted ("probes"): probe_attached.c.inc */
+    int naprobe;
 } BoardDesc;
 
 /* what heaters are made of, where the description does not say: 60 W in the hotend that would
@@ -2651,6 +2675,11 @@ typedef struct World {
     int64_t epos[NPLACE];
     int32_t mains_off;              /* the mains are cut (control mains=off): see mains_tick() */
     int64_t fpos[NPLACE];           /* all that each head's extruder has moved, wherever the head was, microsteps: see feeder_wheels() */
+    /* probes a person fitted (probe_attached.c.inc): each one's state (AP_DOWN ...), the height its next
+       trigger comes at, how many approaches it has had (its scatter's place in its sequence) */
+    int32_t ap_state[NAPROBE];
+    float ap_trip[NAPROBE];
+    uint32_t ap_count[NAPROBE];
 } World;
 
 /* an accelerometer's reason is its chip's own: two measure at once (the Hi's, on two chips) and one stops */
@@ -2820,6 +2849,10 @@ struct BoardState {
     int sel_pin[2];
     int64_t sel_at;
     QEMUTimer *sel_timer;
+    /* probes a person fitted (probe_attached.c.inc) */
+    AProbeRun ap[NAPROBE];
+    bool ap_down_slow;
+    int64_t ap_down_at;
 };
 
 #define IFCNT       0x02
@@ -2837,6 +2870,10 @@ static void kit_update(BoardState *s);
 static void axis_stop_update(BoardState *s, int axis);
 static void probe_update(BoardState *s);
 static void pad_update(BoardState *s);
+static void ap_look(BoardState *s);
+static void ap_check(BoardState *s);
+static void ap_descent(BoardState *s, bool up);
+static void ap_descent_rest(BoardState *s, int64_t now);
 static bool i2c_pin(I2cDev *d, int pin, int level);
 
 static void board_slow(BoardState *s, int reason, bool on, const char *why);
@@ -4138,6 +4175,7 @@ static void lag_tick(void *opaque)
     w->lag_us[s->chip] = MAX(lag, 0);
     w->lag_seq[s->chip]++;
     probe_descent_rest(s, now);
+    ap_descent_rest(s, now);
     mains_lines(s);
     feeder_wheels(s);
     if (s->chip == 0) {
@@ -4875,6 +4913,7 @@ static void board_look(void *opaque)
         pin_set(s, d->touch_signal, w->touch_mode ? !w->touch_down || w->touch_hit : w->touch_hit);
     }
     probe_update(s);
+    ap_look(s);
     pad_update(s);
     {
         int i;
@@ -5652,10 +5691,17 @@ static void axis_step(BoardState *s, int axis, int level)
         touch_check(s);
         probe_check(s);
         pad_check(s);
+        if (d->naprobe) {
+            ap_descent(s, up);
+            ap_check(s);
+        }
     } else if (axis <= AXIS_Y && (d->nz || d->pad.pin != NOPIN)) {
         /* under a gantry that is not level, and beside a pad, going sideways changes what they read */
         probe_check(s);
         pad_check(s);
+    }
+    if (axis <= AXIS_Y && d->naprobe) {
+        ap_check(s);                            /* an attached probe beside the nozzle: over another part of the bed */
     }
 }
 
@@ -5706,6 +5752,8 @@ static void probe_descent_rest(BoardState *s, int64_t now)
     }
 }
 
+#include "probe_attached.c.inc"
+
 /* a step of the second, third or fourth motor of a gantry on four */
 static void zmotor_step(BoardState *s, int n, int level)
 {
@@ -5720,6 +5768,9 @@ static void zmotor_step(BoardState *s, int n, int level)
     touch_check(s);
     probe_check(s);
     pad_check(s);
+    if (d->naprobe) {
+        ap_check(s);
+    }
 }
 
 /*
@@ -5935,6 +5986,9 @@ static void board_pin_out(void *opaque, int chip_pin, int level)
     }
     if (pin == d->touch_control) {
         touch_control(s, level);
+        return;
+    }
+    if (d->naprobe && ap_pin_out(s, pin, level)) {
         return;
     }
     if (d->eddy.capture_pin != NOPIN && pin == d->eddy.enable_pin) {
@@ -6343,6 +6397,7 @@ static void board_init(BoardState *s)
         }
         memset(s->w->led_bytes, 0, sizeof(s->w->led_bytes));
         s->w->sel_angle = 0;                    /* a filament selector at its first place */
+        ap_world_reset(s);                      /* attached probes: stowed, untriggered */
     }
     probe_update(s);
     for (i = 0; i < NAXIS; i++) {
@@ -6454,6 +6509,7 @@ static void board_init(BoardState *s)
     timer_mod(s->kw_timer, now + NANOSECONDS_PER_SECOND);
     s->touch_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, touch_pulse_end, s);
     touch_update(s);
+    ap_init(s);
     for (i = 0; i < NACCEL; i++) {
         Accel *a = &s->accel[i];
 
@@ -6569,6 +6625,7 @@ static void board_reset(void *opaque)
         s->w->touch_down = s->w->touch_mode = s->w->touch_hit = 0;
         touch_update(s);
     }
+    ap_chip_reset(s);
 }
 
 /* ---- a printer's description as a file ---- */
@@ -7443,6 +7500,7 @@ static const BoardDesc *desc_load(const char *path)
             }
         }
     }
+    ap_desc_read(d, o);                         /* probes a person fitted */
     return d;
 }
 
@@ -7928,6 +7986,7 @@ static char *boards_get_status(Object *obj, Error **errp)
     if (d->probe.pin != NOPIN) {
         g_string_append_printf(o, ", \"probe\": %s", w->probe_hit ? "true" : "false");
     }
+    ap_status(s, o);
     if (d->nz) {
         /* the gantry's four corners, mm over the bed's level, in Klipper's order of the Z motors */
         g_string_append_printf(o, ", \"gantry\": [%.4f", w->pos[AXIS_Z] / s->axis[AXIS_Z].steps_per_mm);

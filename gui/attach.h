@@ -32,8 +32,11 @@ public:
         addUnit->setToolTip(tr("A filament unit on the chosen adapter's bus"));
         remove = new QPushButton(themed("list-remove", QStyle::SP_DialogCloseButton), tr("Remove"));
         remove->setToolTip(tr("Take the chosen adapter (with its units) or unit away"));
+        addProbe = new QPushButton(themed("list-add", QStyle::SP_FileDialogNewFolder), tr("Fit a probe…"));
+        addProbe->setToolTip(tr("A bed probe on the tool head (BLTouch, CR-Touch, inductive, Tap), wired to the printer's pins: from the next start"));
         row->addWidget(addAdapter);
         row->addWidget(addUnit);
+        row->addWidget(addProbe);
         row->addStretch(1);
         row->addWidget(remove);
         bl->addLayout(row);
@@ -44,6 +47,7 @@ public:
 
         connect(addAdapter, &QPushButton::clicked, this, [this] { askAdapter(); });
         connect(addUnit, &QPushButton::clicked, this, [this] { askUnit(); });
+        connect(addProbe, &QPushButton::clicked, this, [this] { askProbe(); });
         connect(remove, &QPushButton::clicked, this, [this] {
             if (auto *it = tree->currentItem())
                 act("detach", it->data(0, Qt::UserRole).toString());
@@ -216,6 +220,95 @@ private:
         act(unit->currentData().toString().toUtf8(), words);
     }
 
+    // A bed probe (probes.rs): what, where it is wired, where it sits. A printer that has one attached
+    // asks first: replace it, or fit both (the owner's rule: never one taken off unasked).
+    void askProbe()
+    {
+        const QJsonObject types = catalogue["probes"].toObject()["types"].toObject();
+        const QJsonObject mine = last["probes"].toObject();
+        QDialog d(this);
+        d.setWindowTitle(tr("Fit a bed probe"));
+        auto *f = new QFormLayout(&d);
+        auto *type = new QComboBox;
+        for (const QString &k : types.keys()) {
+            const QJsonObject t = types[k].toObject();
+            type->addItem(t["name"].toString(), k);
+            if (!t["not_built"].isUndefined()) {
+                // designed, not built: shown, not chosen
+                auto *model = qobject_cast<QStandardItemModel *>(type->model());
+                if (auto *item = model ? model->item(type->count() - 1) : nullptr) {
+                    item->setEnabled(false);
+                    item->setToolTip(t["not_built"].toString());
+                }
+            }
+        }
+        auto *on = new QComboBox;
+        for (const auto &v : mine["ports"].toArray())
+            on->addItem(v.toObject()["about"].toString(), v.toObject()["name"].toString());
+        on->addItem(tr("Free pins of the printer's chips…"), QString());
+        auto *pins = new QLineEdit;
+        pins->setPlaceholderText(tr("CONTROL,SIGNAL for a BLTouch (PB0,PB1 or nozzle_mcu:PA8,nozzle_mcu:PA9); one pin for a switch"));
+        auto *x = new QLineEdit, *y = new QLineEdit, *z = new QLineEdit;
+        x->setPlaceholderText(tr("the port's, else 0"));
+        y->setPlaceholderText(tr("the port's, else 0"));
+        z->setToolTip(tr("The nozzle's height over the bed under the probe when it triggers: Klipper's z_offset. Below 0 for a Tap (its pre-travel)."));
+        f->addRow(tr("Probe"), type);
+        f->addRow(tr("Wired to"), on);
+        f->addRow(tr("Pins"), pins);
+        f->addRow(tr("X offset from the nozzle, mm"), x);
+        f->addRow(tr("Y offset from the nozzle, mm"), y);
+        f->addRow(tr("Triggers at, mm"), z);
+        auto shape = [&] {
+            const bool free = on->currentData().toString().isEmpty();
+            pins->setVisible(free);
+            if (auto *l = f->labelForField(pins))
+                l->setVisible(free);
+            z->setPlaceholderText(QString::number(types[type->currentData().toString()].toObject()["z"].toDouble()));
+        };
+        connect(on, &QComboBox::currentIndexChanged, &d, shape);
+        connect(type, &QComboBox::currentIndexChanged, &d, shape);
+        for (int i = 0; i < type->count(); i++) {
+            if (types[type->itemData(i).toString()].toObject()["not_built"].isUndefined()) {
+                type->setCurrentIndex(i);
+                break;
+            }
+        }
+        shape();
+        auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+        f->addRow(bb);
+        connect(bb, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+        connect(bb, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        if (d.exec() != QDialog::Accepted)
+            return;
+        QStringList words;
+        words << "on=" + (on->currentData().toString().isEmpty() ? pins->text().remove(' ') : on->currentData().toString());
+        if (!x->text().trimmed().isEmpty())
+            words << "x_offset=" + x->text().trimmed();
+        if (!y->text().trimmed().isEmpty())
+            words << "y_offset=" + y->text().trimmed();
+        if (!z->text().trimmed().isEmpty())
+            words << "z=" + z->text().trimmed();
+        const QJsonArray fitted = mine["attached"].toArray();
+        if (!fitted.isEmpty()) {
+            QStringList have;
+            for (const auto &v : fitted)
+                have << QStringLiteral("%1 (%2)").arg(v.toObject()["name"].toString(), v.toObject()["what"].toString());
+            QMessageBox m(QMessageBox::Question, tr("A probe is attached already"),
+                          tr("This printer has %1 attached. Replace it with the new probe, or fit both (a scanning probe beside a Z switch, say)? "
+                             "Which one Klipper uses is printer.cfg's business either way.").arg(have.join(", ")), QMessageBox::Cancel, this);
+            auto *rep = m.addButton(tr("Replace it"), QMessageBox::AcceptRole);
+            auto *both = m.addButton(tr("Fit both"), QMessageBox::AcceptRole);
+            m.exec();
+            if (m.clickedButton() == rep)
+                words << "replace";
+            else if (m.clickedButton() == both)
+                words << "also";
+            else
+                return;
+        }
+        act(type->currentData().toString().toUtf8(), words.join(' '));
+    }
+
     // the adapter a row belongs to (its own name, or its parent's)
     QString busOf(QTreeWidgetItem *it) const
     {
@@ -242,7 +335,8 @@ private:
         opWhat = what;
         opWords = words;
         opFailed = false;
-        const bool unit = what != "detach" && !catalogue["adapters"].toObject().contains(QString::fromUtf8(what))
+        const bool probe = catalogue["probes"].toObject()["types"].toObject().contains(QString::fromUtf8(what));
+        const bool unit = what != "detach" && !probe && !catalogue["adapters"].toObject().contains(QString::fromUtf8(what))
                           && !catalogue["ports"].toObject().contains(QString::fromUtf8(what));
         opText = what == "detach" ? tr("taking it out…")
                  : unit && running ? tr("plugging in… (its adapter is pulled and put back)") : tr("plugging in…");
@@ -342,7 +436,8 @@ private:
             if (!waiting || !running || watchClock.elapsed() > 20000)
                 watching = false;
         }
-        const QString shownNow = QJsonDocument(r["adapters"].toArray()).toJson(QJsonDocument::Compact) + QStringList(nodes.values()).join('|')
+        const QString shownNow = QJsonDocument(r["adapters"].toArray()).toJson(QJsonDocument::Compact) + QJsonDocument(r["probes"].toObject()).toJson(QJsonDocument::Compact)
+                                 + QStringList(nodes.values()).join('|')
                                  + QStringLiteral("|%1|%2|%3|%4").arg(QString::fromUtf8(opWhat), opWords, opText).arg(watching);
         if (shownNow == shown) {
             enable();
@@ -432,6 +527,32 @@ private:
             if (name == chosen)
                 tree->setCurrentItem(it);
         }
+        // bed probes: the attached ones (removable), the printer's own (not)
+        const QJsonObject probes = r["probes"].toObject();
+        for (const auto &v : probes["built_in"].toArray()) {
+            const QJsonObject b = v.toObject();
+            auto *it = new QTreeWidgetItem(tree, {tr("(built in)"), tr("Bed probe: %1").arg(b["what"].toString()), QString(), b["klipper"].toString()});
+            it->setToolTip(1, b["what"].toString());
+        }
+        for (const auto &v : probes["attached"].toArray()) {
+            const QJsonObject p = v.toObject();
+            const QString name = p["name"].toString();
+            QStringList pinsCfg;
+            for (const auto &q : p["pins_cfg"].toArray())
+                pinsCfg << q.toString();
+            const QString what = tr("Bed probe: %1 on %2 (%3), %4 / %5 mm from the nozzle, triggers at %6 mm")
+                                     .arg(p["what"].toString(), p["on"].toString(), pinsCfg.join(", ")).arg(p["x_offset"].toDouble()).arg(p["y_offset"].toDouble()).arg(p["z"].toDouble());
+            QStringList cfg;
+            for (const auto &l : p["config"].toArray())
+                cfg << l.toString();
+            const QString state = p["fitted"].isBool() ? (p["fitted"].toBool() ? tr("on the head") : tr("on the head from the next start")) : tr("on the head at the next start");
+            auto *it = new QTreeWidgetItem(tree, {name, what, QString(), state});
+            it->setData(0, Qt::UserRole, name);
+            it->setToolTip(1, what + "\n" + tr("printer.cfg:") + "\n" + cfg.join("\n") + (p["unplugs"].isString() ? "\n" + tr("The %1 is unplugged from %2 meanwhile.").arg(p["unplugs"].toString(), p["on"].toString()) : QString()));
+            mark(it, name);
+            if (name == chosen)
+                tree->setCurrentItem(it);
+        }
         // an adapter being plugged in: its row, before it is in any list
         if (!opWhat.isEmpty() && opWhat != "detach" && word(opWords, "to").isEmpty()) {
             QString kind = catalogue["adapters"].toObject()[QString::fromUtf8(opWhat)].toObject()["name"].toString();
@@ -471,6 +592,7 @@ private:
         const bool named = it && !it->data(0, Qt::UserRole).toString().isEmpty();
         addAdapter->setEnabled(hasSocket && !busy && !catalogue.isEmpty());
         addUnit->setEnabled(!busy && named);
+        addProbe->setEnabled(!busy && !catalogue["probes"].toObject().isEmpty());
         remove->setEnabled(!busy && named);
         // a button that cannot be pressed says why
         const QString waits = tr("Waits until what is being plugged in or taken out is done.");
@@ -492,7 +614,7 @@ private:
     QMap<QString, QString> nodes;
     QLabel *head, *said;
     QTreeWidget *tree;
-    QPushButton *addAdapter, *addUnit, *remove;
+    QPushButton *addAdapter, *addUnit, *addProbe, *remove;
     QTimer *timer;
     int rounds = 0;
     bool hasSocket = false, busy = false, asking = false;

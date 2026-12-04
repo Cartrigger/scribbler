@@ -58,16 +58,39 @@ fn stored(m: &Machine, key: &str) -> Vec<Value> {
 fn store(m: &mut Machine, adapters: Vec<Value>, units: Vec<Value>) -> Result<()> {
     // (the file as it is now: the printer's run and its window write other keys)
     let mut fresh = Machine::open(&m.id)?;
-    if adapters.is_empty() && units.is_empty() {
-        if let Some(o) = fresh.meta.as_object_mut() {
-            o.remove("attachments");
-        }
-    } else {
-        fresh.meta["attachments"] = json!({"adapters": adapters, "units": units});
-    }
+    let probes = fresh.meta["attachments"]["probes"].as_array().cloned().unwrap_or_default();
+    set_attachments(&mut fresh, adapters, units, probes);
     fresh.save()?;
     m.meta = fresh.meta;
     Ok(())
+}
+
+fn set_attachments(m: &mut Machine, adapters: Vec<Value>, units: Vec<Value>, probes: Vec<Value>) {
+    if adapters.is_empty() && units.is_empty() && probes.is_empty() {
+        if let Some(o) = m.meta.as_object_mut() {
+            o.remove("attachments");
+        }
+    } else {
+        m.meta["attachments"] = json!({"adapters": adapters, "units": units});
+        if !probes.is_empty() {
+            m.meta["attachments"]["probes"] = json!(probes);
+        }
+    }
+}
+
+/// The attached bed probes (probes.rs) kept, beside the adapters and units as they are.
+pub fn store_probes(m: &mut Machine, probes: Vec<Value>) -> Result<()> {
+    let mut fresh = Machine::open(&m.id)?;
+    let (adapters, units) = (stored(&fresh, "adapters"), stored(&fresh, "units"));
+    set_attachments(&mut fresh, adapters, units, probes);
+    fresh.save()?;
+    m.meta = fresh.meta;
+    Ok(())
+}
+
+/// Is the name an adapter's or a unit's?
+pub fn name_taken(m: &Machine, name: &str) -> bool {
+    stored(m, "adapters").iter().chain(stored(m, "units").iter()).any(|x| text(x, "name") == name)
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -586,6 +609,9 @@ fn replug(m: &Machine, adapter: &Value, say: &dyn Fn(&str)) -> Result<()> {
 
 /// Attaches an adapter ("usb-rs485") or a unit ("cfs") by the words of the command line (`key=value`, "force").
 pub fn attach(m: &mut Machine, what: &str, words: &[&str], say: &dyn Fn(&str)) -> Result<Value> {
+    if crate::probes::is_probe(what) {
+        return crate::probes::attach(m, what, words, say);
+    }
     let cat = catalogue();
     let option = |key: &str| words.iter().find_map(|a| a.strip_prefix(key).and_then(|v| v.strip_prefix('=')));
     let force = words.contains(&"force");
@@ -755,6 +781,9 @@ fn normal_slots(slots: &str, n: u8) -> Result<String, String> {
 
 /// Takes an adapter (with its units) or one unit away.
 pub fn detach(m: &mut Machine, name: &str, say: &dyn Fn(&str)) -> Result<Value> {
+    if let Some(p) = crate::probes::detach(m, name, say)? {
+        return Ok(p);
+    }
     let (mut adapters, mut units) = (stored(m, "adapters"), stored(m, "units"));
     if let Some(i) = adapters.iter().position(|a| text(a, "name") == name) {
         let gone = adapters.remove(i);
@@ -912,6 +941,7 @@ pub fn tree(m: &Machine, ask_printer: bool) -> Value {
     json!({"running": ids.is_some(), "socket": board.as_ref().and_then(|b| usb_bus(m, b)), "kernel": k, "adapters": adapters,
            "own_can": own_can, "ports": ports,
            "own_boxes": own_boxes(m),
+           "probes": crate::probes::tree(m),
            "note": if board.as_ref().and_then(|b| usb_bus(m, b)).is_none() { json!("this printer's board has no USB socket in the emulator") } else { Value::Null }})
 }
 
@@ -942,6 +972,7 @@ pub fn tree_lines(m: &Machine, t: &Value, sticks: &Value) -> Vec<String> {
                      if k["unknown"] == true { "not known here".to_string() } else { k["drivers"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ") }));
     if let Some(n) = t["note"].as_str() {
         out.push(n.to_string());
+        out.extend(crate::probes::tree_lines(&t["probes"]));
         return out;
     }
     for s in sticks["sticks"].as_array().into_iter().flatten() {
@@ -1049,6 +1080,7 @@ pub fn tree_lines(m: &Machine, t: &Value, sticks: &Value) -> Vec<String> {
     if t["own_boxes"].as_u64().unwrap_or(0) > 0 {
         out.push(format!("built in: {} filament box(es) on the printer's own bus (the setting cfs=)", t["own_boxes"]));
     }
+    out.extend(crate::probes::tree_lines(&t["probes"]));
     out
 }
 
@@ -1081,6 +1113,7 @@ pub fn catalogue_lines() -> Vec<String> {
             out.push(line(&format!("  {}", l["models"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")), l));
         }
     }
+    out.extend(crate::probes::catalogue_lines());
     out
 }
 

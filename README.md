@@ -562,6 +562,47 @@ Things found on the way, which a real board would meet too:
   firmware drives the board on a USB-CAN adapter (its startup sets can0 to 1 Mbit/s: attach
   the adapter with `bitrate=1000000` and build the board for 1000000).
 
+## Bed probes you can fit
+
+A probe on the tool head that the printer was not sold with, wired to its pins. The simulated
+machine knows where it sits beside the nozzle and makes it feel the simulated bed under it -
+tilt and bow included (`scribbler control ID bed_tilt_x=0.4 bed_tilt_y=-0.2 bed_bow=0.15`) -
+with a small repeatable scatter. What Klipper is told stays yours: `scribbler attach ID` shows
+the printer.cfg lines that go with it.
+
+```
+scribbler attach ID bltouch [on=PORT|CONTROL,SIGNAL] [x_offset=MM] [y_offset=MM] [z=MM] [replace|also]
+scribbler attach ID crtouch | inductive | tap [on=PIN] ...
+scribbler attach ID                 # the tree: built-in probes, attached ones, their printer.cfg lines
+scribbler detach ID bltouch
+```
+
+| probe | what the simulator does |
+|---|---|
+| `bltouch` (BLTouch 3.x), `crtouch` | the servo commands Klipper's `[bltouch]` sends (deploy, stow, touch switch mode, self-test, reset, 5 V / open drain output and store), the 10 ms trigger pulse and the pin pulled up after it, touch switch mode's level, an **alarm** when it is deployed onto the bed ("BLTouch failed to deploy"), cleared by a reset |
+| `inductive` (LJ12A3 / LJ18A3, NPN normally open) | a switch that pulls its line low within its range of the (steel) bed, lets go a little higher; `drift=` mm per degree C the bed is over 25 C (off by default) |
+| `tap` (Voron Tap / OptoTap) | the nozzle is the probe: trips `z=-0.3` mm (the pre-travel) below the bed's surface, no offset |
+
+- **Where it is wired**: `on=` a named port or free pins as printer.cfg names them
+  (`on=PB0,PB1`, `on=nozzle_mcu:PA8,nozzle_mcu:PA9`; a pin the printer uses is refused). Ports:
+  the KE's `crtouch-port` (and the CR-10 SE's `cr10se-crtouch-port`) - its CR-Touch is unplugged
+  while the other probe is in its socket, and plugged back on `detach`; the K1 family's
+  `nozzle-probe` (nozzle board PA8/PA9, the pins SimpleAF's bltouch.cfg uses - not with the CFS
+  kit, whose cutter switch is PA8).
+- **One probe at a time unless you say so**: a printer with an attached probe refuses another,
+  naming it; `replace` swaps it in one step, `also` fits a second (a scanning probe beside a Z
+  switch). Built-in probes (the K1 family's load cells, the KE's CR-Touch, the U1's coils) are
+  never taken off: which probe Klipper uses is printer.cfg's.
+- Fitted **at a start** (switch the printer off and on), as on a real printer.
+- The window: USB page, "Adapters and units", **Fit a probe…** (it asks before a second probe:
+  Replace it / Fit both).
+- With SimpleAF on a K1: attach first, then `installer.sh --reinstall bltouch --mount Default`
+  on the printer; SimpleAF leaves the load cells' calibration (`#*# [load_cell_probe]`) in the
+  SAVE_CONFIG block, which Klipper then refuses ("Option 'sensor_type' ... must be specified"):
+  delete those lines, and set `[bltouch] z_offset` to the probe's `z`.
+- **Not built yet**: BTT Eddy / Eddy Duo / Eddy Coil (LDC1612), Cartographer - see HANDOFF.md,
+  "Bed probes". Beacon's firmware is proprietary: not emulated.
+
 ## Tweaks and presets
 
 Settings that speed a printer up or change how it is emulated, saved with the printer (its

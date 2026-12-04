@@ -56,5 +56,35 @@
   "h616":   {"kernel": "Linux 5.16.17 (Sovol's H616 build)", "drivers": ["ch341", "cdc_acm", "ftdi_sio", "cp210x", "gs_usb", "slcan"], "how": "the modules (ch341.ko, cdc-acm.ko, ftdi_sio.ko, cp210x.ko, gs_usb.ko, slcan.ko) in the SV08's image 2.3.3; loaded by its udev when the adapter appears"},
   "rk3562": {"kernel": "Linux 6.1.99 (Snapmaker's RK3562 build)", "drivers": ["ch341", "cdc_acm", "ftdi_sio", "cp210x", "gs_usb", "slcan"], "how": "the drivers' strings in the U1's kernel image"}
  },
- "full_speed_bus": {"t113": "usb-bus.3", "rk3562": "usb-bus.2", "h616": "usb-bus.1"}
+ "full_speed_bus": {"t113": "usb-bus.3", "rk3562": "usb-bus.2", "h616": "usb-bus.1"},
+ "probes": {
+  "types": {
+   "bltouch": {"name": "BLTouch (Antclabs, 3.x)", "kind": "servo", "variant": "bltouch", "z": 2.0, "spread": 0.003,
+               "needs": "Klipper's [bltouch] (Creality's Klipper, Kalico and mainline have it)",
+               "about": "A servo-driven pin on the tool head: deploy, stow, touch switch mode, self-test, reset, 5 V / open drain output; an alarm when it is deployed onto the bed. Repeatability: 0.003 mm (one standard deviation) unless spread= says otherwise."},
+   "crtouch": {"name": "CR-Touch (Creality)", "kind": "servo", "variant": "crtouch", "z": 1.8, "spread": 0.005,
+               "needs": "Klipper's [bltouch]",
+               "about": "Creality's BLTouch-compatible probe: the same servo commands and signal."},
+   "inductive": {"name": "Inductive proximity sensor (LJ12A3 / LJ18A3 type, NPN normally open)", "kind": "switch", "low": true, "z": 1.0, "spread": 0.004, "hyst": 0.05,
+                 "needs": "Klipper's [probe]; a steel bed (or a steel sheet on it); the sensor wants 6-36 V, its output a divider or diode to the chip's 3.3 V",
+                 "about": "A switch that closes (pulls its line low) when the bed's metal is within its range under it. drift= mm per degree C the bed is above 25 C (the range shrinks warm; 0, off, by default)."},
+   "tap": {"name": "Voron Tap / OptoTap (the nozzle is the probe)", "kind": "switch", "low": false, "z": -0.3, "spread": 0.002, "hyst": 0.02,
+           "needs": "Klipper's [probe]; a tool head on a Tap carriage (a Voron-style head on linear rails - none of the printers here is built so: it is fitted as a thought experiment)",
+           "config_more": ["# Tap: probe with the nozzle at or below 150 C (activate_gcode checks it in Voron's config)"],
+           "about": "An optical switch that trips when the nozzle, pressed onto the bed, has pushed the tool head up by its pre-travel: z= is below zero (-0.3 mm by default). No X/Y offset."},
+   "btt-eddy-duo": {"name": "BTT Eddy Duo / Eddy Coil (LDC1612 on I2C)", "not_built": "the LDC1612 model and the Klipper board to carry it are the next step (see HANDOFF, bed probes)"},
+   "btt-eddy": {"name": "BTT Eddy (USB, RP2040)", "not_built": "no RP2040 model in scribbler (dual Cortex-M0+, its own USB controller and boot ROM): designed, not built - see HANDOFF, bed probes"},
+   "cartographer": {"name": "Cartographer3D (V3 STM32F042 / V4 STM32G431)", "not_built": "no STM32F0 or STM32G4 model in scribbler: designed, not built - see HANDOFF, bed probes"},
+   "beacon": {"name": "Beacon", "not_built": "its firmware is proprietary: not emulated"}
+  },
+  "ports": {
+   "crtouch-port": {"models": ["ender3-v3-ke"], "kinds": ["servo"], "pins": ["PC13", "PC14"], "holds": "built-in CR-Touch", "offset": {"x": 0, "y": 27},
+                    "about": "the KE's CR-Touch socket (control PC13, signal PC14) - its CR-Touch is unplugged while another probe is in it"},
+   "cr10se-crtouch-port": {"models": ["cr10-se"], "kinds": ["servo"], "pins": ["nozzle_mcu:PA10", "nozzle_mcu:PA9"], "holds": "built-in CR-Touch", "offset": {"x": -27, "y": 0.69},
+                    "about": "the CR-10 SE's CR-Touch socket on its nozzle board (control PA10, signal PA9) - its CR-Touch is unplugged while another probe is in it"},
+   "nozzle-probe": {"models": ["k1", "k1c", "k1-max", "k1-se"], "kinds": ["servo", "switch"], "pins": ["nozzle_mcu:PA8", "nozzle_mcu:PA9"], "offset": {"x": 0, "y": 25.25},
+                    "refused_with": {"cfs_kit": "the K1 CFS kit's cutter switch is on nozzle_mcu:PA8"},
+                    "about": "the K1 nozzle board's PA8 (control) and PA9 (signal), the pins SimpleAF's bltouch.cfg and microprobe.cfg use; offset as SimpleAF's Default BLTouch mount (0, 25.25)"}
+  }
+ }
 }

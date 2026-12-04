@@ -1313,7 +1313,7 @@ was inferred from what the software waits for, the source file says so.
 ## Changes to QEMU itself
 
 The machine models are new files; `patches/qemu-11.1.3.patch` is what had to change in
-QEMU 11.1.3's own code for them, 47 files. Each change was made because Creality's firmware
+QEMU 11.1.3's own code for them, 67 files. Each change was made because Creality's firmware
 ran into it, and is commented where it stands. They are this project's own; nothing here
 has been offered to QEMU.
 
@@ -1342,6 +1342,12 @@ has been offered to QEMU.
   carried out later, its data went by DMA into a buffer the kernel had freed (seen as a
   kernel oops in an unrelated program after plugging sticks in and out). Such packets are
   now dropped, and taken back from the device where they were in flight.
+- *USB mass storage* (`hw/usb/dev-storage.c`): when a SCSI command gave less data than the
+  host's command block asked for, the stick padded the WHOLE packet the controller offered,
+  not just up to the asked length. The DWC2 driver rounds an IN up to whole packets - 512
+  bytes at high speed - so 512 bytes went by DMA into the kernel's 96-byte sense buffer, and
+  the K1's kernel oopsed in an unrelated program (epoll in ubusd or udevd) a second after a
+  stick was plugged in. It now pads only up to the asked length.
 - *Allwinner SD host* (`hw/sd/allwinner-sdhost.c`): no answer from a card is reported as a
   timeout as well (loaders tell that from a bad answer); the DMA part's reset bit clears
   itself; "SDIO interrupt" was raised at the end of every DMA transfer and is now the card's

@@ -370,10 +370,18 @@ index dc83f3b..5c9dd98 100644
  
  /*
 diff --git a/accel/tcg/icount-common.c b/accel/tcg/icount-common.c
-index b1b6c00..9bff9a9 100644
+index b1b6c00..eb7ebcd 100644
 --- a/accel/tcg/icount-common.c
 +++ b/accel/tcg/icount-common.c
-@@ -45,6 +45,8 @@
+@@ -36,6 +36,7 @@
+ #include "system/runstate.h"
+ #include "hw/core/cpu.h"
+ #include "exec/icount.h"
++#include "system/cpu-timers.h"
+ #include "system/cpu-timers-internal.h"
+ 
+ /*
+@@ -45,6 +46,8 @@
   * is TCG-specific, and does not need to be built for other accels.
   */
  static bool icount_sleep = true;
@@ -382,7 +390,7 @@ index b1b6c00..9bff9a9 100644
  /* Arbitrarily pick 1MIPS as the minimum allowable speed.  */
  #define MAX_ICOUNT_SHIFT 10
  
-@@ -232,6 +234,7 @@ static void icount_warp_rt(void)
+@@ -232,6 +235,7 @@ static void icount_warp_rt(void)
  {
      unsigned seq;
      int64_t warp_start;
@@ -390,7 +398,7 @@ index b1b6c00..9bff9a9 100644
  
      /*
       * The icount_warp_timer is rescheduled soon after vm_clock_warp_start
-@@ -246,6 +249,21 @@ static void icount_warp_rt(void)
+@@ -246,6 +250,21 @@ static void icount_warp_rt(void)
          return;
      }
  
@@ -412,7 +420,7 @@ index b1b6c00..9bff9a9 100644
      seqlock_write_lock(&timers_state.vm_clock_seqlock,
                         &timers_state.vm_clock_lock);
      if (runstate_is_running()) {
-@@ -254,6 +272,9 @@ static void icount_warp_rt(void)
+@@ -254,6 +273,9 @@ static void icount_warp_rt(void)
          int64_t warp_delta;
  
          warp_delta = clock - timers_state.vm_clock_warp_start;
@@ -422,7 +430,121 @@ index b1b6c00..9bff9a9 100644
          if (icount_enabled() == ICOUNT_ADAPTATIVE) {
              /*
               * In adaptive mode, do not let QEMU_CLOCK_VIRTUAL run too far
-@@ -350,7 +371,21 @@ void icount_start_warp_timer(void)
+@@ -276,7 +298,7 @@ static void icount_warp_rt(void)
+                        &timers_state.vm_clock_lock);
+ 
+     if (qemu_clock_expired(QEMU_CLOCK_VIRTUAL)) {
+-        qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
++        icount_notify_clock();
+     }
+ }
+ 
+@@ -289,6 +311,93 @@ static void icount_timer_cb(void *opaque)
+     icount_warp_rt();
+ }
+ 
++/*
++ * scribbler: an idle processor's thread sleeps until the next timer itself.  As QEMU has it,
++ * a processor that waits for its next timer (WFI) wakes the main loop, which sets the warp
++ * timer and sleeps; at the deadline the main loop wakes again, moves the clock on and hands the
++ * processor work to wake it, and only then does the processor's thread run the timer and the
++ * interrupt it raises: three threads woken, and the big lock passed twice, for every timer.  A
++ * controller chip's firmware sleeps between thousands of timers a second (Klipper: its timers,
++ * the chip's sampling), and that hand-over was most of what an idle chip's emulator cost the
++ * host - 40 to 60 microseconds a timer, half of it in the kernel (the Snapmaker U1's five chips,
++ * 2026-12).  Here the processor's thread waits on its own condition until the host time that
++ * icount_start_warp_timer() would have set the warp timer to, then moves the clock on as the
++ * warp timer would (icount_account_warp_timer()) and runs the timers.  Anything else that
++ * wakes the processor (an interrupt raised by the main loop, a timer put earlier) ends the wait
++ * as before.  While it waits the main loop leaves the warp alone.  Linux only (a wait to the
++ * nanosecond with the main loop's timer slack of 1 ns); SCRIBBLER_VCPU_SLEEP=0: as QEMU has it.
++ */
++bool icount_vcpu_sleeping;
++
++bool icount_vcpu_sleeps_itself(void)
++{
++#ifdef __linux__
++    static int on = -1;
++
++    if (on < 0) {
++        on = icount_sleep && replay_mode == REPLAY_MODE_NONE && !qtest_enabled() &&
++             !(g_getenv("SCRIBBLER_VCPU_SLEEP") && !strcmp(g_getenv("SCRIBBLER_VCPU_SLEEP"), "0"));
++    }
++    return on;
++#else
++    return false;
++#endif
++}
++
++/*
++ * scribbler: QEMU_CLOCK_VIRTUAL's timers may be due: tell whoever runs them.  Where the processor's
++ * thread sleeps itself (above), only the main loop's list (its notice runs them in the processor's
++ * thread) and other lists with a timer due (qemu_clock_notify_due()): every notice to the others
++ * woke a thread with nothing to do - the main loop twice and the monitor's I/O thread - at every
++ * timer of the machine's, thousands of times a second on a controller chip.
++ */
++void icount_notify_clock(void)
++{
++    if (icount_vcpu_sleeps_itself()) {
++        qemu_clock_notify_due(QEMU_CLOCK_VIRTUAL);
++    } else {
++        qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
++    }
++}
++
++/* how long (host ns) the idle processor's thread may sleep: -1 no timer, until woken; 0 not at all */
++int64_t icount_vcpu_idle_wait_ns(void)
++{
++    int64_t clock, deadline, behind, wait;
++
++    if (!runstate_is_running()) {
++        return -1;
++    }
++    clock = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL_RT);
++    deadline = qemu_clock_deadline_ns_all(QEMU_CLOCK_VIRTUAL, ~QEMU_TIMER_ATTR_EXTERNAL);
++    if (deadline < 0) {
++        return -1;
++    }
++    if (deadline == 0) {
++        return 0;
++    }
++    /* as icount_start_warp_timer() */
++    behind = icount_idle_catch_up ? clock - qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) : 0;
++    if (behind >= deadline) {
++        seqlock_write_lock(&timers_state.vm_clock_seqlock, &timers_state.vm_clock_lock);
++        qatomic_set(&timers_state.qemu_icount_bias, timers_state.qemu_icount_bias + deadline);
++        seqlock_write_unlock(&timers_state.vm_clock_seqlock, &timers_state.vm_clock_lock);
++        return 0;
++    }
++    wait = deadline;
++    if (behind > 0) {
++        clock -= behind;
++        wait -= behind;
++    }
++    seqlock_write_lock(&timers_state.vm_clock_seqlock, &timers_state.vm_clock_lock);
++    if (timers_state.vm_clock_warp_start == -1 || timers_state.vm_clock_warp_start > clock) {
++        timers_state.vm_clock_warp_start = clock;
++    }
++    seqlock_write_unlock(&timers_state.vm_clock_seqlock, &timers_state.vm_clock_lock);
++    /* the slowed clock's time to the host's, as timerlist_deadline_ns() reckons a deadline on it */
++    return wait / 100 * cpu_clock_slow_pct + wait % 100 * cpu_clock_slow_pct / 100;
++}
++
+ void icount_start_warp_timer(void)
+ {
+     int64_t clock;
+@@ -296,6 +405,10 @@ void icount_start_warp_timer(void)
+ 
+     assert(icount_enabled());
+ 
++    if (qatomic_read(&icount_vcpu_sleeping)) {
++        return;         /* scribbler: the processor's thread keeps the time itself (above) */
++    }
++
+     /*
+      * Nothing to do if the VM is stopped: QEMU_CLOCK_VIRTUAL timers
+      * do not fire, so computing the deadline does not make sense.
+@@ -350,7 +463,21 @@ void icount_start_warp_timer(void)
           * the vCPU isn't running any insns and thus doesn't advance the
           * QEMU_CLOCK_VIRTUAL.
           */
@@ -445,6 +567,24 @@ index b1b6c00..9bff9a9 100644
              /*
               * We never let VCPUs sleep in no sleep icount mode.
               * If there is a pending QEMU_CLOCK_VIRTUAL timer we just advance
+@@ -364,7 +491,7 @@ void icount_start_warp_timer(void)
+                         timers_state.qemu_icount_bias + deadline);
+             seqlock_write_unlock(&timers_state.vm_clock_seqlock,
+                                  &timers_state.vm_clock_lock);
+-            qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
++            icount_notify_clock();
+         } else {
+             /*
+              * We do stop VCPUs and only advance QEMU_CLOCK_VIRTUAL after some
+@@ -386,7 +513,7 @@ void icount_start_warp_timer(void)
+                                  clock + deadline);
+         }
+     } else if (deadline == 0) {
+-        qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
++        icount_notify_clock();
+     }
+ }
+ 
 diff --git a/accel/tcg/internal-common.h b/accel/tcg/internal-common.h
 index 9e7be2d..9a678dd 100644
 --- a/accel/tcg/internal-common.h
@@ -470,6 +610,61 @@ index 4313864..31bb20d 100644
      tb_remove_all();
  
      tcg_region_reset_all();
+diff --git a/accel/tcg/tcg-accel-ops-icount.c b/accel/tcg/tcg-accel-ops-icount.c
+index d0f7b41..7730745 100644
+--- a/accel/tcg/tcg-accel-ops-icount.c
++++ b/accel/tcg/tcg-accel-ops-icount.c
+@@ -68,8 +68,8 @@ static int64_t icount_get_limit(void)
+ 
+ static void icount_notify_aio_contexts(void)
+ {
+-    /* Wake up other AioContexts.  */
+-    qemu_clock_notify(QEMU_CLOCK_VIRTUAL);
++    /* Wake up other AioContexts.  (scribbler: those with a timer due - icount_notify_clock()) */
++    icount_notify_clock();
+     qemu_clock_run_timers(QEMU_CLOCK_VIRTUAL);
+ }
+ 
+diff --git a/accel/tcg/tcg-accel-ops-rr.c b/accel/tcg/tcg-accel-ops-rr.c
+index cdaa3e1..0382c75 100644
+--- a/accel/tcg/tcg-accel-ops-rr.c
++++ b/accel/tcg/tcg-accel-ops-rr.c
+@@ -112,6 +112,22 @@ static void rr_wait_io_event(void)
+ 
+     while (all_cpu_threads_idle()) {
+         rr_stop_kick_timer();
++#ifndef _WIN32
++        if (icount_enabled() && icount_vcpu_sleeps_itself()) {
++            /* scribbler: sleep to the next timer here (icount-common.c); the loop then moves the clock on and runs it */
++            int64_t ns = icount_vcpu_idle_wait_ns();
++
++            if (ns >= 0) {
++                if (ns > 0) {
++                    qatomic_set(&icount_vcpu_sleeping, true);
++                    qemu_cond_timedwait_ns_bql(first_cpu->halt_cond, ns);
++                    qatomic_set(&icount_vcpu_sleeping, false);
++                }
++                break;
++            }
++            qemu_notify_event();        /* no timer: the main loop's way */
++        }
++#endif
+         qemu_cond_wait_bql(first_cpu->halt_cond);
+     }
+ 
+@@ -225,10 +241,11 @@ static void *rr_cpu_thread_fn(void *arg)
+             qatomic_set(&cpu->exit_request, false);
+         }
+ 
+-        if (icount_enabled() && all_cpu_threads_idle()) {
++        if (icount_enabled() && all_cpu_threads_idle() && !icount_vcpu_sleeps_itself()) {
+             /*
+              * When all cpus are sleeping (e.g in WFI), to avoid a deadlock
+              * in the main_loop, wake it up in order to start the warp timer.
++             * (scribbler: not when the processor's thread sleeps itself - rr_wait_io_event())
+              */
+             qemu_notify_event();
+         }
 diff --git a/accel/tcg/translate-all.c b/accel/tcg/translate-all.c
 index 328d96a..fdd9319 100644
 --- a/accel/tcg/translate-all.c
@@ -2132,6 +2327,22 @@ index f7f7020..740e422 100644
  
  /**
   * tlb_flush_by_mmuidx_all_cpus_synced:
+diff --git a/include/exec/icount.h b/include/exec/icount.h
+index 7a26b40..3097d46 100644
+--- a/include/exec/icount.h
++++ b/include/exec/icount.h
+@@ -71,6 +71,11 @@ int64_t icount_round(int64_t count);
+ /* if the CPUs are idle, start accounting real time to virtual clock. */
+ void icount_start_warp_timer(void);
+ void icount_account_warp_timer(void);
++/* scribbler: the processor's thread sleeps until the next timer itself (tcg-accel-ops-rr.c) */
++bool icount_vcpu_sleeps_itself(void);
++int64_t icount_vcpu_idle_wait_ns(void);
++extern bool icount_vcpu_sleeping;
++void icount_notify_clock(void);
+ void icount_notify_exit(void);
+ 
+ #endif /* EXEC_ICOUNT_H */
 diff --git a/include/hw/char/serial-mm.h b/include/hw/char/serial-mm.h
 index 0076bdc..530a4c4 100644
 --- a/include/hw/char/serial-mm.h
@@ -2251,6 +2462,20 @@ index d154d81..f6c489a 100644
  };
  
  #endif /* HW_SD_ALLWINNER_SDHOST_H */
+diff --git a/include/qemu/main-loop.h b/include/qemu/main-loop.h
+index 8c1241a..cd4694f 100644
+--- a/include/qemu/main-loop.h
++++ b/include/qemu/main-loop.h
+@@ -423,6 +423,9 @@ void qemu_cond_wait_bql(QemuCond *cond);
+  * qemu_cond_timedwait_bql: like the previous, but with timeout
+  */
+ void qemu_cond_timedwait_bql(QemuCond *cond, int ms);
++#ifndef _WIN32
++bool qemu_cond_timedwait_ns_bql(QemuCond *cond, int64_t ns);      /* scribbler */
++#endif
+ 
+ /* internal interfaces */
+ 
 diff --git a/include/qemu/osdep.h b/include/qemu/osdep.h
 index 1ec5b42..997d2cf 100644
 --- a/include/qemu/osdep.h
@@ -2285,11 +2510,35 @@ index 758c7ac..c04f627 100644
  /**
   * qht_resize - resize a QHT
   * @ht: QHT to be resized
+diff --git a/include/qemu/thread.h b/include/qemu/thread.h
+index 98cc5c4..d63a010 100644
+--- a/include/qemu/thread.h
++++ b/include/qemu/thread.h
+@@ -177,6 +177,10 @@ void qemu_cond_signal(QemuCond *cond);
+ void qemu_cond_broadcast(QemuCond *cond);
+ void TSA_NO_TSA qemu_cond_wait_impl(QemuCond *cond, QemuMutex *mutex,
+                                     const char *file, const int line);
++#ifndef _WIN32
++bool qemu_cond_timedwait_ns_impl(QemuCond *cond, QemuMutex *mutex, int64_t ns,
++                                 const char *file, const int line);
++#endif
+ bool qemu_cond_timedwait_impl(QemuCond *cond, QemuMutex *mutex, int ms,
+                               const char *file, const int line);
+ 
 diff --git a/include/qemu/timer.h b/include/qemu/timer.h
-index 9a62ac8..46b4a3e 100644
+index 9a62ac8..3e4aab6 100644
 --- a/include/qemu/timer.h
 +++ b/include/qemu/timer.h
-@@ -767,6 +767,9 @@ int qemu_timeout_ns_to_ms(int64_t ns);
+@@ -199,6 +199,8 @@ int64_t qemu_clock_deadline_ns_all(QEMUClockType type, int attr_mask);
+  * list linked to the clock, or qemu_notify() if none.
+  */
+ void qemu_clock_notify(QEMUClockType type);
++/* scribbler: the same for the default timer list and those with a timer due only (util/qemu-timer.c) */
++void qemu_clock_notify_due(QEMUClockType type);
+ 
+ /**
+  * qemu_clock_enable:
+@@ -767,6 +769,9 @@ int qemu_timeout_ns_to_ms(int64_t ns);
   */
  int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout);
  
@@ -2783,6 +3032,25 @@ index 9919b46..d2851ab 100644
      seqlock_init(&timers_state.vm_clock_seqlock);
      qemu_spin_init(&timers_state.vm_clock_lock);
      vmstate_register(NULL, 0, &vmstate_timers, &timers_state);
+diff --git a/system/cpus.c b/system/cpus.c
+index 97e5a5e..9c18c83 100644
+--- a/system/cpus.c
++++ b/system/cpus.c
+@@ -597,6 +597,14 @@ void qemu_cond_timedwait_bql(QemuCond *cond, int ms)
+     qemu_cond_timedwait(cond, &bql, ms);
+ }
+ 
++#ifndef _WIN32
++/* scribbler: see icount_vcpu_idle_wait_ns() */
++bool qemu_cond_timedwait_ns_bql(QemuCond *cond, int64_t ns)
++{
++    return qemu_cond_timedwait_ns_impl(cond, &bql, ns, __FILE__, __LINE__);
++}
++#endif
++
+ /* signal CPU creation */
+ void cpu_thread_signal_created(CPUState *cpu)
+ {
 diff --git a/target/arm/cpu.h b/target/arm/cpu.h
 index c0492c8..9f782a0 100644
 --- a/target/arm/cpu.h
@@ -4521,7 +4789,7 @@ index 4d15d1a..4a3898b 100644
  {
      TCGv_ptr ptr;
 diff --git a/util/qemu-thread-posix.c b/util/qemu-thread-posix.c
-index 089606c..a8723c7 100644
+index 089606c..8acab80 100644
 --- a/util/qemu-thread-posix.c
 +++ b/util/qemu-thread-posix.c
 @@ -17,6 +17,7 @@
@@ -4532,7 +4800,27 @@ index 089606c..a8723c7 100644
  
  #if defined(CONFIG_PTHREAD_SET_NAME_NP) || defined(CONFIG_PTHREAD_GET_NAME_NP)
  #include <pthread_np.h>
-@@ -388,6 +389,9 @@ static void *qemu_thread_start(void *args)
+@@ -259,6 +260,19 @@ qemu_cond_timedwait_ts(QemuCond *cond, QemuMutex *mutex, struct timespec *ts,
+     return err != ETIMEDOUT;
+ }
+ 
++/* scribbler: a wait of so many nanoseconds (qemu_cond_timedwait()'s are whole milliseconds) */
++bool qemu_cond_timedwait_ns_impl(QemuCond *cond, QemuMutex *mutex, int64_t ns,
++                                 const char *file, const int line)
++{
++    struct timespec ts;
++
++    clock_gettime(qemu_timedwait_clockid(), &ts);
++    ns += ts.tv_nsec;
++    ts.tv_sec += ns / 1000000000;
++    ts.tv_nsec = ns % 1000000000;
++    return qemu_cond_timedwait_ts(cond, mutex, &ts, file, line);
++}
++
+ bool qemu_cond_timedwait_impl(QemuCond *cond, QemuMutex *mutex, int ms,
+                               const char *file, const int line)
+ {
+@@ -388,6 +402,9 @@ static void *qemu_thread_start(void *args)
      void *arg = qemu_thread_args->arg;
      void *r;
  
@@ -4543,7 +4831,7 @@ index 089606c..a8723c7 100644
          qemu_thread_set_name(qemu_thread_args->name);
      }
 diff --git a/util/qemu-timer.c b/util/qemu-timer.c
-index d93a020..c871f85 100644
+index d93a020..69248df 100644
 --- a/util/qemu-timer.c
 +++ b/util/qemu-timer.c
 @@ -31,6 +31,7 @@
@@ -4554,7 +4842,31 @@ index d93a020..c871f85 100644
  
  #ifdef CONFIG_POSIX
  #include <pthread.h>
-@@ -240,6 +241,11 @@ int64_t timerlist_deadline_ns(QEMUTimerList *timer_list)
+@@ -149,6 +150,23 @@ void qemu_clock_notify(QEMUClockType type)
+     }
+ }
+ 
++/*
++ * scribbler: qemu_clock_notify() but for the lists of other threads (an AioContext's: the main
++ * loop's own two, an I/O thread's) only when a timer of theirs is due - each such notice wakes
++ * that thread.  For a processor's thread that runs its clock's timers itself (icount): see
++ * icount_notify_aio_contexts().
++ */
++void qemu_clock_notify_due(QEMUClockType type)
++{
++    QEMUTimerList *timer_list;
++    QEMUClock *clock = qemu_clock_ptr(type);
++    QLIST_FOREACH(timer_list, &clock->timerlists, list) {
++        if (timer_list == main_loop_tlg.tl[type] || timerlist_expired(timer_list)) {
++            timerlist_notify(timer_list);
++        }
++    }
++}
++
+ /* Disabling the clock will wait for related timerlists to stop
+  * executing qemu_run_timers.  Thus, this functions should not
+  * be used from the callback of a timer that is based on @clock.
+@@ -240,6 +258,11 @@ int64_t timerlist_deadline_ns(QEMUTimerList *timer_list)
      if (delta <= 0) {
          return 0;
      }
@@ -4566,7 +4878,7 @@ index d93a020..c871f85 100644
  
      return delta;
  }
-@@ -321,11 +327,90 @@ int qemu_timeout_ns_to_ms(int64_t ns)
+@@ -321,11 +344,90 @@ int qemu_timeout_ns_to_ms(int64_t ns)
  }
  
  
@@ -4657,7 +4969,7 @@ index d93a020..c871f85 100644
  #ifdef CONFIG_PPOLL
      if (timeout < 0) {
          return ppoll((struct pollfd *)fds, nfds, NULL, NULL);
-@@ -343,6 +428,28 @@ int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout)
+@@ -343,6 +445,28 @@ int qemu_poll_ns(GPollFD *fds, guint nfds, int64_t timeout)
          return ppoll((struct pollfd *)fds, nfds, &ts, NULL);
      }
  #else

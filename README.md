@@ -1442,6 +1442,15 @@ has been offered to QEMU.
   full cache took 100 ms of that. They are replaced by new ones and freed elsewhere.
 - *SD cards* (`hw/sd/sd.c`): a multi-block transfer was handed over a byte at a call; now a
   block at a call.
+- *An idle controller chip* (`accel/tcg/tcg-accel-ops-rr.c`, `icount-common.c`,
+  `tcg-accel-ops-icount.c`, `util/qemu-timer.c`, `util/qemu-thread-posix.c`, `system/cpus.c`):
+  with `-icount`, a processor waiting for its next timer handed over to the main loop, which
+  set a timer of its own, woke at it and handed back - three threads woken and the big lock
+  passed twice at every timer - and every run of the timers woke the main loop twice and the
+  monitor's thread besides, none of which had anything to do. Now the processor's thread
+  sleeps to its next timer itself, and only timer lists with a timer due are told. An idle
+  Snapmaker U1's head chip went from 18 % of a host core to 3.6 %, its main chip from 24 % to
+  8 %. Linux only; `SCRIBBLER_VCPU_SLEEP=0` gives the old way.
 
 **Added**
 
